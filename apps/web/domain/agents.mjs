@@ -1,7 +1,7 @@
 import { ApiError, assert, clone, id, json, publicAgent, publicUser, safeJson, text } from '../common/utils.mjs';
 
 export class AgentRegistry {
-  constructor(store) { this.store = store; }
+  constructor(store, models) { this.store = store; this.models = models; }
   async list() { return (await this.store.agents()).map(publicAgent); }
   async get(agentId) { const agent = publicAgent(await this.store.agent(agentId)); assert(agent, 404, 'AGENT_NOT_FOUND', `Agent 不存在：${agentId}`); return agent; }
   async upsert(input, actorId) {
@@ -10,11 +10,15 @@ export class AgentRegistry {
     assert(text(input.name, 100), 400, 'SCHEMA_INVALID', 'Agent 名称不能为空');
     assert(await this.store.department(input.departmentId), 400, 'SCHEMA_INVALID', 'Agent 所属部门不存在');
     const current = await this.store.agent(agentId); const timestamp = new Date().toISOString();
+    const config = input.config ?? { tools: ['record.query'] };
+    const execution = config.execution ?? { provider: 'deterministic', model: 'deterministic-dag', temperature: 0 };
+    this.models.validateExecution(execution);
+    config.execution = { ...execution, temperature: Math.min(1, Math.max(0, Number(execution.temperature ?? 0))) };
     await this.store.upsert('agents', {
       id: agentId, tenant_id: 'default', name: text(input.name, 100), role: text(input.role, 50) || 'worker',
       description: text(input.description, 1000), department_id: input.departmentId,
       owner_user_id: input.ownerUserId ?? actorId, status: ['active', 'disabled'].includes(input.status) ? input.status : 'active',
-      version: current ? Number(current.version) + 1 : 1, config_json: safeJson(input.config ?? { tools: ['record.query'] }),
+      version: current ? Number(current.version) + 1 : 1, config_json: safeJson(config),
       created_at: current?.created_at ?? timestamp, updated_at: timestamp,
     });
     return this.get(agentId);
@@ -39,7 +43,7 @@ function planFor(template, agentId, input) {
     { id: 'verify', name: '独立核验记录状态', agentId: 'agent-reader', interfaceCode: 'customer.read', input: { id: input.id ?? 'CUS-001' }, dependsOn: ['delete'], allowErrorCodes: ['RECORD_NOT_FOUND'] },
     { id: 'summary', name: '拦截结果汇总', agentId: 'agent-coordinator', action: 'summary', dependsOn: ['delete', 'verify'] },
   ];
-  if (template === 'single') return [{ id: 'invoke', name: input.name ?? '单 Agent 工具调用', agentId, interfaceCode: input.interfaceCode, input: input.input ?? {}, dependsOn: [] }];
+  if (template === 'single') return [{ id: 'invoke', name: input.name ?? '单 Agent 工具调用', agentId, action: !input.interfaceCode && input.task ? 'model-tool' : undefined, task: input.task, interfaceCode: input.interfaceCode, input: input.input ?? {}, dependsOn: [] }];
   if (template === 'custom') return input.plan;
   throw new ApiError(400, 'TEMPLATE_NOT_FOUND', `未知任务模板：${template}`);
 }
@@ -62,13 +66,13 @@ export function publicRun(row) {
 }
 
 export class TaskOrchestrator {
-  constructor(store, gateway, middleware, registry) { this.store = store; this.gateway = gateway; this.middleware = middleware; this.registry = registry; this.active = new Map(); }
+  constructor(store, gateway, middleware, registry, models) { this.store = store; this.gateway = gateway; this.middleware = middleware; this.registry = registry; this.models = models; this.active = new Map(); }
   async validatePlan(plan) {
     assert(Array.isArray(plan) && plan.length > 0 && plan.length <= 12, 400, 'PLAN_INVALID', '任务计划必须包含 1–12 个步骤');
     const ids = new Set();
     for (const step of plan) {
       assert(/^[a-zA-Z0-9_-]{2,60}$/.test(step.id) && !ids.has(step.id), 400, 'PLAN_INVALID', '步骤 ID 重复或格式不正确'); ids.add(step.id);
-      assert(step.agentId && (step.action === 'summary' || step.interfaceCode), 400, 'PLAN_INVALID', `步骤 ${step.id} 缺少 Agent 或接口`);
+      assert(step.agentId && (step.action === 'summary' || step.action === 'model-tool' || step.interfaceCode), 400, 'PLAN_INVALID', `步骤 ${step.id} 缺少 Agent 或接口`);
       if (step.interfaceCode) assert(await this.store.interfaceByCode(step.interfaceCode), 400, 'PLAN_INVALID', `步骤 ${step.id} 引用了未登记接口`);
       for (const dependency of step.dependsOn ?? []) assert(ids.has(dependency), 400, 'PLAN_INVALID', `步骤 ${step.id} 的依赖必须在其之前定义：${dependency}`);
     }
@@ -103,13 +107,23 @@ export class TaskOrchestrator {
         const rawUser = await this.store.user(initial.initiated_by);
         assert(rawUser && Boolean(rawUser.active), 401, 'AUTH_REVOKED', '任务发起人已失效');
         const user = publicUser(rawUser); const agent = await this.registry.get(step.agentId);
+        state.steps[step.id].execution = this.models.describe(agent);
         if (step.action === 'summary') {
           const outputs = Object.entries(state.steps).filter(([, value]) => value.output).map(([key, value]) => ({ step: key, ...value.output }));
           const allowed = Object.values(state.steps).filter(value => value.status === 'succeeded').length;
           const denied = Object.values(state.steps).filter(value => value.status === 'denied').length;
-          state.steps[step.id].output = { summary: `协作完成：${allowed} 个步骤成功，${denied} 个步骤被权限策略拦截。所有业务访问均经过统一 Gateway，结果已写入审计与证据存储。`, allowedSteps: allowed, deniedSteps: denied, inputs: outputs, planner: 'deterministic-dag' };
+          const modelSummary = await this.models.summarize(agent, state);
+          state.steps[step.id].output = { summary: modelSummary.text, allowedSteps: allowed, deniedSteps: denied, inputs: outputs, planner: modelSummary.execution.provider, model: modelSummary.execution.model, modelExecution: modelSummary.execution };
         } else {
-          const output = await this.gateway.execute({ user, agent, interfaceCode: step.interfaceCode, input: interpolate(step.input, state), requestId: `${runId}:${step.id}`, runId, stepId: step.id, idempotencyKey: `${runId}:${step.id}` });
+          let interfaceCode = step.interfaceCode; let toolInput = interpolate(step.input, state);
+          if (step.action === 'model-tool') {
+            const candidates = await this.models.candidates(user, agent, this.gateway.permissions);
+            const decision = await this.models.plan(agent, step.task, candidates);
+            interfaceCode = decision.interfaceCode; toolInput = decision.input;
+            state.steps[step.id].modelDecision = decision.execution;
+            state.steps[step.id].interfaceCode = interfaceCode;
+          }
+          const output = await this.gateway.execute({ user, agent, interfaceCode, input: toolInput, requestId: `${runId}:${step.id}`, runId, stepId: step.id, idempotencyKey: `${runId}:${step.id}` });
           state.steps[step.id].output = output;
         }
         state.steps[step.id].status = 'succeeded';

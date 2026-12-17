@@ -4,6 +4,7 @@ import path from 'node:path';
 import { AgentRegistry, TaskOrchestrator } from './domain/agents.mjs';
 import { loadConfig, projectRoot } from './config/loader.mjs';
 import { GatewayService } from './domain/gateway.mjs';
+import { AgentModelService } from './domain/model-service.mjs';
 import { VectorService } from './infrastructure/vector-service.mjs';
 import { MiddlewareManager } from './infrastructure/middleware.mjs';
 import { AuthService, PermissionService, requireAdmin } from './domain/security.mjs';
@@ -53,8 +54,9 @@ export async function createApplication(options = {}) {
   const auth = new AuthService(store, middleware.cache, config.auth);
   const vector = new VectorService(store, middleware);
   const gateway = new GatewayService(store, permissions, vector, config);
-  const registry = new AgentRegistry(store);
-  const orchestrator = new TaskOrchestrator(store, gateway, middleware, registry);
+  const models = new AgentModelService(config, middleware, store);
+  const registry = new AgentRegistry(store, models);
+  const orchestrator = new TaskOrchestrator(store, gateway, middleware, registry, models);
   const logs = [];
   const log = (entry) => { logs.push({ at: now(), ...entry }); if (logs.length > 100) logs.shift(); if (!options.silent) console.log(`[moonbridge] ${entry.message}`, entry.detail ?? ''); };
   middleware.registry.on('change', payload => {
@@ -101,7 +103,7 @@ export async function createApplication(options = {}) {
     if (pathname === '/api/auth/logout' && request.method === 'POST') { await auth.logout(tokenFrom(request)); return send(response, 200, { ok: true, data: { loggedOut: true }, requestId }); }
     const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request, config.server.requestBodyLimit) : {};
 
-    if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), demoMode: config.auth.demoMode }, requestId });
+    if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), modelProviders: models.catalog(), demoMode: config.auth.demoMode }, requestId });
     if (pathname === '/api/overview' && request.method === 'GET') return send(response, 200, { ok: true, data: { stats: await store.overview(), database: databaseStatus, middleware: middleware.status(), recentAudits: (await store.audits({ limit: 8 })).filter(row => user.role === 'admin' || row.actor_id === user.id), effective: (await permissions.effective(user)).filter(item => item.effect === 'allow').length }, requestId });
     if (pathname === '/api/middleware' && request.method === 'GET') return send(response, 200, { ok: true, data: { database: { ...databaseStatus, health: await store.health() }, components: await middleware.health(), config: redact(config), logs }, requestId });
 

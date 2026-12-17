@@ -128,3 +128,55 @@ test('external legacy responses are post-validated and cross-department rows fai
     assert.equal(seenHeaders[0]['x-moonbridge-agent-id'], 'agent-reader');
   } finally { await new Promise(resolve => legacy.close(resolve)); }
 });
+
+test('Agent registration persists execution model and deterministic natural-language planning stays within permissions', async () => {
+  const bootstrap = await api('/api/bootstrap');
+  assert.equal(bootstrap.body.data.modelProviders[0].provider, 'deterministic');
+  const created = await api('/api/agents', 'POST', { id: 'agent-model-test', name: '模型注册验证 Agent', role: 'reader', description: '验证执行模型绑定', departmentId: 'dept-sales', config: { execution: { provider: 'deterministic', model: 'deterministic-dag', temperature: 0 } } });
+  assert.equal(created.status, 201); assert.equal(created.body.data.config.execution.model, 'deterministic-dag');
+  const invalid = await api('/api/agents', 'POST', { id: 'agent-model-invalid', name: '非法模型 Agent', role: 'reader', description: '非法模型', departmentId: 'dept-sales', config: { execution: { provider: 'openai-compatible', model: 'not-registered' } } });
+  assert.equal(invalid.status, 400); assert.equal(invalid.body.error.code, 'AGENT_MODEL_NOT_ALLOWED');
+  const granted = await api('/api/permissions', 'POST', { interfaceCode: 'customer.read', subjectType: 'agent', subjectId: 'agent-model-test', effect: 'allow', recordScope: 'department' });
+  assert.equal(granted.status, 201);
+  const started = await api('/api/agent-runs', 'POST', { template: 'single', agentId: 'agent-model-test', input: { task: '查询老系统接入客户' } }, 'sales');
+  assert.equal(started.status, 202); const run = await waitRun(started.body.data.id, 'sales');
+  assert.equal(run.status, 'completed');
+  assert.equal(run.sharedState.steps.invoke.modelDecision.provider, 'deterministic');
+  assert.equal(run.sharedState.steps.invoke.execution.model, 'deterministic-dag');
+  assert.ok(run.sharedState.steps.invoke.output.items.length >= 1);
+});
+
+test('configured OpenAI-compatible Agent model performs actual tool planning through the backend', async () => {
+  const requests = [];
+  const modelServer = http.createServer((request, response) => {
+    let body = ''; request.on('data', chunk => body += chunk); request.on('end', () => {
+      requests.push({ url: request.url, body });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      if (request.url === '/v1/models') return response.end(JSON.stringify({ data: [{ id: 'demo-llm' }] }));
+      if (request.url === '/v1/chat/completions') return response.end(JSON.stringify({ choices: [{ message: { content: '{"interfaceCode":"customer.read","input":{}}' } }] }));
+      response.writeHead(404); response.end('{}');
+    });
+  });
+  await new Promise(resolve => modelServer.listen(9002, '127.0.0.1', resolve));
+  let remoteApp;
+  try {
+    const remoteLoaded = loadConfig({ databaseFile: path.join(temp, 'remote-model.db'), objectDirectory: path.join(temp, 'remote-objects') });
+    remoteLoaded.config.server.port = 0;
+    remoteLoaded.config.agentModel = { ...remoteLoaded.config.agentModel, provider: 'openai-compatible', model: 'demo-llm', allowedModels: 'demo-llm', baseUrl: 'http://127.0.0.1:9002/v1', apiKey: 'test-key' };
+    remoteApp = await createApplication({ loaded: remoteLoaded, silent: true }); const address = await remoteApp.start(); const remoteBase = `http://127.0.0.1:${address.port}`;
+    const login = await fetch(`${remoteBase}/api/auth/demo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'admin' }) });
+    const token = (await login.json()).data.token;
+    const call = async (pathname, payload) => { const response = await fetch(`${remoteBase}${pathname}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(payload) }); return { status: response.status, body: await response.json() }; };
+    const agent = await call('/api/agents', { id: 'agent-remote-model', name: '远程模型 Agent', role: 'reader', description: 'OpenAI 兼容模型测试', departmentId: 'dept-sales', config: { execution: { provider: 'openai-compatible', model: 'demo-llm', temperature: 0 } } });
+    assert.equal(agent.status, 201);
+    await call('/api/permissions', { interfaceCode: 'customer.read', subjectType: 'agent', subjectId: 'agent-remote-model', effect: 'allow', recordScope: 'department' });
+    const started = await call('/api/agent-runs', { template: 'single', agentId: 'agent-remote-model', input: { task: '请查询客户信息' } });
+    let run;
+    for (let index = 0; index < 100; index++) { const response = await fetch(`${remoteBase}/api/agent-runs/${started.body.data.id}`, { headers: { authorization: `Bearer ${token}` } }); run = (await response.json()).data; if (!['queued','running'].includes(run.status)) break; await new Promise(resolve => setTimeout(resolve, 30)); }
+    assert.equal(run.status, 'completed');
+    assert.equal(run.sharedState.steps.invoke.modelDecision.provider, 'openai-compatible');
+    assert.equal(run.sharedState.steps.invoke.modelDecision.model, 'demo-llm');
+    assert.equal(run.sharedState.steps.invoke.output.items[0].title, '澄川智能制造');
+    assert.ok(requests.some(request => request.url === '/v1/chat/completions' && request.body.includes('demo-llm')));
+  } finally { if (remoteApp) await remoteApp.close(); await new Promise(resolve => modelServer.close(resolve)); }
+});

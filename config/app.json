@@ -1,6 +1,13 @@
 {
-  "server": { "host": "127.0.0.1", "port": 3210, "requestBodyLimit": 1048576 },
-  "auth": { "demoMode": true, "sessionTtlSeconds": 28800 },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 3210,
+    "requestBodyLimit": 1048576
+  },
+  "auth": {
+    "demoMode": true,
+    "sessionTtlSeconds": 28800
+  },
   "database": {
     "provider": "sqlite",
     "file": "./data/moonbridge.db",
@@ -28,6 +35,17 @@
     "baseUrl": "${EMBEDDING_BASE_URL:-}",
     "apiKey": "${EMBEDDING_API_KEY:-}",
     "timeoutMillis": 8000
+  },
+  "agentModel": {
+    "provider": "deterministic",
+    "fallback": "deterministic",
+    "model": "deterministic-dag",
+    "baseUrl": "${AGENT_MODEL_BASE_URL:-}",
+    "apiKey": "${AGENT_MODEL_API_KEY:-}",
+    "timeoutMillis": 60000,
+    "allowRemoteContent": false,
+    "allowedModels": "${AGENT_MODELS:-}",
+    "modelDiscovery": true
   },
   "vectorStore": {
     "provider": "sqlite",
@@ -71,6 +89,9 @@
   "legacy": {
     "requestTimeoutMillis": 6000,
     "maxResponseBytes": 1048576,
-    "allowedOrigins": ["http://127.0.0.1:9001", "http://localhost:9001"]
+    "allowedOrigins": [
+      "http://127.0.0.1:9001",
+      "http://localhost:9001"
+    ]
   }
 }

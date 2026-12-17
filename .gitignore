@@ -21,3 +21,6 @@ Thumbs.db
 
 # Development-process contract notes (machine-readable specs remain tracked)
 kernel/spec/data-model.md
+
+# Machine-specific runtime configuration
+config/*.local.json

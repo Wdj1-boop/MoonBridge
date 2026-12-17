@@ -1,10 +1,87 @@
 {
   "extends": "./app.json",
-  "database": { "provider": "postgres", "fallback": "sqlite" },
-  "cache": { "provider": "redis", "fallback": "memory" },
-  "vectorModel": { "provider": "openai-compatible", "fallback": "local", "model": "text-embedding-3-small", "dimension": 1536 },
-  "vectorStore": { "provider": "qdrant", "fallback": "sqlite" },
-  "objectStore": { "provider": "minio", "fallback": "local" },
-  "queue": { "provider": "rabbitmq", "fallback": "local" },
-  "registry": { "provider": "nacos", "fallback": "static" }
+  "database": {
+    "provider": "postgres",
+    "fallback": "sqlite",
+    "host": "${DB_HOST:-127.0.0.1}",
+    "port": "${DB_PORT:-5432}",
+    "database": "${DB_NAME:-moonbridge}",
+    "user": "${DB_USER:-moonbridge}",
+    "password": "${DB_PASSWORD:-}",
+    "ssl": false,
+    "connectionTimeoutMillis": 4000
+  },
+  "cache": {
+    "provider": "redis",
+    "fallback": "memory",
+    "url": "${REDIS_URL:-redis://127.0.0.1:6379}",
+    "prefix": "moonbridge:",
+    "connectionTimeoutMillis": 2500
+  },
+  "vectorModel": {
+    "provider": "openai-compatible",
+    "fallback": "local",
+    "model": "text-embedding-3-small",
+    "dimension": 1536,
+    "baseUrl": "${EMBEDDING_BASE_URL:-}",
+    "apiKey": "${EMBEDDING_API_KEY:-}",
+    "timeoutMillis": 8000
+  },
+  "agentModel": {
+    "provider": "openai-compatible",
+    "fallback": "deterministic",
+    "model": "${AGENT_MODEL:-gpt-4o-mini}",
+    "baseUrl": "${AGENT_MODEL_BASE_URL:-https://api.openai.com/v1}",
+    "apiKey": "${AGENT_MODEL_API_KEY:-}",
+    "allowedModels": "${AGENT_MODELS:-}",
+    "timeoutMillis": 60000,
+    "modelDiscovery": true
+  },
+  "vectorStore": {
+    "provider": "qdrant",
+    "fallback": "sqlite",
+    "url": "${QDRANT_URL:-http://127.0.0.1:6333}",
+    "apiKey": "${QDRANT_API_KEY:-}",
+    "collection": "moonbridge_records",
+    "timeoutMillis": 4000
+  },
+  "objectStore": {
+    "provider": "minio",
+    "fallback": "local",
+    "endPoint": "${MINIO_ENDPOINT:-127.0.0.1}",
+    "port": "${MINIO_PORT:-9000}",
+    "useSSL": false,
+    "accessKey": "${MINIO_ACCESS_KEY:-}",
+    "secretKey": "${MINIO_SECRET_KEY:-}",
+    "bucket": "moonbridge",
+    "directory": "./data/objects"
+  },
+  "queue": {
+    "provider": "rabbitmq",
+    "fallback": "local",
+    "url": "${RABBITMQ_URL:-amqp://127.0.0.1:5672}",
+    "exchange": "moonbridge.events",
+    "routingKey": "agent.run",
+    "connectionTimeoutMillis": 3000
+  },
+  "registry": {
+    "provider": "nacos",
+    "fallback": "static",
+    "serverAddr": "${NACOS_ADDR:-http://127.0.0.1:8848}",
+    "namespace": "${NACOS_NAMESPACE:-}",
+    "group": "DEFAULT_GROUP",
+    "dataId": "moonbridge.json",
+    "username": "${NACOS_USERNAME:-}",
+    "password": "${NACOS_PASSWORD:-}",
+    "refreshIntervalMs": 15000,
+    "timeoutMillis": 4000
+  },
+  "legacy": {
+    "requestTimeoutMillis": 6000,
+    "maxResponseBytes": 1048576,
+    "allowedOrigins": [
+      "http://127.0.0.1:9001",
+      "http://localhost:9001"
+    ]
+  }
 }

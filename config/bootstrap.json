@@ -38,10 +38,10 @@
     { "id": "perm-agent-auditor-info", "interfaceCode": "permission.info.read", "subjectType": "agent", "subjectId": "agent-auditor", "effect": "allow", "recordScope": "department" }
   ],
   "agents": [
-    { "id": "agent-coordinator", "name": "协作调度 Agent", "role": "coordinator", "description": "拆解任务、维护 DAG 步骤与共享状态，不直接访问业务数据。", "departmentId": "dept-sales", "ownerUserId": "user-admin", "status": "active", "config": { "planner": "deterministic-dag", "maxSteps": 12 } },
-    { "id": "agent-reader", "name": "信息检索 Agent", "role": "reader", "description": "执行权限内查询和语义检索，只能读取本部门客户信息。", "departmentId": "dept-sales", "ownerUserId": "user-sales", "status": "active", "config": { "tools": ["record.query", "record.search"] } },
-    { "id": "agent-writer", "name": "业务办理 Agent", "role": "writer", "description": "可新增、查询和修改本部门客户信息；默认无删除权限。", "departmentId": "dept-sales", "ownerUserId": "user-sales", "status": "active", "config": { "tools": ["record.create", "record.query", "record.update"] } },
-    { "id": "agent-auditor", "name": "权限复核 Agent", "role": "reviewer", "description": "复核共享结果与有效权限，生成可审计的协作摘要。", "departmentId": "dept-sales", "ownerUserId": "user-admin", "status": "active", "config": { "tools": ["record.query", "permission.info"] } }
+    { "id": "agent-coordinator", "name": "协作调度 Agent", "role": "coordinator", "description": "拆解任务、维护 DAG 步骤与共享状态，不直接访问业务数据。", "departmentId": "dept-sales", "ownerUserId": "user-admin", "status": "active", "config": { "planner": "deterministic-dag", "maxSteps": 12, "execution": { "provider": "deterministic", "model": "deterministic-dag", "temperature": 0 } } },
+    { "id": "agent-reader", "name": "信息检索 Agent", "role": "reader", "description": "执行权限内查询和语义检索，只能读取本部门客户信息。", "departmentId": "dept-sales", "ownerUserId": "user-sales", "status": "active", "config": { "tools": ["record.query", "record.search"], "execution": { "provider": "deterministic", "model": "deterministic-dag", "temperature": 0 } } },
+    { "id": "agent-writer", "name": "业务办理 Agent", "role": "writer", "description": "可新增、查询和修改本部门客户信息；默认无删除权限。", "departmentId": "dept-sales", "ownerUserId": "user-sales", "status": "active", "config": { "tools": ["record.create", "record.query", "record.update"], "execution": { "provider": "deterministic", "model": "deterministic-dag", "temperature": 0 } } },
+    { "id": "agent-auditor", "name": "权限复核 Agent", "role": "reviewer", "description": "复核共享结果与有效权限，生成可审计的协作摘要。", "departmentId": "dept-sales", "ownerUserId": "user-admin", "status": "active", "config": { "tools": ["record.query", "permission.info"], "execution": { "provider": "deterministic", "model": "deterministic-dag", "temperature": 0 } } }
   ],
   "records": [
     { "id": "CUS-001", "resourceType": "customer", "title": "澄川智能制造", "content": "重点客户；关注数据治理、老系统接口接入与部门级权限隔离。", "departmentId": "dept-sales", "status": "active", "owner": "林悦", "createdBy": "user-sales" },

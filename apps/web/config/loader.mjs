@@ -37,6 +37,7 @@ export function validateConfig(config) {
     database: ['sqlite', 'postgres', 'mysql'],
     cache: ['memory', 'redis'],
     vectorModel: ['local', 'openai-compatible'],
+    agentModel: ['deterministic', 'openai-compatible'],
     vectorStore: ['sqlite', 'qdrant'],
     objectStore: ['local', 'minio'],
     queue: ['local', 'rabbitmq'],
@@ -44,6 +45,9 @@ export function validateConfig(config) {
   };
   for (const [section, allowed] of Object.entries(providers)) {
     assert(config[section] && allowed.includes(config[section].provider), 500, 'CONFIG_INVALID', `${section}.provider 仅支持 ${allowed.join(', ')}`);
+  }
+  if (config.agentModel.provider === 'openai-compatible') {
+    assert(config.agentModel.baseUrl && config.agentModel.apiKey && config.agentModel.model, 500, 'CONFIG_INVALID', 'Agent 远程模型需要 AGENT_MODEL_BASE_URL、AGENT_MODEL_API_KEY 和 AGENT_MODEL');
   }
   if (config.vectorModel.provider === 'openai-compatible') {
     assert(config.vectorModel.baseUrl && config.vectorModel.apiKey, 500, 'CONFIG_INVALID', '远程向量模型需要 EMBEDDING_BASE_URL 和 EMBEDDING_API_KEY');
