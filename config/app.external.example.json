@@ -1,0 +1,10 @@
+{
+  "extends": "./app.json",
+  "database": { "provider": "postgres", "fallback": "sqlite" },
+  "cache": { "provider": "redis", "fallback": "memory" },
+  "vectorModel": { "provider": "openai-compatible", "fallback": "local", "model": "text-embedding-3-small", "dimension": 1536 },
+  "vectorStore": { "provider": "qdrant", "fallback": "sqlite" },
+  "objectStore": { "provider": "minio", "fallback": "local" },
+  "queue": { "provider": "rabbitmq", "fallback": "local" },
+  "registry": { "provider": "nacos", "fallback": "static" }
+}

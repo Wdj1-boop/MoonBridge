@@ -1,0 +1,144 @@
+import { ApiError, assert, clone, id, json, publicAgent, publicUser, safeJson, text } from '../common/utils.mjs';
+
+export class AgentRegistry {
+  constructor(store) { this.store = store; }
+  async list() { return (await this.store.agents()).map(publicAgent); }
+  async get(agentId) { const agent = publicAgent(await this.store.agent(agentId)); assert(agent, 404, 'AGENT_NOT_FOUND', `Agent 不存在：${agentId}`); return agent; }
+  async upsert(input, actorId) {
+    const agentId = input.id ?? id('agent');
+    assert(/^[a-zA-Z0-9_-]{3,80}$/.test(agentId), 400, 'SCHEMA_INVALID', 'Agent ID 仅允许字母、数字、下划线和连字符');
+    assert(text(input.name, 100), 400, 'SCHEMA_INVALID', 'Agent 名称不能为空');
+    assert(await this.store.department(input.departmentId), 400, 'SCHEMA_INVALID', 'Agent 所属部门不存在');
+    const current = await this.store.agent(agentId); const timestamp = new Date().toISOString();
+    await this.store.upsert('agents', {
+      id: agentId, tenant_id: 'default', name: text(input.name, 100), role: text(input.role, 50) || 'worker',
+      description: text(input.description, 1000), department_id: input.departmentId,
+      owner_user_id: input.ownerUserId ?? actorId, status: ['active', 'disabled'].includes(input.status) ? input.status : 'active',
+      version: current ? Number(current.version) + 1 : 1, config_json: safeJson(input.config ?? { tools: ['record.query'] }),
+      created_at: current?.created_at ?? timestamp, updated_at: timestamp,
+    });
+    return this.get(agentId);
+  }
+}
+
+function planFor(template, agentId, input) {
+  if (template === 'inspect') return [
+    { id: 'collect', name: '权限内信息采集', agentId: 'agent-reader', interfaceCode: 'customer.read', input: { query: input.query ?? '' }, dependsOn: [] },
+    { id: 'semantic', name: '语义关联分析', agentId: 'agent-reader', interfaceCode: 'customer.search', input: { query: input.query || '老系统 权限', limit: 5 }, dependsOn: [] },
+    { id: 'policy', name: '有效权限复核', agentId: 'agent-auditor', interfaceCode: 'permission.info.read', input: {}, dependsOn: [] },
+    { id: 'summary', name: '协作结果汇总', agentId: 'agent-coordinator', action: 'summary', dependsOn: ['collect', 'semantic', 'policy'] },
+  ];
+  if (template === 'controlled-create') return [
+    { id: 'create', name: '受控新增客户信息', agentId: 'agent-writer', interfaceCode: 'customer.create', input: input.record ?? { title: input.title, content: input.content, owner: input.owner }, dependsOn: [] },
+    { id: 'verify', name: '独立 Agent 回读验证', agentId: 'agent-reader', interfaceCode: 'customer.read', input: { id: '{{steps.create.output.record.id}}' }, dependsOn: ['create'] },
+    { id: 'policy', name: '权限证据复核', agentId: 'agent-auditor', interfaceCode: 'permission.info.read', input: {}, dependsOn: ['create'] },
+    { id: 'summary', name: '业务闭环结果汇总', agentId: 'agent-coordinator', action: 'summary', dependsOn: ['create', 'verify', 'policy'] },
+  ];
+  if (template === 'delete-check') return [
+    { id: 'delete', name: '验证 Agent 删除权限边界', agentId: 'agent-writer', interfaceCode: 'customer.delete', input: { id: input.id ?? 'CUS-001' }, dependsOn: [] },
+    { id: 'verify', name: '独立核验记录状态', agentId: 'agent-reader', interfaceCode: 'customer.read', input: { id: input.id ?? 'CUS-001' }, dependsOn: ['delete'], allowErrorCodes: ['RECORD_NOT_FOUND'] },
+    { id: 'summary', name: '拦截结果汇总', agentId: 'agent-coordinator', action: 'summary', dependsOn: ['delete', 'verify'] },
+  ];
+  if (template === 'single') return [{ id: 'invoke', name: input.name ?? '单 Agent 工具调用', agentId, interfaceCode: input.interfaceCode, input: input.input ?? {}, dependsOn: [] }];
+  if (template === 'custom') return input.plan;
+  throw new ApiError(400, 'TEMPLATE_NOT_FOUND', `未知任务模板：${template}`);
+}
+
+function resolvePath(root, path) { return path.split('.').reduce((value, key) => value?.[key], root); }
+function interpolate(value, state) {
+  if (typeof value === 'string') {
+    const exact = value.match(/^\{\{([^}]+)\}\}$/);
+    if (exact) return resolvePath(state, exact[1]);
+    return value.replace(/\{\{([^}]+)\}\}/g, (_, path) => String(resolvePath(state, path) ?? ''));
+  }
+  if (Array.isArray(value)) return value.map(item => interpolate(item, state));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, interpolate(child, state)]));
+  return value;
+}
+
+export function publicRun(row) {
+  if (!row) return null;
+  return { id: row.id, agentId: row.agent_id, initiatedBy: row.initiated_by, template: row.template, input: json(row.input_json, {}), plan: json(row.plan_json, []), sharedState: json(row.shared_state_json, {}), status: row.status, currentStep: row.current_step, error: row.error, evidenceKey: row.evidence_key, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at };
+}
+
+export class TaskOrchestrator {
+  constructor(store, gateway, middleware, registry) { this.store = store; this.gateway = gateway; this.middleware = middleware; this.registry = registry; this.active = new Map(); }
+  async validatePlan(plan) {
+    assert(Array.isArray(plan) && plan.length > 0 && plan.length <= 12, 400, 'PLAN_INVALID', '任务计划必须包含 1–12 个步骤');
+    const ids = new Set();
+    for (const step of plan) {
+      assert(/^[a-zA-Z0-9_-]{2,60}$/.test(step.id) && !ids.has(step.id), 400, 'PLAN_INVALID', '步骤 ID 重复或格式不正确'); ids.add(step.id);
+      assert(step.agentId && (step.action === 'summary' || step.interfaceCode), 400, 'PLAN_INVALID', `步骤 ${step.id} 缺少 Agent 或接口`);
+      if (step.interfaceCode) assert(await this.store.interfaceByCode(step.interfaceCode), 400, 'PLAN_INVALID', `步骤 ${step.id} 引用了未登记接口`);
+      for (const dependency of step.dependsOn ?? []) assert(ids.has(dependency), 400, 'PLAN_INVALID', `步骤 ${step.id} 的依赖必须在其之前定义：${dependency}`);
+    }
+    return plan.map(step => ({ ...step, dependsOn: step.dependsOn ?? [], input: step.input ?? {} }));
+  }
+  async start(user, options) {
+    const template = options.template ?? 'inspect'; const input = options.input ?? {};
+    const agentId = options.agentId ?? (template === 'single' ? 'agent-reader' : 'agent-coordinator');
+    await this.registry.get(agentId);
+    const plan = await this.validatePlan(clone(planFor(template, agentId, input)));
+    for (const step of plan) await this.registry.get(step.agentId);
+    const runId = id('run');
+    await this.store.createRun({ id: runId, agentId, userId: user.id, template, input, plan });
+    await this.middleware.queue.publish('agent.run.queued', { runId, template, userId: user.id });
+    const timer = setImmediate(() => this.execute(runId).catch(async error => { await this.store.updateRun(runId, { status: 'failed', error: error.message, completedAt: new Date().toISOString() }); }));
+    this.active.set(runId, timer);
+    return publicRun(await this.store.run(runId));
+  }
+  async execute(runId) {
+    const initial = await this.store.run(runId); if (!initial || !['queued', 'running'].includes(initial.status)) return;
+    const plan = json(initial.plan_json, []); const state = json(initial.shared_state_json, { steps: {} });
+    await this.store.updateRun(runId, { status: 'running' });
+    await this.middleware.queue.publish('agent.run.started', { runId });
+    let hasDenial = false; let hasUnknown = false; let hasFailure = false;
+    for (const step of plan) {
+      const current = await this.store.run(runId);
+      if (['cancelling', 'cancelled'].includes(current.status)) { await this.store.updateRun(runId, { status: 'cancelled', completedAt: new Date().toISOString() }); return; }
+      state.steps[step.id] = { status: 'running', name: step.name, agentId: step.agentId, dependsOn: step.dependsOn };
+      await this.store.updateRun(runId, { currentStep: step.id, sharedState: state });
+      await this.middleware.queue.publish('agent.run.step.started', { runId, stepId: step.id, agentId: step.agentId });
+      try {
+        const rawUser = await this.store.user(initial.initiated_by);
+        assert(rawUser && Boolean(rawUser.active), 401, 'AUTH_REVOKED', '任务发起人已失效');
+        const user = publicUser(rawUser); const agent = await this.registry.get(step.agentId);
+        if (step.action === 'summary') {
+          const outputs = Object.entries(state.steps).filter(([, value]) => value.output).map(([key, value]) => ({ step: key, ...value.output }));
+          const allowed = Object.values(state.steps).filter(value => value.status === 'succeeded').length;
+          const denied = Object.values(state.steps).filter(value => value.status === 'denied').length;
+          state.steps[step.id].output = { summary: `协作完成：${allowed} 个步骤成功，${denied} 个步骤被权限策略拦截。所有业务访问均经过统一 Gateway，结果已写入审计与证据存储。`, allowedSteps: allowed, deniedSteps: denied, inputs: outputs, planner: 'deterministic-dag' };
+        } else {
+          const output = await this.gateway.execute({ user, agent, interfaceCode: step.interfaceCode, input: interpolate(step.input, state), requestId: `${runId}:${step.id}`, runId, stepId: step.id, idempotencyKey: `${runId}:${step.id}` });
+          state.steps[step.id].output = output;
+        }
+        state.steps[step.id].status = 'succeeded';
+      } catch (error) {
+        if (step.allowErrorCodes?.includes(error.code)) {
+          state.steps[step.id].status = 'succeeded';
+          state.steps[step.id].output = { verified: true, expectedError: error.code, message: '独立回读确认记录已删除' };
+        } else {
+          const status = error.code === 'OPERATION_UNKNOWN' ? 'unknown' : error.status === 403 || error.status === 401 ? 'denied' : 'failed';
+          state.steps[step.id].status = status;
+          state.steps[step.id].output = { error: { code: error.code ?? 'INTERNAL_ERROR', message: error.message, details: error.details } };
+          hasDenial ||= status === 'denied'; hasUnknown ||= status === 'unknown'; hasFailure ||= status === 'failed';
+        }
+      }
+      state.steps[step.id].finishedAt = new Date().toISOString();
+      await this.store.updateRun(runId, { sharedState: state });
+      await this.middleware.queue.publish('agent.run.step.finished', { runId, stepId: step.id, status: state.steps[step.id].status });
+    }
+    const status = hasFailure ? 'failed' : hasUnknown ? 'unknown' : hasDenial ? 'completed_with_denials' : 'completed';
+    const completedAt = new Date().toISOString(); state.summary = { status, completedAt };
+    await this.store.updateRun(runId, { status, sharedState: state, currentStep: null, completedAt });
+    const finalRun = publicRun(await this.store.run(runId));
+    const evidenceKey = `runs/${runId}/result.json`;
+    await this.middleware.objectStore.put(evidenceKey, JSON.stringify(finalRun, null, 2));
+    await this.store.updateRun(runId, { evidenceKey });
+    await this.middleware.queue.publish('agent.run.completed', { runId, status, evidenceKey });
+    this.active.delete(runId);
+  }
+  async get(user, runId) { const row = await this.store.run(runId); assert(row, 404, 'RUN_NOT_FOUND', '任务不存在'); assert(user.role === 'admin' || row.initiated_by === user.id, 403, 'RUN_ACCESS_DENIED', '不能查看其他人员的 Agent 任务'); return publicRun(row); }
+  async list(user) { return (await this.store.runs()).filter(row => user.role === 'admin' || row.initiated_by === user.id).map(publicRun); }
+  async cancel(user, runId) { const run = await this.get(user, runId); assert(!['completed', 'completed_with_denials', 'failed', 'cancelled'].includes(run.status), 409, 'RUN_ALREADY_FINISHED', '任务已结束'); await this.store.updateRun(runId, { status: 'cancelling' }); return this.get(user, runId); }
+}

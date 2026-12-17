@@ -1,2 +1,23 @@
+# Build artifacts and downloaded dependencies
 _build/
 .mooncakes/
+node_modules/
+
+# Local runtime state and generated evidence
+data/
+docs/
+coverage/
+playwright-report/
+test-results/
+
+# Local secrets and machine-specific files
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.log
+*.pid
+
+# Development-process contract notes (machine-readable specs remain tracked)
+kernel/spec/data-model.md

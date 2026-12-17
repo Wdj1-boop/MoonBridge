@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1120">
+  <meta name="description" content="MoonBridge 老系统能力接入、权限治理与多 Agent 协作控制台">
+  <title>MoonBridge Control</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="i-logo" viewBox="0 0 24 24"><path d="M4 16.5 12 3l8 13.5M7 16.5 12 8l5 8.5M3 21h18"/><path d="M8 13h8"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10M9 20v-6h6v6"/></symbol>
+      <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8.1 8 9 4.6-.9 8-4 8-9V6l-8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></symbol>
+      <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="3"/><path d="M12 3v4M8 12h.01M16 12h.01M8 16h8M2 11v5M22 11v5"/></symbol>
+      <symbol id="i-plug" viewBox="0 0 24 24"><path d="m8 12 8-8M14 3l7 7M6 10l8 8M3 21l5-5M13 7l4 4M7 11l4 4"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+      <symbol id="i-audit" viewBox="0 0 24 24"><path d="M9 4H5v16h14V4h-4M9 3h6v3H9zM8 10h8M8 14h5M8 18h3"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 4h6a3 3 0 0 1 3 3v13a3 3 0 0 0-3-3H4V4ZM20 4h-4a3 3 0 0 0-3 3v13a3 3 0 0 1 3-3h4V4Z"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 11.9-2"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16M14 6l6 6-6 6"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7V5Z"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="m14 5 5 5M4 20l4-1 11-11-4-4L4 15v5Z"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H4v16h6M14 8l4 4-4 4M8 12h10"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+      <symbol id="i-building" viewBox="0 0 24 24"><path d="M4 21V5l8-3v19M12 8h8v13M2 21h20M7 7h2M7 11h2M7 15h2M15 11h2M15 15h2"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m12 12 9-9M17 8l3 3M14 11l3 3"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+      <symbol id="i-warning" viewBox="0 0 24 24"><path d="m12 3 10 18H2L12 3Z"/><path d="M12 9v5M12 18h.01"/></symbol>
+      <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></symbol>
+      <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 9 5v8l-9 5-9-5V8l9-5Z"/><path d="m3 8 9 5 9-5M12 13v8M7.5 5.5l9 5"/></symbol>
+      <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 1 1 1-9.9A7 7 0 0 1 21 12a4 4 0 0 1-3 6H7Z"/></symbol>
+      <symbol id="i-network" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6M16 6l6 6-6 6M14 3l-4 18"/></symbol>
+      <symbol id="i-workflow" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="2"/><rect x="15" y="15" width="6" height="6" rx="2"/><path d="M9 6h5a4 4 0 0 1 4 4v5M15 12l3 3 3-3"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v5h5M9 12h6M9 16h6"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></symbol>
+    </defs>
+  </svg>
+
+  <section id="login-view" class="login-view">
+    <div class="login-hero">
+      <div class="brand brand-large"><span class="brand-mark"><svg><use href="#i-logo"/></svg></span><span>MoonBridge<span class="brand-dot">.</span></span></div>
+      <div class="hero-copy">
+        <span class="eyebrow"><span class="pulse-dot"></span> AGENT ACCESS CONTROL</span>
+        <h1>让每一次 Agent 调用<br>都<span>有据可查。</span></h1>
+        <p>把老系统能力转化为受控工具。统一业务接入、部门与人员授权、多 Agent 协作和全链路审计。</p>
+      </div>
+      <div class="hero-flow" aria-label="访问控制流程示意">
+        <div class="flow-node"><svg><use href="#i-user"/></svg><span>人员身份</span><small>User identity</small></div>
+        <div class="flow-link"><span></span><svg><use href="#i-arrow"/></svg></div>
+        <div class="flow-node active"><svg><use href="#i-shield"/></svg><span>策略网关</span><small>Policy gateway</small></div>
+        <div class="flow-link"><span></span><svg><use href="#i-arrow"/></svg></div>
+        <div class="flow-node"><svg><use href="#i-bot"/></svg><span>协作 Agent</span><small>Controlled tools</small></div>
+      </div>
+      <div class="hero-proof"><span><svg><use href="#i-check"/></svg> 默认拒绝</span><span><svg><use href="#i-check"/></svg> 双重授权</span><span><svg><use href="#i-check"/></svg> 行级隔离</span></div>
+    </div>
+    <div class="login-panel">
+      <div class="login-card">
+        <div class="login-card-head"><span class="mini-label">WELCOME BACK</span><h2>进入控制台</h2><p>验证真实业务与 Agent 权限闭环</p></div>
+        <form id="login-form" class="form-stack">
+          <label>用户名<input name="username" autocomplete="username" value="admin" required></label>
+          <label>密码<input name="password" type="password" autocomplete="current-password" value="Demo@12345" required></label>
+          <button class="btn btn-primary btn-full" type="submit">登录控制台 <svg><use href="#i-arrow"/></svg></button>
+        </form>
+        <div class="divider"><span>或使用演示身份</span></div>
+        <div class="demo-users">
+          <button data-demo-user="admin"><span class="avatar avatar-admin">管</span><span><strong>系统管理员</strong><small>完整配置与审计权限</small></span><svg><use href="#i-chevron"/></svg></button>
+          <button data-demo-user="sales"><span class="avatar avatar-sales">销</span><span><strong>客户运营人员</strong><small>本部门业务权限</small></span><svg><use href="#i-chevron"/></svg></button>
+          <button data-demo-user="finance"><span class="avatar avatar-finance">财</span><span><strong>财务结算人员</strong><small>验证跨部门访问隔离</small></span><svg><use href="#i-chevron"/></svg></button>
+        </div>
+        <p class="login-hint"><svg><use href="#i-info"/></svg> 演示账号统一密码：Demo@12345</p>
+      </div>
+      <p class="login-footer">MOONBRIDGE CONTROL · P1 FULL-STACK DEMO</p>
+    </div>
+  </section>
+
+  <div id="app-shell" class="app-shell" hidden>
+    <a class="skip-link" href="#main-content">跳转到主内容</a>
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head"><div class="brand"><span class="brand-mark"><svg><use href="#i-logo"/></svg></span><span>MoonBridge<span class="brand-dot">.</span></span></div><span class="version-badge">P1</span></div>
+      <div class="tenant-card"><span class="tenant-icon"><svg><use href="#i-building"/></svg></span><span><small>当前租户</small><strong>云桥科技</strong></span><span class="status-dot"></span></div>
+      <nav class="main-nav" aria-label="主导航">
+        <span class="nav-section">工作空间</span>
+        <button class="nav-item" data-route="overview"><svg><use href="#i-home"/></svg><span>概览与演示</span></button>
+        <button class="nav-item" data-route="business"><svg><use href="#i-database"/></svg><span>业务信息</span></button>
+        <button class="nav-item" data-route="agents"><svg><use href="#i-bot"/></svg><span>Agent 协作</span><span class="nav-count">4</span></button>
+        <span class="nav-section">治理与接入</span>
+        <button class="nav-item" data-route="permissions"><svg><use href="#i-shield"/></svg><span>权限策略</span></button>
+        <button class="nav-item" data-route="interfaces"><svg><use href="#i-plug"/></svg><span>接口接入</span></button>
+        <button class="nav-item" data-route="middleware"><svg><use href="#i-layers"/></svg><span>中间件</span></button>
+        <button class="nav-item" data-route="audit"><svg><use href="#i-audit"/></svg><span>审计中心</span></button>
+        <span class="nav-section">开发者</span>
+        <button class="nav-item" data-route="guide"><svg><use href="#i-book"/></svg><span>接入指南</span></button>
+      </nav>
+      <div class="sidebar-bottom"><div class="security-note"><svg><use href="#i-shield"/></svg><div><strong>策略执行已启用</strong><span>Default deny · 全链路审计</span></div></div><div class="sidebar-meta"><span>v0.2.0</span><span>Apache-2.0</span></div></div>
+    </aside>
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left"><button class="icon-btn mobile-menu" id="mobile-menu" aria-label="打开导航"><svg><use href="#i-menu"/></svg></button><div class="breadcrumb"><span>云桥科技</span><svg><use href="#i-chevron"/></svg><strong id="breadcrumb-current">概览与演示</strong></div></div>
+        <div class="topbar-actions"><span class="environment-pill"><span class="pulse-dot"></span><span id="environment-label">本地演示环境</span></span><button class="icon-btn" data-action="refresh-route" aria-label="刷新当前页面" title="刷新"><svg><use href="#i-refresh"/></svg></button><div class="user-menu-wrap"><button class="user-trigger" id="user-trigger" aria-expanded="false"><span class="avatar" id="current-avatar">管</span><span class="user-trigger-copy"><strong id="current-user-name">系统管理员</strong><small id="current-user-role">租户管理员</small></span><svg><use href="#i-chevron"/></svg></button><div class="user-dropdown" id="user-dropdown" hidden><span class="dropdown-label">切换演示身份</span><button data-demo-user="admin">系统管理员</button><button data-demo-user="sales">客户运营人员</button><button data-demo-user="finance">财务结算人员</button><div class="dropdown-separator"></div><button data-action="logout"><svg><use href="#i-logout"/></svg> 退出登录</button></div></div></div>
+      </header>
+      <main id="main-content" class="main-content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <dialog id="modal" class="modal"><div class="modal-head"><div><span class="mini-label" id="modal-eyebrow">MOONBRIDGE</span><h2 id="modal-title"></h2></div><button class="icon-btn" data-action="close-modal" aria-label="关闭对话框"><svg><use href="#i-x"/></svg></button></div><div id="modal-body" class="modal-body"></div></dialog>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

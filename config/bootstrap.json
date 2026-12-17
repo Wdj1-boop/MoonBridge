@@ -1,0 +1,52 @@
+{
+  "departments": [
+    { "id": "dept-root", "name": "云桥科技", "parentId": null },
+    { "id": "dept-sales", "name": "客户运营部", "parentId": "dept-root" },
+    { "id": "dept-finance", "name": "财务结算部", "parentId": "dept-root" }
+  ],
+  "users": [
+    { "id": "user-admin", "username": "admin", "password": "Demo@12345", "displayName": "系统管理员", "departmentId": "dept-root", "role": "admin" },
+    { "id": "user-sales", "username": "sales", "password": "Demo@12345", "displayName": "林悦 · 客户运营", "departmentId": "dept-sales", "role": "member" },
+    { "id": "user-finance", "username": "finance", "password": "Demo@12345", "displayName": "周明 · 财务结算", "departmentId": "dept-finance", "role": "member" }
+  ],
+  "interfaces": [
+    { "code": "customer.create", "name": "新增客户信息", "resourceType": "customer", "action": "create", "method": "POST", "path": "/internal/customers", "risk": "R1", "fields": ["id", "resourceType", "title", "content", "departmentId", "status", "owner", "version", "createdBy", "createdAt", "updatedAt"] },
+    { "code": "customer.read", "name": "查询客户信息", "resourceType": "customer", "action": "read", "method": "GET", "path": "/internal/customers", "risk": "R0", "fields": ["id", "resourceType", "title", "content", "departmentId", "status", "owner", "version", "createdBy", "createdAt", "updatedAt"] },
+    { "code": "customer.update", "name": "修改客户信息", "resourceType": "customer", "action": "update", "method": "PATCH", "path": "/internal/customers/:id", "risk": "R1", "fields": ["id", "resourceType", "title", "content", "departmentId", "status", "owner", "version", "createdBy", "createdAt", "updatedAt"] },
+    { "code": "customer.delete", "name": "删除客户信息", "resourceType": "customer", "action": "delete", "method": "DELETE", "path": "/internal/customers/:id", "risk": "R2", "fields": ["id", "resourceType", "title", "status", "version", "updatedAt"] },
+    { "code": "customer.search", "name": "客户语义检索", "resourceType": "customer", "action": "search", "method": "POST", "path": "/internal/customers/search", "risk": "R0", "fields": ["id", "resourceType", "title", "content", "departmentId", "status", "owner", "version", "createdBy", "createdAt", "updatedAt"] },
+    { "code": "asset.create", "name": "新增资产信息", "resourceType": "asset", "action": "create", "method": "POST", "path": "/internal/assets", "risk": "R1", "fields": ["id", "resourceType", "title", "content", "departmentId", "status", "owner", "version", "createdBy", "createdAt", "updatedAt"] },
+    { "code": "asset.read", "name": "查询资产信息", "resourceType": "asset", "action": "read", "method": "GET", "path": "/internal/assets", "risk": "R0", "fields": ["id", "resourceType", "title", "content", "departmentId", "status", "owner", "version", "createdBy", "createdAt", "updatedAt"] },
+    { "code": "asset.update", "name": "修改资产信息", "resourceType": "asset", "action": "update", "method": "PATCH", "path": "/internal/assets/:id", "risk": "R1", "fields": ["id", "resourceType", "title", "content", "departmentId", "status", "owner", "version", "createdBy", "createdAt", "updatedAt"] },
+    { "code": "asset.delete", "name": "删除资产信息", "resourceType": "asset", "action": "delete", "method": "DELETE", "path": "/internal/assets/:id", "risk": "R2", "fields": ["id", "resourceType", "title", "status", "version", "updatedAt"] },
+    { "code": "permission.info.read", "name": "获取有效权限信息", "resourceType": "permission", "action": "permission", "method": "GET", "path": "/internal/permissions/effective", "risk": "R0", "fields": ["interfaceCode", "effect", "recordScope", "source"] }
+  ],
+  "permissions": [
+    { "id": "perm-sales-read", "interfaceCode": "customer.read", "subjectType": "department", "subjectId": "dept-sales", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-sales-search", "interfaceCode": "customer.search", "subjectType": "department", "subjectId": "dept-sales", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-sales-create", "interfaceCode": "customer.create", "subjectType": "department", "subjectId": "dept-sales", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-sales-update", "interfaceCode": "customer.update", "subjectType": "department", "subjectId": "dept-sales", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-sales-delete", "interfaceCode": "customer.delete", "subjectType": "department", "subjectId": "dept-sales", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-sales-asset-read", "interfaceCode": "asset.read", "subjectType": "user", "subjectId": "user-sales", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-sales-permission-info", "interfaceCode": "permission.info.read", "subjectType": "user", "subjectId": "user-sales", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-agent-reader-read", "interfaceCode": "customer.read", "subjectType": "agent", "subjectId": "agent-reader", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-agent-reader-search", "interfaceCode": "customer.search", "subjectType": "agent", "subjectId": "agent-reader", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-agent-writer-read", "interfaceCode": "customer.read", "subjectType": "agent", "subjectId": "agent-writer", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-agent-writer-create", "interfaceCode": "customer.create", "subjectType": "agent", "subjectId": "agent-writer", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-agent-writer-update", "interfaceCode": "customer.update", "subjectType": "agent", "subjectId": "agent-writer", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-agent-auditor-read", "interfaceCode": "customer.read", "subjectType": "agent", "subjectId": "agent-auditor", "effect": "allow", "recordScope": "department" },
+    { "id": "perm-agent-auditor-info", "interfaceCode": "permission.info.read", "subjectType": "agent", "subjectId": "agent-auditor", "effect": "allow", "recordScope": "department" }
+  ],
+  "agents": [
+    { "id": "agent-coordinator", "name": "协作调度 Agent", "role": "coordinator", "description": "拆解任务、维护 DAG 步骤与共享状态，不直接访问业务数据。", "departmentId": "dept-sales", "ownerUserId": "user-admin", "status": "active", "config": { "planner": "deterministic-dag", "maxSteps": 12 } },
+    { "id": "agent-reader", "name": "信息检索 Agent", "role": "reader", "description": "执行权限内查询和语义检索，只能读取本部门客户信息。", "departmentId": "dept-sales", "ownerUserId": "user-sales", "status": "active", "config": { "tools": ["record.query", "record.search"] } },
+    { "id": "agent-writer", "name": "业务办理 Agent", "role": "writer", "description": "可新增、查询和修改本部门客户信息；默认无删除权限。", "departmentId": "dept-sales", "ownerUserId": "user-sales", "status": "active", "config": { "tools": ["record.create", "record.query", "record.update"] } },
+    { "id": "agent-auditor", "name": "权限复核 Agent", "role": "reviewer", "description": "复核共享结果与有效权限，生成可审计的协作摘要。", "departmentId": "dept-sales", "ownerUserId": "user-admin", "status": "active", "config": { "tools": ["record.query", "permission.info"] } }
+  ],
+  "records": [
+    { "id": "CUS-001", "resourceType": "customer", "title": "澄川智能制造", "content": "重点客户；关注数据治理、老系统接口接入与部门级权限隔离。", "departmentId": "dept-sales", "status": "active", "owner": "林悦", "createdBy": "user-sales" },
+    { "id": "CUS-002", "resourceType": "customer", "title": "远航零售集团", "content": "已完成订单查询接口接入；计划上线多 Agent 月度巡检。", "departmentId": "dept-sales", "status": "active", "owner": "林悦", "createdBy": "user-sales" },
+    { "id": "CUS-003", "resourceType": "customer", "title": "星野物流服务", "content": "财务专属客户资料，用于验证跨部门数据不可见。", "departmentId": "dept-finance", "status": "active", "owner": "周明", "createdBy": "user-finance" },
+    { "id": "AST-001", "resourceType": "asset", "title": "订单适配器 · 生产实例", "content": "登记的老系统 HTTP 适配器；工作负载身份与密钥由配置中心管理。", "departmentId": "dept-sales", "status": "active", "owner": "林悦", "createdBy": "user-sales" }
+  ]
+}

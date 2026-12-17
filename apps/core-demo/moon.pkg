@@ -1,0 +1,6 @@
+import {
+  "moonbridge/core/kernel" @core,
+  "moonbitlang/core/json",
+}
+
+pkgtype(kind: "executable")

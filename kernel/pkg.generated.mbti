@@ -1,0 +1,810 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "moonbridge/core/kernel"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub const MAX_ARRAY_ITEMS : Int32 = 256
+
+pub const MAX_NESTING_DEPTH : Int32 = 16
+
+pub const MAX_OBJECT_PROPERTIES : Int32 = 64
+
+pub const MAX_REQUEST_BYTES : Int32 = 65536
+
+pub const MAX_STRING_CODE_UNITS : Int32 = 8192
+
+pub fn all_error_codes() -> Array[ErrorCode]
+
+pub fn all_operation_states() -> Array[OperationState]
+
+pub fn[H : Hasher] canonical_json_hash(H, @json.Json) -> Result[String, ErrorCode]
+
+pub fn[N : NormalizerPort, H : Hasher] canonical_params_hash(N, H, @json.Json) -> Result[String, ErrorCode]
+
+pub fn canonicalize_jcs(@json.Json) -> Result[String, ErrorCode]
+
+pub fn capability_spec(String) -> CapabilitySpec?
+
+pub fn discover_capabilities(TrustedIdentity) -> Array[CapabilitySpec]
+
+pub fn effective_scopes(Array[String], Array[String], Array[String], Array[String]) -> Array[String]
+
+pub fn[S : StorePort, H : HttpPort, N : NormalizerPort, D : Hasher] execute_commit(S, H, N, D, TrustedIdentity, ParsedEnvelope, Int64) -> ApiResponse
+
+pub fn[S : StorePort, H : HttpPort] execute_compensation(S, H, String, Int64, String, String) -> ApiResponse
+
+pub fn[S : StorePort, H : HttpPort, I : IdGen, N : NormalizerPort, D : Hasher] execute_dryrun(S, H, I, N, D, TrustedIdentity, ParsedEnvelope, Int64) -> ApiResponse
+
+pub fn[S : StorePort, H : HttpPort, N : NormalizerPort] execute_query(S, H, N, TrustedIdentity, ParsedEnvelope, Int64) -> ApiResponse
+
+pub fn is_valid_utf16_string(String) -> Bool
+
+pub fn legal_transition_count() -> Int32
+
+pub fn make_approval_binding(Operation, String, Array[String], Bool, Int64) -> ApprovalBinding
+
+pub fn[N : NormalizerPort] normalize_json(N, @json.Json) -> Result[@json.Json, ErrorCode]
+
+pub fn[S : StorePort] operation_status_response(S, String, CapabilitySpec, String, String, Bool) -> ApiResponse
+
+pub fn order_query_spec() -> CapabilitySpec
+
+pub fn p0_adapter_version() -> String
+
+pub fn p0_capabilities() -> Array[CapabilitySpec]
+
+pub fn params_refund_amount_minor(@json.Json) -> Int64
+
+pub fn parse_envelope(@json.Json) -> Result[ParsedEnvelope, ErrorCode]
+
+pub fn parse_json_bytes_strict(BytesView) -> Result[@json.Json, ErrorCode]
+
+pub fn parse_json_text_strict(String) -> Result[@json.Json, ErrorCode]
+
+pub fn parse_request_bytes_strict(BytesView) -> Result[ParsedEnvelope, ErrorCode]
+
+pub fn parse_rfc3339_ms(String) -> Result[Int64, ErrorCode]
+
+pub fn project_readable(@json.Json, Array[String], Array[MaskRule]) -> @json.Json
+
+pub fn[S : StorePort] query_operation(S, String, TrustedIdentity, Int64, String, String) -> ApiResponse
+
+pub fn[S : StorePort, H : HttpPort] reconcile_operation(S, H, String, String, Int64, Int64, String, String) -> ApiResponse
+
+pub fn refund_create_spec() -> CapabilitySpec
+
+pub fn[S : StorePort] replay_audit_readonly(S, String) -> Result[Array[AuditEntry], ErrorCode]
+
+pub fn scope_granted(TrustedIdentity, String) -> Bool
+
+pub fn scope_in(Array[String], String) -> Bool
+
+pub fn sdk_should_retry(ApiError) -> Bool
+
+pub fn transition_operation(OperationState, OperationState, OperationState?) -> Result[OperationState, ErrorCode]
+
+pub fn validate_approval_binding(Operation, ApprovalBinding, Int64) -> Result[Unit, ErrorCode]
+
+pub fn validate_capability_params(CapabilitySpec, @json.Json) -> Result[Unit, ErrorCode]
+
+pub fn validate_json_limits(@json.Json) -> Result[Unit, ErrorCode]
+
+pub fn[H : Hasher, S : Signer] verify_audit_entries(Array[AuditEntry], Array[AuditCheckpoint], H, S) -> Result[Unit, ErrorCode]
+
+// Errors
+
+// Types and methods
+pub(all) struct ApiError {
+  code : ErrorCode
+  message : String
+  retryable : Bool
+  operation_status : OperationState
+  retry_after : Int32?
+}
+pub fn ApiError::new(ErrorCode, OperationState, retry_after? : Int32) -> Self
+pub fn ApiError::to_json(Self) -> @json.Json
+pub fn ApiError::with_explicit_retryable(ErrorCode, String, Bool, OperationState, retry_after? : Int32) -> Self
+
+pub(all) struct ApiResponse {
+  protocol_version : String
+  request_id : String
+  operation_id : String?
+  ok : Bool
+  data : @json.Json
+  error : ApiError?
+  audit_id : String?
+  trace_id : String
+  idempotent_replay : Bool
+}
+pub fn ApiResponse::failure(ErrorCode, String, String, OperationState, operation_id? : String, audit_id? : String, retry_after? : Int32, idempotent_replay? : Bool) -> Self
+pub fn ApiResponse::failure_from_error(String, String, ApiError, operation_id? : String, audit_id? : String, idempotent_replay? : Bool) -> Self
+pub fn ApiResponse::ok(String, String, @json.Json, operation_id? : String, audit_id? : String, idempotent_replay? : Bool) -> Self
+pub fn ApiResponse::to_json(Self) -> @json.Json
+
+pub(all) struct ApprovalBinding {
+  approval_id : String
+  operation_id : String
+  dry_run_id : String
+  params_hash : String
+  diff_hash : String
+  base_version : Int64
+  policy_version : String
+  contract_version : String
+  adapter_version : String
+  tenant : String
+  user_id : String
+  agent_id : String
+  task_id : String
+  risk : RiskTier
+  user_auth_epoch : Int64
+  agent_auth_epoch : Int64
+  approvers : Array[String]
+  end_user_confirmed : Bool
+  expires_at_ms : Int64
+}
+pub fn ApprovalBinding::equals(Self, Self) -> Bool
+
+pub struct ApprovalRecord {
+  binding : ApprovalBinding
+  mut used : Bool
+  mut consumed_at_ms : Int64?
+}
+pub fn ApprovalRecord::new(ApprovalBinding) -> Self
+
+pub struct AsciiNfcNormalizer {
+  marker : Int32
+}
+pub fn AsciiNfcNormalizer::new() -> Self
+pub impl NormalizerPort for AsciiNfcNormalizer
+
+pub(all) struct AuditCheckpoint {
+  seq : Int64
+  entry_hash : String
+  signature : String
+}
+
+pub(all) struct AuditEntry {
+  seq : Int64
+  event_id : String
+  operation_id : String
+  event_type : AuditEventType
+  occurred_at_ms : Int64
+  actor : String
+  payload_json : String
+  prev_hash : String
+  entry_hash : String
+}
+
+#derive(Eq)
+pub(all) enum AuditEventType {
+  Requested
+  Prepared
+  ApprovalPending
+  Approved
+  Rejected
+  CommitStarted
+  CommitObserved
+  OperationUnknown
+  Reconciliation
+  CompensationStarted
+  Compensated
+  CompensationFailed
+  ManualReview
+  Resolved
+  CancelRequested
+  Cancelled
+  ReadObserved
+}
+pub fn AuditEventType::wire_name(Self) -> String
+
+pub struct AuditLedger[H, S] {
+  entries : Array[AuditEntry]
+  checkpoint_list : Array[AuditCheckpoint]
+  hasher : H
+  signer : S
+  mut available : Bool
+  checkpoint_every : Int32
+}
+pub fn[H, S] AuditLedger::new(H, S, checkpoint_every? : Int32) -> Self[H, S]
+pub impl[H : Hasher, S : Signer] AuditPort for AuditLedger[H, S]
+
+pub enum CancelDisposition {
+  Cancelled
+  MustResumeTracking(OperationState)
+}
+
+pub(all) struct CapabilitySpec {
+  capability : String
+  contract_version : String
+  is_write : Bool
+  risk : RiskTier
+  scope : String
+  declared_fields : Array[String]
+  writable_fields : Array[String]
+  readable_fields : Array[String]
+  masking : Array[MaskRule]
+  row_policy_ref : String
+  max_rows : Int64
+  daily_amount_minor : Int64
+  rpm : Int32
+  max_bytes : Int32
+  requires_approval : Bool
+  compensation_capability : String?
+}
+
+pub(all) struct CommitReceipt {
+  operation_id : String
+  fence_token : Int64
+  version : Int64
+  base_version : Int64
+  idempotency_key : String
+  params_hash : String
+  params_json : String
+  adapter_version : String
+  policy_version : String
+  risk : RiskTier
+}
+
+pub struct CommitResultUpdate {
+  operation_id : String
+  fence_token : Int64
+  observation : UpstreamObservation
+  now_ms : Int64
+}
+
+pub enum CommitTxnOutcome {
+  Committed(CommitReceipt)
+  Existing(String, OperationState)
+}
+
+pub struct CommitTxnRequest {
+  operation_id : String
+  approval_id : String?
+  dry_run_id : String
+  expected_version : Int64
+  idempotency_key : String
+  identity : TrustedIdentity
+  tenant : String
+  user_id : String
+  session_id : String
+  agent_id : String
+  task_id : String
+  params_hash : String
+  contract_version : String
+  policy_version : String
+  amount_minor : Int64
+  rows : Int64
+  now_ms : Int64
+}
+
+pub struct DeterministicRng {
+  mut state : UInt64
+}
+pub fn DeterministicRng::new(UInt64) -> Self
+pub impl Rng for DeterministicRng
+
+pub(all) struct DryRunRecord {
+  dry_run_id : String
+  operation_id : String
+  params_hash : String
+  diff_hash : String
+  base_version : Int64
+  params_json : String
+  normalized_diff_json : String
+  expires_at_ms : Int64
+}
+
+#derive(Eq)
+pub(all) enum EnvelopeMode {
+  Query
+  DryRun
+  Commit
+}
+pub fn EnvelopeMode::wire_name(Self) -> String
+
+#derive(Eq)
+pub(all) enum ErrorCode {
+  OK
+  AUTHZ_DENIED
+  SCHEMA_INVALID
+  QUOTA_EXCEEDED
+  PRECONDITION_FAILED
+  APPROVAL_REQUIRED
+  APPROVAL_MISMATCH
+  IDEMPOTENCY_CONFLICT
+  OPERATION_PENDING
+  OPERATION_UNKNOWN
+  COMPENSATION_FAILED
+  AUDIT_UNAVAILABLE
+  UPSTREAM_ERROR
+}
+pub fn ErrorCode::default_retryable(Self) -> Bool
+pub fn ErrorCode::from_wire_name(String) -> Self?
+pub fn ErrorCode::sanitized_message(Self) -> String
+pub fn ErrorCode::wire_name(Self) -> String
+
+pub struct EventInbox {
+  mut next_sequence : Int64
+  seen_ids : Map[String, Bool]
+  buffered : Map[Int64, OutboxEvent]
+  applied : Array[String]
+}
+pub fn EventInbox::applied_event_types(Self) -> Array[String]
+pub fn EventInbox::consume(Self, OutboxEvent) -> Result[Array[String], ErrorCode]
+pub fn EventInbox::new() -> Self
+pub fn EventInbox::next_expected_sequence(Self) -> Int64
+
+pub struct FakeClock {
+  mut value_ms : Int64
+}
+pub fn FakeClock::advance(Self, Int64) -> Unit
+pub fn FakeClock::new(Int64) -> Self
+pub impl Clock for FakeClock
+
+pub struct FakeSigner[H] {
+  hasher : H
+}
+pub fn[H] FakeSigner::new(H) -> Self[H]
+pub impl[H : Hasher] Signer for FakeSigner[H]
+
+pub struct Fnv1a64Hasher {
+  seed : UInt64
+}
+pub fn Fnv1a64Hasher::new(seed? : UInt64) -> Self
+pub impl Hasher for Fnv1a64Hasher
+
+pub(all) enum HttpFailure {
+  Timeout
+  ConnectionReset
+  Unavailable
+}
+
+pub(all) struct HttpReply {
+  status : Int32
+  body : String
+}
+
+pub(all) struct HttpRequest {
+  http_method : String
+  path : String
+  capability : String
+  operation_id : String
+  idempotency_key : String
+  dry_run_id : String
+  expected_version : Int64
+  fence_token : Int64
+  approval_id : String?
+  row_policy_ref : String
+  tenant : String
+  user_id : String
+  body_json : String
+  trace_id : String
+}
+
+pub struct IdempotencyRecord {
+  tenant : String
+  agent_id : String
+  capability : String
+  idempotency_key : String
+  operation_id : String
+  user_id : String
+  session_id : String
+  task_id : String
+  params_hash : String
+  contract_version : String
+  policy_version : String
+  mut state : IdempotencyState
+  mut response_json : String?
+  expires_at_ms : Int64
+  created_at_ms : Int64
+  mut updated_at_ms : Int64
+}
+
+#derive(Eq)
+pub(all) enum IdempotencyState {
+  Reserved
+  Completed
+  Abandoned
+}
+
+pub struct InMemoryStore[A] {
+  audit : A
+  operations : Map[String, Operation]
+  dry_runs : Map[String, DryRunRecord]
+  dryrun_operation : Map[String, String]
+  approvals : Map[String, ApprovalRecord]
+  idempotency : Map[String, IdempotencyRecord]
+  quotas : Map[String, QuotaReservation]
+  leases : Map[String, LeaseRecord]
+  outbox : Array[OutboxEvent]
+  manual_queue : Array[ManualSettlementItem]
+  live_users : Map[String, LiveUser]
+  live_sessions : Map[String, LiveSession]
+  live_agents : Map[String, LiveAgent]
+  live_tasks : Map[String, LiveTask]
+  used_jtis : Map[String, Bool]
+  policy_versions : Map[String, String]
+  expected_audience : String
+  switches : SafetySwitches
+}
+pub fn[A] InMemoryStore::approval_count(Self[A]) -> Int32
+pub fn[A] InMemoryStore::idempotency_count(Self[A]) -> Int32
+pub fn[A] InMemoryStore::lookup_idempotency(Self[A], String, String, String, String) -> IdempotencyRecord?
+pub fn[A] InMemoryStore::manual_queue_items(Self[A]) -> Array[ManualSettlementItem]
+pub fn[A] InMemoryStore::mark_manual_item_resolved(Self[A], String) -> Bool
+pub fn[A] InMemoryStore::mark_outbox_published(Self[A], String) -> Bool
+pub fn[A] InMemoryStore::new(A, String) -> Self[A]
+pub fn[A] InMemoryStore::operation_count(Self[A]) -> Int32
+pub fn[A] InMemoryStore::outbox_for_operation(Self[A], String) -> Array[OutboxEvent]
+pub fn[A] InMemoryStore::quota_for_operation(Self[A], String) -> QuotaReservation?
+pub fn[A] InMemoryStore::set_policy_version(Self[A], String, String) -> Unit
+pub fn[A] InMemoryStore::switches(Self[A]) -> SafetySwitches
+pub fn[A] InMemoryStore::upsert_live_agent(Self[A], LiveAgent) -> Unit
+pub fn[A] InMemoryStore::upsert_live_session(Self[A], LiveSession) -> Unit
+pub fn[A] InMemoryStore::upsert_live_task(Self[A], LiveTask) -> Unit
+pub fn[A] InMemoryStore::upsert_live_user(Self[A], LiveUser) -> Unit
+pub impl[A : AuditPort] StorePort for InMemoryStore[A]
+
+pub struct LeaseRecord {
+  operation_id : String
+  worker_id : String
+  fence_token : Int64
+  expires_at_ms : Int64
+}
+
+pub(all) struct LiveAgent {
+  tenant : String
+  agent_id : String
+  active : Bool
+  auth_epoch : Int64
+}
+
+pub(all) struct LiveSession {
+  tenant : String
+  session_id : String
+  user_id : String
+  agent_id : String
+  task_id : String
+  active : Bool
+}
+
+pub(all) struct LiveTask {
+  tenant : String
+  task_id : String
+  user_id : String
+  agent_id : String
+  active : Bool
+}
+
+pub(all) struct LiveUser {
+  tenant : String
+  user_id : String
+  active : Bool
+  auth_epoch : Int64
+}
+
+pub struct ManualSettlementItem {
+  operation_id : String
+  reason : String
+  created_at_ms : Int64
+  mut resolved : Bool
+}
+
+#derive(Eq)
+pub(all) enum MaskKind {
+  Redact
+  Last4
+  Email
+}
+
+pub(all) struct MaskRule {
+  path : String
+  kind : MaskKind
+}
+
+pub struct Operation {
+  operation_id : String
+  tenant : String
+  user_id : String
+  session_id : String
+  agent_id : String
+  task_id : String
+  capability : String
+  contract_version : String
+  policy_version : String
+  adapter_version : String
+  risk : RiskTier
+  required_scope : String
+  user_auth_epoch : Int64
+  agent_auth_epoch : Int64
+  user_scopes : Array[String]
+  agent_grants : Array[String]
+  task_grants : Array[String]
+  idempotency_key : String
+  params_hash : String
+  diff_hash : String
+  base_version : Int64
+  dry_run_id : String
+  params_json : String
+  normalized_diff_json : String
+  deadline_ms : Int64
+  created_at_ms : Int64
+  mut updated_at_ms : Int64
+  mut state : OperationState
+  mut version : Int64
+  mut fence_token : Int64
+  mut approval_id : String?
+  mut quota_reservation_id : String?
+  mut result_json : String?
+  mut upstream_record_id : String?
+  mut failure_code : String?
+  mut cancel_resume : OperationState?
+  mut original_write_observed : Bool
+  mut recovery_attempts : Int64
+  mut manual_review_reason : String?
+}
+pub fn Operation::draft(String, TrustedIdentity, String, String, String, RiskTier, String, String, String, String, Int64, String, String, String, Int64, Int64) -> Self
+
+#derive(Eq)
+pub(all) enum OperationState {
+  INIT
+  PREPARING
+  PREPARED
+  APPROVAL_PENDING
+  APPROVED
+  COMMITTING
+  SUCCEEDED
+  FAILED
+  COMPENSATING
+  COMPENSATED
+  COMPENSATION_FAILED
+  CANCEL_REQUESTED
+  CANCELLED
+  UNKNOWN
+  MANUAL_REVIEW
+}
+pub fn OperationState::can_cancel(Self) -> Bool
+pub fn OperationState::can_transition_to(Self, Self) -> Bool
+pub fn OperationState::from_wire_name(String) -> Self?
+pub fn OperationState::is_exceptional_nonterminal(Self) -> Bool
+pub fn OperationState::is_in_flight(Self) -> Bool
+pub fn OperationState::is_pre_side_effect(Self) -> Bool
+pub fn OperationState::is_terminal(Self) -> Bool
+pub fn OperationState::wire_name(Self) -> String
+
+pub struct OutboxEvent {
+  event_id : String
+  operation_id : String
+  sequence : Int64
+  event_type : String
+  payload_json : String
+  created_at_ms : Int64
+  mut published : Bool
+}
+
+pub(all) struct ParsedEnvelope {
+  request_id : String
+  capability : String
+  contract_version : String
+  mode : EnvelopeMode
+  idempotency_key : String
+  deadline_ms : Int64
+  params : @json.Json
+  trace_parent : String
+  dry_run_id : String?
+  expected_version : Int64?
+  params_hash : String?
+  approval_id : String?
+}
+
+pub struct QuotaReservation {
+  reservation_id : String
+  tenant : String
+  agent_id : String
+  capability : String
+  operation_id : String
+  window_day : Int64
+  window_minute : Int64
+  rows : Int64
+  amount_minor : Int64
+  mut state : QuotaState
+  created_at_ms : Int64
+  mut updated_at_ms : Int64
+}
+
+#derive(Eq)
+pub(all) enum QuotaState {
+  QuotaReserved
+  Settled
+  Released
+}
+
+pub(all) enum ReconcileObservation {
+  Applied(String, String)
+  Failed(String)
+  NotExecuted
+  StillUnknown
+  ManualReview(String)
+}
+
+pub struct ReconcileRequest {
+  operation_id : String
+  worker_id : String
+  lease_fence : Int64
+  observation : ReconcileObservation
+  now_ms : Int64
+}
+
+#derive(Eq)
+pub(all) enum RiskTier {
+  R0
+  R1
+  R2
+  R3
+}
+pub fn RiskTier::requires_approval(Self) -> Bool
+pub fn RiskTier::requires_dual_approval(Self) -> Bool
+pub fn RiskTier::wire_name(Self) -> String
+
+pub struct SafetySwitches {
+  mut global_write_kill : Bool
+  tenant_write_kills : Map[String, Bool]
+  agent_write_kills : Map[String, Bool]
+  capability_write_kills : Map[String, Bool]
+  mut stop_new_dryrun : Bool
+}
+pub fn SafetySwitches::blocks_dryrun(Self, String, String, String) -> Bool
+pub fn SafetySwitches::blocks_write(Self, String, String, String) -> Bool
+pub fn SafetySwitches::new() -> Self
+pub fn SafetySwitches::set_agent_write_kill(Self, String, Bool) -> Unit
+pub fn SafetySwitches::set_capability_write_kill(Self, String, Bool) -> Unit
+pub fn SafetySwitches::set_global_write_kill(Self, Bool) -> Unit
+pub fn SafetySwitches::set_stop_new_dryrun(Self, Bool) -> Unit
+pub fn SafetySwitches::set_tenant_write_kill(Self, String, Bool) -> Unit
+
+pub struct SeqIdGen {
+  mut next : Int64
+}
+pub fn SeqIdGen::new() -> Self
+pub impl IdGen for SeqIdGen
+
+pub(all) enum SpyCommitMode {
+  SpyApply
+  SpyFailExplicit
+  SpyNotExecuted
+  SpyStaleFence
+  SpyTimeoutBeforeWrite
+  SpyUnavailableBeforeWrite
+  SpyConnectionResetAfterWrite
+  SpyTimeoutAfterWrite
+}
+
+pub(all) enum SpyCompensationMode {
+  SpyCompensateOk
+  SpyCompensateFail
+  SpyCompensateTimeout
+}
+
+pub struct SpyHttpAdapter {
+  requests : Array[HttpRequest]
+  dryrun_expires_at : String
+  mut query_response_body : String
+  mut status_override : String?
+  mut commit_mode : SpyCommitMode
+  mut compensation_mode : SpyCompensationMode
+  mut dryrun_calls : Int32
+  mut commit_calls : Int32
+  mut query_calls : Int32
+  mut status_calls : Int32
+  mut compensation_calls : Int32
+  mut compensation_writes : Int32
+  mut business_writes : Int32
+  mut unfiltered_fetches : Int32
+  applied_upstream_ids : Map[String, String]
+  applied_results : Map[String, @json.Json]
+}
+pub fn SpyHttpAdapter::last_request(Self) -> HttpRequest?
+pub fn SpyHttpAdapter::new(String) -> Self
+pub fn SpyHttpAdapter::set_commit_mode(Self, SpyCommitMode) -> Unit
+pub fn SpyHttpAdapter::set_compensation_mode(Self, SpyCompensationMode) -> Unit
+pub fn SpyHttpAdapter::set_query_response(Self, String) -> Unit
+pub fn SpyHttpAdapter::set_status_override(Self, String?) -> Unit
+pub impl HttpPort for SpyHttpAdapter
+
+pub(all) struct TrustedIdentity {
+  tenant : String
+  user_id : String
+  session_id : String
+  agent_id : String
+  task_id : String
+  policy_version : String
+  audience : String
+  token_jti : String
+  token_exp_ms : Int64
+  user_auth_epoch : Int64
+  agent_auth_epoch : Int64
+  user_scopes : Array[String]
+  agent_grants : Array[String]
+  task_grants : Array[String]
+}
+
+pub(all) enum UpstreamObservation {
+  Applied(String, String)
+  Failed(String)
+  Unknown
+  NotExecuted
+}
+
+// Type aliases
+
+// Traits
+pub(open) trait AuditPort {
+  fn is_available(Self) -> Bool
+  fn set_available(Self, Bool) -> Unit
+  fn append(Self, String, AuditEventType, Int64, String, String) -> Result[AuditEntry, ErrorCode]
+  fn verify_chain(Self) -> Result[Unit, ErrorCode]
+  fn entries_for_operation(Self, String) -> Array[AuditEntry]
+  fn last_event_id(Self, String) -> String?
+  fn checkpoints(Self) -> Array[AuditCheckpoint]
+}
+
+pub(open) trait Clock {
+  fn now_ms(Self) -> Int64
+}
+
+pub(open) trait Hasher {
+  fn digest(Self, BytesView) -> String
+}
+
+pub(open) trait HttpPort {
+  fn call(Self, HttpRequest) -> Result[HttpReply, HttpFailure]
+}
+
+pub(open) trait IdGen {
+  fn next_id(Self, String) -> String
+}
+
+pub(open) trait NormalizerPort {
+  fn normalize(Self, String) -> Result[String, ErrorCode]
+}
+
+pub(open) trait Rng {
+  fn next_u64(Self) -> UInt64
+}
+
+pub(open) trait Signer {
+  fn sign(Self, BytesView) -> String
+  fn verify(Self, BytesView, String) -> Bool
+}
+
+pub(open) trait StorePort {
+  fn authorize_request(Self, TrustedIdentity, String, Int64) -> Result[Unit, ErrorCode]
+  fn audit_available(Self) -> Bool
+  fn set_audit_available(Self, Bool) -> Unit
+  fn audit_read(Self, String, String, String, Int64) -> Result[AuditEntry, ErrorCode]
+  fn safety_blocks_write(Self, String, String, String) -> Bool
+  fn safety_blocks_dryrun(Self, String, String, String) -> Bool
+  fn find_idempotency(Self, String, String, String, String) -> IdempotencyRecord?
+  fn create_operation_with_dryrun(Self, Operation, DryRunRecord) -> Result[Operation, ErrorCode]
+  fn store_approval(Self, ApprovalRecord, Int64) -> Result[Operation, ErrorCode]
+  fn get_operation(Self, String) -> Result[Operation, ErrorCode]
+  fn get_dryrun(Self, String) -> Result[DryRunRecord, ErrorCode]
+  fn find_operation_by_dryrun(Self, String) -> String?
+  fn commit_transaction(Self, CommitTxnRequest) -> Result[CommitTxnOutcome, ErrorCode]
+  fn validate_adapter_commit(Self, String, Int64) -> Result[Unit, ErrorCode]
+  fn validate_adapter_compensation(Self, String, Int64) -> Result[Unit, ErrorCode]
+  fn record_commit_result(Self, CommitResultUpdate) -> Result[Operation, ErrorCode]
+  fn mark_operation_unknown(Self, String, Int64, Int64) -> Result[Operation, ErrorCode]
+  fn acquire_recovery_lease(Self, String, String, Int64, Int64) -> Result[LeaseRecord, ErrorCode]
+  fn reconcile_observation(Self, ReconcileRequest) -> Result[Operation, ErrorCode]
+  fn request_cancel(Self, String, Int64) -> Result[CancelDisposition, ErrorCode]
+  fn resume_cancelled_tracking(Self, String, Int64) -> Result[Operation, ErrorCode]
+  fn begin_compensation(Self, String, Int64) -> Result[Operation, ErrorCode]
+  fn finish_compensation(Self, String, Int64, Bool, String, Int64) -> Result[Operation, ErrorCode]
+  fn replay_audit_readonly(Self, String) -> Result[Array[AuditEntry], ErrorCode]
+  fn verify_audit(Self) -> Result[Unit, ErrorCode]
+  fn last_audit_id(Self, String) -> String?
+}

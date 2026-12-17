@@ -1,6 +1,1 @@
-import {
-  "moonbitlang/core/json",
-  "moonbitlang/core/encoding/utf8",
-  "moonbitlang/core/encoding/hex",
-  "moonbitlang/core/buffer",
-}
+// MoonBridge root module. Packages live in kernel/ and apps/core-demo/.
