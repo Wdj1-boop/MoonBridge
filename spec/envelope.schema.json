@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moonbridge.local/spec/envelope.schema.json",
+  "title": "MoonBridge Trusted Envelope v1.0",
+  "description": "Client-controlled envelope. Identity and authorization context is derived by Gateway and is intentionally absent; any client-supplied context is an unknown field and rejected. params is validated against the selected capability inputSchema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "requestId",
+    "capability",
+    "contractVersion",
+    "mode",
+    "idempotencyKey",
+    "deadline",
+    "params",
+    "traceparent"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": "1.0"
+    },
+    "requestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "capability": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "contractVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "mode": {
+      "enum": [
+        "query",
+        "dryrun",
+        "commit"
+      ]
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "deadline": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 40
+    },
+    "params": {
+      "type": "object",
+      "maxProperties": 64,
+      "description": "Validated against the capability inputSchema; every object declared by that inputSchema must set additionalProperties:false."
+    },
+    "traceparent": {
+      "type": "string",
+      "pattern": "^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{32}-[0-9A-Fa-f]{16}-[0-9A-Fa-f]{2}$"
+    },
+    "dryRunId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "expectedVersion": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "paramsHash": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "approvalId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "commit"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "required": [
+          "dryRunId",
+          "expectedVersion",
+          "paramsHash"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "enum": [
+              "query",
+              "dryrun"
+            ]
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "dryRunId"
+              ]
+            },
+            {
+              "required": [
+                "expectedVersion"
+              ]
+            },
+            {
+              "required": [
+                "paramsHash"
+              ]
+            },
+            {
+              "required": [
+                "approvalId"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "x-moonbridge-limits": {
+    "maxRequestBytes": 65536,
+    "maxNestingDepth": 16,
+    "maxStringCodeUnits": 8192,
+    "maxArrayItems": 256,
+    "maxObjectProperties": 64
+  }
+}

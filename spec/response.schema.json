@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moonbridge.local/spec/response.schema.json",
+  "title": "MoonBridge Unified Response v1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocolVersion", "requestId", "operationId", "ok", "data", "error", "auditId", "traceId"],
+  "properties": {
+    "protocolVersion": { "const": "1.0" },
+    "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "operationId": { "type": ["string", "null"], "maxLength": 128 },
+    "ok": { "type": "boolean" },
+    "data": {},
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message", "retryable", "operationStatus"],
+          "properties": {
+            "code": { "enum": ["OK", "AUTHZ_DENIED", "SCHEMA_INVALID", "QUOTA_EXCEEDED", "PRECONDITION_FAILED", "APPROVAL_REQUIRED", "APPROVAL_MISMATCH", "IDEMPOTENCY_CONFLICT", "OPERATION_PENDING", "OPERATION_UNKNOWN", "COMPENSATION_FAILED", "AUDIT_UNAVAILABLE", "UPSTREAM_ERROR"] },
+            "message": { "type": "string", "minLength": 1, "maxLength": 1024 },
+            "retryable": { "type": "boolean" },
+            "operationStatus": { "enum": ["INIT", "PREPARING", "PREPARED", "APPROVAL_PENDING", "APPROVED", "COMMITTING", "SUCCEEDED", "FAILED", "COMPENSATING", "COMPENSATED", "COMPENSATION_FAILED", "CANCEL_REQUESTED", "CANCELLED", "UNKNOWN", "MANUAL_REVIEW"] },
+            "retryAfter": { "type": "integer", "minimum": 0, "maximum": 86400 }
+          }
+        }
+      ]
+    },
+    "auditId": { "type": ["string", "null"], "maxLength": 128 },
+    "traceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "idempotentReplay": { "type": "boolean" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "ok": { "const": true } } },
+      "then": { "properties": { "error": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "ok": { "const": false } } },
+      "then": { "properties": { "error": { "type": "object" } } }
+    }
+  ]
+}

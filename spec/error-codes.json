@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0",
+  "frozen": true,
+  "count": 13,
+  "codes": [
+    { "code": "OK", "meaning": "成功或幂等命中，响应含 idempotentReplay 标记", "callerAction": "使用结果；不得重复执行业务副作用" },
+    { "code": "AUTHZ_DENIED", "meaning": "无能力、字段、行或委托权限", "callerAction": "终止，不重试；发现接口按权限隐藏资源" },
+    { "code": "SCHEMA_INVALID", "meaning": "参数、未知字段或编码不合法", "callerAction": "修正后作为新请求提交" },
+    { "code": "QUOTA_EXCEEDED", "meaning": "速率、行数、金额、并发或预算超限", "callerAction": "按返回的 retryAfter 降速或申请提额" },
+    { "code": "PRECONDITION_FAILED", "meaning": "预检、上游版本或状态断言失效", "callerAction": "重新 dry-run，不得强制提交" },
+    { "code": "APPROVAL_REQUIRED", "meaning": "需要审批或用户确认", "callerAction": "挂起并进入审批流" },
+    { "code": "APPROVAL_MISMATCH", "meaning": "审批绑定字段变化、过期或已使用", "callerAction": "重新预检和审批" },
+    { "code": "IDEMPOTENCY_CONFLICT", "meaning": "同键对应不同参数或委托", "callerAction": "停止并更换键；禁止覆盖原记录" },
+    { "code": "OPERATION_PENDING", "meaning": "已接受但未达到终态", "callerAction": "持久化 operationId 并查询/订阅事件" },
+    { "code": "OPERATION_UNKNOWN", "meaning": "上游结果暂不能确定", "callerAction": "仅查询和对账，不自动重试或补偿" },
+    { "code": "COMPENSATION_FAILED", "meaning": "逆操作失败", "callerAction": "转人工平账，不宣称已回滚" },
+    { "code": "AUDIT_UNAVAILABLE", "meaning": "无法完成所需审计", "callerAction": "R2/R3 fail-close，不重试提交" },
+    { "code": "UPSTREAM_ERROR", "meaning": "已清洗的上游明确失败", "callerAction": "依据 retryable/retryAfter 处理；写超时不能视为明确失败" }
+  ]
+}

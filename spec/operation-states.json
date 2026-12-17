@@ -1,0 +1,114 @@
+{
+  "schemaVersion": "1.0",
+  "frozen": true,
+  "states": [
+    "INIT",
+    "PREPARING",
+    "PREPARED",
+    "APPROVAL_PENDING",
+    "APPROVED",
+    "COMMITTING",
+    "SUCCEEDED",
+    "FAILED",
+    "COMPENSATING",
+    "COMPENSATED",
+    "COMPENSATION_FAILED",
+    "CANCEL_REQUESTED",
+    "CANCELLED",
+    "UNKNOWN",
+    "MANUAL_REVIEW"
+  ],
+  "terminalStates": [
+    "SUCCEEDED",
+    "FAILED",
+    "CANCELLED",
+    "COMPENSATED",
+    "COMPENSATION_FAILED"
+  ],
+  "nonTerminalExceptionalStates": [
+    "UNKNOWN",
+    "MANUAL_REVIEW"
+  ],
+  "transitions": {
+    "INIT": [
+      "PREPARING",
+      "CANCEL_REQUESTED"
+    ],
+    "PREPARING": [
+      "PREPARED",
+      "FAILED",
+      "CANCEL_REQUESTED"
+    ],
+    "PREPARED": [
+      "APPROVAL_PENDING",
+      "APPROVED",
+      "CANCEL_REQUESTED"
+    ],
+    "APPROVAL_PENDING": [
+      "APPROVED",
+      "CANCEL_REQUESTED"
+    ],
+    "APPROVED": [
+      "COMMITTING",
+      "CANCEL_REQUESTED"
+    ],
+    "COMMITTING": [
+      "SUCCEEDED",
+      "FAILED",
+      "UNKNOWN",
+      "MANUAL_REVIEW",
+      "CANCEL_REQUESTED"
+    ],
+    "UNKNOWN": [
+      "SUCCEEDED",
+      "FAILED",
+      "MANUAL_REVIEW",
+      "CANCEL_REQUESTED"
+    ],
+    "MANUAL_REVIEW": [
+      "SUCCEEDED",
+      "FAILED",
+      "CANCEL_REQUESTED"
+    ],
+    "FAILED": [
+      "COMPENSATING"
+    ],
+    "COMPENSATING": [
+      "COMPENSATED",
+      "COMPENSATION_FAILED"
+    ],
+    "SUCCEEDED": [],
+    "COMPENSATED": [],
+    "COMPENSATION_FAILED": [],
+    "CANCELLED": [],
+    "CANCEL_REQUESTED": [
+      "CANCELLED",
+      "COMMITTING",
+      "UNKNOWN",
+      "MANUAL_REVIEW"
+    ]
+  },
+  "cancelResume": {
+    "description": "CANCEL_REQUESTED persists resumeState. Pre-commit requests may be CANCELLED; COMMITTING/UNKNOWN restores resumeState and continues status/reconciliation, never claiming cancel prevented an already-started side effect.",
+    "cancellableBeforeSideEffect": [
+      "INIT",
+      "PREPARING",
+      "PREPARED",
+      "APPROVAL_PENDING",
+      "APPROVED"
+    ],
+    "resumeStates": [
+      "COMMITTING",
+      "UNKNOWN",
+      "MANUAL_REVIEW"
+    ],
+    "guardedTransitionNote": "Resume targets are allowed only when resumeState equals the target and the source was COMMITTING/UNKNOWN/MANUAL_REVIEW."
+  },
+  "semantics": {
+    "unknownIsNotFailure": true,
+    "manualReviewIsNotTerminal": true,
+    "compensatedDoesNotEraseOriginalWrite": true,
+    "noApprovalPath": "PREPARED -> APPROVED means system pre-commit validation only; no fictitious human approver."
+  },
+  "legalTransitionCount": 31
+}
