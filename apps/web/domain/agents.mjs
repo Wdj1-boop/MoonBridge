@@ -2,26 +2,45 @@ import { ApiError, assert, clone, id, json, publicAgent, publicUser, safeJson, t
 
 export class AgentRegistry {
   constructor(store, models) { this.store = store; this.models = models; }
-  async list() { return (await this.store.agents()).map(publicAgent); }
-  async get(agentId) { const agent = publicAgent(await this.store.agent(agentId)); assert(agent, 404, 'AGENT_NOT_FOUND', `Agent 不存在：${agentId}`); return agent; }
+  async list() { return (await this.store.agents()).filter(agent => agent.status !== 'deleted').map(publicAgent); }
+  async get(agentId) { const agent = publicAgent(await this.store.agent(agentId)); assert(agent && agent.status !== 'deleted', 404, 'AGENT_NOT_FOUND', `Agent 不存在：${agentId}`); return agent; }
   async upsert(input, actorId) {
     const agentId = input.id ?? id('agent');
     assert(/^[a-zA-Z0-9_-]{3,80}$/.test(agentId), 400, 'SCHEMA_INVALID', 'Agent ID 仅允许字母、数字、下划线和连字符');
     assert(text(input.name, 100), 400, 'SCHEMA_INVALID', 'Agent 名称不能为空');
     assert(await this.store.department(input.departmentId), 400, 'SCHEMA_INVALID', 'Agent 所属部门不存在');
     const current = await this.store.agent(agentId); const timestamp = new Date().toISOString();
+    assert(current?.status !== 'deleted', 409, 'AGENT_DELETED', '已删除的 Agent 不能恢复或覆盖，请使用新的 Agent ID');
+    const role = text(input.role, 50) || 'worker';
+    const roleDefinition = await this.store.baseDataValue('agent_role', role);
+    assert(roleDefinition && roleDefinition.active, 400, 'BASE_DATA_INVALID', 'Agent 角色未登记或已停用，请先在基础信息中配置');
     const config = input.config ?? { tools: ['record.query'] };
     const execution = config.execution ?? { provider: 'deterministic', model: 'deterministic-dag', temperature: 0 };
     this.models.validateExecution(execution);
     config.execution = { ...execution, temperature: Math.min(1, Math.max(0, Number(execution.temperature ?? 0))) };
     await this.store.upsert('agents', {
-      id: agentId, tenant_id: 'default', name: text(input.name, 100), role: text(input.role, 50) || 'worker',
+      id: agentId, tenant_id: 'default', name: text(input.name, 100), role,
       description: text(input.description, 1000), department_id: input.departmentId,
       owner_user_id: input.ownerUserId ?? actorId, status: ['active', 'disabled'].includes(input.status) ? input.status : 'active',
       version: current ? Number(current.version) + 1 : 1, config_json: safeJson(config),
       created_at: current?.created_at ?? timestamp, updated_at: timestamp,
     });
     return this.get(agentId);
+  }
+  async update(agentId, input, actorId) {
+    const current = await this.get(agentId);
+    return this.upsert({ ...current, ...input, id: agentId, departmentId: input.departmentId ?? current.departmentId, ownerUserId: current.ownerUserId, config: input.config ?? current.config }, actorId);
+  }
+  async remove(agentId) {
+    const current = await this.get(agentId);
+    const active = await this.store.get("SELECT COUNT(*) AS count FROM agent_runs WHERE (agent_id=? OR plan_json LIKE ?) AND status IN ('queued','running','cancelling')", [agentId, `%\"agentId\":\"${agentId}\"%`]);
+    assert(!Number(active.count), 409, 'AGENT_RUN_ACTIVE', '该 Agent 仍有运行中的任务，请等待结束或取消后再删除');
+    const timestamp = new Date().toISOString();
+    await this.store.transaction(async () => {
+      await this.store.execute("UPDATE agents SET status='deleted', version=?, updated_at=? WHERE id=?", [Number(current.version) + 1, timestamp, agentId]);
+      await this.store.execute("DELETE FROM permissions WHERE subject_type='agent' AND subject_id=?", [agentId]);
+    });
+    return { deleted: true, id: agentId, mode: 'soft', deletedAt: timestamp };
   }
 }
 
@@ -81,9 +100,10 @@ export class TaskOrchestrator {
   async start(user, options) {
     const template = options.template ?? 'inspect'; const input = options.input ?? {};
     const agentId = options.agentId ?? (template === 'single' ? 'agent-reader' : 'agent-coordinator');
-    await this.registry.get(agentId);
+    const primaryAgent = await this.registry.get(agentId);
+    assert(primaryAgent.status === 'active', 409, 'AGENT_DISABLED', 'Agent 已停用，不能发起新任务');
     const plan = await this.validatePlan(clone(planFor(template, agentId, input)));
-    for (const step of plan) await this.registry.get(step.agentId);
+    for (const step of plan) { const agent = await this.registry.get(step.agentId); assert(agent.status === 'active', 409, 'AGENT_DISABLED', `Agent 已停用：${step.agentId}`); }
     const runId = id('run');
     await this.store.createRun({ id: runId, agentId, userId: user.id, template, input, plan });
     await this.middleware.queue.publish('agent.run.queued', { runId, template, userId: user.id });
@@ -107,6 +127,7 @@ export class TaskOrchestrator {
         const rawUser = await this.store.user(initial.initiated_by);
         assert(rawUser && Boolean(rawUser.active), 401, 'AUTH_REVOKED', '任务发起人已失效');
         const user = publicUser(rawUser); const agent = await this.registry.get(step.agentId);
+        assert(agent.status === 'active', 409, 'AGENT_DISABLED', `Agent 已停用：${step.agentId}`);
         state.steps[step.id].execution = this.models.describe(agent);
         if (step.action === 'summary') {
           const outputs = Object.entries(state.steps).filter(([, value]) => value.output).map(([key, value]) => ({ step: key, ...value.output }));

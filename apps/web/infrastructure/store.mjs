@@ -19,6 +19,34 @@ CREATE TABLE IF NOT EXISTS sessions (
   token_hash VARCHAR(128) PRIMARY KEY, user_id VARCHAR(128) NOT NULL, auth_epoch INTEGER NOT NULL,
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS model_providers (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, name TEXT NOT NULL,
+  provider_type VARCHAR(64) NOT NULL, base_url TEXT NOT NULL, api_key_encrypted TEXT NOT NULL,
+  default_model VARCHAR(190) NOT NULL, allowed_models_json TEXT NOT NULL, available_models_json TEXT NOT NULL,
+  settings_json TEXT NOT NULL, status VARCHAR(32) NOT NULL, is_default INTEGER NOT NULL DEFAULT 0,
+  health_status VARCHAR(32), health_error TEXT, health_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS services (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, code VARCHAR(128) NOT NULL UNIQUE,
+  name TEXT NOT NULL, description TEXT NOT NULL, base_url TEXT, status VARCHAR(32) NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 100, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS service_modules (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, service_id VARCHAR(128) NOT NULL,
+  code VARCHAR(128) NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 100, status VARCHAR(32) NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(service_id, code)
+);
+CREATE TABLE IF NOT EXISTS base_data (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, category VARCHAR(64) NOT NULL,
+  code VARCHAR(128) NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 100, active INTEGER NOT NULL DEFAULT 1,
+  built_in INTEGER NOT NULL DEFAULT 0, metadata_json TEXT NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, category, code)
+);
 CREATE TABLE IF NOT EXISTS interfaces (
   id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, code VARCHAR(190) NOT NULL UNIQUE,
   name TEXT NOT NULL, resource_type VARCHAR(128) NOT NULL, action VARCHAR(64) NOT NULL,
@@ -114,6 +142,10 @@ export class Store {
 
   async migrate() {
     for (const statement of TABLES.split(';').map(item => item.trim()).filter(Boolean)) await this.execute(statement);
+    for (const column of ['service_id', 'module_id']) {
+      try { await this.execute(`ALTER TABLE interfaces ADD COLUMN ${column} VARCHAR(128)`); }
+      catch (error) { if (!/duplicate|already exists/i.test(error.message)) throw error; }
+    }
     const indexes = [
       'CREATE INDEX IF NOT EXISTS idx_records_scope ON records(tenant_id, resource_type, department_id, deleted_at)',
       'CREATE INDEX IF NOT EXISTS idx_permissions_subject ON permissions(tenant_id, interface_code, subject_type, subject_id)',
@@ -179,6 +211,22 @@ export class Store {
 
   async seed(bootstrap) {
     const timestamp = now();
+    for (const item of bootstrap.services ?? []) await this.insert('services', {
+      id: item.id, tenant_id: 'default', code: item.code, name: item.name, description: item.description ?? '',
+      base_url: item.baseUrl ?? '', status: item.status ?? 'active', sort_order: item.sortOrder ?? 100,
+      created_at: timestamp, updated_at: timestamp,
+    }, true);
+    for (const item of bootstrap.modules ?? []) await this.insert('service_modules', {
+      id: item.id, tenant_id: 'default', service_id: item.serviceId, code: item.code, name: item.name,
+      description: item.description ?? '', sort_order: item.sortOrder ?? 100, status: item.status ?? 'active',
+      created_at: timestamp, updated_at: timestamp,
+    }, true);
+    for (const item of bootstrap.baseData ?? []) await this.insert('base_data', {
+      id: item.id ?? `base_${item.category}_${item.code}`, tenant_id: 'default', category: item.category,
+      code: item.code, name: item.name, description: item.description ?? '', sort_order: item.sortOrder ?? 100,
+      active: item.active === false ? 0 : 1, built_in: item.builtIn === false ? 0 : 1,
+      metadata_json: safeJson(item.metadata ?? {}), created_at: timestamp, updated_at: timestamp,
+    }, true);
     for (const item of bootstrap.departments ?? []) await this.upsert('departments', { id: item.id, tenant_id: 'default', name: item.name, parent_id: item.parentId, created_at: timestamp });
     for (const item of bootstrap.users ?? []) await this.insert('users', {
       id: item.id, tenant_id: 'default', username: item.username, password_hash: hashPassword(item.password),
@@ -190,6 +238,8 @@ export class Store {
       resource_type: item.resourceType, action: item.action, method: item.method, path: item.path,
       risk: item.risk, enabled: item.enabled === false ? 0 : 1, fields_json: safeJson(item.fields ?? []),
       connector_json: safeJson(item.connector ?? { type: 'internal' }), updated_at: timestamp,
+      service_id: item.serviceId ?? (item.resourceType === 'permission' ? 'service-governance' : 'service-core'),
+      module_id: item.moduleId ?? (['customer', 'asset', 'permission'].includes(item.resourceType) ? `module-${item.resourceType}` : 'module-general'),
     });
     for (const item of bootstrap.permissions ?? []) await this.insert('permissions', {
       id: item.id ?? id('perm'), tenant_id: 'default', interface_code: item.interfaceCode,
@@ -202,6 +252,10 @@ export class Store {
       department_id: item.departmentId, owner_user_id: item.ownerUserId, status: item.status,
       version: item.version ?? 1, config_json: safeJson(item.config ?? {}), created_at: timestamp, updated_at: timestamp,
     });
+    for (const [resourceType, serviceId, moduleId] of [['customer','service-core','module-customer'], ['asset','service-core','module-asset'], ['permission','service-governance','module-permission']]) {
+      await this.execute('UPDATE interfaces SET service_id=COALESCE(service_id,?), module_id=COALESCE(module_id,?) WHERE resource_type=?', [serviceId, moduleId, resourceType]);
+    }
+    await this.execute("UPDATE interfaces SET service_id=COALESCE(service_id,'service-legacy'), module_id=COALESCE(module_id,'module-general')");
     for (const item of bootstrap.records ?? []) await this.insert('records', {
       id: item.id, tenant_id: 'default', resource_type: item.resourceType, title: item.title,
       content: item.content, department_id: item.departmentId, status: item.status ?? 'active',
@@ -210,6 +264,15 @@ export class Store {
     }, true);
   }
 
+  async baseData(category = null, includeInactive = true) {
+    const where = ['tenant_id=?']; const params = ['default'];
+    if (category) { where.push('category=?'); params.push(category); }
+    if (!includeInactive) where.push('active=1');
+    return this.all(`SELECT * FROM base_data WHERE ${where.join(' AND ')} ORDER BY category, sort_order, code`, params);
+  }
+  async baseDataValue(category, code) { return this.get('SELECT * FROM base_data WHERE tenant_id=? AND category=? AND code=?', ['default', category, code]); }
+  async baseDataById(itemId) { return this.get('SELECT * FROM base_data WHERE tenant_id=? AND id=?', ['default', itemId]); }
+  async resourceTypes() { return (await this.all('SELECT DISTINCT resource_type FROM records ORDER BY resource_type')).map(row => row.resource_type); }
   async health() { await this.get('SELECT 1 AS healthy'); return { status: 'ready', provider: this.provider, file: this.file }; }
   async close() { if (this.client?.end) await this.client.end(); else this.client?.close(); }
 
@@ -218,6 +281,12 @@ export class Store {
   async users() { return this.all('SELECT * FROM users ORDER BY username'); }
   async departments() { return this.all('SELECT * FROM departments ORDER BY id'); }
   async department(departmentId) { return this.get('SELECT * FROM departments WHERE id=?', [departmentId]); }
+  async modelProviders() { return this.all('SELECT * FROM model_providers ORDER BY is_default DESC, name'); }
+  async modelProvider(providerId) { return this.get('SELECT * FROM model_providers WHERE id=?', [providerId]); }
+  async services() { return this.all('SELECT * FROM services ORDER BY sort_order, code'); }
+  async serviceById(serviceId) { return this.get('SELECT * FROM services WHERE id=?', [serviceId]); }
+  async modules(serviceId = null) { return serviceId ? this.all('SELECT * FROM service_modules WHERE service_id=? ORDER BY sort_order, code', [serviceId]) : this.all('SELECT * FROM service_modules ORDER BY service_id, sort_order, code'); }
+  async moduleById(moduleId) { return this.get('SELECT * FROM service_modules WHERE id=?', [moduleId]); }
   async interfaceByCode(code) { return this.get('SELECT * FROM interfaces WHERE code=?', [code]); }
   async interfaces() { return this.all('SELECT * FROM interfaces ORDER BY resource_type, action, code'); }
   async permissions() { return this.all('SELECT * FROM permissions ORDER BY created_at DESC'); }
@@ -253,6 +322,33 @@ export class Store {
     return this.all(`SELECT * FROM audits WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ${limit}`, params);
   }
 
+  async auditPage(filters = {}) {
+    const where = ['a.tenant_id=?']; const params = ['default'];
+    const joins = ' LEFT JOIN interfaces i ON i.tenant_id=a.tenant_id AND i.code=a.interface_code LEFT JOIN users u ON u.tenant_id=a.tenant_id AND u.id=a.actor_id LEFT JOIN agents g ON g.tenant_id=a.tenant_id AND g.id=a.agent_id';
+    const fuzzy = value => `%${String(value).trim().toLowerCase()}%`;
+    if (filters.actorId) { where.push('a.actor_id=?'); params.push(filters.actorId); }
+    if (filters.decision && filters.decision !== 'all') { where.push('a.decision=?'); params.push(filters.decision); }
+    if (filters.actorType === 'agent') where.push('a.agent_id IS NOT NULL');
+    if (filters.actorType === 'user') where.push('a.agent_id IS NULL');
+    if (filters.agentId && filters.agentId !== 'all') { where.push('a.agent_id=?'); params.push(filters.agentId); }
+    if (filters.runId) { where.push('a.run_id=?'); params.push(filters.runId); }
+    if (filters.interfaceQuery?.trim()) {
+      where.push(`(LOWER(a.interface_code) LIKE ? OR LOWER(COALESCE(i.name, '')) LIKE ?)`); const value = fuzzy(filters.interfaceQuery); params.push(value, value);
+    }
+    if (filters.query?.trim()) {
+      where.push(`(LOWER(a.request_id) LIKE ? OR LOWER(COALESCE(a.run_id, '')) LIKE ? OR LOWER(a.interface_code) LIKE ? OR LOWER(COALESCE(i.name, '')) LIKE ? OR LOWER(a.reason) LIKE ? OR LOWER(a.actor_id) LIKE ? OR LOWER(COALESCE(a.agent_id, '')) LIKE ? OR LOWER(COALESCE(u.display_name, '')) LIKE ? OR LOWER(COALESCE(g.name, '')) LIKE ?)`);
+      const value = fuzzy(filters.query); params.push(value, value, value, value, value, value, value, value, value);
+    }
+    if (filters.from) { where.push('a.created_at>=?'); params.push(filters.from); }
+    if (filters.to) { where.push('a.created_at<=?'); params.push(filters.to); }
+    const pageSize = Math.min(100, Math.max(1, Number(filters.pageSize) || 20));
+    const total = Number((await this.get(`SELECT COUNT(*) AS count FROM audits a${joins} WHERE ${where.join(' AND ')}`, params)).count);
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(Math.max(1, Number(filters.page) || 1), pageCount);
+    const items = await this.all(`SELECT a.* FROM audits a${joins} WHERE ${where.join(' AND ')} ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize]);
+    return { items, total, page, pageSize, pageCount };
+  }
+
   async createRun(run) {
     await this.insert('agent_runs', {
       id: run.id, tenant_id: 'default', agent_id: run.agentId, initiated_by: run.userId,
@@ -286,7 +382,7 @@ export class Store {
     const count = async (table) => Number((await this.get(`SELECT COUNT(*) AS count FROM ${table}`)).count);
     const allowed = Number((await this.get("SELECT COUNT(*) AS count FROM audits WHERE decision='ALLOW'")).count);
     const denied = Number((await this.get("SELECT COUNT(*) AS count FROM audits WHERE decision='DENY'")).count);
-    return { records: await count('records'), interfaces: await count('interfaces'), agents: await count('agents'), permissions: await count('permissions'), runs: await count('agent_runs'), allowed, denied };
+    return { records: await count('records'), interfaces: await count('interfaces'), agents: Number((await this.get("SELECT COUNT(*) AS count FROM agents WHERE status != 'deleted'")).count), permissions: await count('permissions'), runs: await count('agent_runs'), allowed, denied };
   }
 }
 

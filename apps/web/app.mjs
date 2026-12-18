@@ -5,11 +5,13 @@ import { AgentRegistry, TaskOrchestrator } from './domain/agents.mjs';
 import { loadConfig, projectRoot } from './config/loader.mjs';
 import { GatewayService } from './domain/gateway.mjs';
 import { AgentModelService } from './domain/model-service.mjs';
+import { InterfaceImportService } from './domain/interface-import.mjs';
+import { ModelProviderService } from './domain/model-providers.mjs';
 import { VectorService } from './infrastructure/vector-service.mjs';
 import { MiddlewareManager } from './infrastructure/middleware.mjs';
 import { AuthService, PermissionService, requireAdmin } from './domain/security.mjs';
 import { createStore } from './infrastructure/store.mjs';
-import { ApiError, assert, errorPayload, id, json, now, publicAgent, publicInterface, publicPermission, publicUser, redact, safeJson, text } from './common/utils.mjs';
+import { ApiError, assert, errorPayload, id, json, now, publicAgent, publicBaseData, publicInterface, publicPermission, publicUser, redact, safeJson, text } from './common/utils.mjs';
 
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
@@ -54,7 +56,10 @@ export async function createApplication(options = {}) {
   const auth = new AuthService(store, middleware.cache, config.auth);
   const vector = new VectorService(store, middleware);
   const gateway = new GatewayService(store, permissions, vector, config);
-  const models = new AgentModelService(config, middleware, store);
+  const providerRegistry = new ModelProviderService(store, config);
+  await providerRegistry.ensureConfiguredProvider(config.agentModel);
+  const models = new AgentModelService(config, middleware, store, providerRegistry);
+  const importer = new InterfaceImportService(store, config);
   const registry = new AgentRegistry(store, models);
   const orchestrator = new TaskOrchestrator(store, gateway, middleware, registry, models);
   const logs = [];
@@ -68,11 +73,97 @@ export async function createApplication(options = {}) {
   try { await vector.indexAll(); } catch (error) { log({ message: 'Vector index initialization degraded', detail: error.message }); databaseStatus.vectorIndexError = error.message; }
   for (const run of await store.runs(200)) if (['queued', 'running', 'cancelling'].includes(run.status)) await store.updateRun(run.id, { status: 'unknown', error: '服务进程重启；为防止重复写，任务未自动重放', currentStep: null });
 
+  const baseDataCategories = {
+    business_type: { name: '业务类型', allowCustom: true, description: '业务记录和资源分类，可配置是否启用业务页签' },
+    risk_level: { name: '风险等级', allowCustom: true, description: '能力风险等级及展示语义' },
+    interface_action: { name: '接口动作', allowCustom: false, description: '由内置执行器提供的动作语义' },
+    http_method: { name: 'HTTP 方法', allowCustom: false, description: '接口允许的 HTTP 请求方法' },
+    connector_type: { name: '连接器类型', allowCustom: false, description: '内部 Repository 或外部 HTTP 连接器' },
+    record_status: { name: '业务状态', allowCustom: false, description: '业务记录生命周期状态' },
+    agent_role: { name: 'Agent 角色', allowCustom: false, description: 'Agent 协作职责' },
+    permission_scope: { name: '数据范围', allowCustom: false, description: '行级数据授权范围' },
+    permission_effect: { name: '授权决策', allowCustom: false, description: '允许或显式拒绝' },
+    subject_type: { name: '主体类型', allowCustom: false, description: '部门、人员或 Agent' },
+    enabled_status: { name: '启用状态', allowCustom: false, description: '基础信息、接口和 Agent 的启停状态' },
+    run_status: { name: '任务状态', allowCustom: false, description: 'Agent 任务运行状态' },
+    health_status: { name: '健康状态', allowCustom: false, description: '中间件健康状态' },
+    audit_decision: { name: '审计决策', allowCustom: false, description: '审计允许、拒绝或未知' },
+    import_format: { name: '导入格式', allowCustom: false, description: '支持的接口文档导入格式' },
+    duplicate_strategy: { name: '重复处理策略', allowCustom: false, description: '导入时遇到已有接口编码的处理方式' },
+    model_provider_type: { name: '模型供应商类型', allowCustom: false, description: 'OpenAI 兼容协议及常见供应商预设' },
+    actor_type: { name: '调用主体', allowCustom: false, description: '人员或 Agent 调用' },
+  };
+
+  function publicService(service, modules, interfaces) {
+    return { id: service.id, code: service.code, name: service.name, description: service.description, baseUrl: service.base_url, status: service.status, sortOrder: service.sort_order,
+      modules: modules.filter(module => module.service_id === service.id).map(module => ({ id: module.id, serviceId: module.service_id, code: module.code, name: module.name, description: module.description, status: module.status, sortOrder: module.sort_order, interfaceCount: interfaces.filter(item => item.module_id === module.id).length })),
+      interfaceCount: interfaces.filter(item => item.service_id === service.id).length };
+  }
+  async function serviceCatalog() {
+    const [services, modules, interfaces] = await Promise.all([store.services(), store.modules(), store.interfaces()]);
+    return services.map(service => publicService(service, modules, interfaces));
+  }
+  async function upsertService(input) {
+    const code = text(input.code, 60);
+    assert(/^[a-z][a-z0-9_-]{1,59}$/.test(code), 400, 'SCHEMA_INVALID', '服务编码需以字母开头，仅含小写字母、数字、下划线和连字符');
+    assert(text(input.name, 100), 400, 'SCHEMA_INVALID', '服务名称不能为空');
+    const serviceId = input.id ?? `service-${code}`;
+    const current = await store.serviceById(serviceId);
+    assert(!current, 409, 'SERVICE_EXISTS', `服务编码已存在：${code}`);
+    const timestamp = now();
+    await store.upsert('services', { id: serviceId, tenant_id: 'default', code, name: text(input.name, 100), description: text(input.description, 500), base_url: text(input.baseUrl, 500), status: input.status === 'disabled' ? 'disabled' : 'active', sort_order: Number(input.sortOrder ?? 100), created_at: timestamp, updated_at: timestamp });
+    return serviceId;
+  }
+  async function upsertModule(input) {
+    const parent = await store.serviceById(input.serviceId);
+    assert(parent && parent.status === 'active', 400, 'SERVICE_INVALID', '所属服务不存在或已停用');
+    const code = text(input.code, 60);
+    assert(/^[a-z][a-z0-9_-]{1,59}$/.test(code), 400, 'SCHEMA_INVALID', '模块编码需以字母开头，仅含小写字母、数字、下划线和连字符');
+    assert(text(input.name, 100), 400, 'SCHEMA_INVALID', '模块名称不能为空');
+    const moduleId = input.id ?? `module-${parent.code}-${code}`;
+    assert(!await store.moduleById(moduleId), 409, 'MODULE_EXISTS', `模块编码已存在：${code}`);
+    const timestamp = now();
+    await store.upsert('service_modules', { id: moduleId, tenant_id: 'default', service_id: parent.id, code, name: text(input.name, 100), description: text(input.description, 500), sort_order: Number(input.sortOrder ?? 100), status: input.status === 'disabled' ? 'disabled' : 'active', created_at: timestamp, updated_at: timestamp });
+    return moduleId;
+  }
+
+  async function upsertBaseData(input, actorId, existing = null) {
+    const category = existing?.category ?? input.category;
+    const definition = baseDataCategories[category];
+    assert(definition, 400, 'BASE_CATEGORY_INVALID', '基础信息分类不受支持');
+    const code = existing?.code ?? text(input.code, 60);
+    assert(/^[a-zA-Z][a-zA-Z0-9_-]{1,59}$/.test(code), 400, 'SCHEMA_INVALID', '基础信息编码需以字母开头，仅含字母、数字、下划线和连字符');
+    if (!existing) assert(definition.allowCustom, 400, 'BASE_CODE_SYSTEM_DEFINED', `${definition.name}由系统执行器定义，只能编辑现有标签，不能新增编码`);
+    assert(text(input.name, 100), 400, 'SCHEMA_INVALID', '基础信息名称不能为空');
+    if (!existing) assert(!await store.baseDataValue(category, code), 409, 'BASE_DATA_EXISTS', `编码已存在：${code}`);
+    const itemId = existing?.id ?? `base_${category}_${code}`;
+    const timestamp = now();
+    await store.upsert('base_data', {
+      id: itemId, tenant_id: 'default', category, code, name: text(input.name, 100),
+      description: text(input.description, 500), sort_order: Number(input.sortOrder ?? existing?.sort_order ?? 100),
+      active: input.active === undefined ? (existing?.active ?? 1) : (input.active ? 1 : 0),
+      built_in: existing?.built_in ?? 0, metadata_json: safeJson({ ...(existing ? json(existing.metadata_json, {}) : {}), ...(input.metadata ?? {}) }),
+      created_at: existing?.created_at ?? timestamp, updated_at: timestamp,
+    });
+    await store.audit({ requestId: id('req'), actorId, interfaceCode: 'base_data.manage', action: existing ? 'update' : 'create', resourceId: itemId, decision: 'ALLOW', reason: 'BASE_DATA_CHANGED', details: { category, code } });
+    return publicBaseData(await store.baseDataById(itemId));
+  }
   async function upsertInterface(input, actorId) {
     assert(/^[a-z][a-z0-9_.-]{2,100}$/.test(input.code), 400, 'SCHEMA_INVALID', '接口编码格式不正确，例如 customer.read');
     assert(['create', 'read', 'update', 'delete', 'search', 'permission'].includes(input.action), 400, 'SCHEMA_INVALID', '接口 action 不受支持');
+    const resourceType = await store.baseDataValue('business_type', input.resourceType);
+    assert(resourceType && resourceType.active, 400, 'BASE_DATA_INVALID', '业务类型未登记或已停用，请先在基础信息中配置');
+    const riskLevel = await store.baseDataValue('risk_level', input.risk ?? 'R0');
+    assert(riskLevel && riskLevel.active, 400, 'BASE_DATA_INVALID', '风险等级未登记或已停用，请先在基础信息中配置');
     assert(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(input.method), 400, 'SCHEMA_INVALID', 'HTTP method 不受支持');
     const current = await store.interfaceByCode(input.code);
+    const defaultService = input.resourceType === 'permission' ? 'service-governance' : ['customer', 'asset'].includes(input.resourceType) ? 'service-core' : 'service-legacy';
+    const serviceId = input.serviceId ?? current?.service_id ?? defaultService;
+    const defaultModule = input.serviceId ? (await store.modules(serviceId)).find(item => item.status === 'active')?.id : (['customer', 'asset', 'permission'].includes(input.resourceType) ? `module-${input.resourceType}` : 'module-general');
+    const moduleId = input.moduleId ?? current?.module_id ?? defaultModule;
+    const [service, module] = await Promise.all([store.serviceById(serviceId), store.moduleById(moduleId)]);
+    assert(service && service.status === 'active', 400, 'SERVICE_INVALID', '所属服务不存在或已停用，请先在服务与模块中配置');
+    assert(module && module.status === 'active' && module.service_id === serviceId, 400, 'MODULE_INVALID', '所属模块不存在、已停用或不属于该服务');
     const connector = input.connector ?? (current ? json(current.connector_json, {}) : { type: 'internal' });
     assert(['internal', 'http'].includes(connector.type), 400, 'CONNECTOR_INVALID', 'connector.type 仅支持 internal/http');
     if (connector.type === 'http') { const origin = new URL(connector.baseUrl).origin; assert(config.legacy.allowedOrigins.includes(origin), 403, 'CONNECTOR_ORIGIN_DENIED', 'connector.baseUrl 必须加入 legacy.allowedOrigins'); }
@@ -80,7 +171,7 @@ export async function createApplication(options = {}) {
       id: current?.id ?? `if_${input.code}`, tenant_id: 'default', code: input.code, name: text(input.name, 150),
       resource_type: text(input.resourceType, 80), action: input.action, method: input.method,
       path: text(input.path, 500), risk: input.risk ?? 'R0', enabled: input.enabled === false ? 0 : 1,
-      fields_json: safeJson(input.fields ?? []), connector_json: safeJson(connector), updated_at: now(),
+      fields_json: safeJson(input.fields ?? []), connector_json: safeJson(connector), updated_at: now(), service_id: serviceId, module_id: moduleId,
     });
     permissions.invalidate();
     return publicInterface(await store.interfaceByCode(input.code));
@@ -101,12 +192,51 @@ export async function createApplication(options = {}) {
     const user = await auth.me(tokenFrom(request));
     if (pathname === '/api/auth/me' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, demoMode: config.auth.demoMode }, requestId });
     if (pathname === '/api/auth/logout' && request.method === 'POST') { await auth.logout(tokenFrom(request)); return send(response, 200, { ok: true, data: { loggedOut: true }, requestId }); }
-    const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request, config.server.requestBodyLimit) : {};
+    const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request, pathname === '/api/interfaces/import/preview' ? Math.ceil(config.legacy.importMaxBytes * 1.5) : config.server.requestBodyLimit) : {};
 
-    if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), modelProviders: models.catalog(), demoMode: config.auth.demoMode }, requestId });
+    if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), modelProviders: models.catalog(), providerConfigs: await providerRegistry.list(user.role === 'admin'), services: await serviceCatalog(), baseData: (await store.baseData()).map(publicBaseData), demoMode: config.auth.demoMode }, requestId });
     if (pathname === '/api/overview' && request.method === 'GET') return send(response, 200, { ok: true, data: { stats: await store.overview(), database: databaseStatus, middleware: middleware.status(), recentAudits: (await store.audits({ limit: 8 })).filter(row => user.role === 'admin' || row.actor_id === user.id), effective: (await permissions.effective(user)).filter(item => item.effect === 'allow').length }, requestId });
     if (pathname === '/api/middleware' && request.method === 'GET') return send(response, 200, { ok: true, data: { database: { ...databaseStatus, health: await store.health() }, components: await middleware.health(), config: redact(config), logs }, requestId });
 
+    if (pathname === '/api/model-providers' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await providerRegistry.list(user.role === 'admin') }, requestId });
+    if (pathname === '/api/model-providers' && request.method === 'POST') { requireAdmin(user); return send(response, 201, { ok: true, data: await providerRegistry.create(body), requestId }); }
+    if (pathname === '/api/model-providers/discover' && request.method === 'POST') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.discover(body), requestId }); }
+    const modelProviderMatch = pathname.match(/^\/api\/model-providers\/([^/]+)(?:\/(test|default|models))?$/);
+    if (modelProviderMatch && modelProviderMatch[2] === 'test' && request.method === 'POST') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.test(modelProviderMatch[1]), requestId }); }
+    if (modelProviderMatch && modelProviderMatch[2] === 'default' && request.method === 'POST') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.setDefault(modelProviderMatch[1]), requestId }); }
+    if (modelProviderMatch && modelProviderMatch[2] === 'models' && request.method === 'GET') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.test(modelProviderMatch[1]), requestId }); }
+    if (modelProviderMatch && request.method === 'PATCH') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.update(modelProviderMatch[1], body), requestId }); }
+    if (modelProviderMatch && request.method === 'DELETE') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.remove(modelProviderMatch[1]), requestId }); }
+
+    if (pathname === '/api/services' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await serviceCatalog() }, requestId });
+    if (pathname === '/api/services' && request.method === 'POST') { requireAdmin(user); const serviceId = await upsertService(body); return send(response, 201, { ok: true, data: { serviceId }, requestId }); }
+    if (pathname === '/api/modules' && request.method === 'POST') { requireAdmin(user); const moduleId = await upsertModule(body); return send(response, 201, { ok: true, data: { moduleId }, requestId }); }
+
+    if (pathname === '/api/base-data' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: (await store.baseData()).map(publicBaseData), categories: Object.entries(baseDataCategories).map(([code, item]) => ({ code, ...item })) }, requestId });
+    if (pathname === '/api/base-data' && request.method === 'POST') { requireAdmin(user); return send(response, 201, { ok: true, data: await upsertBaseData(body, user.id), requestId }); }
+    const baseDataMatch = pathname.match(/^\/api\/base-data\/([^/]+)$/);
+    if (baseDataMatch && request.method === 'PATCH') {
+      requireAdmin(user); const existing = await store.baseDataById(decodeURIComponent(baseDataMatch[1]));
+      assert(existing, 404, 'BASE_DATA_NOT_FOUND', '基础信息不存在');
+      return send(response, 200, { ok: true, data: await upsertBaseData(body, user.id, existing), requestId });
+    }
+    if (baseDataMatch && request.method === 'DELETE') {
+      requireAdmin(user); const existing = await store.baseDataById(decodeURIComponent(baseDataMatch[1]));
+      assert(existing, 404, 'BASE_DATA_NOT_FOUND', '基础信息不存在');
+      assert(!existing.built_in, 409, 'BASE_DATA_SYSTEM_DEFINED', '系统默认基础信息不可删除，可停用');
+      if (existing.category === 'business_type') {
+        const interfaceUse = await store.get('SELECT COUNT(*) AS count FROM interfaces WHERE resource_type=?', [existing.code]);
+        const recordUse = await store.get('SELECT COUNT(*) AS count FROM records WHERE resource_type=?', [existing.code]);
+        assert(!Number(interfaceUse.count) && !Number(recordUse.count), 409, 'BASE_DATA_IN_USE', '该业务类型已被接口或记录使用，不能删除，可停用');
+      }
+      if (existing.category === 'risk_level') {
+        const usage = await store.get('SELECT COUNT(*) AS count FROM interfaces WHERE risk=?', [existing.code]);
+        assert(!Number(usage.count), 409, 'BASE_DATA_IN_USE', '该风险等级已被接口使用，不能删除，可停用');
+      }
+      await store.execute('DELETE FROM base_data WHERE id=?', [existing.id]);
+      await store.audit({ requestId: id('req'), actorId: user.id, interfaceCode: 'base_data.manage', action: 'delete', resourceId: existing.id, decision: 'ALLOW', reason: 'BASE_DATA_CHANGED', details: { category: existing.category, code: existing.code } });
+      return send(response, 200, { ok: true, data: { deleted: true }, requestId });
+    }
     if (pathname === '/api/records' && request.method === 'GET') {
       const type = url.searchParams.get('resourceType') ?? 'customer';
       const result = await gateway.execute({ user, interfaceCode: `${type}.read`, input: { query: url.searchParams.get('query') ?? '', limit: url.searchParams.get('limit') ?? 100 }, requestId, idempotencyKey: null });
@@ -138,12 +268,23 @@ export async function createApplication(options = {}) {
       return send(response, 200, { ok: true, data: result, requestId });
     }
 
-    if (pathname === '/api/interfaces' && request.method === 'GET') {
+    if (pathname === '/api/interfaces/import/preview' && request.method === 'POST') { requireAdmin(user); return send(response, 200, { ok: true, data: await importer.preview(user, body), requestId }); }
+    if (pathname === '/api/interfaces/import/commit' && request.method === 'POST') { requireAdmin(user); return send(response, 200, { ok: true, data: await importer.commit(user, body.importId, body.selectedCodes, body.onDuplicate, upsertInterface, upsertBaseData, upsertService, upsertModule), requestId }); }    if (pathname === '/api/interfaces' && request.method === 'GET') {
       let items = (await store.interfaces()).map(publicInterface);
       if (user.role !== 'admin') { const allowed = new Set((await permissions.effective(user)).filter(item => item.effect === 'allow').map(item => item.interfaceCode)); items = items.filter(item => allowed.has(item.code)); }
       return send(response, 200, { ok: true, data: { items }, requestId });
     }
     if (pathname === '/api/interfaces' && request.method === 'POST') { requireAdmin(user); return send(response, 201, { ok: true, data: await upsertInterface(body, user.id), requestId }); }
+    const interfaceMatch = pathname.match(/^\/api\/interfaces\/([^/]+)$/);
+    if (interfaceMatch && request.method === 'PATCH') {
+      requireAdmin(user); const current = await store.interfaceByCode(decodeURIComponent(interfaceMatch[1]));
+      assert(current, 404, 'INTERFACE_NOT_FOUND', '接口不存在，无法编辑');
+      const connector = { ...json(current.connector_json, {}), ...(body.connector ?? {}) };
+      const input = { ...publicInterface(current), ...body, code: current.code, connector };
+      const updated = await upsertInterface(input, user.id);
+      await store.audit({ requestId, actorId: user.id, interfaceCode: current.code, action: 'update', decision: 'ALLOW', reason: 'INTERFACE_UPDATED', details: { serviceId: updated.serviceId, moduleId: updated.moduleId } });
+      return send(response, 200, { ok: true, data: updated, requestId });
+    }
 
     if (pathname === '/api/permissions' && request.method === 'GET') { requireAdmin(user); return send(response, 200, { ok: true, data: { items: (await store.permissions()).map(publicPermission) }, requestId }); }
     if (pathname === '/api/permissions' && request.method === 'POST') {
@@ -154,10 +295,16 @@ export async function createApplication(options = {}) {
       assert(['own', 'department', 'department_tree', 'tenant'].includes(body.recordScope), 400, 'SCHEMA_INVALID', 'recordScope 不受支持');
       const subject = body.subjectType === 'user' ? await store.user(body.subjectId) : body.subjectType === 'agent' ? await store.agent(body.subjectId) : await store.department(body.subjectId);
       assert(subject, 400, 'SCHEMA_INVALID', '授权主体不存在');
+      const existing = (await store.permissions()).find(rule => rule.interface_code === body.interfaceCode && rule.subject_type === body.subjectType && rule.subject_id === body.subjectId);
+      if (existing) {
+        await store.execute('UPDATE permissions SET effect=?, record_scope=?, fields_json=?, created_by=?, created_at=? WHERE id=?', [body.effect, body.recordScope, safeJson(body.fields ?? []), user.id, now(), existing.id]);
+        permissions.invalidate();
+        return send(response, 200, { ok: true, data: { ...publicPermission(await store.permission(existing.id)), updated: true }, requestId });
+      }
       const permissionId = id('perm');
       await store.insert('permissions', { id: permissionId, tenant_id: 'default', interface_code: body.interfaceCode, subject_type: body.subjectType, subject_id: body.subjectId, effect: body.effect, record_scope: body.recordScope, fields_json: safeJson(body.fields ?? []), created_by: user.id, created_at: now() });
       permissions.invalidate();
-      return send(response, 201, { ok: true, data: publicPermission(await store.permission(permissionId)), requestId });
+      return send(response, 201, { ok: true, data: { ...publicPermission(await store.permission(permissionId)), updated: false }, requestId });
     }
     const permissionMatch = pathname.match(/^\/api\/permissions\/([^/]+)$/);
     if (permissionMatch && request.method === 'DELETE') { requireAdmin(user); await store.execute('DELETE FROM permissions WHERE id=?', [permissionMatch[1]]); permissions.invalidate(); return send(response, 200, { ok: true, data: { deleted: true }, requestId }); }
@@ -176,6 +323,9 @@ export async function createApplication(options = {}) {
 
     if (pathname === '/api/agents' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await registry.list() }, requestId });
     if (pathname === '/api/agents' && request.method === 'POST') { requireAdmin(user); return send(response, 201, { ok: true, data: await registry.upsert(body, user.id), requestId }); }
+    const agentMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
+    if (agentMatch && request.method === 'PATCH') { requireAdmin(user); return send(response, 200, { ok: true, data: await registry.update(decodeURIComponent(agentMatch[1]), body, user.id), requestId }); }
+    if (agentMatch && request.method === 'DELETE') { requireAdmin(user); const result = await registry.remove(decodeURIComponent(agentMatch[1])); permissions.invalidate(); return send(response, 200, { ok: true, data: result, requestId }); }
     if (pathname === '/api/agent-runs' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await orchestrator.list(user) }, requestId });
     if (pathname === '/api/agent-runs' && request.method === 'POST') { const run = await orchestrator.start(user, body); return send(response, 202, { ok: true, data: run, requestId }); }
     const runMatch = pathname.match(/^\/api\/agent-runs\/([^/]+)$/);
@@ -190,8 +340,20 @@ export async function createApplication(options = {}) {
     }
 
     if (pathname === '/api/audit' && request.method === 'GET') {
-      const rows = await store.audits({ limit: 500, decision: url.searchParams.get('decision'), agentId: url.searchParams.get('agentId'), runId: url.searchParams.get('runId') });
-      return send(response, 200, { ok: true, data: { items: rows.filter(row => user.role === 'admin' || row.actor_id === user.id).slice(0, 200) }, requestId });
+      const boundary = (value, end = false) => {
+        if (!value) return null;
+        const parsed = new Date(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`);
+        assert(!Number.isNaN(parsed.getTime()), 400, 'AUDIT_DATE_INVALID', '审计日期格式无效');
+        return parsed.toISOString();
+      };
+      const result = await store.auditPage({
+        actorId: user.role === 'admin' ? null : user.id,
+        page: url.searchParams.get('page'), pageSize: url.searchParams.get('pageSize'),
+        query: url.searchParams.get('query'), decision: url.searchParams.get('decision'), actorType: url.searchParams.get('actorType'),
+        interfaceQuery: url.searchParams.get('interfaceQuery'), agentId: url.searchParams.get('agentId'), runId: url.searchParams.get('runId'),
+        from: boundary(url.searchParams.get('from')), to: boundary(url.searchParams.get('to'), true),
+      });
+      return send(response, 200, { ok: true, data: result, requestId });
     }
     if (pathname === '/api/demo/scenario' && request.method === 'POST') {
       if (body.name === 'cross-department') {

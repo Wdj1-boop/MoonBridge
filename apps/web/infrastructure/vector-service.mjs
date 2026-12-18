@@ -6,7 +6,7 @@ export class VectorService {
     const [vector] = await this.middleware.vectorModel.embed(input);
     await this.middleware.vectorStore.upsert(record.id, this.middleware.vectorModel.model, vector);
   }
-  async indexAll() { for (const type of ['customer', 'asset']) for (const record of await this.store.records(type)) await this.indexRecord(record); }
+  async indexAll() { for (const type of await this.store.resourceTypes()) for (const record of await this.store.records(type)) await this.indexRecord(record); }
   async search(records, query, limit = 10) {
     assert(query, 400, 'SCHEMA_INVALID', '语义检索 query 不能为空');
     if (!records.length) return [];

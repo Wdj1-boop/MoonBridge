@@ -88,12 +88,28 @@ export function publicPermission(rule) {
   };
 }
 
+export function publicBaseData(item) {
+  return {
+    id: item.id,
+    category: item.category,
+    code: item.code,
+    name: item.name,
+    description: item.description,
+    sortOrder: Number(item.sort_order ?? 100),
+    active: Boolean(item.active),
+    builtIn: Boolean(item.built_in),
+    metadata: json(item.metadata_json ?? item.metadata, {}),
+    updatedAt: item.updated_at ?? item.updatedAt,
+  };
+}
 export function publicInterface(item) {
   return {
     id: item.id,
     code: item.code,
     name: item.name,
     resourceType: item.resource_type ?? item.resourceType,
+    serviceId: item.service_id ?? item.serviceId ?? null,
+    moduleId: item.module_id ?? item.moduleId ?? null,
     action: item.action,
     method: item.method,
     path: item.path,

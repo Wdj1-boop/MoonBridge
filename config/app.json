@@ -92,6 +92,10 @@
     "allowedOrigins": [
       "http://127.0.0.1:9001",
       "http://localhost:9001"
-    ]
+    ],
+    "importMaxBytes": 6291456
+  },
+  "security": {
+    "configEncryptionKey": "${MODEL_CONFIG_ENCRYPTION_KEY:-moonbridge-local-demo-key-change-in-production}"
   }
 }

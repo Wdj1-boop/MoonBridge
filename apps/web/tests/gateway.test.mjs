@@ -112,6 +112,8 @@ test('external legacy responses are post-validated and cross-department rows fai
   });
   await new Promise(resolve => legacy.listen(9001, '127.0.0.1', resolve));
   try {
+    const baseType = await api('/api/base-data', 'POST', { category: 'business_type', code: 'external', name: '老系统外部记录', metadata: { recordEnabled: false } });
+    assert.equal(baseType.status, 201);
     const registered = await api('/api/interfaces', 'POST', { code: 'external.read', name: '老系统查询', resourceType: 'external', action: 'read', method: 'GET', path: '/records', risk: 'R0', fields: ['id', 'title', 'departmentId', 'createdBy'], connector: { type: 'http', baseUrl: 'http://127.0.0.1:9001' } });
     assert.equal(registered.status, 201);
     for (const [subjectType, subjectId] of [['user', 'user-sales'], ['agent', 'agent-reader']]) {
@@ -179,4 +181,42 @@ test('configured OpenAI-compatible Agent model performs actual tool planning thr
     assert.equal(run.sharedState.steps.invoke.output.items[0].title, '澄川智能制造');
     assert.ok(requests.some(request => request.url === '/v1/chat/completions' && request.body.includes('demo-llm')));
   } finally { if (remoteApp) await remoteApp.close(); await new Promise(resolve => modelServer.close(resolve)); }
+});
+
+test('admin-managed business types and risk levels drive interface registration', async () => {
+  const businessType = await api('/api/base-data', 'POST', { category: 'business_type', code: 'supplier', name: '供应商信息', description: '供应商基础资料', metadata: { recordEnabled: true } });
+  assert.equal(businessType.status, 201); assert.equal(businessType.body.data.builtIn, false);
+  const risk = await api('/api/base-data', 'POST', { category: 'risk_level', code: 'R4', name: 'R4 · 特别管控', description: '自定义高风险能力' });
+  assert.equal(risk.status, 201);
+  const registered = await api('/api/interfaces', 'POST', { code: 'supplier.read', name: '查询供应商', resourceType: 'supplier', action: 'read', method: 'GET', path: '/internal/suppliers', risk: 'R4', fields: ['id', 'title', 'departmentId'], connector: { type: 'internal' } });
+  assert.equal(registered.status, 201); assert.equal(registered.body.data.risk, 'R4');
+  const invalid = await api('/api/interfaces', 'POST', { code: 'supplier.invalid', name: '非法风险', resourceType: 'supplier', action: 'read', method: 'GET', path: '/internal/suppliers', risk: 'R99', fields: [], connector: { type: 'internal' } });
+  assert.equal(invalid.status, 400); assert.equal(invalid.body.error.code, 'BASE_DATA_INVALID');
+  const renamed = await api(`/api/base-data/${encodeURIComponent(risk.body.data.id)}`, 'PATCH', { name: 'R4 · 极高风险', description: '更新后的风险标签', sortOrder: 50, active: true });
+  assert.equal(renamed.status, 200); assert.equal(renamed.body.data.name, 'R4 · 极高风险');
+  const inUse = await api(`/api/base-data/${encodeURIComponent(businessType.body.data.id)}`, 'DELETE');
+  assert.equal(inUse.status, 409); assert.equal(inUse.body.error.code, 'BASE_DATA_IN_USE');
+  const unused = await api('/api/base-data', 'POST', { category: 'business_type', code: 'temporary', name: '临时类型' });
+  const removed = await api(`/api/base-data/${encodeURIComponent(unused.body.data.id)}`, 'DELETE');
+  assert.equal(removed.status, 200);
+  const bootstrap = await api('/api/bootstrap');
+  assert.ok(bootstrap.body.data.baseData.some(item => item.category === 'business_type' && item.code === 'supplier'));
+  assert.ok(bootstrap.body.data.baseData.some(item => item.category === 'risk_level' && item.code === 'R4' && item.name === 'R4 · 极高风险'));
+});
+
+test('interfaces are registered and validated within service and module boundaries', async () => {
+  const service = await api('/api/services', 'POST', { code: 'sales-service', name: '销售域服务', description: '销售业务服务', baseUrl: 'http://127.0.0.1:9001' });
+  assert.equal(service.status, 201); assert.equal(service.body.data.serviceId, 'service-sales-service');
+  const module = await api('/api/modules', 'POST', { serviceId: service.body.data.serviceId, code: 'crm', name: '客户关系模块', description: '销售客户关系接口' });
+  assert.equal(module.status, 201); assert.equal(module.body.data.moduleId, 'module-sales-service-crm');
+  const registered = await api('/api/interfaces', 'POST', { code: 'supplier.read', name: '查询供应商', resourceType: 'supplier', action: 'read', method: 'GET', path: '/internal/suppliers', risk: 'R4', fields: ['id', 'title', 'departmentId'], connector: { type: 'internal' }, serviceId: service.body.data.serviceId, moduleId: module.body.data.moduleId });
+  assert.equal(registered.status, 201); assert.equal(registered.body.data.serviceId, service.body.data.serviceId); assert.equal(registered.body.data.moduleId, module.body.data.moduleId);
+  const updated = await api('/api/interfaces/supplier.read', 'PATCH', { name: '查询供应商 · 已编辑', method: 'POST', path: '/internal/suppliers-v2', risk: 'R1', fields: ['id', 'title', 'departmentId', 'version'], serviceId: 'service-core', moduleId: 'module-customer' });
+  assert.equal(updated.status, 200); assert.equal(updated.body.data.code, 'supplier.read'); assert.equal(updated.body.data.serviceId, 'service-core'); assert.equal(updated.body.data.moduleId, 'module-customer'); assert.equal(updated.body.data.method, 'POST'); assert.equal(updated.body.data.path, '/internal/suppliers-v2');  const invalid = await api('/api/interfaces', 'POST', { code: 'supplier.invalid.module', name: '错误模块', resourceType: 'supplier', action: 'read', method: 'GET', path: '/internal/suppliers', risk: 'R4', fields: [], connector: { type: 'internal' }, serviceId: service.body.data.serviceId, moduleId: 'module-general' });
+  assert.equal(invalid.status, 400); assert.equal(invalid.body.error.code, 'MODULE_INVALID');
+  const services = await fetch(`${base}/api/services`, { headers: { authorization: `Bearer ${tokens.admin}` } }).then(response => response.json());
+  const savedService = services.data.items.find(item => item.id === service.body.data.serviceId);
+  assert.equal(savedService.interfaceCount, 0);
+  const coreService = services.data.items.find(item => item.id === 'service-core');
+  assert.ok(coreService.modules.find(module => module.id === 'module-customer').interfaceCount >= 1);
 });

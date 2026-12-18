@@ -37,6 +37,12 @@ Open **http://127.0.0.1:3210**.
 - **Multi-Agent orchestration**: registry, DAG plans, shared state, tool invocation, cancellation, result aggregation, and evidence download.
 - **Legacy-system connectors**: internal Repository APIs or allowlisted HTTP APIs with authorization headers and row-level response validation.
 - **Configurable middleware**: provider selection, validation, initialization, fallback, and health checks for databases, Redis, embedding models, Qdrant, MinIO, RabbitMQ, and Nacos.
+- **Interface editing and reassignment**: update contracts, status, connectors, services, and modules while keeping capability codes stable for permissions and Agent references.
+- **Service → Module → Interface hierarchy**: organize capabilities by service and module with a service tree, module-scoped filtering, service/module management, and import target branches. All-services mode groups only by service, while a selected service is grouped by module.
+- **Service and module import scopes**: create a new service with automatic module assignment, or select a target module and import any subset of endpoints, with navigation to the actual target branch.
+- **Multi-format interface import**: import OpenAPI/Swagger (JSON/YAML), Postman, Apifox, Markdown, HTML, and Word with parsing previews, missing type creation, duplicate strategies, and transactional commits.
+- **Model provider management**: OpenAI-compatible APIs, Ollama, DeepSeek, Qwen, Doubao, and Azure OpenAI with encrypted keys, connection tests, model discovery, default routing, and per-Agent provider/model binding. Set MODEL_CONFIG_ENCRYPTION_KEY in production.
+- **Base-data driven options**: administrators manage business types, risk levels, interface actions, HTTP methods, record states, Agent roles, permission scopes, and runtime labels, with all page dropdowns populated from the same source.
 - **Unified filtering**: keyword, type, and status filters with result counts and one-click reset across business, permissions, Agents, runs, interfaces, middleware, and audit views.
 - **Production-style console**: responsive pages, accessible native dialogs, keyboard focus management, loading and error feedback, and mobile layouts.
 
