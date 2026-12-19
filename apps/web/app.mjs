@@ -7,6 +7,10 @@ import { GatewayService } from './domain/gateway.mjs';
 import { AgentModelService } from './domain/model-service.mjs';
 import { InterfaceImportService } from './domain/interface-import.mjs';
 import { ModelProviderService } from './domain/model-providers.mjs';
+import { KnowledgeService } from './domain/knowledge-service.mjs';
+import { ContextService } from './domain/context-service.mjs';
+import { ToolService } from './domain/tool-service.mjs';
+import { ConversationService } from './domain/conversation-service.mjs';
 import { VectorService } from './infrastructure/vector-service.mjs';
 import { MiddlewareManager } from './infrastructure/middleware.mjs';
 import { AuthService, PermissionService, requireAdmin } from './domain/security.mjs';
@@ -58,10 +62,14 @@ export async function createApplication(options = {}) {
   const gateway = new GatewayService(store, permissions, vector, config);
   const providerRegistry = new ModelProviderService(store, config);
   await providerRegistry.ensureConfiguredProvider(config.agentModel);
+  const knowledge = new KnowledgeService(store, middleware, providerRegistry, config);
   const models = new AgentModelService(config, middleware, store, providerRegistry);
+  const tools = new ToolService(store, gateway, config);
+  const context = new ContextService(store, config, models);
   const importer = new InterfaceImportService(store, config);
   const registry = new AgentRegistry(store, models);
   const orchestrator = new TaskOrchestrator(store, gateway, middleware, registry, models);
+  const conversation = new ConversationService(store, knowledge, context, tools, registry, models, gateway, config);
   const logs = [];
   const log = (entry) => { logs.push({ at: now(), ...entry }); if (logs.length > 100) logs.shift(); if (!options.silent) console.log(`[moonbridge] ${entry.message}`, entry.detail ?? ''); };
   middleware.registry.on('change', payload => {
@@ -192,7 +200,7 @@ export async function createApplication(options = {}) {
     const user = await auth.me(tokenFrom(request));
     if (pathname === '/api/auth/me' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, demoMode: config.auth.demoMode }, requestId });
     if (pathname === '/api/auth/logout' && request.method === 'POST') { await auth.logout(tokenFrom(request)); return send(response, 200, { ok: true, data: { loggedOut: true }, requestId }); }
-    const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request, pathname === '/api/interfaces/import/preview' ? Math.ceil(config.legacy.importMaxBytes * 1.5) : config.server.requestBodyLimit) : {};
+    const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request, pathname === '/api/interfaces/import/preview' ? Math.ceil(config.legacy.importMaxBytes * 1.5) : pathname.startsWith('/api/knowledge-bases/') ? Math.ceil(config.knowledge.maxFileBytes * 1.5) : config.server.requestBodyLimit) : {};
 
     if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), modelProviders: models.catalog(), providerConfigs: await providerRegistry.list(user.role === 'admin'), services: await serviceCatalog(), baseData: (await store.baseData()).map(publicBaseData), demoMode: config.auth.demoMode }, requestId });
     if (pathname === '/api/overview' && request.method === 'GET') return send(response, 200, { ok: true, data: { stats: await store.overview(), database: databaseStatus, middleware: middleware.status(), recentAudits: (await store.audits({ limit: 8 })).filter(row => user.role === 'admin' || row.actor_id === user.id), effective: (await permissions.effective(user)).filter(item => item.effect === 'allow').length }, requestId });
@@ -207,6 +215,51 @@ export async function createApplication(options = {}) {
     if (modelProviderMatch && modelProviderMatch[2] === 'models' && request.method === 'GET') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.test(modelProviderMatch[1]), requestId }); }
     if (modelProviderMatch && request.method === 'PATCH') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.update(modelProviderMatch[1], body), requestId }); }
     if (modelProviderMatch && request.method === 'DELETE') { requireAdmin(user); return send(response, 200, { ok: true, data: await providerRegistry.remove(modelProviderMatch[1]), requestId }); }
+
+    if (pathname === '/api/knowledge-embedding-profiles' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await knowledge.profiles() }, requestId });
+    if (pathname === '/api/knowledge-bases' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await knowledge.list(user) }, requestId });
+    if (pathname === '/api/knowledge-bases' && request.method === 'POST') { requireAdmin(user); return send(response, 201, { ok: true, data: await knowledge.create(user, body), requestId }); }
+    const knowledgeBaseMatch = pathname.match(/^\/api\/knowledge-bases\/([^/]+)(?:\/(chunk-preview|ingest-jobs|search))?$/);
+    if (knowledgeBaseMatch && !knowledgeBaseMatch[2] && request.method === 'GET') return send(response, 200, { ok: true, data: await knowledge.detail(knowledgeBaseMatch[1], user), requestId });
+    if (knowledgeBaseMatch?.[2] === 'chunk-preview' && request.method === 'POST') return send(response, 200, { ok: true, data: await knowledge.preview(user, knowledgeBaseMatch[1], body), requestId });
+    if (knowledgeBaseMatch?.[2] === 'ingest-jobs' && request.method === 'POST') { requireAdmin(user); return send(response, 202, { ok: true, data: await knowledge.startIngest(user, knowledgeBaseMatch[1], body), requestId }); }
+    if (knowledgeBaseMatch?.[2] === 'search' && request.method === 'POST') return send(response, 200, { ok: true, data: await knowledge.search(knowledgeBaseMatch[1], user, body), requestId });
+    const knowledgeJobMatch = pathname.match(/^\/api\/knowledge-ingest-jobs\/([^/]+)$/);
+    if (knowledgeJobMatch && request.method === 'GET') return send(response, 200, { ok: true, data: await knowledge.job(knowledgeJobMatch[1], user), requestId });
+    const knowledgeDocumentPreviewMatch = pathname.match(/^\/api\/knowledge-documents\/([^/]+)\/preview$/);
+    if (knowledgeDocumentPreviewMatch && request.method === 'GET') return send(response, 200, { ok: true, data: await knowledge.previewDocument(knowledgeDocumentPreviewMatch[1], user), requestId });
+    const knowledgeDocumentRawMatch = pathname.match(/^\/api\/knowledge-documents\/([^/]+)\/raw$/);
+    if (knowledgeDocumentRawMatch && request.method === 'GET') {
+      const raw = await knowledge.rawDocument(knowledgeDocumentRawMatch[1], user); const pdf = raw.parser === 'pdf';
+      response.writeHead(200, { 'content-type': pdf ? 'application/pdf' : (raw.mimeType || 'application/octet-stream'), 'content-length': raw.buffer.length,
+        'content-disposition': `${pdf ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(raw.fileName).replace(/'/g, '%27')}`,
+        'cache-control': 'private, no-store', 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': "default-src 'self'; frame-ancestors 'self'" });
+      return response.end(raw.buffer);
+    }
+    const knowledgeDocumentMatch = pathname.match(/^\/api\/knowledge-documents\/([^/]+)\/chunks$/);
+    if (knowledgeDocumentMatch && request.method === 'GET') return send(response, 200, { ok: true, data: await knowledge.chunks(knowledgeDocumentMatch[1], user, url.searchParams.get('page'), url.searchParams.get('pageSize')), requestId });
+
+    if (pathname === '/api/ai/sessions' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await conversation.list(user) }, requestId });
+    if (pathname === '/api/ai/sessions' && request.method === 'POST') return send(response, 201, { ok: true, data: await conversation.create(user, body), requestId });
+    const aiSessionMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)(?:\/(messages|memory|compress))?$/);
+    if (aiSessionMatch?.[2] === 'messages' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await conversation.messages(aiSessionMatch[1], user) }, requestId });
+    if (aiSessionMatch?.[2] === 'messages' && request.method === 'POST') return send(response, 202, { ok: true, data: await conversation.send(user, aiSessionMatch[1], body.content), requestId });
+    if (aiSessionMatch?.[2] === 'memory' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await conversation.memory(aiSessionMatch[1], user) }, requestId });
+    const aiMemoryMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/memory\/([^/]+)$/);
+    if (aiMemoryMatch && request.method === 'DELETE') return send(response, 200, { ok: true, data: await conversation.deleteMemory(aiMemoryMatch[1], aiMemoryMatch[2], user), requestId });
+    const aiRunMatch = pathname.match(/^\/api\/ai\/runs\/([^/]+)(?:\/(evidence|cancel))?$/);
+    if (aiRunMatch && !aiRunMatch[2] && request.method === 'GET') return send(response, 200, { ok: true, data: await conversation.getRun(user, aiRunMatch[1]), requestId });
+    if (aiRunMatch?.[2] === 'evidence' && request.method === 'GET') return send(response, 200, { ok: true, data: await conversation.evidence(user, aiRunMatch[1]), requestId });
+    if (aiRunMatch?.[2] === 'cancel' && request.method === 'POST') return send(response, 200, { ok: true, data: await conversation.cancel(user, aiRunMatch[1]), requestId });
+
+    if (pathname === '/api/tools' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await tools.list(user, url.searchParams.get('projectId')) }, requestId });
+    if (pathname === '/api/tools' && request.method === 'POST') return send(response, 201, { ok: true, data: await tools.create(user, body), requestId });
+    const toolMatch = pathname.match(/^\/api\/tools\/([^/]+)(?:\/(execute|versions|approve|reject|suspend|deprecate|upgrades))?$/);
+    if (toolMatch && !toolMatch[2] && request.method === 'GET') { requireAdmin(user); return send(response, 200, { ok: true, data: await tools.publicTool(await tools.get(toolMatch[1])), requestId }); }
+    if (toolMatch?.[2] === 'execute' && request.method === 'POST') return send(response, 200, { ok: true, data: await tools.execute(user, toolMatch[1], body.agentId, body.input, { sessionId: body.sessionId, idempotencyKey: body.idempotencyKey }), requestId });
+    if (toolMatch?.[2] === 'versions' && request.method === 'POST') { requireAdmin(user); return send(response, 201, { ok: true, data: await tools.createVersion(user, toolMatch[1], body), requestId }); }
+    if (['approve', 'reject', 'suspend', 'deprecate'].includes(toolMatch?.[2]) && request.method === 'POST') { requireAdmin(user); return send(response, 200, { ok: true, data: await tools.transition(user, toolMatch[1], toolMatch[2], body.comment), requestId }); }
+    if (toolMatch?.[2] === 'upgrades' && request.method === 'GET') { requireAdmin(user); return send(response, 200, { ok: true, data: { items: await tools.upgrades(toolMatch[1]) }, requestId }); }
 
     if (pathname === '/api/services' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await serviceCatalog() }, requestId });
     if (pathname === '/api/services' && request.method === 'POST') { requireAdmin(user); const serviceId = await upsertService(body); return send(response, 201, { ok: true, data: { serviceId }, requestId }); }
@@ -376,7 +429,7 @@ export async function createApplication(options = {}) {
     response.setHeader('x-content-type-options', 'nosniff');
     response.setHeader('x-frame-options', 'DENY');
     response.setHeader('referrer-policy', 'no-referrer');
-    response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' blob:; object-src 'self' blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       const url = new URL(request.url, 'http://localhost');
       if (url.pathname.startsWith('/api/')) await api(request, response, url, requestId);
@@ -395,8 +448,8 @@ export async function createApplication(options = {}) {
     }
   });
   return {
-    server, config, store, middleware, permissions, gateway, registry, orchestrator, databaseStatus,
+    server, config, store, middleware, permissions, gateway, registry, orchestrator, knowledge, conversation, tools, databaseStatus,
     async start() { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(config.server.port, config.server.host, resolve); }); return server.address(); },
-    async close() { for (const timer of orchestrator.active.values()) clearImmediate(timer); await new Promise(resolve => server.listening ? server.close(resolve) : resolve()); await middleware.close(); await store.close(); },
+    async close() { for (const timer of orchestrator.active.values()) clearImmediate(timer); await conversation.close(); await knowledge.close(); await new Promise(resolve => server.listening ? server.close(resolve) : resolve()); await middleware.close(); await store.close(); },
   };
 }

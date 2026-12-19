@@ -35,7 +35,7 @@ export class ModelProviderService {
   async list(includeInactive = true) { const items = (await this.store.modelProviders()).filter(row => includeInactive || row.status === 'active').map(row => this.publicProvider(row)); this.cache = items; return items; }
   listSync() { return this.cache; }
   async ensureConfiguredProvider(config) {
-    if (!config || config.provider !== 'openai-compatible') return;
+    if (!config || config.provider !== 'openai-compatible') { await this.list(false); return; }
     if (await this.store.modelProvider('provider-default')) { await this.list(false); return; }
     const hasDefault = (await this.store.modelProviders()).some(row => row.is_default);
     await this.store.upsert('model_providers', {

@@ -98,6 +98,128 @@ CREATE TABLE IF NOT EXISTS operations (
   request_json TEXT NOT NULL, state VARCHAR(32) NOT NULL, response_json TEXT,
   error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS knowledge_bases (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, name VARCHAR(190) NOT NULL,
+  description TEXT NOT NULL, department_id VARCHAR(128) NOT NULL, owner_user_id VARCHAR(128) NOT NULL,
+  embedding_provider_id VARCHAR(128) NOT NULL, embedding_model VARCHAR(190) NOT NULL, embedding_dimension INTEGER,
+  vector_provider VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, remote_content_policy VARCHAR(32) NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, knowledge_base_id VARCHAR(128) NOT NULL,
+  file_name VARCHAR(500) NOT NULL, mime_type VARCHAR(190), file_size INTEGER NOT NULL, checksum VARCHAR(128) NOT NULL,
+  storage_key VARCHAR(1000) NOT NULL, parser VARCHAR(64), parser_status VARCHAR(32) NOT NULL,
+  active_chunk_set_id VARCHAR(128), created_by VARCHAR(128) NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS knowledge_chunk_sets (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, document_id VARCHAR(128) NOT NULL,
+  knowledge_base_id VARCHAR(128) NOT NULL, strategy VARCHAR(32) NOT NULL, strategy_config_json TEXT NOT NULL,
+  embedding_provider_id VARCHAR(128) NOT NULL, embedding_model VARCHAR(190) NOT NULL, embedding_dimension INTEGER,
+  status VARCHAR(32) NOT NULL, chunk_count INTEGER NOT NULL, vector_count INTEGER NOT NULL, error TEXT,
+  created_at TEXT NOT NULL, activated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, chunk_set_id VARCHAR(128) NOT NULL,
+  document_id VARCHAR(128) NOT NULL, knowledge_base_id VARCHAR(128) NOT NULL, ordinal INTEGER NOT NULL,
+  content TEXT NOT NULL, content_hash VARCHAR(128) NOT NULL, heading_path TEXT, char_count INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS knowledge_ingest_jobs (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, knowledge_base_id VARCHAR(128) NOT NULL,
+  document_id VARCHAR(128) NOT NULL, chunk_set_id VARCHAR(128), status VARCHAR(32) NOT NULL,
+  current_stage VARCHAR(64) NOT NULL, total_chunks INTEGER NOT NULL, processed_chunks INTEGER NOT NULL,
+  error TEXT, created_by VARCHAR(128) NOT NULL, created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS ai_sessions (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, project_id VARCHAR(128) NOT NULL,
+  user_id VARCHAR(128) NOT NULL, agent_id VARCHAR(128) NOT NULL, knowledge_base_ids_json TEXT NOT NULL,
+  title VARCHAR(500) NOT NULL, status VARCHAR(32) NOT NULL, current_goal TEXT, latest_summary_id VARCHAR(128),
+  last_compressed_message_id VARCHAR(128), context_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_messages (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, session_id VARCHAR(128) NOT NULL,
+  role VARCHAR(32) NOT NULL, content TEXT NOT NULL, status VARCHAR(32) NOT NULL, run_id VARCHAR(128),
+  token_count INTEGER NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_runs (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, session_id VARCHAR(128) NOT NULL,
+  message_id VARCHAR(128) NOT NULL, agent_id VARCHAR(128) NOT NULL, project_id VARCHAR(128) NOT NULL,
+  initiated_by VARCHAR(128) NOT NULL, status VARCHAR(32) NOT NULL, current_stage VARCHAR(64) NOT NULL,
+  context_snapshot_id VARCHAR(128), retrieval_run_id VARCHAR(128), model_provider_id VARCHAR(128), model VARCHAR(190),
+  error TEXT, created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS ai_run_events (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, run_id VARCHAR(128) NOT NULL,
+  stage VARCHAR(64) NOT NULL, event_type VARCHAR(64) NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS context_segments (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, session_id VARCHAR(128) NOT NULL,
+  start_message_id VARCHAR(128) NOT NULL, end_message_id VARCHAR(128) NOT NULL, message_count INTEGER NOT NULL,
+  original_token_count INTEGER NOT NULL, status VARCHAR(32) NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS context_summaries (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, segment_id VARCHAR(128) NOT NULL,
+  session_id VARCHAR(128) NOT NULL, level INTEGER NOT NULL, summary_text TEXT NOT NULL,
+  key_facts_json TEXT NOT NULL, open_tasks_json TEXT NOT NULL, citations_json TEXT NOT NULL,
+  token_count INTEGER NOT NULL, summary_model VARCHAR(190) NOT NULL, source_hash VARCHAR(128) NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_objects (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, session_id VARCHAR(128) NOT NULL,
+  project_id VARCHAR(128) NOT NULL, object_type VARCHAR(64) NOT NULL, canonical_key VARCHAR(500) NOT NULL,
+  aliases_json TEXT NOT NULL, value_json TEXT NOT NULL, source_message_ids_json TEXT NOT NULL,
+  confidence REAL NOT NULL, sensitivity VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL,
+  occurrence_count INTEGER NOT NULL, hit_count INTEGER NOT NULL, first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL, expires_at TEXT NOT NULL, version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS context_snapshots (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, run_id VARCHAR(128) NOT NULL,
+  session_id VARCHAR(128) NOT NULL, policy_snapshot_json TEXT NOT NULL, recent_message_ids_json TEXT NOT NULL,
+  summary_ids_json TEXT NOT NULL, memory_object_ids_json TEXT NOT NULL, retrieval_item_ids_json TEXT NOT NULL,
+  tool_versions_json TEXT NOT NULL, token_budget_json TEXT NOT NULL, prompt_text TEXT NOT NULL,
+  context_hash VARCHAR(128) NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS retrieval_runs (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, run_id VARCHAR(128) NOT NULL,
+  knowledge_base_id VARCHAR(128) NOT NULL, query TEXT NOT NULL, model VARCHAR(190) NOT NULL,
+  total_candidates INTEGER NOT NULL, rerank_status VARCHAR(32) NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS retrieval_items (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, retrieval_run_id VARCHAR(128) NOT NULL,
+  chunk_id VARCHAR(128) NOT NULL, document_id VARCHAR(128) NOT NULL, vector_score REAL NOT NULL,
+  keyword_score REAL NOT NULL, rerank_score REAL NOT NULL, final_rank INTEGER NOT NULL,
+  content_snapshot TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_definitions (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, project_id VARCHAR(128) NOT NULL,
+  tool_key VARCHAR(190) NOT NULL, version INTEGER NOT NULL, name VARCHAR(190) NOT NULL, description TEXT NOT NULL,
+  manifest_json TEXT NOT NULL, manifest_hash VARCHAR(128) NOT NULL, input_schema_json TEXT NOT NULL,
+  output_schema_json TEXT NOT NULL, connector_json TEXT NOT NULL, risk_level VARCHAR(32) NOT NULL,
+  scope VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, created_by_agent_id VARCHAR(128),
+  created_by_user_id VARCHAR(128) NOT NULL, approved_by VARCHAR(128), approved_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_usage_events (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, tool_id VARCHAR(128) NOT NULL,
+  session_id VARCHAR(128), run_id VARCHAR(128), agent_id VARCHAR(128) NOT NULL, user_id VARCHAR(128) NOT NULL,
+  status VARCHAR(32) NOT NULL, latency_ms INTEGER NOT NULL, idempotency_key VARCHAR(190),
+  error_code VARCHAR(128), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_usage_stats (
+  tool_id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, project_id VARCHAR(128) NOT NULL,
+  window_start TEXT NOT NULL, call_count INTEGER NOT NULL, success_count INTEGER NOT NULL,
+  failure_count INTEGER NOT NULL, denied_count INTEGER NOT NULL, distinct_session_count INTEGER NOT NULL,
+  distinct_user_count INTEGER NOT NULL, avg_latency_ms REAL NOT NULL, last_used_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_upgrade_records (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, tool_id VARCHAR(128) NOT NULL,
+  from_status VARCHAR(32) NOT NULL, to_status VARCHAR(32) NOT NULL, from_version INTEGER NOT NULL,
+  to_version INTEGER NOT NULL, trigger_snapshot_json TEXT NOT NULL, requested_by VARCHAR(128) NOT NULL,
+  reviewed_by VARCHAR(128), review_comment TEXT, created_at TEXT NOT NULL, reviewed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS knowledge_vectors (
+  chunk_id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, model VARCHAR(190) NOT NULL,
+  dimension INTEGER NOT NULL, vector_json TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS vectors (
   record_id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, model VARCHAR(190) NOT NULL,
   vector_json TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -151,6 +273,13 @@ export class Store {
       'CREATE INDEX IF NOT EXISTS idx_permissions_subject ON permissions(tenant_id, interface_code, subject_type, subject_id)',
       'CREATE INDEX IF NOT EXISTS idx_audits_time ON audits(tenant_id, created_at)',
       'CREATE INDEX IF NOT EXISTS idx_runs_status ON agent_runs(tenant_id, status, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_knowledge_documents_base ON knowledge_documents(tenant_id, knowledge_base_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_set ON knowledge_chunks(tenant_id, chunk_set_id, ordinal)',
+      'CREATE INDEX IF NOT EXISTS idx_knowledge_jobs_status ON knowledge_ingest_jobs(tenant_id, status, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_ai_messages_session ON ai_messages(tenant_id, session_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_ai_runs_session ON ai_runs(tenant_id, session_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_memory_session ON memory_objects(tenant_id, session_id, canonical_key)',
+      'CREATE INDEX IF NOT EXISTS idx_tool_usage_tool ON tool_usage_events(tenant_id, tool_id, created_at)',
     ];
     for (const sql of indexes) {
       if (this.provider === 'mysql') {

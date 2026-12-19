@@ -100,7 +100,7 @@ export class LocalVectorModel {
   async health() { return { model: this.model, dimension: this.config.dimension, type: 'deterministic lexical hash' }; }
   async close() {}
 }
-class HttpVectorModel extends LocalVectorModel {
+export class HttpVectorModel extends LocalVectorModel {
   constructor(config) { super(config); this.model = config.model; }
   async init() { await this.embed(['MoonBridge connection check']); }
   async embed(input) {
@@ -128,7 +128,7 @@ class SqliteVectors {
   async health() { return { vectors: (await this.store.vectors()).length }; }
   async close() {}
 }
-class QdrantVectors {
+export class QdrantVectors {
   constructor(config, modelConfig) { this.config = config; this.modelConfig = modelConfig; }
   async request(pathname, options = {}) {
     const response = await fetch(`${this.config.url.replace(/\/$/, '')}${pathname}`, { ...options, headers: { 'content-type': 'application/json', ...(this.config.apiKey ? { 'api-key': this.config.apiKey } : {}), ...(options.headers ?? {}) }, signal: AbortSignal.timeout(this.config.timeoutMillis) });
@@ -136,7 +136,7 @@ class QdrantVectors {
     return response.status === 204 ? {} : response.json();
   }
   async init() { await this.request(`/collections/${this.config.collection}`, { method: 'PUT', body: safeJson({ vectors: { size: this.modelConfig.dimension, distance: 'Cosine' } }) }); }
-  async upsert(recordId, model, vector) { await this.request(`/collections/${this.config.collection}/points?wait=true`, { method: 'PUT', body: safeJson({ points: [{ id: sha256(recordId).slice(0, 32).replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '----'), vector, payload: { recordId, model, tenantId: 'default' } }] }) }); }
+  async upsert(recordId, model, vector) { await this.request(`/collections/${this.config.collection}/points?wait=true`, { method: 'PUT', body: safeJson({ points: [{ id: sha256(recordId).slice(0, 32).replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5'), vector, payload: { recordId, model, tenantId: 'default' } }] }) }); }
   async search(model, vector, candidateIds, limit = 10) {
     if (!candidateIds.length) return [];
     const response = await this.request(`/collections/${this.config.collection}/points/search`, { method: 'POST', body: safeJson({ vector, limit, with_payload: true, filter: { must: [{ key: 'recordId', match: { any: candidateIds } }, { key: 'model', match: { value: model } }] } }) });

@@ -8,9 +8,9 @@ export class AgentModelService {
       const providers = this.providerRegistry.listSync().map(provider => ({
         provider: 'openai-compatible', providerId: provider.id, label: provider.name,
         description: `${provider.providerType} · ${provider.healthStatus === 'ready' ? '连接正常' : '可测试连接或回退到本地规则执行器'}`,
-        models: (provider.allowedModels.length ? provider.allowedModels : [provider.defaultModel]).map(model => ({ id: model, label: model })),
+        models: (provider.allowedModels.length ? provider.allowedModels : [provider.defaultModel]).filter(model => !/^bge[-_:]|embed|nomic|text-embedding/i.test(model)).map(model => ({ id: model, label: model })),
       }));
-      return [local, ...providers];
+      return [local, ...providers.filter(provider => provider.models.length)];
     }
     if (this.config.agentModel.provider !== 'openai-compatible') return [local];
     const component = this.middleware.components.agentModel;

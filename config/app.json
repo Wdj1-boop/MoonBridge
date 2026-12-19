@@ -95,7 +95,36 @@
     ],
     "importMaxBytes": 6291456
   },
+  "knowledge": {
+    "maxFileBytes": 6291456,
+    "embeddingBatchSize": 16,
+    "candidateLimit": 30,
+    "rerankLimit": 6,
+    "reranker": {
+      "provider": "lexical",
+      "fallback": "lexical",
+      "model": "${RERANK_MODEL:-bge-reranker-v2-m3}",
+      "baseUrl": "${RERANK_BASE_URL:-}",
+      "apiKey": "${RERANK_API_KEY:-}",
+      "timeoutMillis": 10000
+    }
+  },
   "security": {
     "configEncryptionKey": "${MODEL_CONFIG_ENCRYPTION_KEY:-moonbridge-local-demo-key-change-in-production}"
+  },
+  "context": {
+    "maxInputTokens": 6000,
+    "outputReserveTokens": 1000,
+    "recentMessages": 10,
+    "compressThresholdTokens": 3000,
+    "compressMessageLimit": 30,
+    "memoryTtlSeconds": 86400
+  },
+  "toolLifecycle": {
+    "windowDays": 7,
+    "successCalls": 20,
+    "distinctSessions": 5,
+    "distinctUsers": 2,
+    "minSuccessRate": 0.9
   }
 }

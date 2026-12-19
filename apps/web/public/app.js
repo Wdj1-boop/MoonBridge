@@ -4,7 +4,7 @@ const esc = (value) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '
 const icon = (name, className = '') => `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const pretty = (value) => esc(JSON.stringify(value ?? {}, null, 2));
 const date = (value) => value ? new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '—';
-const routeNames = { overview: '概览与演示', business: '业务信息', baseData: '基础信息', models: '模型配置', permissions: '权限策略', agents: 'Agent 协作', interfaces: '接口接入', middleware: '中间件', audit: '审计中心', guide: '接入指南' };
+const routeNames = { overview: '概览与演示', business: '业务信息', knowledge: '知识库', chat: 'AI 会话', tools: '工具池', baseData: '基础信息', models: '模型配置', permissions: '权限策略', agents: 'Agent 协作', interfaces: '接口接入', middleware: '中间件', audit: '审计中心', guide: '接入指南' };
 const state = {
   token: localStorage.getItem('moonbridge_token'), user: null, bootstrap: null, route: location.hash.slice(1) || 'overview',
   resourceType: 'customer', searchMode: 'keyword', records: [], query: '', overview: null,
@@ -14,6 +14,8 @@ const state = {
 };
 const filterDefaults = {
   business: { query: '', department: 'all', status: 'all' },
+  knowledge: { query: '', status: 'all' },
+  tools: { query: '', status: 'all', scope: 'all' },
   permissions: { query: '', interfaceCode: 'all', effect: 'all', scope: 'all' },
   agents: { query: '', role: 'all', department: 'all', status: 'all' },
   runs: { query: '', template: 'all', status: 'all', initiatedBy: 'all' },
@@ -71,12 +73,14 @@ async function enterApp() {
   await renderRoute();
 }
 function openModal(title, content, eyebrow = 'MOONBRIDGE CONTROL', wide = false) {
+  releaseDocumentPreview();
   if (!modal.open) modalOpener = document.activeElement;
   modal.classList.toggle('modal-wide', wide); $('#modal-title').textContent = title; $('#modal-eyebrow').textContent = eyebrow; $('#modal-body').innerHTML = content;
   if (!modal.open) modal.showModal();
   requestAnimationFrame(() => $('#modal-body input, #modal-body select, #modal-body button')?.focus());
 }
-function closeModal() { modal.close(); if (modalOpener?.isConnected) modalOpener.focus(); }
+function releaseDocumentPreview() { if (state.documentPreviewUrl) { URL.revokeObjectURL(state.documentPreviewUrl); state.documentPreviewUrl = null; } }
+function closeModal() { releaseDocumentPreview(); modal.close(); if (modalOpener?.isConnected) modalOpener.focus(); }
 function pageHead(eyebrow, title, description, actions = '') { return `<div class="page-head"><div><span class="mini-label">${esc(eyebrow)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="page-actions">${actions}</div></div>`; }
 function loading() { return `<div class="loading-state"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`; }
 function empty(title, description, iconName = 'database') { return `<div class="empty-state">${icon(iconName)}<h3>${esc(title)}</h3><p>${esc(description)}</p></div>`; }
@@ -117,7 +121,7 @@ async function renderRoute() {
   $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.route === state.route));
   $('#breadcrumb-current').textContent = routeNames[state.route]; main.innerHTML = loading();
   try {
-    const renderers = { overview: renderOverview, business: renderBusiness, baseData: renderBaseData, models: renderModelProviders, permissions: renderPermissions, agents: renderAgents, interfaces: renderInterfaces, middleware: renderMiddleware, audit: renderAudit, guide: renderGuide };
+    const renderers = { overview: renderOverview, business: renderBusiness, knowledge: renderKnowledge, chat: renderChat, tools: renderTools, baseData: renderBaseData, models: renderModelProviders, permissions: renderPermissions, agents: renderAgents, interfaces: renderInterfaces, middleware: renderMiddleware, audit: renderAudit, guide: renderGuide };
     await renderers[state.route](renderId);
   } catch (error) {
     if (renderId !== state.renderId) return;
@@ -378,6 +382,92 @@ function runDetail(run) {
   const stepStates = run.sharedState?.steps ?? {};
   return `<section class="card run-console" id="run-detail"><div class="card-head"><div class="run-status-head"><div><strong>${esc(run.id)}</strong><small>${esc(run.template)} · 发起人 ${esc(userName(run.initiatedBy))}</small></div></div><div class="run-actions">${['running','queued'].includes(run.status) ? `<button class="btn btn-sm" data-action="cancel-run" data-id="${esc(run.id)}">取消</button>` : ''}${run.evidenceKey ? `<button class="btn btn-sm" data-action="download-evidence" data-id="${esc(run.id)}">${icon('download')} 下载证据</button>` : ''}${badge(run.status, runStatusLabel(run.status))}</div></div><div class="card-body"><div class="dag-list">${run.plan.map((step, index) => { const current = stepStates[step.id] ?? { status: run.status === 'queued' ? 'queued' : 'pending' }; const marker = current.status === 'succeeded' ? 'check' : ['denied','failed'].includes(current.status) ? 'x' : current.status === 'running' ? 'refresh' : String(index + 1); return `<div class="dag-step ${esc(current.status)}"><span class="dag-step-marker">${/^\d+$/.test(marker) ? `<span class="mono">${marker}</span>` : icon(marker)}</span><div class="dag-step-copy"><strong>${esc(step.name)}</strong><small>${esc(agentName(step.agentId))} · ${esc(current.interfaceCode ?? step.interfaceCode ?? 'shared-state summary')}${current.execution?.model ? ` · ${esc(current.execution.model)}` : ''}${step.dependsOn?.length ? ` · 依赖 ${esc(step.dependsOn.join(', '))}` : ''}</small>${current.output ? `<div class="dag-output">${esc(outputSummary(current.output))}</div>` : ''}</div>${badge(current.status, ({succeeded:'成功',denied:'已拦截',failed:'失败',running:'执行中',queued:'等待',pending:'等待',unknown:'未知'})[current.status] ?? current.status)}</div>`; }).join('')}</div>${jsonDetails(run.sharedState, '查看共享状态与完整步骤输出')}</div></section>`;
 }
+async function renderKnowledge(renderId) {
+  const [data, profiles] = await Promise.all([api('/api/knowledge-bases'), api('/api/knowledge-embedding-profiles')]); if (renderId !== state.renderId) return;
+  state.knowledgeBases = data.items; state.knowledgeProfiles = profiles.items;
+  const filter = filtersFor('knowledge'); const items = data.items.filter(item => queryMatch(filter.query, item.name, item.description, item.embeddingModel, deptName(item.departmentId)) && (filter.status === 'all' || (filter.status === 'running' ? item.runningJobs > 0 : filter.status === 'ready' ? item.chunkCount > 0 : item.chunkCount === 0)));
+  const admin = state.user.role === 'admin';
+  const filters = filterBar('knowledge', [{ type: 'search', name: 'query', label: '搜索知识库', placeholder: '搜索名称、模型或部门' }, { name: 'status', label: '全部状态', options: [['ready', '已有知识'], ['running', '任务进行中'], ['empty', '等待导入']] }], items.length, data.items.length);
+  main.innerHTML = `${pageHead('KNOWLEDGE & RAG', '知识库', '导入文档、选择切分与向量模型，并在权限范围内验证知识检索。', admin ? `<button class="btn btn-primary" data-action="new-knowledge-base">${icon('plus')} 新建知识库</button>` : '')}<div class="inline-notice" style="margin-bottom:17px">${icon('info')} Embedding 与 Agent 对话模型相互独立。语义切分会调用所选向量模型计算相邻文本相似度。</div>${filters}${items.length ? `<section class="knowledge-grid">${items.map(item => `<article class="card knowledge-card"><div class="knowledge-card-head"><span class="agent-avatar">${icon('book')}</span><div><strong>${esc(item.name)}</strong><small>${esc(deptName(item.departmentId))} · ${esc(item.id)}</small></div>${item.runningJobs ? `<span class="badge running">${item.runningJobs} 个任务</span>` : item.chunkCount ? '<span class="badge success">可检索</span>' : '<span class="badge unknown">待导入</span>'}</div><p>${esc(item.description || '暂无描述')}</p><div class="knowledge-stats"><span><strong>${item.documentCount}</strong><small>文档</small></span><span><strong>${item.chunkCount}</strong><small>知识块</small></span><span><strong>${esc(item.embeddingDimension ?? '—')}</strong><small>向量维度</small></span></div><div class="knowledge-model"><span>${icon('bot')} ${esc(item.embeddingModel)}</span><small>${esc(item.vectorProvider)}</small></div><div class="model-provider-actions"><button class="btn btn-sm" data-action="knowledge-detail" data-id="${esc(item.id)}">${icon('eye')} 管理文档</button><button class="btn btn-sm" data-action="search-knowledge" data-id="${esc(item.id)}">${icon('search')} 检索测试</button>${admin ? `<button class="btn btn-sm btn-primary" data-action="import-knowledge" data-id="${esc(item.id)}">${icon('download')} 导入文档</button>` : ''}</div></article>`).join('')}</section>` : `<section class="card">${empty('还没有匹配的知识库', admin ? '点击“新建知识库”开始导入第一份文档。' : '请联系管理员创建知识库并分配访问权限。', 'book')}</section>`}`;
+}
+function openKnowledgeBaseModal() {
+  const profiles = state.knowledgeProfiles ?? [];
+  openModal('新建知识库', `<form id="knowledge-base-form" class="form-stack"><div class="inline-notice">${icon('info')} 创建时会测试所选模型的 Embedding 能力并记录实际向量维度。</div><div class="form-grid"><label>知识库名称<input name="name" required placeholder="人事制度知识库"></label><label>所属部门<select name="departmentId">${state.bootstrap.departments.map(dept => `<option value="${dept.id}">${esc(dept.name)}</option>`).join('')}</select></label><label class="span-2">描述<textarea name="description" placeholder="说明知识内容和使用范围"></textarea></label><label class="span-2">Embedding 模型<select name="profileIndex" required>${profiles.map((profile, index) => `<option value="${index}">${esc(profile.label)}</option>`).join('')}</select><span class="field-hint">只列出当前向量模型和供应商目录中名称匹配 bge / embedding / nomic / text-embedding 的模型</span></label><label class="span-2">远程模型内容策略<select name="remoteContentPolicy"><option value="approved_only">仅允许审批后的内容发送至远程模型</option><option value="local_only">只允许本地模型处理</option><option value="allow">允许发送至已配置模型</option></select></label></div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('check')} 创建知识库</button></div></form>`, 'KNOWLEDGE BASE');
+}
+async function knowledgeFilePayload(file) {
+  if (!file) throw new Error('请选择要导入的文档');
+  if (file.size > 6291456) throw new Error('单个文档不能超过 6 MB');
+  const isBinary = ['.docx', '.pdf'].some(extension => file.name.toLowerCase().endsWith(extension)); const buffer = await file.arrayBuffer();
+  if (!isBinary) return { fileName: file.name, mimeType: file.type || 'text/plain', encoding: 'utf8', content: new TextDecoder().decode(buffer) };
+  let binary = ''; const bytes = new Uint8Array(buffer); for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  return { fileName: file.name, mimeType: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'), encoding: 'base64', content: btoa(binary) };
+}
+function knowledgeImportPayload(form) {
+  if (!state.knowledgeImportFile) throw new Error('请选择要导入的文档');
+  const values = formData(form);
+  return { ...state.knowledgeImportFile, chunk: { strategy: values.strategy, maxChars: Number(values.strategy === 'semantic' ? values.semanticMaxChars : values.maxChars), overlapChars: Number(values.overlapChars), minChars: Number(values.minChars), similarityThreshold: Number(values.similarityThreshold) } };
+}
+function updateKnowledgeChunkFields() {
+  const strategy = $('#knowledge-chunk-strategy')?.value;
+  $$('[data-chunk-fields]').forEach(node => { node.hidden = node.dataset.chunkFields !== strategy; });
+}
+function openKnowledgeImportModal(baseId) {
+  state.knowledgeImportFile = null;
+  openModal('导入知识文档', `<form id="knowledge-import-form" data-id="${esc(baseId)}" class="form-stack"><div class="form-grid"><label class="span-2">选择文档<input id="knowledge-file" type="file" required accept=".txt,.md,.markdown,.html,.htm,.docx,.pdf,.json,.csv,.log"><span class="field-hint">支持 TXT、Markdown、HTML、DOCX、PDF、JSON、CSV，单文件不超过 6 MB</span></label><label class="span-2">切分方式<select name="strategy" id="knowledge-chunk-strategy"><option value="fixed">固定长度切分</option><option value="semantic">语义切分</option></select></label><div data-chunk-fields="fixed" class="span-2 form-grid"><label>最大字符数<input name="maxChars" type="number" min="50" max="4000" value="800"></label><label>重叠字符数<input name="overlapChars" type="number" min="0" value="120"></label></div><div data-chunk-fields="semantic" class="span-2 form-grid" hidden><label>最小字符数<input name="minChars" type="number" min="40" value="200"></label><label>最大字符数<input name="semanticMaxChars" type="number" min="100" value="900"></label><label>相似度阈值<input name="similarityThreshold" type="number" min="0.1" max="0.99" step="0.01" value="0.62"></label></div></div><div class="form-actions"><button type="button" class="btn" data-action="preview-knowledge-chunks">${icon('eye')} 预览切分</button><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('download')} 开始导入</button></div><div id="knowledge-chunk-preview"></div></form>`, 'DOCUMENT INGESTION', true);
+  updateKnowledgeChunkFields();
+}
+function renderKnowledgeChunkPreview(result) {
+  return `<section class="chunk-preview"><div class="card-head"><h3>切分预览 · ${result.total} 个知识块</h2><span class="badge info">${esc(result.strategy)}</span></div><div class="chunk-list">${result.items.map(chunk => `<article class="chunk-item"><div><strong>#${chunk.ordinal + 1} · ${chunk.charCount} 字符</strong><small>${esc(chunk.headingPath || '未命名段落')}</small></div><p>${esc(chunk.content)}</p></article>`).join('')}</div>${result.total > result.items.length ? '<p class="muted">仅展示前 50 个知识块</p>' : ''}</section>`;
+}
+async function openKnowledgeDetail(baseId) {
+  const data = await api(`/api/knowledge-bases/${baseId}`);
+  openModal(`${data.base.name} · 文档管理`, `<div class="knowledge-model"><span>${icon('bot')} ${esc(data.base.embeddingModel)}</span><small>${data.base.chunkCount} 个可检索知识块</small></div><div class="form-actions">${state.user.role === 'admin' ? `<button class="btn btn-primary" data-action="import-knowledge" data-id="${esc(baseId)}">${icon('download')} 导入文档</button>` : ''}<button class="btn" data-action="search-knowledge" data-id="${esc(baseId)}">${icon('search')} 检索测试</button></div><h3>文档</h3>${data.documents.length ? `<div class="knowledge-document-list">${data.documents.map(doc => `<div class="knowledge-document-row"><div><button class="document-name-button" data-action="preview-knowledge-document" data-id="${esc(doc.id)}"><strong>${esc(doc.fileName)}</strong><small>${esc(doc.parser ?? '等待解析')} · ${(doc.fileSize / 1024).toFixed(1)} KB</small></button></div>${badge(doc.status === 'ready' ? 'ready' : doc.status === 'failed' ? 'failed' : 'running', doc.status === 'ready' ? '可检索' : doc.status === 'failed' ? '失败' : '处理中')}<button class="btn btn-sm" data-action="preview-knowledge-document" data-id="${esc(doc.id)}">${icon('eye')} 预览</button><button class="btn btn-sm" data-action="knowledge-chunks" data-id="${esc(doc.id)}">知识块</button></div>`).join('')}</div>` : empty('尚未导入文档', '点击上方“导入文档”开始。', 'book')}<h3 style="margin-top:20px">最近任务</h3><div class="knowledge-job-list">${data.jobs.map(job => `<div class="knowledge-job-row" id="knowledge-job-${esc(job.id)}"><div><strong>${esc(job.currentStage)}</strong><small>${esc(job.id)}${job.error ? ` · ${esc(job.error)}` : ''}</small></div><div class="job-progress"><span style="width:${job.progress}%"></span></div><span class="mono">${job.progress}%</span></div>`).join('') || '<span class="muted">暂无导入任务</span>'}</div>`, 'KNOWLEDGE DOCUMENTS', true);
+}
+function knowledgeDocumentPreviewBody() {
+  const data = state.documentPreview; if (!data) return '';
+  if (state.documentPreviewMode === 'original') return '<div id="pdf-document-preview" class="pdf-document-preview"><span class="muted">正在加载 PDF 原件…</span></div>';
+  return `<pre class="document-text-preview">${esc(data.text)}</pre>`;
+}
+async function loadPdfDocumentPreview(documentId) {
+  try {
+    const response = await fetch(`/api/knowledge-documents/${documentId}/raw`, { headers: { authorization: `Bearer ${state.token}` } });
+    if (!response.ok) throw new Error('PDF 原件读取失败');
+    const blob = await response.blob(); if (state.documentPreview?.document.id !== documentId || state.documentPreviewMode !== 'original') return;
+    releaseDocumentPreview(); state.documentPreviewUrl = URL.createObjectURL(blob);
+    $('#pdf-document-preview').innerHTML = `<iframe src="${state.documentPreviewUrl}" type="application/pdf" title="PDF 原件预览"></iframe>`;
+  } catch (error) { const target = $('#pdf-document-preview'); if (target) target.innerHTML = `<div class="inline-notice danger">${icon('warning')} ${esc(error.message)}</div>`; }
+}
+async function openKnowledgeDocumentPreview(documentId) {
+  const data = await api(`/api/knowledge-documents/${documentId}/preview`); state.documentPreview = data;
+  state.documentPreviewMode = data.document.parser === 'pdf' ? 'original' : 'text';
+  const pdfTabs = data.document.parser === 'pdf' ? `<div class="segmented"><button data-action="knowledge-document-preview-mode" data-mode="original" class="${state.documentPreviewMode === 'original' ? 'active' : ''}">PDF 原件</button><button data-action="knowledge-document-preview-mode" data-mode="text" class="${state.documentPreviewMode === 'text' ? 'active' : ''}">解析文本</button></div>` : '';
+  openModal(`${data.document.fileName} · 原文预览`, `<div class="document-preview-toolbar"><div><span class="badge info">${esc(data.document.parser)}</span><small>${(data.document.fileSize / 1024).toFixed(1)} KB · 权限内预览</small></div><div>${pdfTabs}<button class="btn btn-sm" data-action="download-knowledge-document" data-id="${esc(documentId)}">${icon('download')} 下载原件</button></div></div><div id="document-preview-body">${knowledgeDocumentPreviewBody()}</div>`, 'DOCUMENT PREVIEW', true);
+  if (state.documentPreviewMode === 'original') await loadPdfDocumentPreview(documentId);
+}
+async function downloadKnowledgeDocument(documentId) {
+  const data = state.documentPreview; if (!data) return;
+  const response = await fetch(`/api/knowledge-documents/${documentId}/raw`, { headers: { authorization: `Bearer ${state.token}` } }); if (!response.ok) throw new Error('原件下载失败');
+  const blob = await response.blob(); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = data.document.fileName; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); toast('原件下载已开始');
+}
+async function openKnowledgeChunks(documentId) {
+  const data = await api(`/api/knowledge-documents/${documentId}/chunks?page=1&pageSize=50`);
+  openModal('知识块', `<div class="inline-notice">${icon('info')} 共 ${data.total} 个知识块，按原始顺序展示。</div><div class="chunk-list">${data.items.map(chunk => `<article class="chunk-item"><div><strong>#${chunk.ordinal + 1} · ${chunk.charCount} 字符</strong><small>${esc(chunk.headingPath || '未命名段落')}</small></div><p>${esc(chunk.content)}</p></article>`).join('')}</div>`, 'KNOWLEDGE CHUNKS', true);
+}
+function retrievalItems(result) {
+  if (!result.items.length) return empty('没有检索到知识', '请先导入文档或调整查询内容。', 'search');
+  return `<div class="inline-notice ${result.rerankStatus === 'degraded' ? 'warning' : 'success'}">${icon('info')} ${result.rerankStatus === 'degraded' ? '当前为向量 + 关键词排序（降级），独立精排模型将在后续阶段接入。' : '模型精排完成'} · 候选 ${result.totalCandidates} 条</div><div class="retrieval-list">${result.items.map((item, index) => `<article class="retrieval-item"><div><strong>[${index + 1}] ${esc(item.documentName)}</strong><span class="badge info">综合 ${item.rerankScore}</span></div><small>向量 ${item.vectorScore} · 关键词 ${item.keywordScore} · 知识块 #${item.ordinal + 1}</small><p>${esc(item.content)}</p></article>`).join('')}</div>`;
+}
+function openKnowledgeSearch(baseId) {
+  openModal('知识库检索测试', `<form id="knowledge-search-form" data-id="${esc(baseId)}" class="form-stack"><label>查询内容<textarea name="query" required placeholder="例如：请假流程需要哪些审批？"></textarea></label><div class="form-actions"><button class="btn" data-action="close-modal" type="button">取消</button><button class="btn btn-primary" type="submit">${icon('search')} 开始检索</button></div></form><div id="knowledge-search-results"></div>`, 'RETRIEVAL & RERANK', true);
+}
+async function pollKnowledgeJob(jobId, baseId) {
+  try {
+    const job = await api(`/api/knowledge-ingest-jobs/${jobId}`); const row = $(`#knowledge-job-${jobId}`);
+    if (row) { row.querySelector('.job-progress span').style.width = `${job.progress}%`; row.querySelector('.mono').textContent = `${job.progress}%`; row.querySelector('strong').textContent = job.currentStage; }
+    if (['queued', 'running'].includes(job.status)) setTimeout(() => pollKnowledgeJob(jobId, baseId), 600);
+    else { toast(job.status === 'completed' ? '知识文档已向量化' : '知识导入失败', job.status === 'completed' ? `${job.totalChunks} 个知识块已写入向量库。` : job.error, job.status === 'completed' ? 'success' : 'error', 7000); if (state.route === 'knowledge') await renderRoute(); if ($('#modal').open) await openKnowledgeDetail(baseId); }
+  } catch (error) { toast('任务状态获取失败', error.message, 'error'); }
+}
 async function renderAgents(renderId) {
   const [agents, runs] = await Promise.all([api('/api/agents'), api('/api/agent-runs')]); if (renderId !== state.renderId) return;
   state.agents = agents.items; state.runs = runs.items; state.bootstrap.agents = state.agents;
@@ -492,7 +582,7 @@ function openModelProviderModal(provider = null) {
   state.providerFetchedModels = [...(item.availableModels ?? [])];
   state.providerAllowedModels = [...(item.allowedModels ?? [])];
   state.providerDefaultQuery = '';
-  openModal(editing ? `编辑 ${item.name}` : '新增模型供应商', `<form id="model-provider-form" data-id="${esc(item.id ?? '')}" class="form-stack"><div class="form-grid"><label>供应商名称<input name="name" value="${esc(item.name ?? '')}" required placeholder="生产 DeepSeek / 本地 Ollama"></label><label>供应商类型<select name="providerType" id="model-provider-type">${baseOptions('model_provider_type', true).map(([code,name]) => `<option value="${esc(code)}" ${code === item.providerType ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label><label class="span-2">API Base URL<input name="baseUrl" value="${esc(item.baseUrl)}" required placeholder="https://api.example.com/v1"><span class="field-hint">OpenAI 兼容端点，模型目录为 /models，调用路径为 /chat/completions</span></label><label>API Key<input name="apiKey" type="password" ${editing ? '' : 'required'} placeholder="${editing ? '留空则保持原密钥不变' : '输入供应商 API Key'}" autocomplete="new-password"><span class="field-hint">只用于服务端调用，加密保存，不回显</span></label><label>状态<select name="status">${baseOptions('enabled_status').map(([code,name]) => `<option value="${code}" ${code === item.status ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label><div class="span-2 model-discovery-panel"><div><strong>从供应商获取模型目录</strong><span id="provider-model-fetch-status">${item.availableModels?.length ? `已加载 ${item.availableModels.length} 个已保存模型` : '填写连接信息后获取，获取失败也可以手工输入'}</span></div><button type="button" class="btn" data-action="discover-provider-models">${icon('refresh')} 获取模型列表</button></div><div class="field-label">默认模型<div class="model-combobox" id="default-model-combobox"><div class="model-combobox-input"><input name="defaultModel" value="${esc(item.defaultModel)}" required placeholder="获取后选择，或直接输入" role="combobox" aria-autocomplete="list" aria-controls="default-model-panel" aria-expanded="false" autocomplete="off"><button type="button" id="default-model-toggle" data-action="toggle-default-model-dropdown" aria-label="展开默认模型列表" aria-expanded="false">${icon('chevron')}</button></div><div class="model-combobox-panel" id="default-model-panel" role="listbox" aria-label="供应商默认模型目录" hidden><div class="model-option-list" id="default-model-list"></div></div></div><span class="field-hint" id="default-model-validation">点击右侧箭头选择，或直接输入自定义模型 ID</span></div><label class="checkbox-label"><input type="checkbox" name="isDefault" ${item.isDefault ? 'checked' : ''}> 设为默认模型供应商</label><div class="span-2 field-label">允许模型<input type="hidden" name="allowedModels" value="${esc(item.allowedModels.join(','))}"><div class="model-combobox" id="allowed-model-combobox"><div class="model-combobox-input model-multiselect-input"><div class="model-multiselect-values"><div id="allowed-model-tags" class="model-tag-list"></div><input id="allowed-model-input" placeholder="搜索、选择或输入自定义模型" role="combobox" aria-autocomplete="list" aria-controls="allowed-model-panel" aria-expanded="false" autocomplete="off"></div><button type="button" id="allowed-model-toggle" data-action="toggle-allowed-model-dropdown" aria-label="展开允许模型列表" aria-expanded="false">${icon('chevron')}</button></div><div class="model-combobox-panel" id="allowed-model-panel" role="listbox" aria-multiselectable="true" aria-label="供应商允许模型目录" hidden><div class="model-selection-toolbar"><span id="allowed-model-selection-count"></span><div><button type="button" id="select-filtered-provider-models" data-action="select-filtered-provider-models">全选当前结果</button><button type="button" data-action="clear-allowed-provider-models">清空</button></div></div><div class="model-option-list" id="allowed-model-list"></div></div></div><span class="field-hint">在同一栏位完成搜索、多选和自定义输入；留空时仅开放默认模型</span></div><label class="span-2">高级设置 JSON<textarea name="settings" style="min-height:130px">${esc(JSON.stringify(item.settings ?? {}, null, 2))}</textarea><span class="field-hint">可设置 modelDiscovery、timeoutMillis、headers、apiVersion 等；敏感 header 不会回显</span></label></div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary">${icon('check')} ${editing ? '保存供应商' : '创建供应商'}</button></div></form>`, 'MODEL PROVIDER', true);
+  openModal(editing ? `编辑 ${item.name}` : '新增模型供应商', `<form id="model-provider-form" data-id="${esc(item.id ?? '')}" class="form-stack"><div class="form-grid"><label>供应商名称<input name="name" value="${esc(item.name ?? '')}" required placeholder="生产 DeepSeek / 本地 Ollama"></label><label>供应商类型<select name="providerType" id="model-provider-type">${baseOptions('model_provider_type', true).map(([code,name]) => `<option value="${esc(code)}" ${code === item.providerType ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label><label class="span-2">API Base URL<input name="baseUrl" value="${esc(item.baseUrl)}" required placeholder="https://api.example.com/v1"><span class="field-hint">OpenAI 兼容端点，模型目录为 /models，调用路径为 /chat/completions</span></label><label>API Key<input name="apiKey" type="password" ${editing ? '' : 'required'} placeholder="${editing ? '留空则保持原密钥不变' : '输入供应商 API Key'}" autocomplete="new-password"><span class="field-hint">只用于服务端调用，加密保存，不回显</span></label><label>状态<select name="status">${baseOptions('enabled_status').map(([code,name]) => `<option value="${code}" ${code === item.status ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label><div class="span-2 model-discovery-panel"><div><strong>从供应商获取模型目录</strong><span id="provider-model-fetch-status">${item.availableModels?.length ? `已加载 ${item.availableModels.length} 个已保存模型` : '填写连接信息后获取，获取失败也可以手工输入'}</span></div><button type="button" class="btn" data-action="discover-provider-models">${icon('refresh')} 获取模型列表</button></div><div class="field-label">默认模型<div class="model-combobox" id="default-model-combobox"><div class="model-combobox-input"><input name="defaultModel" value="${esc(item.defaultModel)}" required placeholder="获取后选择，或直接输入" role="combobox" aria-autocomplete="list" aria-controls="default-model-panel" aria-expanded="false" autocomplete="off"><button type="button" id="default-model-toggle" data-action="toggle-default-model-dropdown" aria-label="展开默认模型列表" aria-expanded="false">${icon('chevron')}</button></div><div class="model-combobox-panel" id="default-model-panel" role="listbox" aria-label="供应商默认模型目录" hidden><div class="model-option-list" id="default-model-list"></div></div></div><span class="field-hint" id="default-model-validation">点击右侧箭头选择，或直接输入自定义模型 ID</span></div><label class="checkbox-label"><input type="checkbox" name="isDefault" ${item.isDefault ? 'checked' : ''}> 设为默认模型供应商</label><div class="span-2 field-label">允许模型<input type="hidden" name="allowedModels" value="${esc(item.allowedModels.join(','))}"><div class="model-combobox" id="allowed-model-combobox"><div class="model-combobox-input model-multiselect-input"><div class="model-multiselect-values"><div id="allowed-model-tags" class="model-tag-list"></div><input id="allowed-model-input" placeholder="搜索、选择或输入自定义模型" role="combobox" aria-autocomplete="list" aria-controls="allowed-model-panel" aria-expanded="false" autocomplete="off"></div><button type="button" id="allowed-model-toggle" data-action="toggle-allowed-model-dropdown" aria-label="展开允许模型列表" aria-expanded="false">${icon('chevron')}</button></div><div class="model-combobox-panel" id="allowed-model-panel" role="listbox" aria-multiselectable="true" aria-label="供应商允许模型目录" hidden><div class="model-selection-toolbar"><span id="allowed-model-selection-count"></span><div><button type="button" id="select-filtered-provider-models" data-action="select-filtered-provider-models">全选当前结果</button><button type="button" data-action="clear-allowed-provider-models">清空</button></div></div><div class="model-option-list" id="allowed-model-list"></div></div></div><span class="field-hint">在同一栏位完成搜索、多选和自定义输入；留空时仅开放默认模型</span></div><label class="span-2">高级设置 JSON<textarea name="settings" style="min-height:130px">${esc(JSON.stringify(item.settings ?? {}, null, 2))}</textarea><span class="field-hint">可设置 modelDiscovery、timeoutMillis、contextWindowTokens、outputReserveTokens、headers、apiVersion 等；敏感 header 不会回显</span></label></div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary">${icon('check')} ${editing ? '保存供应商' : '创建供应商'}</button></div></form>`, 'MODEL PROVIDER', true);
   renderProviderModelControls();
 }
 function showProviderTestResult(provider) {
@@ -523,6 +613,69 @@ async function renderMiddleware(renderId) {
   const config = state.middleware.config[name] ?? {};
   const healthy = item.status === 'ready';
   openModal(`${label} · 配置与运行详情`, `<div class="middleware-modal-summary"><span class="middleware-icon">${icon(iconName)}</span><div><strong>${esc(desc)}</strong><small>configured provider → active provider</small></div>${badge(item.status, healthy ? '连接正常' : item.status === 'degraded' ? '已执行回退' : '连接异常')}</div><div class="decision-banner ${healthy ? 'allow' : 'deny'}" style="margin:16px 0"><strong>${esc(item.configured ?? config.provider ?? 'unknown')} ${icon('arrow')} ${esc(item.active ?? item.configured ?? 'unknown')}</strong><span>${item.latencyMs !== undefined ? `健康检查 ${item.latencyMs} ms` : '服务启动时完成校验'}</span></div>${item.detail || item.error ? `<div class="inline-notice danger" style="margin-bottom:14px">${icon('warning')} ${esc(item.detail || item.error)}</div>` : `<div class="inline-notice success" style="margin-bottom:14px">${icon('check')} 当前组件已完成配置校验、初始化与健康检查。</div>`}<dl class="detail-grid"><dt>组件类型</dt><dd>${esc(label)}</dd><dt>配置 Provider</dt><dd class="mono">${esc(item.configured ?? config.provider ?? '—')}</dd><dt>实际 Provider</dt><dd class="mono">${esc(item.active ?? item.configured ?? '—')}</dd><dt>运行状态</dt><dd>${esc(item.status)}</dd></dl>${jsonDetails(item.health ?? {}, '查看健康检查返回值')}<h3 style="margin:18px 0 8px;font-size:12px">脱敏配置</h3><div class="inline-notice">${icon('shield')} 密码、访问密钥和 Token 不会回显；修改配置文件后需重启服务。</div><pre style="margin-top:12px;background:#0b1424;border:1px solid var(--border);border-radius:8px">${pretty(config)}</pre><div class="form-actions"><button class="btn btn-primary" data-action="close-modal">完成</button></div>`, 'INTEGRATION DETAIL');
+}
+async function renderChat(renderId) {
+  const [sessionData, knowledgeData] = await Promise.all([api('/api/ai/sessions'), api('/api/knowledge-bases')]); const sessions = sessionData.items; if (renderId !== state.renderId) return;
+  state.knowledgeBases = knowledgeData.items; state.chatSessions = sessions; if (!sessions.some(item => item.id === state.chatSessionId)) state.chatSessionId = sessions[0]?.id ?? null;
+  const current = sessions.find(item => item.id === state.chatSessionId); const messages = current ? (await api(`/api/ai/sessions/${current.id}/messages`)).items : [];
+  if (renderId !== state.renderId) return; state.chatMessages = messages;
+  main.innerHTML = `${pageHead('AI CONVERSATION', 'AI 会话', '通过对话完成任务，并查看知识检索、上下文压缩、记忆和工具执行证据。', `<button class="btn btn-primary" data-action="new-chat-session">${icon('plus')} 新建会话</button>`)}<div class="chat-layout"><aside class="card chat-session-panel"><div class="card-head"><h2>会话</h2><span class="badge neutral">${sessions.length}</span></div><div class="chat-session-list">${sessions.map(item => `<button class="chat-session-item ${item.id === state.chatSessionId ? 'active' : ''}" data-action="select-chat" data-id="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(agentName(item.agentId))} · ${item.knowledgeBaseIds.length} 个知识库</small><span>v${item.contextVersion}</span></button>`).join('') || '<p class="muted">暂无会话，点击“新建会话”开始。</p>'}</div></aside><section class="card chat-workspace">${current ? `<div class="chat-header"><div><strong>${esc(current.title)}</strong><small>${esc(agentName(current.agentId))} · 上下文 v${current.contextVersion} · 自动压缩</small></div><div><button class="btn btn-sm" data-action="chat-memory" data-id="${esc(current.id)}">${icon('database')} 记忆</button></div></div><div class="chat-messages">${messages.map(message => `<article class="chat-message ${message.role}"><div class="chat-message-role">${message.role === 'user' ? icon('user') : icon('bot')}<span>${message.role === 'user' ? '你' : esc(agentName(current.agentId))}</span><small>${date(message.createdAt)}</small></div><div class="chat-message-content">${esc(message.content)}</div>${message.runId ? `<button class="chat-evidence-link" data-action="chat-evidence" data-id="${esc(message.runId)}">${icon('eye')} 查看运行与引用证据</button>` : ''}</article>`).join('') || empty('开始第一个任务', 'Agent 会根据任务检索知识库并调用权限内工具。', 'bot')}</div><form id="chat-message-form" class="chat-composer"><textarea name="content" required placeholder="向 Agent 下发任务，例如：请假需要经过哪些审批？"></textarea><div><span>知识检索、精排和工具权限将在每次任务中独立执行</span><button class="btn btn-primary" type="submit">${icon('play')} 发送任务</button></div></form>` : empty('创建 AI 会话', '选择 Agent 和知识库后开始对话。', 'bot')}</section></div>`;
+}
+function openChatSessionModal() {
+  const agents = state.bootstrap.agents.filter(agent => agent.status === 'active'); const bases = state.knowledgeBases ?? [];
+  openModal('新建 AI 会话', `<form id="chat-session-form" class="form-stack"><div class="form-grid"><label>会话标题<input name="title" placeholder="制度咨询与业务办理"></label><label>项目 ID<input name="projectId" value="project-default" required></label><label class="span-2">执行 Agent<select name="agentId">${agents.map(agent => `<option value="${agent.id}">${esc(agent.name)} · ${esc(agent.config?.execution?.model ?? '')}</option>`).join('')}</select></label></div><fieldset class="import-mode"><legend>关联知识库</legend>${bases.length ? bases.map(base => `<label><input type="checkbox" name="knowledgeBaseIds" value="${esc(base.id)}"><span><strong>${esc(base.name)}</strong><small>${esc(base.embeddingModel)} · ${base.chunkCount} 个知识块</small></span></label>`).join('') : '<p class="muted">暂无知识库，可先创建纯任务会话。</p>'}</fieldset><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('check')} 创建会话</button></div></form>`, 'AI SESSION');
+}
+async function pollChatRun(runId) {
+  state.chatPolls ??= new Map(); if (state.chatPolls.get(runId)) return; state.chatPolls.set(runId, true);
+  try {
+    const run = await api(`/api/ai/runs/${runId}`);
+    if (['queued', 'running'].includes(run.status)) { setTimeout(() => { state.chatPolls.delete(runId); pollChatRun(runId); }, 600); return; }
+    if (state.route === 'chat') await renderRoute();
+    toast(run.status === 'completed' ? 'Agent 已完成任务' : 'Agent 任务未成功', run.status === 'completed' ? '可查看检索、上下文和工具执行证据。' : run.error, run.status === 'completed' ? 'success' : 'error');
+  } finally { state.chatPolls.delete(runId); }
+}
+function chatEvidenceContent(data) {
+  const tab = state.chatEvidenceTab ?? 'timeline';
+  const tabs = `<div class="segmented">${[['timeline','运行时间线'],['context','上下文'],['retrieval','知识引用']].map(([key,label]) => `<button class="${tab === key ? 'active' : ''}" data-action="chat-evidence-tab" data-tab="${key}">${label}</button>`).join('')}</div>`;
+  let content;
+  if (tab === 'context') content = data.snapshot ? `<dl class="detail-grid"><dt>上下文哈希</dt><dd class="mono">${esc(data.snapshot.contextHash)}</dd><dt>Token 预算</dt><dd>${pretty(data.snapshot.tokenBudget)}</dd><dt>摘要</dt><dd>${data.snapshot.summaryIds.length} 个</dd><dt>记忆对象</dt><dd>${data.snapshot.memoryObjectIds.length} 个</dd></dl><details class="json-details" open><summary>查看实际模型上下文</summary><pre>${esc(data.snapshot.prompt)}</pre></details>` : empty('暂无上下文快照', '任务尚未进入模型规划阶段。', 'layers');
+  else if (tab === 'retrieval') content = data.retrieval.length ? `<div class="retrieval-list">${data.retrieval.map(item => `<article class="retrieval-item"><div><strong>[知识 ${item.finalRank}] ${esc(item.documentName)}</strong><span class="badge info">精排 ${item.rerankScore}</span></div><small>向量 ${item.vectorScore} · 关键词 ${item.keywordScore}</small><p>${esc(item.content)}</p></article>`).join('')}</div>` : empty('本次没有知识召回', '该任务可能只使用会话上下文或工具。', 'search');
+  else content = `<div class="run-timeline">${data.events.map(event => `<div class="run-timeline-item"><span></span><div><strong>${esc(event.stage)} · ${esc(event.type)}</strong><small>${date(event.createdAt)}</small><pre>${pretty(event.payload)}</pre></div></div>`).join('')}</div>`;
+  return `${tabs}<div style="margin-top:16px">${content}</div>`;
+}
+async function openChatEvidence(runId) {
+  const data = await api(`/api/ai/runs/${runId}/evidence`); state.chatEvidence = data; state.chatEvidenceRun = runId; state.chatEvidenceTab ??= 'timeline';
+  openModal('AI 运行与引用证据', chatEvidenceContent(data), 'CONTEXT & EVIDENCE', true);
+}
+async function openChatMemory(sessionId) {
+  const data = await api(`/api/ai/sessions/${sessionId}/memory`);
+  openModal('会话记忆对象', `<div class="inline-notice">${icon('info')} 重复出现的对象会自动激活。缓存命中前仍会检查会话权限和 TTL。</div><div class="memory-list">${data.items.map(item => `<article class="memory-item"><div><strong>${esc(item.canonicalKey)}</strong><small>${esc(item.objectType)} · ${item.status} · v${item.version}</small></div><p>${esc(item.value.text ?? '')}</p><div><span>出现 ${item.occurrenceCount} 次 · 复用 ${item.hitCount} 次 · ${date(item.expiresAt)} 到期</span><button class="icon-btn danger" data-action="delete-memory" data-session="${esc(sessionId)}" data-id="${esc(item.id)}" aria-label="删除记忆">${icon('trash')}</button></div></article>`).join('') || empty('暂无记忆对象', '重复提及客户号、项目号或明确要求记住信息后会生成。', 'database')}</div>`, 'CONVERSATION MEMORY', true);
+}
+const toolStatusMeta = { temporary_active: ['临时可用', 'info'], pending_approval: ['等待审批', 'warning'], project_active: ['项目常用', 'success'], suspended: ['已停用', 'unknown'], rejected: ['已驳回', 'danger'], deprecated: ['已废弃', 'unknown'] };
+async function renderTools(renderId) {
+  const data = await api('/api/tools'); if (renderId !== state.renderId) return; state.tools = data.items;
+  const filter = filtersFor('tools'); const items = data.items.filter(item => queryMatch(filter.query, item.name, item.toolKey, item.projectId, item.description) && (filter.status === 'all' || item.status === filter.status) && (filter.scope === 'all' || item.scope === filter.scope));
+  const filters = filterBar('tools', [{ type: 'search', name: 'query', label: '搜索工具', placeholder: '搜索名称、标识或项目' }, { name: 'status', label: '全部状态', options: Object.entries(toolStatusMeta).map(([value, [label]]) => [value, label]) }, { name: 'scope', label: '全部范围', options: [['temporary', '临时工具'], ['project', '项目工具']] }], items.length, data.items.length);
+  main.innerHTML = `${pageHead('TOOL LIFECYCLE', '工具池', '临时工具按版本统计使用量，达到阈值后经管理员审批升级为项目级工具。', state.user.role === 'admin' ? `<button class="btn btn-primary" data-action="new-tool">${icon('plus')} 登记工具</button>` : '')}${filters}${items.length ? `<section class="knowledge-grid">${items.map(tool => { const [statusLabel, statusType] = toolStatusMeta[tool.status] ?? [tool.status, 'unknown']; const stats = tool.stats ?? {}; return `<article class="card knowledge-card"><div class="knowledge-card-head"><span class="agent-avatar">${icon('plug')}</span><div><strong>${esc(tool.name)}</strong><small>${esc(tool.toolKey)} · v${tool.version}</small></div>${badge(statusType, statusLabel)}</div><p>${esc(tool.description || '暂无描述')}</p><div class="knowledge-stats"><span><strong>${stats.callCount ?? 0}</strong><small>调用</small></span><span><strong>${stats.successCount ?? 0}</strong><small>成功</small></span><span><strong>${stats.distinctSessionCount ?? 0}</strong><small>会话</small></span></div><div class="knowledge-model"><span>${icon('layers')} ${esc(tool.projectId)}</span><small>${esc(tool.manifest?.interfaceCode ?? '')}</small></div><div class="model-provider-actions"><button class="btn btn-sm" data-action="execute-tool" data-id="${esc(tool.id)}">${icon('play')} 调用</button><button class="btn btn-sm" data-action="tool-upgrades" data-id="${esc(tool.id)}">${icon('audit')} 记录</button>${state.user.role === 'admin' ? `<button class="btn btn-sm" data-action="new-tool-version" data-id="${esc(tool.id)}">${icon('plus')} 新版本</button>${tool.status === 'pending_approval' ? `<button class="btn btn-sm btn-primary" data-action="tool-transition" data-transition="approve" data-id="${esc(tool.id)}">${icon('check')} 通过</button><button class="btn btn-sm btn-danger" data-action="tool-transition" data-transition="reject" data-id="${esc(tool.id)}">${icon('x')} 驳回</button>` : ''}${['temporary_active', 'project_active'].includes(tool.status) ? `<button class="btn btn-sm btn-danger" data-action="tool-transition" data-transition="suspend" data-id="${esc(tool.id)}">${icon('x')} 停用</button>` : ''}${tool.status === 'project_active' ? `<button class="btn btn-sm" data-action="tool-transition" data-transition="deprecate" data-id="${esc(tool.id)}">废弃</button>` : ''}` : ''}</div></article>`; }).join('')}</section>` : `<section class="card">${empty('暂无匹配工具', '登记新工具或在 AI 会话中让 Agent 提议创建工具。', 'plug')}</section>`}`;
+}
+function openToolModal() {
+  openModal('登记临时工具', `<form id="tool-form" class="form-stack"><div class="inline-notice">${icon('shield')} 当前仅支持将已注册接口封装为工具，避免 Agent 直接创建任意可执行代码。</div><div class="form-grid"><label>工具名称<input name="name" required placeholder="客户查询工具"></label><label>工具标识<input name="toolKey" required pattern="[a-zA-Z][a-zA-Z0-9_.\\-]{2,}" placeholder="tool_customer_read"></label><label>所属项目<input name="projectId" value="project-default" required></label><label>所属 Agent<select name="agentId" required>${state.bootstrap.agents.filter(agent => agent.status === 'active').map(agent => `<option value="${agent.id}">${esc(agent.name)}</option>`).join('')}</select></label><label>关联接口<select name="interfaceCode">${state.bootstrap.interfaces.map(item => `<option value="${item.code}">${esc(item.code)} · ${esc(item.name)}</option>`).join('')}</select></label><label>风险等级<select name="riskLevel">${baseOptions('risk_level', true).map(([code,name]) => `<option value="${code}">${esc(name)} · ${code}</option>`).join('')}</select></label><label class="span-2">描述<textarea name="description" placeholder="说明用途、输入输出和适用范围"></textarea></label></div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('check')} 登记为临时工具</button></div></form>`, 'TEMPORARY TOOL');
+}
+function openToolExecuteModal(toolId) {
+  const tool = state.tools.find(item => item.id === toolId);
+  openModal(`调用 ${tool.name}`, `<form id="tool-execute-form" data-id="${esc(toolId)}" class="form-stack"><label>执行 Agent<select name="agentId">${state.bootstrap.agents.filter(agent => agent.status === 'active').map(agent => `<option value="${agent.id}" ${agent.id === tool.createdByAgentId ? 'selected' : ''}>${esc(agent.name)}</option>`).join('')}</select><span class="field-hint">临时工具仅允许创建它的 Agent 调用；Gateway 会再次校验接口权限。</span></label><label>会话 ID（用于统计）<input name="sessionId" value="${esc(state.chatSessionId ?? '')}" placeholder="可选"></label><label>输入参数 JSON<textarea name="inputJson" style="min-height:140px">{}</textarea></label><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('play')} 执行工具</button></div></form><div id="tool-execute-result"></div>`, 'TOOL EXECUTION', true);
+}
+function openToolTransitionModal(toolId, action) {
+  const tool = state.tools.find(item => item.id === toolId); const labels = { approve: '审批通过', reject: '驳回升级', suspend: '停用工具', deprecate: '废弃工具' };
+  openModal(`${labels[action]} · ${tool.name}`, `<form id="tool-transition-form" data-id="${esc(toolId)}" data-transition="${action}" class="form-stack"><div class="inline-notice ${action === 'approve' ? 'success' : 'danger'}">${icon('warning')} 当前状态：${esc(tool.status)}。操作会写入工具升级记录。</div><label>审批/操作说明<textarea name="comment" placeholder="记录判断依据"></textarea></label><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn ${action === 'approve' ? 'btn-primary' : 'btn-danger'}" type="submit">确认${labels[action]}</button></div></form>`, 'TOOL LIFECYCLE');
+}
+function openToolVersionModal(toolId) {
+  const tool = state.tools.find(item => item.id === toolId);
+  openModal(`创建 ${tool.toolKey} 新版本`, `<form id="tool-version-form" data-id="${esc(toolId)}" class="form-stack"><label>版本名称<input name="name" value="${esc(tool.name)} v${tool.version + 1}" required></label><label>关联接口<select name="interfaceCode">${state.bootstrap.interfaces.map(item => `<option value="${item.code}" ${item.code === tool.manifest?.interfaceCode ? 'selected' : ''}>${esc(item.code)} · ${esc(item.name)}</option>`).join('')}</select></label><label>风险等级<select name="riskLevel">${baseOptions('risk_level', true).map(([code,name]) => `<option value="${code}" ${code === tool.riskLevel ? 'selected' : ''}>${esc(name)} · ${code}</option>`).join('')}</select></label><label>描述<textarea name="description">${esc(tool.description)}</textarea></label><div class="inline-notice">${icon('info')} 新版本会重新成为临时工具并独立统计，原项目版本不受影响。</div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">创建临时版本</button></div></form>`, 'TOOL VERSION');
+}
+async function openToolUpgrades(toolId) {
+  const data = await api(`/api/tools/${toolId}/upgrades`);
+  openModal('工具状态与升级记录', `<div class="run-timeline">${data.items.map(item => `<div class="run-timeline-item"><span></span><div><strong>${esc(item.fromStatus)} → ${esc(item.toStatus)}</strong><small>${date(item.createdAt)} · ${esc(item.reviewedBy ?? item.requestedBy)}</small><p>${esc(item.reviewComment ?? '')}</p><pre>${pretty(item.trigger)}</pre></div></div>`).join('') || empty('暂无状态记录', '工具达到阈值或管理员操作后会生成记录。', 'audit')}</div>`, 'TOOL AUDIT', true);
 }
 async function renderAudit(renderId) {
   state.auditPage ??= 1; state.auditPageSize ??= 20;
@@ -585,6 +738,26 @@ document.addEventListener('click', async event => {
     else if (action === 'permission-filter') { state.permissionSubjectType = button.dataset.type; state.permissionPage = 1; await renderRoute(); }
     else if (action === 'delete-permission') { const rule = state.permissions.find(item => item.id === recordId); openModal('删除授权规则', `<div class="inline-notice danger">${icon('warning')} 删除后，后续调用会立即重新按默认拒绝求值；已经开始的步骤仍会独立复核。</div><dl class="detail-grid" style="margin-top:16px"><dt>主体</dt><dd>${esc(subjectName(rule.subjectType, rule.subjectId))}</dd><dt>接口</dt><dd class="mono">${esc(rule.interfaceCode)}</dd><dt>决策 / 范围</dt><dd>${esc(rule.effect)} / ${esc(scopeLabel(rule.recordScope))}</dd></dl><div class="form-actions"><button class="btn" data-action="close-modal">取消</button><button class="btn btn-danger" data-action="confirm-delete-permission" data-id="${esc(rule.id)}">确认删除</button></div>`, 'POLICY CHANGE'); }
     else if (action === 'confirm-delete-permission') await busy(button, async () => { await api(`/api/permissions/${recordId}`, { method: 'DELETE' }); closeModal(); state.permissionResult = null; toast('授权规则已删除', '后续权限求值立即生效。'); await renderRoute(); });
+    else if (action === 'new-chat-session') openChatSessionModal();
+    else if (action === 'select-chat') { state.chatSessionId = recordId; state.chatEvidenceTab = 'timeline'; await renderRoute(); }
+    else if (action === 'chat-evidence') await openChatEvidence(recordId);
+    else if (action === 'chat-evidence-tab') { state.chatEvidenceTab = button.dataset.tab; $('#modal-body').innerHTML = chatEvidenceContent(state.chatEvidence); }
+    else if (action === 'chat-memory') await openChatMemory(recordId);
+    else if (action === 'delete-memory') { await api(`/api/ai/sessions/${button.dataset.session}/memory/${recordId}`, { method: 'DELETE' }); toast('记忆对象已删除'); await openChatMemory(button.dataset.session); }
+    else if (action === 'new-tool') openToolModal();
+    else if (action === 'execute-tool') openToolExecuteModal(recordId);
+    else if (action === 'tool-transition') openToolTransitionModal(recordId, button.dataset.transition);
+    else if (action === 'new-tool-version') openToolVersionModal(recordId);
+    else if (action === 'tool-upgrades') await openToolUpgrades(recordId);
+    else if (action === 'new-knowledge-base') openKnowledgeBaseModal();
+    else if (action === 'knowledge-detail') await openKnowledgeDetail(recordId);
+    else if (action === 'import-knowledge') openKnowledgeImportModal(recordId);
+    else if (action === 'preview-knowledge-document') await openKnowledgeDocumentPreview(recordId);
+    else if (action === 'knowledge-document-preview-mode') { state.documentPreviewMode = button.dataset.mode; $$('#modal [data-action="knowledge-document-preview-mode"]').forEach(item => item.classList.toggle('active', item === button)); $('#document-preview-body').innerHTML = knowledgeDocumentPreviewBody(); if (state.documentPreviewMode === 'original') await loadPdfDocumentPreview(state.documentPreview.document.id); }
+    else if (action === 'download-knowledge-document') await downloadKnowledgeDocument(recordId);
+    else if (action === 'knowledge-chunks') await openKnowledgeChunks(recordId);
+    else if (action === 'search-knowledge') openKnowledgeSearch(recordId);
+    else if (action === 'preview-knowledge-chunks') await busy(button, async () => { const form = $('#knowledge-import-form'); const result = await api(`/api/knowledge-bases/${form.dataset.id}/chunk-preview`, { method: 'POST', body: knowledgeImportPayload(form) }); $('#knowledge-chunk-preview').innerHTML = renderKnowledgeChunkPreview(result); });
     else if (action === 'new-base-data') openBaseDataModal();
     else if (action === 'edit-base-data') openBaseDataModal(state.baseData.find(item => item.id === recordId));
     else if (action === 'delete-base-data') {
@@ -699,6 +872,8 @@ document.addEventListener('change', async event => {
     const item = state.importPreview?.items.find(row => row.code === event.target.dataset.importCode);
     if (item) { item.selected = event.target.checked; const count = state.importPreview.items.filter(row => row.selected).length; $('#import-selected-count').textContent = `${count} 项待导入`; }
   }
+  if (event.target.id === 'knowledge-chunk-strategy') updateKnowledgeChunkFields();
+  if (event.target.id === 'knowledge-file') { const file = event.target.files[0]; state.knowledgeImportFile = file ? await knowledgeFilePayload(file) : null; }
   if (event.target.id === 'agent-execution-provider') { $('#agent-execution-model').innerHTML = agentModelOptions(event.target.value); updateAgentModelDescription(event.target.value); }
   if (event.target.matches('[data-filter]')) { const form = event.target.closest('[data-filter-form]'); if (form) { updateFilters(form); await renderRoute(); } }
   if (event.target.id === 'permission-subject-type') $('#permission-subject-id').innerHTML = permissionSubjectOptions(event.target.value);
@@ -754,6 +929,40 @@ document.addEventListener('submit', async event => {
         const payload = { ...values, fields: values.fields.split(',').map(item => item.trim()).filter(Boolean), connector: { type: values.connectorType, ...(values.connectorType === 'http' ? { baseUrl: values.baseUrl } : {}) } };
         delete payload.connectorType; delete payload.baseUrl;
         const editing = form.dataset.editing === 'true'; payload.enabled = values.enabled === undefined ? true : values.enabled === 'true'; const result = await api(editing ? `/api/interfaces/${encodeURIComponent(form.dataset.code)}` : '/api/interfaces', { method: editing ? 'PATCH' : 'POST', body: payload }); state.bootstrap = await api('/api/bootstrap'); closeModal(); toast(editing ? '接口已更新' : '接口已登记', `${result.code} 现在可以配置权限并由 Agent 调用。`); await renderRoute();
+      }
+      if (form.getAttribute('id') === 'chat-session-form') {
+        const knowledgeBaseIds = $$('input[name="knowledgeBaseIds"]:checked').map(input => input.value);
+        const result = await api('/api/ai/sessions', { method: 'POST', body: { title: values.title, projectId: values.projectId, agentId: values.agentId, knowledgeBaseIds } });
+        state.chatSessionId = result.id; closeModal(); toast('AI 会话已创建'); await renderRoute();
+      }
+      if (form.getAttribute('id') === 'chat-message-form') {
+        const sessionId = state.chatSessionId; const run = await api(`/api/ai/sessions/${sessionId}/messages`, { method: 'POST', body: { content: values.content } });
+        form.reset(); await renderRoute(); pollChatRun(run.id);
+      }
+      if (form.getAttribute('id') === 'tool-form') {
+        await api('/api/tools', { method: 'POST', body: values }); closeModal(); toast('临时工具已登记', '使用频率达到阈值后仍需管理员审批。'); await renderRoute();
+      }
+      if (form.getAttribute('id') === 'tool-execute-form') {
+        const result = await api(`/api/tools/${form.dataset.id}/execute`, { method: 'POST', body: { agentId: values.agentId, sessionId: values.sessionId || undefined, input: JSON.parse(values.inputJson) } });
+        $('#tool-execute-result').innerHTML = `<details class="json-details" open><summary>执行结果</summary><pre>${pretty(result)}</pre></details>`; toast('工具执行完成'); await renderRoute();
+      }
+      if (form.getAttribute('id') === 'tool-transition-form') {
+        const result = await api(`/api/tools/${form.dataset.id}/${form.dataset.transition}`, { method: 'POST', body: { comment: values.comment } }); closeModal(); toast('工具状态已更新', `${result.name} · ${result.status}`); await renderRoute();
+      }
+      if (form.getAttribute('id') === 'tool-version-form') {
+        const result = await api(`/api/tools/${form.dataset.id}/versions`, { method: 'POST', body: values }); closeModal(); toast('工具新版本已创建', `v${result.version} · ${result.status}`); await renderRoute();
+      }
+      if (form.getAttribute('id') === 'knowledge-base-form') {
+        const profile = state.knowledgeProfiles[Number(values.profileIndex)];
+        const result = await api('/api/knowledge-bases', { method: 'POST', body: { name: values.name, description: values.description, departmentId: values.departmentId, embeddingProviderId: profile.providerId, embeddingModel: profile.model, remoteContentPolicy: values.remoteContentPolicy } });
+        closeModal(); toast('知识库已创建', `${result.name} · ${result.embeddingModel} · ${result.embeddingDimension ?? '待检测'} 维`); await renderRoute();
+      }
+      if (form.getAttribute('id') === 'knowledge-import-form') {
+        const baseId = form.dataset.id; const job = await api(`/api/knowledge-bases/${baseId}/ingest-jobs`, { method: 'POST', body: knowledgeImportPayload(form) });
+        closeModal(); toast('导入任务已创建', '正在解析、切分并向量化文档。'); await renderRoute(); await openKnowledgeDetail(baseId); pollKnowledgeJob(job.id, baseId);
+      }
+      if (form.getAttribute('id') === 'knowledge-search-form') {
+        const result = await api(`/api/knowledge-bases/${form.dataset.id}/search`, { method: 'POST', body: { query: values.query } }); $('#knowledge-search-results').innerHTML = retrievalItems(result);
       }
       if (form.getAttribute('id') === 'agent-form') {
         const agentId = form.dataset.id; const existing = state.agents.find(agent => agent.id === agentId); const payload = { ...values, config: { ...(existing?.config ?? {}), execution: { provider: values.executionProvider === 'deterministic' ? 'deterministic' : 'openai-compatible', providerId: values.executionProvider, model: values.executionModel, temperature: existing?.config?.execution?.temperature ?? 0 } } }; delete payload.executionProvider; delete payload.executionModel; const result = await api(agentId ? `/api/agents/${encodeURIComponent(agentId)}` : '/api/agents', { method: agentId ? 'PATCH' : 'POST', body: payload }); state.bootstrap = await api('/api/bootstrap'); state.selectedAgent = result.id; closeModal(); toast(agentId ? 'Agent 已更新' : 'Agent 已注册', agentId ? `已保存为 v${result.version}，后续任务立即使用新配置。` : '请继续为它配置独立的接口权限。'); await renderRoute();
