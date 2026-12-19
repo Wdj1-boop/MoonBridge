@@ -135,10 +135,17 @@ Configuration supports `extends`, `${ENV_NAME:-default}` interpolation, validati
 
 ## Project Layout
 
-- `apps/web`: Web application, domain modules, infrastructure adapters, browser resources, and tests.
+- `apps/web/app.mjs`: composition root; creates services, wires dependencies, and owns HTTP startup/shutdown only.
+- `apps/web/interfaces/`: API layer. `routes/api-router.mjs` registers HTTP endpoints; `http/response.mjs` handles request bodies, responses, authentication tokens, and pagination helpers.
+- `apps/web/domain/`: business layer, split into `identity/`, `interfaces/`, `agents/`, `conversations/`, `knowledge/`, `integrations/`, `tools/`, and `configuration/` by business responsibility.
+- `apps/web/models/`: model layer. Contains provider management, Agent model selection, OpenAI-compatible Agent adapters, and local/remote vector-model adapters.
+- `apps/web/infrastructure/`: data-access and external-call layer. Contains `persistence/` (SQLite/PostgreSQL/MySQL store), `connectors/` (legacy HTTP), `middleware/` (component lifecycle), and `vectors/` (vector persistence/search).
+- `apps/web/config/`: configuration loading and validation; `apps/web/common/`: shared utilities; `apps/web/public/`: browser resources; `apps/web/tests/`: API and browser verification.
 - `apps/core-demo`: runnable MoonBit P0 demonstration.
 - `kernel`: MoonBit safety kernel, white-box tests, and machine-readable contracts.
 - `config`: runtime configuration and bootstrap data.
+
+Dependency direction is API routes → domain services → model/infrastructure adapters. Business rules do not belong in HTTP handlers, model adapters do not own API routes, and no legacy forwarding copies are retained.
 
 ## Verification
 

@@ -18,4 +18,15 @@ const clientSource = fs.readFileSync(path.join(root, 'apps/web/public/app.js'), 
 for (const helper of ['renderRoute', 'setRoute', 'runStatusLabel', 'uniqueOptions', 'listPager', 'listParams']) {
   if (!new RegExp(`function ${helper}\\s*\\(`).test(clientSource)) throw new Error(`CLIENT_HELPER_CONTRACT: missing ${helper}()`);
 }
+for (const file of files('apps/web')) {
+  const source = fs.readFileSync(file, 'utf8');
+  for (const match of source.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
+    const target = path.resolve(path.dirname(file), match[1]);
+    if (!fs.existsSync(target)) {
+      console.error(`RELATIVE_IMPORT_NOT_FOUND: ${file}: ${match[1]}`);
+      process.exit(1);
+    }
+  }
+}
+
 console.log('All application modules passed syntax checks.');

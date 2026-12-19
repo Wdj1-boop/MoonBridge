@@ -7,9 +7,9 @@ import { createApplication } from '../app.mjs';
 import { loadConfig } from '../config/loader.mjs';
 import { createLegacyDemoServer } from '../../examples/legacy-server.mjs';
 import { publicAgent, publicUser } from '../common/utils.mjs';
-import { decimalToCents, centsToDecimal } from '../domain/integration-executor.mjs';
-import { selectEntity } from '../domain/integration-normalizer.mjs';
-import { IntegrationPlanner } from '../domain/integration-planner.mjs';
+import { decimalToCents, centsToDecimal } from '../domain/integrations/integration-executor.mjs';
+import { selectEntity } from '../domain/integrations/integration-normalizer.mjs';
+import { IntegrationPlanner } from '../domain/integrations/integration-planner.mjs';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbridge-integration-'));
 let app; let legacy; let base; let token; let salesToken; let financeToken;

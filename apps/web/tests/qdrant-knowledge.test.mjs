@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QdrantVectors } from '../infrastructure/middleware.mjs';
+import { QdrantVectors } from '../infrastructure/middleware/manager.mjs';
 
 test('Qdrant knowledge adapter creates dimension-specific collections and unique point IDs', async () => {
   const original = globalThis.fetch; const calls = [];

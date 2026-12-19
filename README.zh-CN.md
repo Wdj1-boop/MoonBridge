@@ -134,6 +134,18 @@ npm install pg mysql2 redis minio amqplib
 
 配置支持 `extends`、`${ENV_NAME:-default}`、校验、初始化、异常回退和统一关闭。页面只返回脱敏配置。
 
+## 项目结构
+
+- `apps/web/app.mjs`：依赖装配根，只负责创建服务、注入依赖以及 HTTP 启动/关闭。
+- `apps/web/interfaces/`：接口层。`routes/api-router.mjs` 注册 HTTP 路由；`http/response.mjs` 处理请求体、响应、认证 Token 和分页辅助。
+- `apps/web/domain/`：业务逻辑层，按职责分为 `identity/`（身份权限）、`interfaces/`（接口目录、Gateway、Schema）、`agents/`（Agent 注册与路由）、`conversations/`（会话上下文）、`knowledge/`（知识库/RAG）、`integrations/`（跨系统编排）、`tools/`（工具生命周期）、`configuration/`（运行配置）。
+- `apps/web/models/`：模型调用层，包含模型供应商管理、Agent 模型选择、OpenAI 兼容 Agent 适配器以及本地/远程向量模型适配器。
+- `apps/web/infrastructure/`：数据访问与外部调用层，包含 `persistence/`（数据库）、`connectors/`（老系统 HTTP）、`middleware/`（组件生命周期）、`vectors/`（向量持久化与检索）。
+- `apps/web/config/`：配置加载与校验；`apps/web/common/`：通用工具；`apps/web/public/`：前端资源；`apps/web/tests/`：API 与浏览器验证。
+- `apps/core-demo`：MoonBit P0 演示；`kernel`：MoonBit 安全内核；`config`：运行配置与初始化数据。
+
+依赖方向为“接口路由 → 业务服务 → 模型/基础设施适配器”。HTTP 处理器不承载业务规则，模型适配器不处理 API 路由，旧目录不保留重复转发文件。
+
 ## 验证
 
 ```powershell

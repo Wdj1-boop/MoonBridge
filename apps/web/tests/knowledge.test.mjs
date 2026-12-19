@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createApplication } from '../app.mjs';
 import { loadConfig } from '../config/loader.mjs';
-import { parseKnowledgeDocument } from '../domain/knowledge-chunker.mjs';
+import { parseKnowledgeDocument } from '../domain/knowledge/knowledge-chunker.mjs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbridge-knowledge-'));
