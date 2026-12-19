@@ -21,8 +21,8 @@
     {
       "id": "service-legacy",
       "code": "legacy",
-      "name": "老系统导入服务",
-      "description": "通过 OpenAPI、Postman 等文档导入的外部接口集合",
+      "name": "ERP 业务系统",
+      "description": "客户、订单、出货与财务等 ERP 实时业务接口服务，可替换为实际企业 ERP 系统",
       "baseUrl": "http://127.0.0.1:9001",
       "status": "active",
       "sortOrder": 30
@@ -63,6 +63,42 @@
       "name": "通用接口",
       "description": "导入后尚未进一步分类的接口",
       "sortOrder": 100,
+      "status": "active"
+    },
+    {
+      "id": "module-legacy-customer",
+      "serviceId": "service-legacy",
+      "code": "erp-customer",
+      "name": "ERP 客户",
+      "description": "ERP 客户实时集成接口",
+      "sortOrder": 10,
+      "status": "active"
+    },
+    {
+      "id": "module-legacy-order",
+      "serviceId": "service-legacy",
+      "code": "erp-order",
+      "name": "ERP 订单",
+      "description": "ERP 订单实时集成接口",
+      "sortOrder": 20,
+      "status": "active"
+    },
+    {
+      "id": "module-legacy-shipment",
+      "serviceId": "service-legacy",
+      "code": "erp-shipment",
+      "name": "ERP 出货",
+      "description": "ERP 出货实时集成接口",
+      "sortOrder": 30,
+      "status": "active"
+    },
+    {
+      "id": "module-legacy-finance",
+      "serviceId": "service-legacy",
+      "code": "erp-finance",
+      "name": "ERP 财务",
+      "description": "ERP 财务实时集成接口",
+      "sortOrder": 40,
       "status": "active"
     }
   ],
@@ -883,6 +919,45 @@
       "active": true,
       "builtIn": true,
       "metadata": {}
+    },
+    {
+      "id": "base_business_type_order",
+      "category": "business_type",
+      "code": "order",
+      "name": "订单信息",
+      "description": "订单信息实时接口资源，仅用于集成编排",
+      "sortOrder": 40,
+      "active": true,
+      "builtIn": true,
+      "metadata": {
+        "recordEnabled": false
+      }
+    },
+    {
+      "id": "base_business_type_shipment",
+      "category": "business_type",
+      "code": "shipment",
+      "name": "出货信息",
+      "description": "出货信息实时接口资源，仅用于集成编排",
+      "sortOrder": 50,
+      "active": true,
+      "builtIn": true,
+      "metadata": {
+        "recordEnabled": false
+      }
+    },
+    {
+      "id": "base_business_type_finance",
+      "category": "business_type",
+      "code": "finance",
+      "name": "财务利润",
+      "description": "财务利润实时接口资源，仅用于集成编排",
+      "sortOrder": 60,
+      "active": true,
+      "builtIn": true,
+      "metadata": {
+        "recordEnabled": false
+      }
     }
   ],
   "departments": [
@@ -1131,6 +1206,316 @@
         "recordScope",
         "source"
       ]
+    },
+    {
+      "id": "if_erp.customer.search",
+      "code": "erp.customer.search",
+      "name": "ERP 客户查询",
+      "resourceType": "customer",
+      "action": "search",
+      "method": "POST",
+      "path": "/integration/customers/search",
+      "risk": "R0",
+      "fields": [],
+      "requestSchema": {
+        "type": "object",
+        "required": [
+          "keyword"
+        ],
+        "properties": {
+          "keyword": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "customerCode": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "responseSchema": {
+        "type": "object",
+        "required": [
+          "customerId",
+          "name",
+          "departmentId"
+        ],
+        "properties": {
+          "customerId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "departmentId": {
+            "type": "string"
+          }
+        }
+      },
+      "connector": {
+        "type": "http",
+        "baseUrl": "http://127.0.0.1:9001"
+      },
+      "serviceId": "service-legacy",
+      "moduleId": "module-legacy-customer",
+      "entity": "customer",
+      "operation": "search",
+      "requestMapping": {
+        "capability": "erp.customer.search",
+        "body": {
+          "keyword": "{{goal.customerName}}"
+        }
+      },
+      "responseMapping": {
+        "itemsPath": "data.items",
+        "fields": {
+          "id": "id",
+          "customerId": "customerId",
+          "name": "name",
+          "aliases": "aliases",
+          "status": "status",
+          "departmentId": "departmentId",
+          "createdBy": "createdBy"
+        }
+      },
+      "matchStrategy": "unique",
+      "integrationEnabled": true
+    },
+    {
+      "id": "if_erp.order.search",
+      "code": "erp.order.search",
+      "name": "ERP 客户订单查询",
+      "resourceType": "order",
+      "action": "search",
+      "method": "POST",
+      "path": "/integration/orders/search",
+      "risk": "R0",
+      "fields": [],
+      "requestSchema": {
+        "type": "object",
+        "required": [
+          "customerId"
+        ],
+        "properties": {
+          "customerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "responseSchema": {
+        "type": "object",
+        "required": [
+          "orderId",
+          "customerId",
+          "departmentId"
+        ],
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "customerId": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "departmentId": {
+            "type": "string"
+          }
+        }
+      },
+      "connector": {
+        "type": "http",
+        "baseUrl": "http://127.0.0.1:9001"
+      },
+      "serviceId": "service-legacy",
+      "moduleId": "module-legacy-order",
+      "entity": "order",
+      "operation": "search",
+      "requestMapping": {
+        "capability": "erp.order.search",
+        "body": {
+          "customerId": "{{steps.customer.output.selected.customerId}}"
+        }
+      },
+      "responseMapping": {
+        "itemsPath": "data.items",
+        "fields": {
+          "orderId": "orderId",
+          "customerId": "customerId",
+          "orderDate": "orderDate",
+          "amount": "amount",
+          "currency": "currency",
+          "departmentId": "departmentId",
+          "createdBy": "createdBy"
+        }
+      },
+      "matchStrategy": "all",
+      "integrationEnabled": true
+    },
+    {
+      "id": "if_erp.shipment.search",
+      "code": "erp.shipment.search",
+      "name": "ERP 客户出货单查询",
+      "resourceType": "shipment",
+      "action": "search",
+      "method": "POST",
+      "path": "/integration/shipments/search",
+      "risk": "R0",
+      "fields": [],
+      "requestSchema": {
+        "type": "object",
+        "required": [
+          "customerId"
+        ],
+        "properties": {
+          "customerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "responseSchema": {
+        "type": "object",
+        "required": [
+          "shipmentId",
+          "orderId",
+          "customerId",
+          "departmentId"
+        ],
+        "properties": {
+          "shipmentId": {
+            "type": "string"
+          },
+          "orderId": {
+            "type": "string"
+          },
+          "customerId": {
+            "type": "string"
+          },
+          "departmentId": {
+            "type": "string"
+          }
+        }
+      },
+      "connector": {
+        "type": "http",
+        "baseUrl": "http://127.0.0.1:9001"
+      },
+      "serviceId": "service-legacy",
+      "moduleId": "module-legacy-shipment",
+      "entity": "shipment",
+      "operation": "search",
+      "requestMapping": {
+        "capability": "erp.shipment.search",
+        "body": {
+          "customerId": "{{steps.customer.output.selected.customerId}}"
+        }
+      },
+      "responseMapping": {
+        "itemsPath": "data.items",
+        "fields": {
+          "shipmentId": "shipmentId",
+          "orderId": "orderId",
+          "customerId": "customerId",
+          "shipDate": "shipDate",
+          "departmentId": "departmentId",
+          "createdBy": "createdBy"
+        }
+      },
+      "matchStrategy": "all",
+      "integrationEnabled": true
+    },
+    {
+      "id": "if_erp.finance.profit",
+      "code": "erp.finance.profit",
+      "name": "ERP 订单利润查询",
+      "resourceType": "finance",
+      "action": "search",
+      "method": "POST",
+      "path": "/integration/finance/profit",
+      "risk": "R0",
+      "fields": [],
+      "requestSchema": {
+        "type": "object",
+        "required": [
+          "customerId"
+        ],
+        "properties": {
+          "customerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "responseSchema": {
+        "type": "object",
+        "required": [
+          "orderId",
+          "customerId",
+          "profit",
+          "currency",
+          "departmentId"
+        ],
+        "properties": {
+          "orderId": {
+            "type": "string"
+          },
+          "customerId": {
+            "type": "string"
+          },
+          "profit": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "departmentId": {
+            "type": "string"
+          }
+        }
+      },
+      "connector": {
+        "type": "http",
+        "baseUrl": "http://127.0.0.1:9001"
+      },
+      "serviceId": "service-legacy",
+      "moduleId": "module-legacy-finance",
+      "entity": "finance",
+      "operation": "profit",
+      "requestMapping": {
+        "capability": "erp.finance.profit",
+        "body": {
+          "customerId": "{{steps.customer.output.selected.customerId}}"
+        }
+      },
+      "responseMapping": {
+        "itemsPath": "data.items",
+        "fields": {
+          "orderId": "orderId",
+          "customerId": "customerId",
+          "revenue": "revenue",
+          "cost": "cost",
+          "profit": "profit",
+          "currency": "currency",
+          "departmentId": "departmentId",
+          "createdBy": "createdBy"
+        }
+      },
+      "matchStrategy": "all",
+      "integrationEnabled": true
     }
   ],
   "permissions": [
@@ -1245,6 +1630,78 @@
       "subjectId": "agent-auditor",
       "effect": "allow",
       "recordScope": "department"
+    },
+    {
+      "id": "perm-dept-sales-erp.customer.search",
+      "interfaceCode": "erp.customer.search",
+      "subjectType": "department",
+      "subjectId": "dept-sales",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
+    },
+    {
+      "id": "perm-agent-reader-erp.customer.search",
+      "interfaceCode": "erp.customer.search",
+      "subjectType": "agent",
+      "subjectId": "agent-reader",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
+    },
+    {
+      "id": "perm-dept-sales-erp.order.search",
+      "interfaceCode": "erp.order.search",
+      "subjectType": "department",
+      "subjectId": "dept-sales",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
+    },
+    {
+      "id": "perm-agent-reader-erp.order.search",
+      "interfaceCode": "erp.order.search",
+      "subjectType": "agent",
+      "subjectId": "agent-reader",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
+    },
+    {
+      "id": "perm-dept-sales-erp.shipment.search",
+      "interfaceCode": "erp.shipment.search",
+      "subjectType": "department",
+      "subjectId": "dept-sales",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
+    },
+    {
+      "id": "perm-agent-reader-erp.shipment.search",
+      "interfaceCode": "erp.shipment.search",
+      "subjectType": "agent",
+      "subjectId": "agent-reader",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
+    },
+    {
+      "id": "perm-dept-sales-erp.finance.profit",
+      "interfaceCode": "erp.finance.profit",
+      "subjectType": "department",
+      "subjectId": "dept-sales",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
+    },
+    {
+      "id": "perm-agent-reader-erp.finance.profit",
+      "interfaceCode": "erp.finance.profit",
+      "subjectType": "agent",
+      "subjectId": "agent-reader",
+      "effect": "allow",
+      "recordScope": "department",
+      "fields": []
     }
   ],
   "agents": [

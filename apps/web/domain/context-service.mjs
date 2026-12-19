@@ -6,7 +6,7 @@ const sensitive = value => /password|api[ _-]?key|secret|token|密码|密钥|访
 
 export class ContextService {
   constructor(store, config, models) { this.store = store; this.config = config; this.models = models; }
-  async session(sessionId) { const row = await this.store.get('SELECT * FROM ai_sessions WHERE id=?', [sessionId]); assert(row, 404, 'SESSION_NOT_FOUND', '会话不存在'); return row; }
+  async session(sessionId) { const row = await this.store.get("SELECT * FROM ai_sessions WHERE id=? AND status != 'deleted'", [sessionId]); assert(row, 404, 'SESSION_NOT_FOUND', '会话不存在'); return row; }
   async budgetFor(session) {
     const fallback = { modelContextWindow: this.config.context.maxInputTokens + this.config.context.outputReserveTokens, inputLimit: this.config.context.maxInputTokens, outputReserveTokens: this.config.context.outputReserveTokens };
     try {

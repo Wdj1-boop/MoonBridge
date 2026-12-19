@@ -19,6 +19,46 @@ CREATE TABLE IF NOT EXISTS sessions (
   token_hash VARCHAR(128) PRIMARY KEY, user_id VARCHAR(128) NOT NULL, auth_epoch INTEGER NOT NULL,
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS roles (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, code VARCHAR(128) NOT NULL,
+  name VARCHAR(190) NOT NULL, description TEXT NOT NULL, level INTEGER NOT NULL,
+  parent_role_id VARCHAR(128), built_in INTEGER NOT NULL DEFAULT 0, status VARCHAR(32) NOT NULL,
+  permission_version INTEGER NOT NULL DEFAULT 1, created_by VARCHAR(128) NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, code)
+);
+CREATE TABLE IF NOT EXISTS permission_definitions (
+  code VARCHAR(190) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, name VARCHAR(190) NOT NULL,
+  domain VARCHAR(64) NOT NULL, resource VARCHAR(128) NOT NULL, action VARCHAR(64) NOT NULL,
+  risk_level VARCHAR(16) NOT NULL, supported_scopes_json TEXT NOT NULL, delegable_by_json TEXT NOT NULL,
+  menu_code VARCHAR(64), built_in INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS role_permissions (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, role_id VARCHAR(128) NOT NULL,
+  permission_code VARCHAR(190) NOT NULL, effect VARCHAR(16) NOT NULL, constraints_json TEXT NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(tenant_id, role_id, permission_code)
+);
+CREATE TABLE IF NOT EXISTS user_role_assignments (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, user_id VARCHAR(128) NOT NULL,
+  role_id VARCHAR(128) NOT NULL, scope_type VARCHAR(32) NOT NULL, scope_id VARCHAR(128),
+  valid_from TEXT NOT NULL, expires_at TEXT, assigned_by VARCHAR(128) NOT NULL,
+  role_permission_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delegation_policies (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, name VARCHAR(190) NOT NULL,
+  allowed_role_ids_json TEXT NOT NULL, allowed_permission_codes_json TEXT NOT NULL,
+  max_scope VARCHAR(32) NOT NULL, max_role_level INTEGER NOT NULL, created_by VARCHAR(128) NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS department_managers (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, department_id VARCHAR(128) NOT NULL,
+  user_id VARCHAR(128) NOT NULL, delegation_policy_id VARCHAR(128) NOT NULL,
+  assigned_by VARCHAR(128) NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS permission_change_audits (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, actor_id VARCHAR(128) NOT NULL,
+  target_type VARCHAR(64) NOT NULL, target_id VARCHAR(128) NOT NULL, department_id VARCHAR(128),
+  before_json TEXT NOT NULL, after_json TEXT NOT NULL, request_id VARCHAR(128) NOT NULL, created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS model_providers (
   id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, name TEXT NOT NULL,
   provider_type VARCHAR(64) NOT NULL, base_url TEXT NOT NULL, api_key_encrypted TEXT NOT NULL,
@@ -52,7 +92,9 @@ CREATE TABLE IF NOT EXISTS interfaces (
   name TEXT NOT NULL, resource_type VARCHAR(128) NOT NULL, action VARCHAR(64) NOT NULL,
   method VARCHAR(16) NOT NULL, path TEXT NOT NULL, risk VARCHAR(16) NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, fields_json TEXT NOT NULL, connector_json TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  request_schema_json TEXT NOT NULL DEFAULT '{}', response_schema_json TEXT NOT NULL DEFAULT '{}',
+  entity VARCHAR(64), operation VARCHAR(64), request_mapping_json TEXT, response_mapping_json TEXT,
+  match_strategy VARCHAR(64), integration_enabled INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS permissions (
   id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, interface_code VARCHAR(190) NOT NULL,
@@ -130,11 +172,42 @@ CREATE TABLE IF NOT EXISTS knowledge_ingest_jobs (
   current_stage VARCHAR(64) NOT NULL, total_chunks INTEGER NOT NULL, processed_chunks INTEGER NOT NULL,
   error TEXT, created_by VARCHAR(128) NOT NULL, created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS integration_auth_profiles (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, service_id VARCHAR(128) NOT NULL,
+  type VARCHAR(64) NOT NULL, config_json TEXT NOT NULL, built_in INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS integration_credentials (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, user_id VARCHAR(128) NOT NULL,
+  service_id VARCHAR(128) NOT NULL, auth_profile_id VARCHAR(128) NOT NULL,
+  username_encrypted TEXT, password_encrypted TEXT, token_encrypted TEXT, token_expires_at TEXT,
+  status VARCHAR(32) NOT NULL, last_test_status VARCHAR(32), last_tested_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS integration_runs (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, user_id VARCHAR(128) NOT NULL,
+  agent_id VARCHAR(128) NOT NULL, ai_run_id VARCHAR(128), goal TEXT NOT NULL, goal_spec_json TEXT NOT NULL, plan_json TEXT NOT NULL,
+  status VARCHAR(32) NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL,
+  started_at TEXT, completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS integration_steps (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, run_id VARCHAR(128) NOT NULL,
+  capability_id VARCHAR(128) NOT NULL, service_id VARCHAR(128) NOT NULL, interface_code VARCHAR(190) NOT NULL,
+  name VARCHAR(190) NOT NULL, depends_on_json TEXT NOT NULL, input_json TEXT NOT NULL,
+  status VARCHAR(32) NOT NULL, attempts INTEGER NOT NULL, output_json TEXT, error TEXT,
+  request_evidence_json TEXT, response_evidence_json TEXT, started_at TEXT, completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS knowledge_links (
+  id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, knowledge_base_id VARCHAR(128) NOT NULL,
+  document_id VARCHAR(128), chunk_set_id VARCHAR(128), service_id VARCHAR(128) NOT NULL,
+  module_id VARCHAR(128), interface_id VARCHAR(128), relation_type VARCHAR(64) NOT NULL, created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ai_sessions (
   id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, project_id VARCHAR(128) NOT NULL,
   user_id VARCHAR(128) NOT NULL, agent_id VARCHAR(128) NOT NULL, knowledge_base_ids_json TEXT NOT NULL,
   title VARCHAR(500) NOT NULL, status VARCHAR(32) NOT NULL, current_goal TEXT, latest_summary_id VARCHAR(128),
-  last_compressed_message_id VARCHAR(128), context_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  last_compressed_message_id VARCHAR(128), context_version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  routing_mode VARCHAR(32) NOT NULL DEFAULT 'manual', routing_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS ai_messages (
   id VARCHAR(128) PRIMARY KEY, tenant_id VARCHAR(128) NOT NULL, session_id VARCHAR(128) NOT NULL,
@@ -268,9 +341,29 @@ export class Store {
       try { await this.execute(`ALTER TABLE interfaces ADD COLUMN ${column} VARCHAR(128)`); }
       catch (error) { if (!/duplicate|already exists/i.test(error.message)) throw error; }
     }
+    for (const change of [{ column: 'entity', definition: 'VARCHAR(64)' }, { column: 'operation', definition: 'VARCHAR(64)' }, { column: 'request_mapping_json', definition: 'TEXT' }, { column: 'response_mapping_json', definition: 'TEXT' }, { column: 'match_strategy', definition: 'VARCHAR(64)' }, { column: 'integration_enabled', definition: 'INTEGER NOT NULL DEFAULT 0' }]) {
+      try { await this.execute(`ALTER TABLE interfaces ADD COLUMN ${change.column} ${change.definition}`); }
+      catch (error) { if (!/duplicate|already exists/i.test(error.message)) throw error; }
+    }
+    for (const change of [{ column: 'request_schema_json', definition: "TEXT NOT NULL DEFAULT '{}'" }, { column: 'response_schema_json', definition: "TEXT NOT NULL DEFAULT '{}'" }]) {
+      try { await this.execute(`ALTER TABLE interfaces ADD COLUMN ${change.column} ${change.definition}`); }
+      catch (error) { if (!/duplicate|already exists/i.test(error.message)) throw error; }
+    }
+    for (const change of [{ column: 'ai_run_id', definition: 'VARCHAR(128)' }]) {
+      try { await this.execute(`ALTER TABLE integration_runs ADD COLUMN ${change.column} ${change.definition}`); }
+      catch (error) { if (!/duplicate|already exists/i.test(error.message)) throw error; }
+    }
+    for (const change of [{ column: 'routing_mode', definition: "VARCHAR(32) NOT NULL DEFAULT 'manual'" }, { column: 'routing_reason', definition: 'TEXT' }]) {
+      try { await this.execute(`ALTER TABLE ai_sessions ADD COLUMN ${change.column} ${change.definition}`); }
+      catch (error) { if (!/duplicate|already exists/i.test(error.message)) throw error; }
+    }
     const indexes = [
       'CREATE INDEX IF NOT EXISTS idx_records_scope ON records(tenant_id, resource_type, department_id, deleted_at)',
       'CREATE INDEX IF NOT EXISTS idx_permissions_subject ON permissions(tenant_id, interface_code, subject_type, subject_id)',
+      'CREATE INDEX IF NOT EXISTS idx_role_assignments_user ON user_role_assignments(tenant_id, user_id, role_id)',
+      'CREATE INDEX IF NOT EXISTS idx_role_permissions_role ON role_permissions(tenant_id, role_id, permission_code)',
+      'CREATE INDEX IF NOT EXISTS idx_department_managers_user ON department_managers(tenant_id, user_id, department_id)',
+      'CREATE INDEX IF NOT EXISTS idx_permission_changes_target ON permission_change_audits(tenant_id, target_type, target_id, created_at)',
       'CREATE INDEX IF NOT EXISTS idx_audits_time ON audits(tenant_id, created_at)',
       'CREATE INDEX IF NOT EXISTS idx_runs_status ON agent_runs(tenant_id, status, created_at)',
       'CREATE INDEX IF NOT EXISTS idx_knowledge_documents_base ON knowledge_documents(tenant_id, knowledge_base_id, created_at)',
@@ -280,6 +373,9 @@ export class Store {
       'CREATE INDEX IF NOT EXISTS idx_ai_runs_session ON ai_runs(tenant_id, session_id, created_at)',
       'CREATE INDEX IF NOT EXISTS idx_memory_session ON memory_objects(tenant_id, session_id, canonical_key)',
       'CREATE INDEX IF NOT EXISTS idx_tool_usage_tool ON tool_usage_events(tenant_id, tool_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_integration_runs_user ON integration_runs(tenant_id, user_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_integration_runs_ai ON integration_runs(tenant_id, ai_run_id)',
+      'CREATE INDEX IF NOT EXISTS idx_integration_steps_run ON integration_steps(tenant_id, run_id, status)',
     ];
     for (const sql of indexes) {
       if (this.provider === 'mysql') {
@@ -345,6 +441,7 @@ export class Store {
       base_url: item.baseUrl ?? '', status: item.status ?? 'active', sort_order: item.sortOrder ?? 100,
       created_at: timestamp, updated_at: timestamp,
     }, true);
+    await this.execute("UPDATE services SET name='ERP 业务系统', description='客户、订单、出货与财务等 ERP 实时业务接口服务，可替换为实际企业 ERP 系统' WHERE id='service-legacy' AND name='老系统导入服务'");
     for (const item of bootstrap.modules ?? []) await this.insert('service_modules', {
       id: item.id, tenant_id: 'default', service_id: item.serviceId, code: item.code, name: item.name,
       description: item.description ?? '', sort_order: item.sortOrder ?? 100, status: item.status ?? 'active',
@@ -367,6 +464,9 @@ export class Store {
       resource_type: item.resourceType, action: item.action, method: item.method, path: item.path,
       risk: item.risk, enabled: item.enabled === false ? 0 : 1, fields_json: safeJson(item.fields ?? []),
       connector_json: safeJson(item.connector ?? { type: 'internal' }), updated_at: timestamp,
+      request_schema_json: safeJson(item.requestSchema ?? {}), response_schema_json: safeJson(item.responseSchema ?? {}),
+      entity: item.entity ?? null, operation: item.operation ?? null, request_mapping_json: safeJson(item.requestMapping ?? {}), response_mapping_json: safeJson(item.responseMapping ?? {}),
+      match_strategy: item.matchStrategy ?? 'first', integration_enabled: item.integrationEnabled ? 1 : 0,
       service_id: item.serviceId ?? (item.resourceType === 'permission' ? 'service-governance' : 'service-core'),
       module_id: item.moduleId ?? (['customer', 'asset', 'permission'].includes(item.resourceType) ? `module-${item.resourceType}` : 'module-general'),
     });
@@ -456,6 +556,7 @@ export class Store {
     const joins = ' LEFT JOIN interfaces i ON i.tenant_id=a.tenant_id AND i.code=a.interface_code LEFT JOIN users u ON u.tenant_id=a.tenant_id AND u.id=a.actor_id LEFT JOIN agents g ON g.tenant_id=a.tenant_id AND g.id=a.agent_id';
     const fuzzy = value => `%${String(value).trim().toLowerCase()}%`;
     if (filters.actorId) { where.push('a.actor_id=?'); params.push(filters.actorId); }
+    if (filters.actorDepartmentIds?.length) { where.push(`u.department_id IN (${filters.actorDepartmentIds.map(() => '?').join(',')})`); params.push(...filters.actorDepartmentIds); }
     if (filters.decision && filters.decision !== 'all') { where.push('a.decision=?'); params.push(filters.decision); }
     if (filters.actorType === 'agent') where.push('a.agent_id IS NOT NULL');
     if (filters.actorType === 'user') where.push('a.agent_id IS NULL');

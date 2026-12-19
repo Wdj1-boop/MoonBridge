@@ -95,22 +95,37 @@
       <div class="sidebar-head"><div class="brand"><span class="brand-mark"><svg><use href="#i-logo"/></svg></span><span>MoonBridge<span class="brand-dot">.</span></span></div><span class="version-badge">P1</span></div>
       <div class="tenant-card"><span class="tenant-icon"><svg><use href="#i-building"/></svg></span><span><small>当前租户</small><strong>云桥科技</strong></span><span class="status-dot"></span></div>
       <nav class="main-nav" aria-label="主导航">
-        <span class="nav-section">工作空间</span>
-        <button class="nav-item" data-route="overview"><svg><use href="#i-home"/></svg><span>概览与演示</span></button>
-        <button class="nav-item" data-route="business"><svg><use href="#i-database"/></svg><span>业务信息</span></button>
-        <button class="nav-item" data-route="knowledge"><svg><use href="#i-book"/></svg><span>知识库</span></button>
-        <button class="nav-item" data-route="chat"><svg><use href="#i-bot"/></svg><span>AI 会话</span></button>
-        <button class="nav-item" data-route="agents"><svg><use href="#i-bot"/></svg><span>Agent 协作</span><span class="nav-count">4</span></button>
-        <span class="nav-section">治理与接入</span>
-        <button class="nav-item" data-route="permissions"><svg><use href="#i-shield"/></svg><span>权限策略</span></button>
-        <button class="nav-item" data-route="baseData"><svg><use href="#i-database"/></svg><span>基础信息</span></button>
-        <button class="nav-item" data-route="models"><svg><use href="#i-bot"/></svg><span>模型配置</span></button>
-        <button class="nav-item" data-route="tools"><svg><use href="#i-plug"/></svg><span>工具池</span></button>
-        <button class="nav-item" data-route="interfaces"><svg><use href="#i-plug"/></svg><span>接口接入</span></button>
-        <button class="nav-item" data-route="middleware"><svg><use href="#i-layers"/></svg><span>中间件</span></button>
-        <button class="nav-item" data-route="audit"><svg><use href="#i-audit"/></svg><span>审计中心</span></button>
-        <span class="nav-section">开发者</span>
-        <button class="nav-item" data-route="guide"><svg><use href="#i-book"/></svg><span>接入指南</span></button>
+        <section class="nav-group" aria-labelledby="nav-workspace">
+          <span class="nav-section" id="nav-workspace">工作台</span>
+          <button class="nav-item" data-route="overview"><svg><use href="#i-home"/></svg><span>概览与演示</span></button>
+          <button class="nav-item" data-route="chat"><svg><use href="#i-bot"/></svg><span>AI 会话</span></button>
+          <button class="nav-item" data-route="integration"><svg><use href="#i-layers"/></svg><span>集成任务</span></button>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-business">
+          <span class="nav-section" id="nav-business">业务与知识</span>
+          <button class="nav-item" data-route="business"><svg><use href="#i-database"/></svg><span>业务信息</span></button>
+          <button class="nav-item" data-route="knowledge"><svg><use href="#i-book"/></svg><span>知识库</span></button>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-agents">
+          <span class="nav-section" id="nav-agents">智能体资源</span>
+          <button class="nav-item" data-route="agents"><svg><use href="#i-bot"/></svg><span>Agent 协作</span><span class="nav-count">4</span></button>
+          <button class="nav-item" data-route="tools"><svg><use href="#i-plug"/></svg><span>工具池</span></button>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-integration">
+          <span class="nav-section" id="nav-integration">接入与配置</span>
+          <button class="nav-item" data-route="interfaces"><svg><use href="#i-plug"/></svg><span>接口接入</span></button>
+          <button class="nav-item" data-route="serviceAuth"><svg><use href="#i-shield"/></svg><span>服务认证</span></button>
+          <button class="nav-item" data-route="middleware"><svg><use href="#i-layers"/></svg><span>中间件</span></button>
+          <button class="nav-item" data-route="models"><svg><use href="#i-bot"/></svg><span>模型配置</span></button>
+          <button class="nav-item" data-route="baseData"><svg><use href="#i-database"/></svg><span>基础信息</span></button>
+          <button class="nav-item" data-route="guide"><svg><use href="#i-book"/></svg><span>接入指南</span></button>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-governance">
+          <span class="nav-section" id="nav-governance">权限与治理</span>
+          <button class="nav-item" data-route="permissions"><svg><use href="#i-shield"/></svg><span>权限策略</span></button>
+          <button class="nav-item" data-route="iam"><svg><use href="#i-user"/></svg><span>角色与成员</span></button>
+          <button class="nav-item" data-route="audit"><svg><use href="#i-audit"/></svg><span>审计中心</span></button>
+        </section>
       </nav>
       <div class="sidebar-bottom"><div class="security-note"><svg><use href="#i-shield"/></svg><div><strong>策略执行已启用</strong><span>Default deny · 全链路审计</span></div></div><div class="sidebar-meta"><span>v0.2.0</span><span>Apache-2.0</span></div></div>
     </aside>

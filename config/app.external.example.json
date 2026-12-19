@@ -116,5 +116,17 @@
     "distinctSessions": 5,
     "distinctUsers": 2,
     "minSuccessRate": 0.9
+  },
+  "orchestration": {
+    "defaultAgentId": "agent-coordinator",
+    "autoKnowledge": true,
+    "autoTools": true
+  },
+  "capabilities": {
+    "mcpServers": []
+  },
+  "integration": {
+    "maxSteps": 12,
+    "credentialRefreshSkewSeconds": 60
   }
 }

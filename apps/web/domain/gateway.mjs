@@ -1,5 +1,6 @@
 import { ApiError, assert, id, json, now, publicRecord, safeJson, sha256, text } from '../common/utils.mjs';
 import { HttpLegacyConnector } from '../infrastructure/http-legacy-connector.mjs';
+import { validateJsonSchema, validateResponseSchema } from './json-schema.mjs';
 function project(value, fields) {
   if (value == null || !fields?.length) return value;
   if (Array.isArray(value)) return value.map(item => project(item, fields));
@@ -24,6 +25,7 @@ export class GatewayService {
       base = await this.permissions.baseCheck(user, interfaceCode, agent);
       if (!base.allowed) throw new ApiError(403, base.reason, this.denialMessage(base), { interfaceCode, detail: base.detail });
       const iface = base.interface;
+      validateJsonSchema(input, json(iface.request_schema_json, {}));
       action = iface.action;
       const write = ['create', 'update', 'delete'].includes(action);
       const requestHash = sha256(safeJson(input));
@@ -47,14 +49,16 @@ export class GatewayService {
       let result;
       if (json(iface.connector_json, {}).type === 'http') {
         try {
-          const data = await this.http.invoke(iface, input, { requestId, scope: base.scope, user, agent });
+          const data = await this.http.invoke(iface, input, { requestId, scope: base.scope, user, agent, headers: options.headers ?? {} });
           const secured = await this.secureExternal(data, { iface, input, user, agent, base });
           result = { data: this.projectExternal(secured, json(iface.fields_json, [])), operationId };
         } catch (error) {
           if (error.name === 'TimeoutError' || error.name === 'AbortError') throw new ApiError(202, 'OPERATION_UNKNOWN', '老系统提交结果未知，请对账；禁止自动重试', { operationId });
-          throw error;
+          throw new ApiError(502, 'LEGACY_UNAVAILABLE', `老系统接口暂不可用：${error.message}`);
         }
       } else result = await this.internal({ iface, input, user, agent, base, operationId });
+      const responseTarget = result.record ?? (Array.isArray(result.items) ? result.items : Array.isArray(result.data) ? result.data : result.data?.items ?? result.data);
+      validateResponseSchema(responseTarget, json(iface.response_schema_json, {}));
       if (operationId) await this.store.updateOperation(operationId, 'SUCCEEDED', result);
       if (write && idempotencyKey) await this.store.saveIdempotency(actorId, interfaceCode, idempotencyKey, requestHash, result);
       await this.store.audit({ requestId, actorId: user.id, agentId: agent?.id, runId, stepId, interfaceCode, action, resourceId: result.record?.id ?? input.id, decision: 'ALLOW', reason: agent ? 'USER_AND_AGENT_ALLOWED' : 'USER_ALLOWED', details: { operationId, scope: base.scope, count: result.items?.length } });
@@ -118,13 +122,24 @@ export class GatewayService {
       let records = await this.permissions.filterRecords(user, iface.code, await this.store.records(type), agent, base);
       const keyword = text(input.query ?? input.keyword, 200).toLowerCase();
       if (keyword) records = records.filter(record => `${record.title} ${record.content} ${record.owner}`.toLowerCase().includes(keyword));
+      if (input.departmentId && input.departmentId !== 'all') records = records.filter(record => (record.department_id ?? record.departmentId) === input.departmentId);
+      if (input.status && input.status !== 'all') records = records.filter(record => record.status === input.status);
+      if (input.page !== undefined) {
+        const pageSize = Math.min(100, Math.max(1, Number(input.pageSize) || 12)); const pageCount = Math.max(1, Math.ceil(records.length / pageSize)); const page = Math.min(Math.max(1, Number(input.page) || 1), pageCount);
+        const items = records.slice((page - 1) * pageSize, page * pageSize).map(record => project(publicRecord(record), fields)); return { items, total: records.length, page, pageSize, pageCount, scope: base.scope, operationId };
+      }
       const items = records.slice(0, Math.min(Number(input.limit) || 100, 200)).map(record => project(publicRecord(record), fields));
       return { items, total: records.length, scope: base.scope, operationId };
     }
     if (iface.action === 'search') {
       const records = await this.permissions.filterRecords(user, iface.code, await this.store.records(type), agent, base);
-      const hits = await this.vector.search(records, text(input.query, 500), Number(input.limit) || 10);
-      return { items: hits.map(record => project(publicRecord({ ...record, score: record.score }), fields)), total: hits.length, model: this.vector.middleware.vectorModel.model, operationId };
+      let candidates = records;
+      if (input.departmentId && input.departmentId !== 'all') candidates = candidates.filter(record => (record.department_id ?? record.departmentId) === input.departmentId);
+      if (input.status && input.status !== 'all') candidates = candidates.filter(record => record.status === input.status);
+      const hits = await this.vector.search(candidates, text(input.query, 500), input.page !== undefined ? Math.max(1, candidates.length) : Number(input.limit) || 10);
+      const projected = hits.map(record => project(publicRecord({ ...record, score: record.score }), fields));
+      if (input.page !== undefined) { const pageSize = Math.min(100, Math.max(1, Number(input.pageSize) || 12)); const pageCount = Math.max(1, Math.ceil(projected.length / pageSize)); const page = Math.min(Math.max(1, Number(input.page) || 1), pageCount); return { items: projected.slice((page - 1) * pageSize, page * pageSize), total: projected.length, page, pageSize, pageCount, model: this.vector.middleware.vectorModel.model, operationId }; }
+      return { items: projected, total: projected.length, model: this.vector.middleware.vectorModel.model, operationId };
     }
     if (iface.action === 'create') {
       assert(text(input.title, 200), 400, 'SCHEMA_INVALID', 'title 为必填项');

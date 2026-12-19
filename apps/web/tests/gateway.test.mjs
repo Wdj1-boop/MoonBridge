@@ -36,7 +36,7 @@ async function waitRun(runId, user = 'admin') {
 
 test('health and authenticated bootstrap are available', async () => {
   const health = await api('/api/health', 'GET', undefined, null); assert.equal(health.status, 200); assert.equal(health.body.data.database.active, 'sqlite');
-  const bootstrap = await api('/api/bootstrap'); assert.equal(bootstrap.status, 200); assert.equal(bootstrap.body.data.agents.length, 4); assert.equal(bootstrap.body.data.interfaces.length, 10);
+  const bootstrap = await api('/api/bootstrap'); assert.equal(bootstrap.status, 200); assert.equal(bootstrap.body.data.agents.length, 4); assert.equal(bootstrap.body.data.interfaces.length, 14);
 });
 
 test('department row scope filters list and direct read without leaking finance records', async () => {
@@ -95,7 +95,8 @@ test('permission changes take effect immediately for later Agent runs', async ()
 });
 
 test('member cannot administer permissions and all decisions are auditable', async () => {
-  const denied = await api('/api/permissions', 'GET', undefined, 'sales'); assert.equal(denied.status, 403); assert.equal(denied.body.error.code, 'ADMIN_REQUIRED');
+  const denied = await api('/api/permissions', 'POST', { interfaceCode: 'customer.read', subjectType: 'user', subjectId: 'user-sales-member', effect: 'allow', recordScope: 'department' }, 'finance'); assert.equal(denied.status, 403); assert.equal(denied.body.error.code, 'ACCESS_DENIED');
+  const own = await api('/api/permissions', 'GET', undefined, 'finance'); assert.equal(own.status, 200); assert.ok(own.body.data.items.every(rule => rule.subjectType === 'user' && rule.subjectId === 'user-finance'));
   const audits = await api('/api/audit'); assert.equal(audits.status, 200); assert.ok(audits.body.data.items.some(item => item.reason === 'AGENT_PERMISSION_DENIED')); assert.ok(audits.body.data.items.some(item => item.decision === 'ALLOW'));
 });
 import http from 'node:http';
@@ -110,11 +111,12 @@ test('external legacy responses are post-validated and cross-department rows fai
       { id: 'EXT-FINANCE', title: '财务越权记录', departmentId: 'dept-finance', createdBy: 'user-finance' },
     ] }));
   });
-  await new Promise(resolve => legacy.listen(9001, '127.0.0.1', resolve));
+  await new Promise(resolve => legacy.listen(0, '127.0.0.1', resolve));
+  const legacyPort = legacy.address().port; loaded.config.legacy.allowedOrigins.push(`http://127.0.0.1:${legacyPort}`);
   try {
     const baseType = await api('/api/base-data', 'POST', { category: 'business_type', code: 'external', name: '老系统外部记录', metadata: { recordEnabled: false } });
     assert.equal(baseType.status, 201);
-    const registered = await api('/api/interfaces', 'POST', { code: 'external.read', name: '老系统查询', resourceType: 'external', action: 'read', method: 'GET', path: '/records', risk: 'R0', fields: ['id', 'title', 'departmentId', 'createdBy'], connector: { type: 'http', baseUrl: 'http://127.0.0.1:9001' } });
+    const registered = await api('/api/interfaces', 'POST', { code: 'external.read', name: '老系统查询', resourceType: 'external', action: 'read', method: 'GET', path: '/records', risk: 'R0', fields: ['id', 'title', 'departmentId', 'createdBy'], connector: { type: 'http', baseUrl: `http://127.0.0.1:${legacyPort}` } });
     assert.equal(registered.status, 201);
     for (const [subjectType, subjectId] of [['user', 'user-sales'], ['agent', 'agent-reader']]) {
       const granted = await api('/api/permissions', 'POST', { interfaceCode: 'external.read', subjectType, subjectId, effect: 'allow', recordScope: 'department' });

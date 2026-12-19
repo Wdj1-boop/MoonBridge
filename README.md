@@ -19,7 +19,7 @@ You can also run:
 npm start
 ```
 
-Open **http://127.0.0.1:3210**.
+Open **http://127.0.0.1:3210**. To enable the optional legacy demo API, run `.\start-legacy.ps1` in a second terminal (port 9001).
 
 | Demo identity | Username | Password | Purpose |
 |---|---|---|---|
@@ -36,7 +36,8 @@ Open **http://127.0.0.1:3210**.
 - **Strict Agent access control**: `effective = user ∩ agent ∩ row scope`; Agents never inherit department permissions from users.
 - **Multi-Agent orchestration**: registry, DAG plans, shared state, tool invocation, cancellation, result aggregation, and evidence download.
 - **Legacy-system connectors**: internal Repository APIs or allowlisted HTTP APIs with authorization headers and row-level response validation.
-- **Configurable middleware**: provider selection, validation, initialization, fallback, and health checks for databases, Redis, embedding models, Qdrant, MinIO, RabbitMQ, and Nacos.
+- **Configurable middleware**: provider selection, validation, initialization, fallback, and health checks for databases, Redis, embedding models, Qdrant, MinIO, RabbitMQ, and Nacos. Administrators can edit or delete ignored `config/app.local.json` overrides; secrets remain redacted and validated changes take effect after restart with audit records.
+- **Automatic capability codes**: the backend generates unique codes from service, module, entity, and action metadata, appends a sequence on conflicts, and preserves codes during editing.
 - **Interface editing and reassignment**: update contracts, status, connectors, services, and modules while keeping capability codes stable for permissions and Agent references.
 - **Service → Module → Interface hierarchy**: organize capabilities by service and module with a service tree, module-scoped filtering, service/module management, and import target branches. All-services mode groups only by service, while a selected service is grouped by module.
 - **Service and module import scopes**: create a new service with automatic module assignment, or select a target module and import any subset of endpoints, with navigation to the actual target branch.
@@ -44,10 +45,39 @@ Open **http://127.0.0.1:3210**.
 - **Model provider management**: OpenAI-compatible APIs, Ollama, DeepSeek, Qwen, Doubao, and Azure OpenAI with encrypted keys, connection tests, model discovery, default routing, and per-Agent provider/model binding. Set MODEL_CONFIG_ENCRYPTION_KEY in production.
 - **Knowledge ingestion and RAG**: import TXT, Markdown, HTML, DOCX, PDF, JSON, and CSV; preview fixed-length or embedding-based semantic chunks; run asynchronous ingestion with model/dimension validation; store knowledge vectors in SQLite or Qdrant; and test HTTP or fallback reranking with citations.
 - **AI conversations and memory**: chat with Agents through a unified run workflow, inspect retrieval evidence and context snapshots, compress long histories without deleting source messages, and reuse repeated entities through permission-scoped, expiring memory objects.
+- **Automatic orchestration**: a unified AI session entry routes each task to an authorized Agent and matching knowledge bases without manual model or knowledge selection, with built-in skills, optional MCP JSON-RPC tools, and capability-mismatch explanations.
 - **Tool lifecycle governance**: register interface-backed temporary tools, track versioned usage, trigger approval from configurable thresholds, promote tools to a project pool after administrator approval, and preserve suspension, deprecation, and upgrade history.
+- **Multi-role authorization**: custom role definitions, bounded inheritance, scoped assignments, delegation policies, department-manager ceilings, versioned role changes, last-administrator protection, and auditable grant/revoke workflows.
+- **Role-aware UI and API enforcement**: server-driven menus and capabilities, route guards, operation-level buttons, centralized authorization, scoped audit/data filtering, and direct-API denial for hidden or cross-department actions.
+- **Role-scoped base data**: administrators manage all dictionaries, department managers receive business and delegation dictionaries, and members receive only authorized business types and basic states. `/api/base-data` and `/api/bootstrap` apply the same server-side visibility rules.
 - **Base-data driven options**: administrators manage business types, risk levels, interface actions, HTTP methods, record states, Agent roles, permission scopes, and runtime labels, with all page dropdowns populated from the same source.
-- **Unified filtering**: keyword, type, and status filters with result counts and one-click reset across business, permissions, Agents, runs, interfaces, middleware, and audit views.
+- **Unified filtering and pagination**: consistent page controls, a fixed 10-item page size, totals, and reset behavior across business, knowledge, Agents, runs, tools, interfaces, models, base data, and integration catalogs. Primary data sources use server-side pagination after authorization filtering.
 - **Production-style console**: responsive pages, accessible native dialogs, keyboard focus management, loading and error feedback, and mobile layouts.
+
+## Cross-System Integration Demo
+
+Start the Web application and the real demo ERP in separate terminals:
+
+```powershell
+# Terminal 1
+npm start
+# Terminal 2
+.\start-legacy.ps1
+```
+
+Sign in to MoonBridge as `admin / Demo@12345`, open **Service Authentication**, configure the demo ERP credential `admin / admin123` (local demo only), and then open **Integration Tasks** to run:
+
+> 帮我看下中兴公司客户在ERP系统中总共的下了多少订单，利润是多少，另外对应多少笔出货单
+
+MoonBridge builds a DAG from the same **Service → Module → Interface** catalog: it resolves the customer and `customerId`, then queries orders, shipments, and finance in parallel. The demo returns **3 orders, 2 shipments, and 34000.25 CNY profit**. The same task in AI Conversation uses the identical execution path and links its evidence.
+
+- JSON Schema and `requestMapping` constrain generated parameters; `responseMapping` normalizes responses. Special authentication, nested payloads, and vendor-specific fields require an explicit adapter mapping rather than a claim of universal compatibility.
+- Credentials are user-owned. Passwords and tokens are encrypted with AES-256-GCM and are never returned to the browser or added to model context. Replace `MODEL_CONFIG_ENCRYPTION_KEY` in production.
+- Every call checks user, Agent, row scope, interface status, and the HTTP origin allowlist. Empty/ambiguous results, missing credentials, timeouts, and partial failures produce explicit step evidence.
+- Monetary totals use integer cents and BigInt, never floating-point accumulation. Knowledge bases provide semantics, not real-time business figures.
+- A configured OpenAI-compatible model can assist goal extraction and summarization. Deterministic planning and summaries remain available as a fallback; remote model failure never replaces real API results with invented numbers.
+
+Key APIs: `GET /api/integration/catalog`, `POST /api/integration/plans:preview`, `POST /api/integration/runs`, `GET /api/integration/runs/:id/evidence`, `PUT/GET/DELETE /api/integration/services/:serviceId/credential`, and `POST .../credential/test`.
 
 ## Agent Executors and Models
 
@@ -114,8 +144,9 @@ Configuration supports `extends`, `${ENV_NAME:-default}` interpolation, validati
 
 ```bash
 npm run check          # JavaScript syntax checks
-npm test               # 9 API, authorization, and multi-Agent integration tests
+npm test               # 53 API, authorization, pagination, runtime configuration, RAG, and cross-system integration tests
 npm run test:browser   # requires a running Web service and local Chrome
+npm run test:integration-browser # self-contained Chrome integration workflow
 ```
 
 MoonBit kernel:

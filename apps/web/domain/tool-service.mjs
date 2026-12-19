@@ -1,7 +1,7 @@
 import { assert, id, json, now, publicAgent, safeJson, sha256, text } from '../common/utils.mjs';
 
 export class ToolService {
-  constructor(store, gateway, config) { this.store = store; this.gateway = gateway; this.config = config; }
+  constructor(store, gateway, config, access = null) { this.store = store; this.gateway = gateway; this.config = config; this.access = access; }
   async publicTool(row) {
     const stats = await this.store.get('SELECT * FROM tool_usage_stats WHERE tool_id=?', [row.id]);
     return { id: row.id, projectId: row.project_id, toolKey: row.tool_key, version: row.version, name: row.name, description: row.description,
@@ -13,11 +13,12 @@ export class ToolService {
   }
   async list(user, projectId) {
     const rows = projectId ? await this.store.all('SELECT * FROM tool_definitions WHERE project_id=? ORDER BY created_at DESC', [projectId]) : await this.store.all('SELECT * FROM tool_definitions ORDER BY created_at DESC');
-    return Promise.all(rows.filter(row => user.role === 'admin' || ['project_active', 'pending_approval'].includes(row.status) || row.created_by_user_id === user.id).map(row => this.publicTool(row)));
+    const admin = await this.access.systemAdmin(user);
+    return Promise.all(rows.filter(row => admin || ['project_active', 'pending_approval'].includes(row.status) || row.created_by_user_id === user.id).map(row => this.publicTool(row)));
   }
   async get(toolId) { const row = await this.store.get('SELECT * FROM tool_definitions WHERE id=?', [toolId]); assert(row, 404, 'TOOL_NOT_FOUND', '工具不存在'); return row; }
   async create(user, input, agent = null) {
-    if (!agent) assert(user.role === 'admin', 403, 'ADMIN_REQUIRED', '仅管理员可以直接登记工具');
+    if (!agent) await this.access.require(user, 'tool.create', { projectId: input.projectId ?? 'project-default' });
     const manifest = input.manifest ?? { type: 'interface', interfaceCode: input.interfaceCode };
     assert(manifest.type === 'interface' && text(manifest.interfaceCode, 190), 400, 'TOOL_MANIFEST_INVALID', '当前仅支持登记已注册接口工具');
     assert(await this.store.interfaceByCode(manifest.interfaceCode), 400, 'TOOL_INTERFACE_NOT_FOUND', '工具引用的接口未注册');
@@ -40,15 +41,15 @@ export class ToolService {
     return this.publicTool(await this.get(toolId));
   }
   async createVersion(user, toolId, input) {
-    const current = await this.get(toolId); assert(user.role === 'admin', 403, 'ADMIN_REQUIRED', '仅管理员可以创建工具新版本');
+    const current = await this.get(toolId); await this.access.require(user, 'tool.manage', { projectId: current.project_id });
     const latest = await this.store.get('SELECT MAX(version) AS version FROM tool_definitions WHERE project_id=? AND tool_key=?', [current.project_id, current.tool_key]);
     return this.create(user, { ...input, projectId: current.project_id, toolKey: current.tool_key, version: Number(latest.version) + 1, agentId: current.created_by_agent_id });
   }
   async transition(user, toolId, target, comment = '') {
-    assert(user.role === 'admin', 403, 'ADMIN_REQUIRED', '仅管理员可以审批或变更工具状态');
+    const action = target;
+    await this.access.require(user, action === 'approve' ? 'tool.approve' : 'tool.manage');
     const current = await this.get(toolId);
-    const allowed = { approve: ['pending_approval'], reject: ['pending_approval'], suspend: ['temporary_active', 'project_active', 'pending_approval'], deprecate: ['project_active'] };
-    const action = target; const expected = allowed[action]; assert(expected?.includes(current.status), 409, 'TOOL_STATE_INVALID', `当前状态 ${current.status} 不允许执行 ${action}`);
+    const allowed = { approve: ['pending_approval'], reject: ['pending_approval'], suspend: ['temporary_active', 'project_active', 'pending_approval'], deprecate: ['project_active'] }; const expected = allowed[action]; assert(expected?.includes(current.status), 409, 'TOOL_STATE_INVALID', `当前状态 ${current.status} 不允许执行 ${action}`);
     const status = { approve: 'project_active', reject: 'rejected', suspend: 'suspended', deprecate: 'deprecated' }[action]; const timestamp = now();
     await this.store.update('tool_definitions', toolId, { status, scope: action === 'approve' ? 'project' : current.scope,
       approved_by: action === 'approve' ? user.id : current.approved_by, approved_at: action === 'approve' ? timestamp : current.approved_at, updated_at: timestamp });

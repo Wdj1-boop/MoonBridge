@@ -8,19 +8,19 @@ const checksumOf = buffer => createHash('sha256').update(buffer).digest('hex');
 const round = value => Number(Number(value ?? 0).toFixed(4));
 
 export class KnowledgeService {
-  constructor(store, middleware, providerRegistry, config) {
-    this.store = store; this.middleware = middleware; this.config = config;
+  constructor(store, middleware, providerRegistry, config, access = null) {
+    this.store = store; this.middleware = middleware; this.config = config; this.access = access;
     this.embedding = new EmbeddingService(middleware, providerRegistry, config);
     this.vectors = new KnowledgeVectorStore(store, middleware, config);
     this.reranker = new RerankService(config.knowledge.reranker);
     this.timers = new Set();
   }
-  canRead(user, base) { return user.role === 'admin' || base.owner_user_id === user.id || base.department_id === user.departmentId; }
+  async canRead(user, base) { return await this.access.systemAdmin(user) || (await this.access.authorize(user, 'knowledge.base.read', { departmentId: base.department_id, ownerUserId: base.owner_user_id })).allowed; }
   canReadAgent(agent, base) { return agent.departmentId === base.department_id; }
   async base(baseId, user = null, agent = null) {
     const row = await this.store.get('SELECT * FROM knowledge_bases WHERE id=? AND tenant_id=?', [baseId, 'default']);
     assert(row, 404, 'KNOWLEDGE_BASE_NOT_FOUND', '知识库不存在');
-    if (user) assert(this.canRead(user, row), 403, 'KNOWLEDGE_ACCESS_DENIED', '无权访问该知识库');
+    if (user) assert(await this.canRead(user, row), 403, 'KNOWLEDGE_ACCESS_DENIED', '无权访问该知识库');
     if (agent) assert(this.canReadAgent(agent, row), 403, 'AGENT_KNOWLEDGE_ACCESS_DENIED', 'Agent 无权访问该知识库');
     return row;
   }
@@ -35,10 +35,10 @@ export class KnowledgeService {
   }
   async list(user) {
     const rows = await this.store.all('SELECT * FROM knowledge_bases WHERE tenant_id=? ORDER BY created_at DESC', ['default']);
-    return Promise.all(rows.filter(row => this.canRead(user, row)).map(row => this.publicBase(row)));
+    const allowed = []; for (const row of rows) if (await this.canRead(user, row)) allowed.push(row); return Promise.all(allowed.map(row => this.publicBase(row)));
   }
   async create(user, input) {
-    assert(user.role === 'admin', 403, 'ADMIN_REQUIRED', '仅管理员可以创建知识库');
+    await this.access.require(user, 'knowledge.base.manage', { departmentId: input.departmentId });
     assert(text(input.name, 190), 400, 'SCHEMA_INVALID', '知识库名称不能为空');
     assert(await this.store.department(input.departmentId), 400, 'SCHEMA_INVALID', '所属部门不存在');
     const profile = await this.embedding.resolve(input.embeddingProviderId || 'configured', input.embeddingModel);
@@ -75,8 +75,8 @@ export class KnowledgeService {
     return { parser: parsed.parser, strategy: options.strategy, total: chunks.length, items: chunks.slice(0, 50), textLength: parsed.content.length };
   }
   async startIngest(user, baseId, input) {
-    assert(user.role === 'admin', 403, 'ADMIN_REQUIRED', '仅管理员可以导入知识文档');
-    const base = await this.base(baseId, user); const { buffer, fileName, mimeType } = this.fileInput(input);
+    const base = await this.base(baseId, user);
+    await this.access.require(user, 'knowledge.document.ingest', { departmentId: base.department_id }); const { buffer, fileName, mimeType } = this.fileInput(input);
     const options = this.chunkOptions(input.chunk); const checksum = checksumOf(buffer); const configJson = safeJson(options);
     const duplicate = await this.store.get(`SELECT d.id FROM knowledge_documents d JOIN knowledge_chunk_sets s ON s.document_id=d.id
       WHERE d.knowledge_base_id=? AND d.checksum=? AND s.strategy=? AND s.strategy_config_json=? AND s.status != 'failed'`, [baseId, checksum, options.strategy, configJson]);
@@ -178,7 +178,8 @@ export class KnowledgeService {
     return { items: items.map(row => ({ id: row.id, ordinal: row.ordinal, content: row.content, headingPath: row.heading_path, charCount: row.char_count, chunkSetId: row.chunk_set_id })), total, page: current, pageSize: size, pageCount };
   }
   async search(baseId, user, input, agent = null) {
-    const base = await this.base(baseId, user, agent); const query = text(input.query, 2000); assert(query, 400, 'SCHEMA_INVALID', '检索内容不能为空');
+    const base = await this.base(baseId, user, agent);
+    await this.access.require(user, 'knowledge.search.execute', { departmentId: base.department_id }); const query = text(input.query, 2000); assert(query, 400, 'SCHEMA_INVALID', '检索内容不能为空');
     const rows = await this.store.all(`SELECT c.*, d.file_name FROM knowledge_chunks c JOIN knowledge_documents d ON d.active_chunk_set_id=c.chunk_set_id
       WHERE c.knowledge_base_id=?`, [baseId]);
     if (!rows.length) return { items: [], totalCandidates: 0, rerankStatus: 'disabled', model: base.embedding_model };

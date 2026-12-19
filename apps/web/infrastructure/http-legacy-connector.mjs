@@ -6,13 +6,17 @@ export class HttpLegacyConnector {
     const baseUrl = new URL(connector.baseUrl);
     assert(['http:', 'https:'].includes(baseUrl.protocol), 400, 'CONNECTOR_INVALID', '老系统仅允许 HTTP/HTTPS');
     assert(this.config.allowedOrigins.includes(baseUrl.origin), 403, 'CONNECTOR_ORIGIN_DENIED', `老系统 origin 未加入 allowlist：${baseUrl.origin}`);
-    const path = iface.path.replace(':id', encodeURIComponent(input.id ?? ''));
+    const path = iface.path.replace(/:([A-Za-z0-9_]+)/g, (_match, name) => {
+      const value = input.path?.[name] ?? input[name];
+      assert(value !== undefined && value !== null && value !== '', 400, 'PATH_PARAMETER_REQUIRED', `缺少路径参数：${name}`);
+      return encodeURIComponent(String(value));
+    });
     const url = new URL(path, baseUrl);
     assert(url.origin === baseUrl.origin && this.config.allowedOrigins.includes(url.origin), 403, 'CONNECTOR_ORIGIN_DENIED', '请求路径试图越过登记的 origin');
     if (iface.method === 'GET') for (const [key, value] of Object.entries(input.query ?? {})) url.searchParams.set(key, String(value));
     const response = await fetch(url, {
       method: iface.method,
-      headers: { 'content-type': 'application/json', 'x-moonbridge-request-id': context.requestId, 'x-moonbridge-row-scope': context.scope, 'x-moonbridge-user-id': context.user.id, 'x-moonbridge-agent-id': context.agent?.id ?? '', 'x-moonbridge-department-id': context.agent?.departmentId ?? context.user.departmentId, ...(connector.headers ?? {}) },
+      headers: { 'content-type': 'application/json', 'x-moonbridge-request-id': context.requestId, 'x-moonbridge-row-scope': context.scope, 'x-moonbridge-user-id': context.user.id, 'x-moonbridge-agent-id': context.agent?.id ?? '', 'x-moonbridge-department-id': context.agent?.departmentId ?? context.user.departmentId, ...(connector.headers ?? {}), ...(context.headers ?? {}) },
       body: ['GET', 'DELETE'].includes(iface.method) ? undefined : safeJson(input.body ?? input),
       signal: AbortSignal.timeout(this.config.requestTimeoutMillis),
     });

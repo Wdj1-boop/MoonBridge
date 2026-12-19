@@ -19,7 +19,9 @@ function readWithExtends(file, seen = new Set()) {
 
 export function loadConfig(options = {}) {
   const file = options.configFile ?? process.env.MOONBRIDGE_CONFIG ?? path.join(projectRoot, 'config', 'app.json');
-  let config = interpolateEnv(readWithExtends(file));
+  const localConfigFile = path.resolve(options.localConfigFile ?? (options.databaseFile ? path.join(path.dirname(options.databaseFile), 'app.local.json') : path.join(projectRoot, 'config', 'app.local.json')));
+  let raw = readWithExtends(file); if (fs.existsSync(localConfigFile)) raw = mergeDeep(raw, readJson(localConfigFile));
+  let config = interpolateEnv(raw);
   if (process.env.PORT) config.server.port = Number(process.env.PORT);
   if (process.env.HOST) config.server.host = process.env.HOST;
   if (options.databaseFile) config.database = { ...config.database, provider: 'sqlite', file: options.databaseFile, fallback: 'sqlite' };
@@ -27,7 +29,7 @@ export function loadConfig(options = {}) {
   config = validateConfig(config);
   const bootstrapFile = options.bootstrapFile ?? process.env.MOONBRIDGE_BOOTSTRAP ?? path.join(projectRoot, 'config', 'bootstrap.json');
   const bootstrap = readJson(bootstrapFile);
-  return { config, bootstrap, configFile: path.resolve(file), bootstrapFile: path.resolve(bootstrapFile) };
+  return { config, bootstrap, configFile: path.resolve(file), bootstrapFile: path.resolve(bootstrapFile), localConfigFile };
 }
 
 export function validateConfig(config) {
@@ -56,6 +58,11 @@ export function validateConfig(config) {
     assert(config.objectStore.accessKey && config.objectStore.secretKey, 500, 'CONFIG_INVALID', 'MinIO 需要 accessKey/secretKey');
   }
   if (config.registry.provider === 'nacos') assert(config.registry.dataId && config.registry.group, 500, 'CONFIG_INVALID', 'Nacos 需要 dataId 和 group');
+  if (config.integration) {
+    config.integration.maxSteps = Number(config.integration.maxSteps); config.integration.credentialRefreshSkewSeconds = Number(config.integration.credentialRefreshSkewSeconds);
+    assert(Number.isInteger(config.integration.maxSteps) && config.integration.maxSteps >= 1 && config.integration.maxSteps <= 50, 500, 'CONFIG_INVALID', 'integration.maxSteps 必须是 1–50 的整数');
+    assert(Number.isFinite(config.integration.credentialRefreshSkewSeconds) && config.integration.credentialRefreshSkewSeconds >= 0 && config.integration.credentialRefreshSkewSeconds <= 3600, 500, 'CONFIG_INVALID', 'integration.credentialRefreshSkewSeconds 必须在 0–3600 之间');
+  }
   config.vectorModel.dimension = Number(config.vectorModel.dimension);
   assert(Number.isInteger(config.vectorModel.dimension) && config.vectorModel.dimension >= 8 && config.vectorModel.dimension <= 4096, 500, 'CONFIG_INVALID', '向量维度必须是 8–4096 的整数');
   return config;

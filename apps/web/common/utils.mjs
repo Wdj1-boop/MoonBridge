@@ -116,6 +116,14 @@ export function publicInterface(item) {
     risk: item.risk,
     enabled: Boolean(item.enabled),
     fields: json(item.fields_json ?? item.fields, []),
+    requestSchema: json(item.request_schema_json ?? item.requestSchema, {}),
+    responseSchema: json(item.response_schema_json ?? item.responseSchema, {}),
+    entity: item.entity,
+    operation: item.operation,
+    requestMapping: json(item.request_mapping_json ?? item.requestMapping, {}),
+    responseMapping: json(item.response_mapping_json ?? item.responseMapping, {}),
+    matchStrategy: item.match_strategy ?? item.matchStrategy ?? 'first',
+    integrationEnabled: Boolean(item.integration_enabled ?? item.integrationEnabled),
     connector: redact(json(item.connector_json ?? item.connector, { type: 'internal' })),
     updatedAt: item.updated_at ?? item.updatedAt,
   };
@@ -166,7 +174,7 @@ export function interpolateEnv(value) {
 }
 
 export function redact(value) {
-  const secretKey = /password|secret|apikey|api_key|accesskey|token|credential/i;
+  const secretKey = /password|secret|api[-_]?key|access[-_]?key|token|credential|authorization|proxy-authorization|cookie|set-cookie/i;
   const visit = (input) => {
     if (Array.isArray(input)) return input.map(visit);
     if (input && typeof input === 'object') {
@@ -175,6 +183,11 @@ export function redact(value) {
     return input;
   };
   return visit(value);
+}
+
+export function paginateItems(items, page = 1, pageSize = 12) {
+  const size = Math.min(100, Math.max(1, Number(pageSize) || 12)); const total = items.length; const pageCount = Math.max(1, Math.ceil(total / size)); const current = Math.min(Math.max(1, Number(page) || 1), pageCount);
+  return { items: items.slice((current - 1) * size, current * size), total, page: current, pageSize: size, pageCount };
 }
 
 export function parseCookies(header = '') {

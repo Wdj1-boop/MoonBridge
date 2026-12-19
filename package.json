@@ -11,8 +11,9 @@
     "start": "node apps/web/server.mjs",
     "dev": "node --watch apps/web/server.mjs",
     "test": "node --test --test-concurrency=1 apps/web/tests/*.test.mjs",
-    "check": "node --check apps/web/server.mjs && node --check apps/web/app.mjs && node --check apps/web/public/app.js",
-    "test:browser": "node apps/web/tests/browser-smoke.mjs"
+    "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js",
+    "test:browser": "node apps/web/tests/browser-smoke.mjs",
+    "test:integration-browser": "node apps/web/tests/integration-browser-smoke.mjs"
   },
   "license": "Apache-2.0",
   "devDependencies": {
