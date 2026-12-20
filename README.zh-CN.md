@@ -1,6 +1,18 @@
-# MoonBridge Control
+# MoonBridge Native
 
 [English](README.md) | 中文
+
+## 启动新版工作台
+
+在项目根目录运行 `npm start` 或 `.\start.ps1`，打开 [MoonBridge Native 本地演示](http://127.0.0.1:3210/)。页面顶部显示 **MoonBridge Native**。管理员 `admin`、业务员 `sales`、审批员 `finance` 的本地密码均为 `Demo@12345`。选择「客户月度经营核对」，用 C-102 和 2026-11 预览并确认查询。
+
+新版通过 MoonBit Native API 提供 React 页面，独立 Worker 执行任务，PostgreSQL 持久化。演示环境使用合成 ERP 数据，生产环境使用企业登录。首次安装请参阅[本地运行及生产部署](deploy/README.md)、[分项验收结果](deploy/ACCEPTANCE.md)及 [ERP 契约](deploy/ERP.md)。
+
+---
+
+# 旧版 MoonBridge Control 存档
+
+以下说明仅对应 `apps/web` 原型，默认端口 3210。
 
 可真实运行的老系统能力接入、权限治理与多 Agent 协作控制台。仓库同时保留原有 MoonBit P0 确定性安全内核，并新增完整 Web P1 应用。
 
@@ -10,13 +22,13 @@
 
 ```powershell
 cd MoonBridge
-.\start.ps1 -WithTests
+.\start.ps1 -Mode legacy -WithTests
 ```
 
 也可以使用：
 
 ```powershell
-npm start
+npm run start:legacy
 ```
 
 打开 **http://127.0.0.1:3210**。如需可选的老系统演示接口，请在第二个终端运行 `.\start-legacy.ps1`（端口 9001）。
@@ -69,7 +81,7 @@ npm start
 
 ```powershell
 # 终端 1
-npm start
+npm run start:legacy
 # 终端 2
 .\start-legacy.ps1
 ```
@@ -135,7 +147,7 @@ $env:DB_PASSWORD = '<secret>'
 $env:REDIS_URL = 'redis://127.0.0.1:6379'
 $env:MINIO_ACCESS_KEY = '<access-key>'
 $env:MINIO_SECRET_KEY = '<secret-key>'
-npm start
+npm run start:legacy
 ```
 
 外部驱动按需安装：

@@ -1,0 +1,263 @@
+///|
+fn claim() -> Json raise {
+  let candidate = db(
+    (
+      #|select to_jsonb(r)||jsonb_build_object('expired',coalesce(expires<=now(),false)) from bridge.resources r
+      #|where (state in ('QUEUED','UNKNOWN') and due<=now() and (lease is null or lease<=now()))
+      #|or (state in ('RUNNING','COMMITTING') and lease<=now())
+      #|or (kind='operations' and state in ('PREVIEWED','PENDING_APPROVAL','APPROVED') and expires<=now())
+      #|order by due,created limit 1 for update skip locked
+    ),
+  )
+  if candidate == @json.null {
+    return candidate
+  }
+  let state = s(candidate, "state")
+  let result = get(candidate, "result")
+  if state == "COMMITTING" {
+    ignore(change(candidate, "UNKNOWN", result, "worker"))
+    return @json.null
+  }
+  let writing = s(candidate, "kind") == "operations"
+  if state != "UNKNOWN" {
+    if flag(candidate, "expired") {
+      ignore(change(candidate, "EXPIRED", result, "worker"))
+      return @json.null
+    }
+    let valid = try {
+      ignore(authorized(candidate))
+      if writing {
+        validate_commit(candidate)
+      }
+      true
+    } catch {
+      Reject(code, _) if code < 500 => false
+      e => raise e
+    }
+    if !valid || n(candidate, "attempts") >= 3 {
+      ignore(change(candidate, "INVALIDATED", result, "worker"))
+      return @json.null
+    }
+  }
+  let leased = db(
+    (
+      #|update bridge.resources r set fence=fence+1,attempts=attempts+1,lease=now()+interval '45 seconds'
+      #|where id=($1::jsonb->>'id')::uuid returning to_jsonb(r)
+    ),
+    args={ "id": s(candidate, "id") },
+  )
+  if state == "UNKNOWN" {
+    return leased
+  }
+  change(
+    leased,
+    if writing {
+      "COMMITTING"
+    } else {
+      "RUNNING"
+    },
+    result,
+    "worker",
+  )
+}
+
+///|
+fn complete(job : Json, answer : Json) -> Json raise {
+  let id = s(job, "id")
+  let r = row(id)
+  check(
+    n(r, "fence") == n(job, "fence") && n(r, "rev") == n(job, "rev"),
+    409,
+    "STALE_WORK",
+  )
+  let op = s(r, "kind") == "operations"
+  if op {
+    let actual = if s(answer, "outcome") == "" {
+      "UNKNOWN"
+    } else {
+      s(answer, "outcome")
+    }
+    let count = n(r, "attempts")
+    let state = if actual == "UNKNOWN" && count >= 4 {
+      "MANUAL_REQUIRED"
+    } else {
+      actual
+    }
+    let result = join(
+      get(r, "result"),
+      join(answer, {
+        "outcome": state,
+        "observations": count,
+        "error": s(answer, "error"),
+      }),
+    )
+    let delay = if env("MB_MODE") == "test" {
+      1
+    } else if count == 1 {
+      5
+    } else if count == 2 {
+      30
+    } else {
+      120
+    }
+    return change(r, state, result, "worker", delay~)
+  }
+  let a = authorized(r) catch {
+    Reject(code, _) if code < 500 =>
+      return change(r, "INVALIDATED", @json.null, "worker")
+    e => raise e
+  }
+  if s(answer, "error") != "" {
+    return change(r, "FAILED", answer, "worker")
+  }
+  if s(r, "kind") == "runs" {
+    return change(r, s(answer, "status"), answer, "worker")
+  }
+  let data = get(r, "data")
+  let cfg = settings()
+  let intent = join(data, {
+    "jobId": id,
+    "base": n(get(answer, "before"), "version"),
+    "policy": n(cfg, "revision"),
+    "erp": env("MB_ERP_ID"),
+  })
+  let expiry = str(db("select to_jsonb(now()+interval '10 minutes')"))
+  let digest = preview_digest(join(r, { "expires": expiry }), intent, answer)
+  let created = create_resource(
+    a,
+    definition(s(r, "capability")),
+    "operations",
+    "PREVIEWED",
+    s(r, "target"),
+    intent,
+    result=answer,
+    digest~,
+    parent=s(data, "parent"),
+  )
+  change(r, "COMPLETED", { "operationId": s(created, "id") }, "worker")
+}
+
+///|
+async fn deliver() -> Unit {
+  let url = env("MB_EVENTS_URL")
+  if url == "" {
+    return
+  }
+  let ev = db(
+    (
+      #|with next as (select eid from bridge.outbox where delivered is null and not dead and due<=now()
+      #|and (lease is null or lease<now()) order by due limit 1 for update skip locked)
+      #|update bridge.outbox o set attempts=attempts+1,lease=now()+interval '30 seconds'
+      #|from next,bridge.events e where o.eid=next.eid and o.eid=e.eid
+      #|returning jsonb_build_object('eventId',e.eid,'action',e.action,'ref',e.ref,'at',e.at,'attempt',o.attempts)
+    ),
+  )
+  if ev == @json.null {
+    return
+  }
+  let ok = try {
+    let reply = post(url, env("MB_EVENTS_TOKEN"), ev)
+    s(reply, "eventId") == s(ev, "eventId")
+  } catch {
+    _ => false
+  }
+  ignore(
+    db(
+      "update bridge.outbox set delivered=case when (x->>'ok')::boolean then now() end, dead=attempts>=8 and not (x->>'ok')::boolean,lease=null,due=now()+make_interval(secs=>least(1800,power(2,attempts)::int)) from (select $1::jsonb x)t where eid=(x->>'eventId')::uuid and attempts=(x->>'attempt')::int",
+      args=join(ev, { "ok": ok }),
+    ),
+  )
+}
+
+///|
+async fn tick() -> Unit {
+  let job = transaction(claim)
+  if job == @json.null {
+    deliver()
+    @async.sleep(200)
+    return
+  }
+  let id = s(job, "id")
+  log_event(s(job, "state"), id)
+  let answer : Json = @async.with_timeout(30000, () => {
+    match s(job, "kind") {
+      "runs" => execute_query(job)
+      "jobs" => prepare(job)
+      _ => observe(job)
+    }
+  }) catch {
+    Reject(_, code) => { "error": code }
+    _ => { "error": "TRANSPORT_FAILURE" }
+  }
+  let result = transaction(() => complete(job, answer))
+  log_event(s(result, "state"), id)
+}
+
+///|
+fn notify_overdue() -> Unit raise {
+  ignore(
+    db(
+      (
+        #|with due as (select id,case when updated < now()-interval '60 minutes' then 'case.escalate' else 'case.unclaimed' end as level
+        #|from bridge.resources where state='MANUAL_REQUIRED' and updated < now()-interval '15 minutes' and
+        #|(updated < now()-interval '60 minutes' or result->>'assignee' is null)),
+        #|sent as (insert into bridge.notifications(resource,level) select id,level from due on conflict do nothing returning *)
+        #|insert into bridge.events(actor,ref,action) select 'worker',resource::text,level from sent
+      ),
+    ),
+  )
+}
+
+///|
+pub async fn worker() -> Unit {
+  check(
+    env("MB_MODE") == "production" || env("MB_MODE") == "test",
+    503,
+    "MODE_REQUIRED",
+  )
+  check(
+    env("MB_MODE") != "production" || env("MB_ERP_URL").has_prefix("https://"),
+    503,
+    "ERP_HTTPS_REQUIRED",
+  )
+  check(
+    env("MB_ERP_ID") != "" &&
+    (
+      local_demo() ||
+      (env("MB_ERP_URL") != "" && env("MB_ERP_READ_TOKEN").length() >= 24)
+    ),
+    503,
+    "ERP_NOT_CONFIGURED",
+  )
+  if env("MB_WRITE_CONTRACT") == "verified" && !local_demo() {
+    check(
+      env("MB_ERP_WRITE_TOKEN").length() >= 24 &&
+      env("MB_ERP_LOOKUP_TOKEN").length() >= 24 &&
+      env("MB_ERP_WRITE_TOKEN") != env("MB_ERP_LOOKUP_TOKEN") &&
+      env("MB_ERP_WRITE_TOKEN") != env("MB_ERP_READ_TOKEN") &&
+      env("MB_ERP_READ_TOKEN") != env("MB_ERP_LOOKUP_TOKEN"),
+      503,
+      "SEPARATE_WRITE_KEYS_REQUIRED",
+    )
+  }
+  log_event("worker.start", s(settings(), "installation"))
+  let mut last_notify = 0UL
+  while true {
+    if @env.now() - last_notify > 30000UL {
+      notify_overdue() catch {
+        _ => log_event("notify.failed", "store")
+      }
+      last_notify = @env.now()
+    }
+    tick() catch {
+      Reject(_, code) => {
+        log_event("worker.error", code)
+        @async.sleep(500)
+      }
+      _ => {
+        log_event("worker.error", "INTERNAL")
+        @async.sleep(1000)
+      }
+    }
+  }
+}

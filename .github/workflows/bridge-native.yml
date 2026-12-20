@@ -1,0 +1,40 @@
+name: moonbridge-native
+on:
+  push:
+  pull_request:
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-loopback-only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: ci-loopback-only
+      PROFILE: release
+      UI_TEST: '1'
+      CHROME_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o "$RUNNER_TEMP/install-moon"
+          bash "$RUNNER_TEMP/install-moon" '1.0.0-rc2+ca74ebe6d'
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - run: sudo apt-get update && sudo apt-get install -y libpq5
+      - run: moon check --target native --deny-warn
+      - run: moon test --target wasm kernel
+      - run: moon test --target native kernel backend
+      - run: moon build --target native --release apps/api apps/worker
+      - run: npm ci --prefix apps/console && npm run build --prefix apps/console
+      - run: node apps/console/verify.mjs
+      - run: docker build --target runtime -f deploy/Dockerfile .
+      - run: docker build --target web -f deploy/Dockerfile .

@@ -8,8 +8,10 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node apps/web/server.mjs",
-    "dev": "node --watch apps/web/server.mjs",
+    "start": "node apps/console/local.mjs",
+    "dev": "node apps/console/local.mjs",
+    "start:legacy": "node apps/web/server.mjs",
+    "test:local": "node apps/console/local.mjs --test --smoke",
     "test": "node --test --test-concurrency=1 apps/web/tests/*.test.mjs",
     "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js",
     "test:browser": "node apps/web/tests/browser-smoke.mjs",

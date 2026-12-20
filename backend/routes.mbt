@@ -1,0 +1,365 @@
+///|
+fn catalog(a : Json) -> Json raise {
+  let rows = db(
+    "select coalesce(jsonb_agg(to_jsonb(d) order by code),'[]') from bridge.definitions d where status='PUBLISHED'",
+  )
+  Json::array(
+    arr(rows)
+    .filter(d => allowed(a, s(d, "code")))
+    .map(d => {
+      let spec = get(d, "spec")
+      (
+        {
+          "code": s(d, "code"),
+          "version": n(d, "version"),
+          "name": s(spec, "name"),
+          "subject": s(spec, "subject"),
+          "risk": s(spec, "risk"),
+          "metrics": metric_codes(spec).filter(m => {
+            metric_allowed(a, s(d, "code"), m)
+          }),
+          "period": flag(spec, "period"),
+        } : Json)
+    }),
+  )
+}
+
+///|
+fn accessible(a : Json, r : Json) -> Unit raise {
+  check(visible(a, r), 404, "NOT_FOUND")
+  for metric in strings(get(get(get(r, "data"), "input"), "metrics")) {
+    check(metric_allowed(a, s(r, "capability"), metric), 403, "METRIC_DENIED")
+  }
+  if s(a, "binding") != s(r, "binding") &&
+    s(a, "subject") == s(r, "owner_name") &&
+    !allowed(a, "audit") {
+    let original = actor("id", s(r, "binding"))
+    check(
+      n(original, "epoch") == n(r, "epoch") && allowed(original, s(r, "scope")),
+      403,
+      "DELEGATION_CHANGED",
+    )
+  }
+  if s(a, "binding") == s(r, "binding") && !allowed(a, "audit") {
+    check(n(a, "epoch") == n(r, "epoch"), 403, "DELEGATION_CHANGED")
+  }
+}
+
+///|
+fn read_route(a : Json, path : Array[String]) -> Json raise {
+  match path {
+    ["me"] => {
+      let rights = [
+        "audit", "approve", "catalog", "publish", "resolve", "operate",
+      ]
+      {
+        "name": s(a, "subject"),
+        "client": s(a, "client"),
+        "department": s(a, "department"),
+        "rights": rights.filter(x => allowed(a, x)),
+        "capabilities": catalog(a),
+        "writes": flag(settings(), "writes") &&
+        env("MB_WRITE_CONTRACT") == "verified",
+      }
+    }
+    ["capabilities"] => catalog(a)
+    ["definitions"] => {
+      console_only(a)
+      need(a, "catalog")
+      db(
+        "select coalesce(jsonb_agg(to_jsonb(d) order by code,version desc),'[]') from bridge.definitions d",
+      )
+    }
+    ["bindings"] => {
+      console_only(a)
+      need(a, "audit")
+      db(
+        "select coalesce(jsonb_agg(to_jsonb(t)),'[]') from (select id,subject,client,agent,department,epoch,active,valid_until from bridge.bindings where department=$1::jsonb->>'department' order by subject limit 500)t",
+        args={ "department": s(a, "department") },
+      )
+    }
+    ["metrics"] => {
+      console_only(a)
+      need(a, "operate")
+      db(
+        "select jsonb_build_object('states',(select jsonb_object_agg(state,c) from(select state,count(*) c from bridge.resources group by state)t),'deadLetters',(select count(*) from bridge.outbox where dead),'oldestUnknown',(select min(updated) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'writes',(select writes from bridge.settings))",
+      )
+    }
+    ["history"] => {
+      console_only(a)
+      let rows = db(
+        (
+          #|select coalesce(jsonb_agg(to_jsonb(t)),'[]') from
+          #|(select r.* from bridge.resources r where department=$1::jsonb->>'department'
+          #|and (owner_name=$1::jsonb->>'subject' or ($1::jsonb->>'all')::boolean or (kind in ('operations','tickets') and ($1::jsonb->>'staff')::boolean))
+          #|order by updated desc limit 100)t
+        ),
+        args={
+          "subject": s(a, "subject"),
+          "department": s(a, "department"),
+          "all": allowed(a, "audit"),
+          "staff": allowed(a, "approve") || allowed(a, "resolve"),
+        },
+      )
+      let items : Array[Json] = []
+      for r in arr(rows) {
+        if (try {
+            accessible(a, r)
+            true
+          } catch {
+            _ => false
+          }) {
+          items.push(public_resource(r))
+        }
+      }
+      Json::array(items)
+    }
+    [kind, id] => {
+      let r = row(id)
+      accessible(a, r)
+      if kind == "evidence" {
+        let timeline = db(
+          "select jsonb_agg(to_jsonb(e) order by seq) from bridge.events e where ref=$1::jsonb->>'id'",
+          args={ "id": id },
+        )
+        event(s(a, "subject"), id, "evidence.view")
+        return { "resource": public_resource(r), "events": timeline }
+      }
+      check(kind == s(r, "kind"), 404, "NOT_FOUND")
+      public_resource(r)
+    }
+    _ => raise Reject(404, "NOT_FOUND")
+  }
+}
+
+///|
+fn command(
+  a : Json,
+  path : Array[String],
+  b : Json,
+  etag : String,
+) -> Json raise {
+  match path {
+    ["plans"] => compile_plan(a, b)
+    ["runs"] => run_plan(a, b)
+    ["operations"] => preview(a, b)
+    ["definitions"] => publish(a, b)
+    ["policy", "evaluate"] => {
+      let scope = required(b, "scope")
+      let principal = if s(b, "binding") != "" {
+        console_only(a)
+        need(a, "audit")
+        let target = actor("id", s(b, "binding"))
+        check(s(target, "department") == s(a, "department"), 404, "NOT_FOUND")
+        target
+      } else {
+        a
+      }
+      {
+        "allowed": allowed(principal, scope),
+        "department": s(principal, "department"),
+        "person": strings(get(principal, "person_scopes")).contains(scope),
+        "client": strings(get(principal, "client_scopes")).contains(scope),
+        "agent": strings(get(principal, "agent_scopes")).contains(scope),
+        "denied": strings(get(principal, "denied")).contains(scope),
+        "excludedMetrics": strings(get(principal, "denied")).filter(x => {
+          x.has_prefix(scope + "#")
+        }),
+      }
+    }
+    ["controls"] => {
+      console_only(a)
+      need(a, "operate")
+      check(
+        get(b, "writes") is True || get(b, "writes") is False,
+        422,
+        "INVALID_CONTROL",
+      )
+      if flag(b, "writes") {
+        check(
+          env("MB_WRITE_CONTRACT") == "verified",
+          409,
+          "UNVERIFIED_CONNECTOR",
+        )
+      }
+      let cfg = db(
+        "update bridge.settings set writes=($1::jsonb->>'writes')::boolean,revision=revision+1 returning jsonb_build_object('writes',writes,'revision',revision)",
+        args=b,
+      )
+      event(s(a, "subject"), "settings", "writes", details=cfg)
+      cfg
+    }
+    [kind, id, action] => {
+      let r = row(id)
+      check(
+        kind == s(r, "kind") ||
+        (kind == "cases" && s(r, "kind") == "operations"),
+        404,
+        "NOT_FOUND",
+      )
+      accessible(a, r)
+      check(etag != "", 428, "IF_MATCH_REQUIRED")
+      check(
+        etag == "\"" + n(r, "rev").to_string() + "\"",
+        412,
+        "REVISION_CHANGED",
+      )
+      operate(a, r, action, b)
+    }
+    _ => raise Reject(404, "NOT_FOUND")
+  }
+}
+
+///|
+fn once(
+  a : Json,
+  route : String,
+  key : String,
+  body : Json,
+  handler : () -> Json raise,
+) -> Json raise {
+  check(
+    key.length() > 0 && key.length() <= 160,
+    422,
+    "IDEMPOTENCY_KEY_REQUIRED",
+  )
+  let p : Json = {
+    "actor": s(a, "id"),
+    "route": route,
+    "key": key,
+    "digest": hash(body),
+  }
+  ignore(
+    db(
+      "select to_jsonb(1) from pg_advisory_xact_lock(hashtextextended(($1::jsonb-'digest')::text,0))",
+      args=p,
+    ),
+  )
+  let old = db(
+    "select to_jsonb(t) from bridge.requests t where binding=($1::jsonb->>'actor')::uuid and route=$1::jsonb->>'route' and key=$1::jsonb->>'key'",
+    args=p,
+  )
+  if old != @json.null {
+    check(s(old, "digest") == s(p, "digest"), 409, "KEY_CONFLICT")
+    let res = get(old, "response")
+    if s(res, "id") != "" {
+      let current = row(s(res, "id"))
+      accessible(a, current)
+      return join(
+        select_fields(res, ["jobId", "runId", "planId", "issue", "executable"]),
+        public_resource(current),
+      )
+    }
+    check(n(res, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED")
+    return res
+  }
+  let out = join(handler(), { "authEpoch": n(a, "epoch") })
+  ignore(
+    db(
+      "insert into bridge.requests(binding,route,key,digest,response) select (x->>'actor')::uuid,x->>'route',x->>'key',x->>'digest',x->'response' from (select $1::jsonb x)t",
+      args=join(p, { "response": out }),
+    ),
+  )
+  out
+}
+
+///|
+fn tool(name : String, keys : Array[String]) -> Json {
+  let props : Map[String, Json] = Map([])
+  for k in keys {
+    props[k] = if k == "metrics" {
+      { "type": "array", "items": { "type": "string" } }
+    } else {
+      { "type": "string" }
+    }
+  }
+  {
+    "name": name,
+    "description": "MoonBridge " + name,
+    "inputSchema": {
+      "type": "object",
+      "properties": props,
+      "required": keys,
+      "additionalProperties": false,
+    },
+  }
+}
+
+///|
+fn tools(a : Json) -> Array[Json] {
+  let list : Array[Json] = []
+  if allowed(a, "sales.customer_month") {
+    list.push(
+      tool("sales_customer_month", [
+        "customerId", "month", "metrics", "requestKey",
+      ]),
+    )
+    list.push(tool("run_status", ["runId"]))
+  }
+  if allowed(a, "crm.customer_note_update") {
+    list.push(
+      tool("customer_note_preview", ["customerId", "note", "requestKey"]),
+    )
+    list.push(tool("preview_status", ["jobId"]))
+    list.push(tool("operation_status", ["operationId"]))
+  }
+  list
+}
+
+///|
+fn mcp(a : Json, b : Json) -> Json raise {
+  check(s(b, "jsonrpc") == "2.0", 400, "BAD_RPC")
+  let id = get(b, "id")
+  let params = get(b, "params")
+  let result : Json = match s(b, "method") {
+    "initialize" =>
+      {
+        "protocolVersion": "2025-11-25",
+        "capabilities": { "tools": { "listChanged": false } },
+        "serverInfo": { "name": "MoonBridge", "version": "1.0.0" },
+      }
+    "notifications/initialized" | "ping" => Json::empty_object()
+    "tools/list" => { "tools": tools(a) }
+    "tools/call" => {
+      let name = required(params, "name")
+      let args = get(params, "arguments")
+      let t = tools(a).filter(item => s(item, "name") == name)
+      check(t.length() == 1, 403, "TOOL_NOT_ALLOWED")
+      exact(args, strings(get(get(t[0], "inputSchema"), "required")))
+      let out = match name {
+        "run_status" => read_route(a, ["runs", required(args, "runId")])
+        "operation_status" =>
+          read_route(a, ["operations", required(args, "operationId")])
+        "preview_status" => read_route(a, ["jobs", required(args, "jobId")])
+        _ =>
+          once(a, name, required(args, "requestKey"), args, () => {
+            if name == "customer_note_preview" {
+              preview(a, {
+                "capability": "crm.customer_note_update",
+                "input": select_fields(args, ["customerId", "note"]),
+              })
+            } else {
+              let plan = compile_plan(a, {
+                "capability": "sales.customer_month",
+                "input": select_fields(args, ["customerId", "month", "metrics"]),
+              })
+              if flag(plan, "executable") {
+                run_plan(a, { "planId": s(plan, "id") })
+              } else {
+                plan
+              }
+            }
+          })
+      }
+      {
+        "content": [{ "type": "text", "text": out.stringify() }],
+        "structuredContent": out,
+        "isError": [
+          "FAILED", "BLOCKED", "INVALIDATED", "PARTIAL", "UNKNOWN", "MANUAL_REQUIRED",
+        ].contains(s(out, "state")),
+      }
+    }
+    _ => raise Reject(404, "METHOD_NOT_FOUND")
+  }
+  { "jsonrpc": "2.0", "id": id, "result": result }
+}

@@ -1,0 +1,157 @@
+// Explicit, isolated loopback sandbox only. No local identity or ERP fallback in production.
+
+///|
+fn local_demo() -> Bool {
+  env("MB_MODE") == "test" &&
+  env("MB_LOCAL_DEMO") == "1" &&
+  env("PGHOST") == "127.0.0.1" &&
+  env("PGDATABASE") == "moonbridge_local"
+}
+
+///|
+fn local_login(input : Json) -> Json raise {
+  exact(input, ["username", "password"])
+  let token = match s(input, "username") {
+    "admin" => env("MB_LOCAL_ADMIN")
+    "sales" => env("MB_LOCAL_SALES")
+    "finance" => env("MB_LOCAL_FINANCE")
+    _ => ""
+  }
+  check(
+    token.length() >= 32 &&
+    required(input, "password") == env("MB_LOCAL_PASSWORD"),
+    401,
+    "INVALID_LOGIN",
+  )
+  { "token": token }
+}
+
+///|
+async fn local_page(
+  req : @http.RequestHeader,
+  conn : @http.ServerConnection,
+) -> Bool {
+  if !local_demo() || req.meth != Get {
+    return false
+  }
+  let (file, mime) = if req.path == "/" || req.path == "/index.html" {
+    ("/index.html", "text/html")
+  } else if req.path == env("MB_LOCAL_JS") {
+    (env("MB_LOCAL_JS"), "text/javascript")
+  } else if req.path == env("MB_LOCAL_CSS") {
+    (env("MB_LOCAL_CSS"), "text/css")
+  } else {
+    return false
+  }
+  let content = @fs.read_binary("apps/console/dist" + file)
+  conn.send_response(200, "OK", extra_headers={
+    "Content-Type": mime + "; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  })
+  conn.write(content)
+  true
+}
+
+///|
+/// Only the external ERP is simulated. Plans, evidence, approvals and the job queue
+/// go through the same handlers as a configured connector.
+fn local_erp(action : String, p : Json) -> Json raise {
+  let scope = select_fields(p, ["target", "department"])
+  let customer = s(p, "target") == "C-102"
+  let supplier = s(p, "target") == "V-102"
+  check(s(p, "department") == "sales-east", 403, "ERP_SCOPE_MISMATCH")
+  if action == "resolve" {
+    let found = (customer && s(p, "subject") == "customerId") ||
+      (supplier && s(p, "subject") == "supplierId")
+    return join(scope, {
+      "matches": if found {
+        1
+      } else {
+        0
+      },
+      "snapshot": "demo-nov-01",
+      "asOf": "2026-12-01T00:00:00+08:00",
+    })
+  }
+  if action == "read" {
+    let source = s(p, "source")
+    check(
+      (supplier && source == "purchases") ||
+      (customer && ["orders", "shipments", "postings"].contains(source)),
+      404,
+      "SOURCE_UNAVAILABLE",
+    )
+    let rows = db(
+      "select payload from sandbox.samples where source=$1::jsonb->>'source'",
+      args=p,
+    )
+    check(rows is Array(_), 404, "SOURCE_UNAVAILABLE")
+    return join(scope, {
+      "snapshot": "demo-nov-01",
+      "items": rows,
+      "total": arr(rows).length(),
+      "complete": true,
+      "next": "",
+    })
+  }
+  check(customer, 404, "CUSTOMER_NOT_FOUND")
+  let result = transaction(() => {
+    let before = db(
+      "select jsonb_build_object('version',version,'note',note) from sandbox.customer where id=1 for update",
+    )
+    let note = s(get(p, "input"), "note")
+    if action == "preview" {
+      return {
+        "risk": "R2",
+        "before": before,
+        "after": { "note": note },
+        "affected": 1,
+        "readOnly": true,
+      }
+    }
+    let command = required(p, "commandId")
+    let existing = db(
+      "select receipt from sandbox.receipts where id=$1::jsonb->>'commandId'",
+      args=p,
+    )
+    if existing != @json.null || action == "lookup" {
+      return existing
+    }
+    check(action == "commit", 404, "UNKNOWN_ACTION")
+    let v = n(before, "version") + 1
+    let receipt : Json = if n(p, "expectedVersion") == n(before, "version") {
+      ignore(
+        db(
+          "update sandbox.customer set version=version+1,note=$1::jsonb->'input'->>'note' where id=1",
+          args=p,
+        ),
+      )
+      {
+        "commandId": command,
+        "version": v,
+        "note": note,
+        "authoritative": true,
+        "outcome": "SUCCEEDED",
+        "externalRef": "demo-" + v.to_string(),
+      }
+    } else {
+      {
+        "commandId": command,
+        "terminal": true,
+        "authoritative": true,
+        "outcome": "NOT_EXECUTED",
+        "externalRef": "conflict-" + command,
+      }
+    }
+    ignore(
+      db(
+        "insert into sandbox.receipts(id,receipt) values($1::jsonb->>'commandId',$1::jsonb)",
+        args=receipt,
+      ),
+    )
+    receipt
+  })
+  join(scope, result)
+}

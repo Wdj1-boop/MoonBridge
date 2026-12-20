@@ -1,6 +1,18 @@
-# MoonBridge Control
+# MoonBridge Native
 
 [中文](README.zh-CN.md) | English
+
+## Run the Native console
+
+Run `npm start` or `.\start.ps1` in the repository root. Open [MoonBridge Native](http://127.0.0.1:3210/). Local demo accounts `admin`, `sales` and `finance` share the password `Demo@12345`. Preview and confirm a customer query for C-102 in November 2026.
+
+The MoonBit Native API serves React locally. A separate Native worker processes jobs in PostgreSQL. The local ERP uses synthetic records. Production uses enterprise authentication. See the [setup and deployment guide](deploy/README.md), [acceptance evidence](deploy/ACCEPTANCE.md) and [ERP contract](deploy/ERP.md).
+
+---
+
+# Archived MoonBridge Control prototype
+
+The instructions below apply only to the legacy `apps/web` server on port 3210.
 
 MoonBridge Control is a runnable legacy-system capability gateway, authorization console, and multi-Agent orchestration workspace. The repository includes the original MoonBit P0 deterministic safety kernel and a complete Web P1 application.
 
@@ -10,13 +22,13 @@ Requirements: **Node.js 22.13+ (Node.js 24 recommended)**. The default setup use
 
 ```powershell
 cd MoonBridge
-.\start.ps1 -WithTests
+.\start.ps1 -Mode legacy -WithTests
 ```
 
 You can also run:
 
 ```bash
-npm start
+npm run start:legacy
 ```
 
 Open **http://127.0.0.1:3210**. To enable the optional legacy demo API, run `.\start-legacy.ps1` in a second terminal (port 9001).
@@ -68,7 +80,7 @@ Start the Web application and the real demo ERP in separate terminals:
 
 ```powershell
 # Terminal 1
-npm start
+npm run start:legacy
 # Terminal 2
 .\start-legacy.ps1
 ```
@@ -134,7 +146,7 @@ $env:DB_PASSWORD = '<secret>'
 $env:REDIS_URL = 'redis://127.0.0.1:6379'
 $env:MINIO_ACCESS_KEY = '<access-key>'
 $env:MINIO_SECRET_KEY = '<secret-key>'
-npm start
+npm run start:legacy
 ```
 
 Install optional external drivers only when needed:

@@ -1,5 +1,13 @@
 # MoonBridge 技术文档
 
+## MoonBit Native 交付
+
+- [运行手册](../deploy/README.md) · [验收结果](../deploy/ACCEPTANCE.md) · [ERP 契约](../deploy/ERP.md)
+
+## 新项目设计提案
+
+- [企业 AI 可信执行平台设计方案](design/README.md) · 产品范围、架构、执行状态机、数据与接口、交付验收
+
 ## 现有原型与生产化参考
 
 - [生产化全量设计与实施路线](architecture/production-hardening.zh-CN.md)

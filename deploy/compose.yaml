@@ -1,0 +1,90 @@
+name: moonbridge
+x-common: &common
+  MB_MODE: production
+  MB_ERP_ID: ${MB_ERP_ID:?set ERP instance id}
+  MB_WRITE_CONTRACT: ${MB_WRITE_CONTRACT:-manual}
+  PGHOST: ${PGHOST:?set PostgreSQL host}
+  PGPORT: ${PGPORT:-5432}
+  PGDATABASE: ${PGDATABASE:?set database}
+  PGUSER: ${PGUSER:?set runtime user}
+  PGPASSWORD: ${PGPASSWORD:?set database password}
+  PGSSLMODE: verify-full
+  PGSSLROOTCERT: /run/pg-ca.crt
+x-app: &app
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+    target: runtime
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes:
+    - ${PG_CA_FILE:?set absolute CA file}:/run/pg-ca.crt:ro
+  stop_grace_period: 45s
+services:
+  api:
+    <<: *app
+    environment:
+      <<: *common
+      MB_LISTEN: 0.0.0.0:8321
+      MB_ORIGIN: ${MB_ORIGIN:?set public HTTPS origin}
+      MB_PROXY_SECRET: ${MB_PROXY_SECRET:?set random secret}
+      MB_ISSUER: ${MB_ISSUER:?set OIDC issuer}
+      MB_INTROSPECT_URL: ${MB_INTROSPECT_URL:-}
+      MB_INTROSPECT_ID: ${MB_INTROSPECT_ID:-}
+      MB_INTROSPECT_SECRET: ${MB_INTROSPECT_SECRET:-}
+      MB_MODEL_ENABLED: ${MB_MODEL_ENABLED:-false}
+      MB_MODEL_URL: ${MB_MODEL_URL:-}
+      MB_MODEL_NAME: ${MB_MODEL_NAME:-}
+      MB_MODEL_TOKEN: ${MB_MODEL_TOKEN:-}
+    healthcheck:
+      test: ["CMD","curl","-fsS","http://127.0.0.1:8321/ready"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+  worker:
+    <<: *app
+    command: ["/app/worker"]
+    environment:
+      <<: *common
+      MB_ERP_URL: ${MB_ERP_URL:?set ERP contract origin}
+      MB_ERP_READ_TOKEN: ${MB_ERP_READ_TOKEN:?set read credential}
+      MB_ERP_LOOKUP_TOKEN: ${MB_ERP_LOOKUP_TOKEN:-}
+      MB_ERP_WRITE_TOKEN: ${MB_ERP_WRITE_TOKEN:-}
+      MB_EVENTS_URL: ${MB_EVENTS_URL:-}
+      MB_EVENTS_TOKEN: ${MB_EVENTS_TOKEN:-}
+  oidc:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.14.2
+    restart: unless-stopped
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${MB_ISSUER}
+      OAUTH2_PROXY_CLIENT_ID: ${OIDC_CLIENT_ID:?set client}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set client secret}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OIDC_COOKIE_SECRET:?set cookie encryption key}
+      OAUTH2_PROXY_EMAIL_DOMAINS: ${OIDC_EMAIL_DOMAIN:?set enterprise email domain}
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_REDIRECT_URL: ${MB_ORIGIN}/oauth2/callback
+      OAUTH2_PROXY_UPSTREAMS: static://202
+      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+    restart: unless-stopped
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      api:
+        condition: service_healthy
+      oidc:
+        condition: service_started
+    environment:
+      MB_PROXY_SECRET: ${MB_PROXY_SECRET}
+      MB_ORIGIN: ${MB_ORIGIN}
+      NGINX_ENVSUBST_FILTER: ^MB_

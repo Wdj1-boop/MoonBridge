@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-  [ValidateSet('web', 'core')]
-  [string]$Mode = 'web',
+  [ValidateSet('native', 'web', 'legacy', 'core')]
+  [string]$Mode = 'native',
   [ValidateSet('js', 'wasm', 'wasm-gc')]
   [string]$Target = 'js',
   [switch]$WithTests
@@ -11,7 +11,15 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $root
 
-if ($Mode -eq 'web') {
+if ($Mode -in @('native', 'web')) {
+  $node = Get-Command node -ErrorAction Stop
+  $options = @('apps/console/local.mjs')
+  if ($WithTests) { $options += '--test' }
+  & $node.Source @options
+  exit $LASTEXITCODE
+}
+
+if ($Mode -eq 'legacy') {
   $node = Get-Command node -ErrorAction SilentlyContinue
   if (-not $node) { throw 'Node.js 22.13+ is required. Install Node.js 24 and retry.' }
   $nodeVersion = [version](& $node.Source --version).TrimStart('v')

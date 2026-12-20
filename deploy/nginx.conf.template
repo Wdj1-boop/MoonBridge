@@ -1,0 +1,48 @@
+limit_req_zone $binary_remote_addr zone=mb:10m rate=15r/s;
+server {
+  listen 8080;
+  server_name _;
+  root /usr/share/nginx/html;
+  client_max_body_size 64k;
+  client_body_timeout 10s;
+  add_header X-Content-Type-Options nosniff always;
+  add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; style-src 'self' 'unsafe-inline'" always;
+  add_header Referrer-Policy no-referrer always;
+  location /oauth2/ {
+    proxy_pass http://oidc:4180;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Auth-Request-Redirect ${MB_ORIGIN}$request_uri;
+    access_log off;
+  }
+  location = /oauth2/auth {
+    internal;
+    proxy_pass http://oidc:4180;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+  location ~ ^/(mcp|\.well-known/oauth-protected-resource/mcp)$ {
+    limit_req zone=mb burst=30 nodelay;
+    proxy_set_header X-MoonBridge-Subject "";
+    proxy_set_header X-MoonBridge-Proxy "";
+    proxy_set_header Cookie "";
+    proxy_pass http://api:8321;
+  }
+  location /api/ {
+    limit_req zone=mb burst=30 nodelay;
+    auth_request /oauth2/auth;
+    auth_request_set $user_id $upstream_http_x_auth_request_user;
+    proxy_set_header X-MoonBridge-Subject $user_id;
+    proxy_set_header X-MoonBridge-Proxy "${MB_PROXY_SECRET}";
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_pass http://api:8321;
+  }
+  location / {
+    auth_request /oauth2/auth;
+    error_page 401 = /oauth2/sign_in;
+    try_files $uri $uri/ /index.html;
+  }
+}

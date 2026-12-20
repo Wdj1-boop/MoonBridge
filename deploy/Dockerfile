@@ -1,0 +1,28 @@
+FROM debian:bookworm-slim AS compiler
+ARG MOON_VERSION=1.0.0-rc2%2Bca74ebe6d
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make && rm -rf /var/lib/apt/lists/*
+ENV MOON_HOME=/opt/moon PATH=/opt/moon/bin:$PATH
+RUN mkdir -p "$MOON_HOME/lib" && curl -fsSL --retry 3 "https://cli.moonbitlang.com/binaries/${MOON_VERSION}/moonbit-linux-x86_64.tar.gz" -o /tmp/mb.tar.gz && tar -xzf /tmp/mb.tar.gz -C "$MOON_HOME" && chmod +x /opt/moon/bin/* /opt/moon/bin/internal/tcc && curl -fsSL --retry 3 "https://cli.moonbitlang.com/cores/core-${MOON_VERSION}.tar.gz" -o /tmp/core.tar.gz && tar -xzf /tmp/core.tar.gz -C "$MOON_HOME/lib" && moon -C /opt/moon/lib/core bundle --warn-list -a --target native
+WORKDIR /src
+COPY moon.mod moon.pkg ./
+COPY kernel/ kernel/
+COPY backend/ backend/
+COPY apps/api/ apps/api/
+COPY apps/worker/ apps/worker/
+RUN moon check --target native --deny-warn && moon test --target native kernel backend && moon build --release --target native apps/api apps/worker && mkdir /out && for target in api worker; do cp _build/native/release/build/apps/$target/$target.exe /out/$target; done
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates curl && rm -rf /var/lib/apt/lists/*
+COPY --from=compiler /out/ /app/
+USER 65532:65532
+CMD ["/app/api"]
+
+FROM node:24-alpine AS webbuild
+WORKDIR /ui
+COPY apps/console/package*.json ./
+RUN npm ci --no-audit
+COPY apps/console/ ./
+RUN npm run build
+FROM nginx:stable-alpine AS web
+COPY --from=webbuild /ui/dist/ /usr/share/nginx/html/
+COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template

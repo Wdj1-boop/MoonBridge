@@ -1,0 +1,120 @@
+# MoonBridge Native 交付与运行手册
+
+**发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [验收矩阵](ACCEPTANCE.md) 和客户签字记录决定。
+
+当前项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动新版本地演示。Dockerfile 和 apps/web 仍属于旧原型。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。旧数据、授权及审批不自动迁移。
+
+## 本地演示
+
+使用下节列出的 Windows 编译环境，安装 PostgreSQL 17 服务端工具。启动器默认从 `%LOCALAPPDATA%\MoonBridge-dev\moon\bin` 或 PATH 查找 moon，默认从 `%LOCALAPPDATA%\MoonBridge-dev\pg\bin` 查找 PostgreSQL。若另行安装，可将 `MB_LOCAL_PG_BIN` 设为含 initdb.exe、pg_ctl.exe 和 libpq.dll 的目录。无需配置生产 PG 连接或 ERP 密钥。
+
+在仓库根目录执行 `npm start`、`npm run dev`、`.\start.ps1` 或 `.\start-web.ps1`。首次启动将安装控制台依赖、编译、初始化仅监听 127.0.0.1 的独立数据库实例（55439）、执行迁移并启动 API 和 Worker。打开 [本地工作台](http://127.0.0.1:3210/)，如需换端口请在启动前设置 `PORT`。重复启动会复用运行中的服务。前台运行时按 Ctrl+C 关闭 API 和 Worker，数据库保留在后台。仅在没有其他测试使用该实例时，通过对应的 pg_ctl 执行 `pg_ctl -D "$env:LOCALAPPDATA\MoonBridge-dev\db" stop -m fast`。请保护本机目录中的 dbpass 和 local-key。
+
+- `admin` 管理、`sales` 业务、`finance` 审批。仅本机演示密码为 `Demo@12345`，只适用于独立的 moonbridge_local 数据库。演示登录须同时启用测试模式、本地开关和回环地址。不要转发演示端口。
+- 客户 C-102 在 2026-11 有 2 笔有效订单、1 笔出货、650.00 元已入账毛利。供应商 V-102 同月有 1 笔采购。演示数据来自合成样例。首次运行仅开放查询，管理员可在运行监控中开放模拟写入。发起人不得审批自己的变更。
+- `npm run test:local` 检查登录、错误密码、角色填入、跨域拦截、刷新、查询、证据入口及退出，并在 1440、1024、768、390、320 像素宽度验证五个页面、权限求值和取消确认弹窗。测试会留下演示查询记录，不会确认切换写入开关。使用本机 Chrome 或设置 CHROME_PATH。未启动时还将执行 MoonBit 单元测试。
+- 旧版保留在 `npm run start:legacy` 或 `.\start.ps1 -Mode legacy`，默认端口同为 3210，需先停止新版再启动旧版。旧版数据与新版互不迁移。
+
+## 一、构建与验证
+
+Windows 环境需 PowerShell 7、MoonBit 工具链、MSVC x64 和 Windows SDK、Node.js 24、PostgreSQL 17 x64 客户端及数据库。生产 API 和 Worker 为原生程序，不运行 Node.js。发行包不含第三方数据库和编译器。已验证的工具链为 moon 0.1.20261207、moonc 1.0.0-rc2+ca74ebe6d 和同版本 core。开发机本次隔离目录是 %LOCALAPPDATA%\MoonBridge-dev，未修改全局 PATH。
+
+从仓库根目录执行，先用独立 PostgreSQL 测试实例，绝不能把集成测试指向真实业务库。测试连接要有建立临时数据库和角色权限。验证结束将清理本次创建的随机库与登录。恢复演练另建两个临时库，集群级 mb_runtime 无登录角色保留。
+
+```powershell
+$env:PGHOST='127.0.0.1'
+$env:PGPORT='5432'
+$env:PGUSER='postgres'
+$env:MB_LIBPQ='C:\Program Files\PostgreSQL\17\bin\libpq.dll'
+$env:CHROME_PATH='C:\Program Files\Google\Chrome\Application\chrome.exe'
+# 由受保护的 PGPASSFILE 或进程环境提供测试数据库密码
+./deploy/build.ps1 -Browser -OutputDirectory ./release-win
+./deploy/rehearse.ps1
+```
+
+不带参数仅构建并运行 MoonBit 测试。-Verify 加 PostgreSQL 和双 Worker 验证，-Browser 还会运行浏览器验证。-OutputDirectory 必须为空缺路径。已构建的 Windows 包包含 api.exe、worker.exe、dist、migrations 和 deploy 文档。若需要单独构建，依次执行以下命令。
+
+```powershell
+moon check --target native --deny-warn
+moon test --target wasm kernel
+moon test --target native kernel backend
+moon build --target native --release apps/api apps/worker
+npm --prefix apps/console ci
+npm --prefix apps/console run build
+```
+
+## 二、数据库准备
+
+1. 使用企业维护的 PostgreSQL，建立独立 UTF-8 数据库。启用加密备份、传输加密与访问控制。禁止业务用户直连。迁移在维护窗口由专用迁移管理员执行。003 需要管理角色权限。在共享集群先检查同名 mb_runtime 角色归属和权限。该角色不应拥有其他库的业务权限。
+2. 用 psql 连接目标库，核对 current_database()、current_user 和服务地址。按文件名前缀顺序执行 migrations 下所有 SQL，每份都有独立事务，失败时停止。数据库已存在的同名对象仍需复核结构。部署前留可恢复备份。
+3. 为生产服务创建独立 LOGIN，如 bridge_login。不要使用迁移管理员或超级用户运行服务。以交互式密码管理或企业密钥服务配置凭证，将 mb_runtime 角色授给登录用户。此版本 API 与 Worker 共享一套运行权限，正式扩大范围前可再拆分。
+4. 对照身份提供方的真实用户标识登记授权。单点登录使用代理返回的 X-Auth-Request-User 值，必须是稳定、不可重用的企业标识。OIDC 和 MCP 两种入口要映射到同一自然人，才能交接申请。所有授权都有到期时间。
+
+```powershell
+Get-ChildItem ./migrations/*.sql | Sort-Object Name | ForEach-Object {
+  psql -X -v ON_ERROR_STOP=1 -f $_.FullName
+  if ($LASTEXITCODE) {throw 'Migration failed'}
+}
+psql -X -v ON_ERROR_STOP=1 -c 'GRANT mb_runtime TO bridge_login'
+psql -X -v subject=employee-100 -v department=east -v profile=sales -v days=30 -f deploy/enroll.sql
+psql -X -v subject=employee-200 -v department=east -v profile=reviewer -v days=30 -f deploy/enroll.sql
+psql -X -v subject=employee-100 -v department=east -v profile=sales -v client=erp-assistant -v agent=reader -v days=7 -f deploy/enroll.sql
+```
+
+示例标识必须替换为真实值。可选 profile 有 sales、procurement、reviewer、operator、auditor、designer、publisher。sales 包含客户经营查询和备注预检，若只需要查询，从三组范围移除写能力或在 denied 显式禁止。operator 可管理全实例写开关和处理本部门待核对记录，至少登记两名独立处理人。designer 可草拟和评审他人定义，publisher 可发布和停用。重复登记同一主体和客户端将替换 profile，版本递增使旧授权失效。
+
+授权管理员通过受控迁移修改 bridge.bindings，须保留审批和审计。显式拒绝可以是整个能力，也可以用 sales.customer_month#posted_gross_profit 拒绝毛利。停用一条绑定不会自动停用其他应用。人员离职须同步停用该人员的全部委派。下例使用 psql 变量，执行前核对命中范围。
+
+```sql
+BEGIN;
+WITH changed AS (
+  UPDATE bridge.bindings SET active=false WHERE subject=:'subject' RETURNING id,epoch
+)
+INSERT INTO bridge.events(actor,ref,action,details)
+ SELECT current_user,id::text,'identity.revoke',jsonb_build_object('epoch',epoch) FROM changed;
+COMMIT;
+```
+
+## 三、配置变量
+
+复制 deploy/.env.example 到受限的 deploy/.env 或由部署系统注入。配置文件不能进入归档、镜像或日志。包含 $、# 等字符的值按 Compose 规则安全引用。环境变量可被有宿主权限的用户读取，须限制运维权限并定期轮换。不要在聊天或命令行参数中填写生产秘密。
+
+| 变量 | 用途与边界 |
+|---|---|
+| PGHOST、PGPORT、PGDATABASE、PGUSER、PGPASSWORD | libpq 使用的连接参数。远程库强制 PGSSLMODE=verify-full，PGSSLROOTCERT 指向可信 CA。Compose 的 PG_CA_FILE 为宿主机 CA 绝对路径 |
+| MB_LIBPQ | Windows 中 libpq.dll 完整可信路径，配套依赖 DLL 保持在 PostgreSQL bin 目录。Linux 使用 libpq.so.5 |
+| MB_MODE、MB_LISTEN | 生产设 production，默认仅 127.0.0.1:8321。Compose 内部端口不映射到公网。test 只允许回环 API，绝不在生产启用 |
+| MB_ORIGIN、MB_PROXY_SECRET | 外部 HTTPS 源，不带末尾斜线。代理共享秘密使用至少 32 字节的随机值编码为十六进制，仅代理和 API 持有。禁止不可信输入进入 nginx 配置 |
+| MB_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_COOKIE_SECRET、OIDC_EMAIL_DOMAIN | 企业身份源及 oauth2-proxy 注册配置。cookie 密钥用符合该代理要求的独立 32 字节随机密钥。回调路径 /oauth2/callback |
+| MB_INTROSPECT_URL、MB_INTROSPECT_ID、MB_INTROSPECT_SECRET | MCP 的 HTTPS 令牌内省端点，使用独立客户端 Basic 凭证。缺失时不能使用生产 MCP。需返回 active、iss、aud、exp、scope、sub、client_id。aud 包含外部源加 /mcp，scope 包含 moonbridge |
+| MB_ERP_ID、MB_ERP_URL | 固定环境实例标识及 HTTPS 服务根路径。API 和 Worker 使用相同 ID。更换目标必须更换 ID，旧目标未决单查清前不要切换 |
+| MB_ERP_READ_TOKEN、MB_ERP_WRITE_TOKEN、MB_ERP_LOOKUP_TOKEN | Worker 独占，至少 24 字符的独立凭证。按读取预检、条件写、只读流水分开。API 不配置 ERP 令牌 |
+| MB_WRITE_CONTRACT | 默认 manual。仅当 ERP 通过 [契约测试](ERP.md) 后设 verified。数据库 writes 初始为 false，需运维人员再显式开启 |
+| MB_MODEL_ENABLED、MB_MODEL_URL、MB_MODEL_NAME、MB_MODEL_TOKEN | 默认关闭。仅按需启用 OpenAI 兼容 chat/completions 完整 HTTPS 地址，申请人另需 model 授权并逐次同意。仅允许脱敏文本。输出须在表单确认 |
+| MB_EVENTS_URL、MB_EVENTS_TOKEN | 可选 HTTPS 事件接收端，需 JSON 回传同一 eventId。关闭时事件仍落库，需监控存储增长。令牌最少 24 字符 |
+
+## 四、启动
+
+**Windows 原生包**　把 dist 静态文件放在受控企业入口之后，配置独立服务账号，在两个独立前台会话或服务管理器分别运行 api.exe 和 worker.exe。两者分别注入上表中需要的变量。Windows 服务宿主须能管理普通命令行程序，配置自动重启与日志收集。Worker 可启动多个实例，不要把 API 进程当作 Worker。身份代理配置参考 nginx.conf.template，Windows 须替换容器内 DNS。只有反向代理可到达 API，必须移除客户端的身份头后重新注入经过验证的主体与共享秘密，POST 保留真实 Origin。不能让客户端接触共享秘密。
+
+**Linux x86-64 容器候选配置**　使用源代码根目录的 deploy/Dockerfile 与 deploy/compose.yaml。依赖企业提供的外部 PostgreSQL、身份服务、ERP 适配和 TLS 入口。只将 127.0.0.1:8080 交给同机 HTTPS 入口。入口需验证 Host、保留 Origin、设置 Host、丢弃伪造转发头、禁用写入重试，限制连接与请求速率。不要直接公开 8321。跨主机内部通信须加密。以下流程在目标 Linux 环境执行，当前 Windows 机器没有容器引擎。
+
+```sh
+docker compose --env-file deploy/.env -f deploy/compose.yaml config --quiet
+docker compose --env-file deploy/.env -f deploy/compose.yaml build --pull
+docker compose --env-file deploy/.env -f deploy/compose.yaml up -d --scale worker=2
+docker compose --env-file deploy/.env -f deploy/compose.yaml ps
+docker compose --env-file deploy/.env -f deploy/compose.yaml exec api curl -fsS http://127.0.0.1:8321/ready
+```
+
+上线前使用企业可信制品仓库复核编译器、依赖和基础镜像来源，锁定镜像摘要，扫描运行镜像。先验证无权限身份被拒绝，再以两个不同人员身份走读写，并检查企业身份服务退出与撤权。MCP 受保护资源发现路径为 /.well-known/oauth-protected-resource/mcp，采用 [MCP 授权](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) 与 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) 内省方案。工作台依赖 [oauth2-proxy 配置](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/)，需确认真实代理返回的主体字段。尚未验证具体企业 IdP。
+
+## 五、监控和应急
+
+- /health 用于进程检查，/ready 检查数据库，授权的 /api/v1/metrics 返回任务状态、未知单最早时间、死信与写入开关。监控数据库存储、队列延迟、最早未决时间和 Worker 存活。运行日志输出事件名与追踪标识，数据库失败只打印 SQLSTATE。23505 表示唯一约束冲突，需结合业务事件判断是否重复提交。生产禁止输出原始 token、完整 ERP 响应或包含参数的数据库日志。
+- 任务领取使用 45 秒租约、递增 fence 和行版本。一次外部操作设置 30 秒上限。写入失联后只查证。预检 10 分钟后失效，计划有效期 5 分钟。当前 Worker 不为长任务续租，需按观察到的下游响应时长限制批量。若发生连接池或数据库瓶颈需压测后分进程扩容。
+- 需要停写时先在运行监控关闭开关或由管理员执行 UPDATE bridge.settings SET writes=false,revision=revision+1。已发送的命令仍要查证。切勿直接删除未知单、变更命令号或用另一张申请替代未决命令。暂停时保持只读查证凭证有效。
+- 事件发件箱按 eventId 去重，最多八次投递。未认领与超时工单按最近更新时间阈值 15 分钟、60 分钟产生事件。另行将死信、未决时长和归档失败接入企业告警。发件箱在 Worker 空闲时处理，持续高负载下要监控积压。
+- 修复接收端后按已核实的单个 eid 重置 dead、attempts、lease、due 并保留处理审计。重发事件不能用于重发 ERP 命令。证据归档与保留按客户审批的期限执行。没有独立归档时本地审计不能抵御数据库特权管理员篡改。
+- 用 deploy/backup.ps1 -Destination 新文件路径生成逻辑备份并校验目录。正式备份还需企业配置 WAL 归档、异地加密和恢复点监控。恢复时先隔离 Worker，在新空库执行 pg_restore --single-transaction --exit-on-error --no-owner，恢复授权角色，先停写，再按 ERP 流水对比恢复点前后命令。无法核实的范围继续冻结。不要在执行进程运行时覆盖业务库。
+- 发布失败时停写、停止新 Worker，回到上一个已验证的 API、Worker 和配套页面。检查数据库前后兼容性与未决流水，不能只回滚二进制就重新提交。旧版演示库与新库不能互相代替。

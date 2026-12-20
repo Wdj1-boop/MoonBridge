@@ -1,0 +1,75 @@
+# 设计用合成样例。仅用于接口和验收用例评审，不供现有 Web 服务直接导入。
+format: moonbridge.design.v1
+environment: sandbox
+connection: erp-test
+subject: {type: customer, id: C-102, department: sales-east}
+clock: "2026-12-20T09:00:00+08:00"
+query:
+  capability: sales.customer_month
+  version: 1
+  risk: R1
+  ownerRole: finance-owner
+  timeZone: Asia/Shanghai
+  month: "2026-11"
+  startInclusive: "2026-11-01T00:00:00+08:00"
+  endExclusive: "2026-12-01T00:00:00+08:00"
+  cutoff: "2026-12-01T00:00:00+08:00"
+  snapshot: demo-nov-01
+  requiredScopeFields: [customerId, department]
+  metrics:
+    - code: order_count
+      source: orders
+      key: orderId
+      eventTime: placedAt
+      states: [CONFIRMED, SHIPPED]
+      aggregation: count_distinct
+    - code: shipment_count
+      source: shipments
+      key: shipmentId
+      eventTime: shippedAt
+      states: [SHIPPED]
+      aggregation: count_distinct
+    - code: posted_gross_profit
+      source: postings
+      key: entryId
+      eventTime: postedAt
+      states: [POSTED]
+      aggregation: sum_difference_by_currency
+      operands: [netRevenue, cost]
+      currencyField: currency
+      currencyScale: {CNY: 2}
+      onMissing: fail_metric
+      onEmpty: no_entries
+# 以下为同一快照中的归一化明细。S1 是分页重叠，O4 和 F3 在时间边界之外。
+rows:
+  orders:
+    - {orderId: O1, customerId: C-102, department: sales-east, placedAt: "2026-11-01T00:00:00+08:00", state: CONFIRMED}
+    - {orderId: O2, customerId: C-102, department: sales-east, placedAt: "2026-11-14T18:30:00+08:00", state: SHIPPED}
+    - {orderId: O3, customerId: C-102, department: sales-east, placedAt: "2026-11-15T01:00:00+08:00", state: CANCELLED}
+    - {orderId: O4, customerId: C-102, department: sales-east, placedAt: "2026-12-01T00:00:00+08:00", state: CONFIRMED}
+  shipments:
+    - {shipmentId: S1, customerId: C-102, department: sales-east, shippedAt: "2026-11-21T12:00:00+08:00", state: SHIPPED}
+    - {shipmentId: S1, customerId: C-102, department: sales-east, shippedAt: "2026-11-21T12:00:00+08:00", state: SHIPPED}
+  postings:
+    - {entryId: F1, customerId: C-102, department: sales-east, postedAt: "2026-11-27T08:00:00+08:00", state: POSTED, currency: CNY, netRevenue: "1000.00", cost: "600.00"}
+    - {entryId: F2, customerId: C-102, department: sales-east, postedAt: "2026-11-30T23:59:59+08:00", state: POSTED, currency: CNY, netRevenue: "700.00", cost: "450.00"}
+    - {entryId: F3, customerId: C-102, department: sales-east, postedAt: "2026-12-01T00:00:00+08:00", state: POSTED, currency: CNY, netRevenue: "990.00", cost: "120.00"}
+expected:
+  order_count: 2
+  shipment_count: 1
+  posted_gross_profit: {CNY: "650.00"}
+write:
+  capability: crm.customer_note_update
+  version: 1
+  risk: R2
+  customerId: C-102
+  before: {version: 7, note: 每月末对账}
+  proposed: {note: 每周三对账}
+  expectedAfter: {version: 8, note: 每周三对账}
+  prerequisites: [preview, conditional_write, stable_command_id, deduplication, authoritative_lookup]
+  approval: {count: 1, allowSelf: false, ttlSeconds: 600}
+  failureScenario:
+    injected: response_lost_after_apply
+    expectedStates: [COMMITTING, UNKNOWN, SUCCEEDED]
+    expectedBusinessMutations: 1
+    permittedRecoveryCalls: [lookup]

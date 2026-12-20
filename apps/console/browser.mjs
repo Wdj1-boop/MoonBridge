@@ -1,0 +1,52 @@
+import { chromium } from "playwright";
+import { createServer } from "vite";
+import assert from "node:assert/strict";
+export async function verify(base, users) {
+  const ui = await createServer({
+    root: "apps/console",
+    configFile: false,
+    server: {
+      host: "127.0.0.1",
+      port: 17173,
+      strictPort: true,
+      proxy: { "/api": { target: base, headers: { origin: base } } },
+    },
+  });
+  await ui.listen();
+  let browser;
+  try {
+    browser = await chromium.launch({
+      executablePath: process.env.CHROME_PATH,
+      headless: true,
+    });
+    for (const width of [1280, 390]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      const errs = [];
+      page.on("pageerror", (err) => errs.push(err.message));
+      page.setDefaultTimeout(6000);
+      await page.goto("http://127.0.0.1:17173");
+      await page.locator("[role=alert]").waitFor();
+      await page.locator("input[type=password]").fill(users.sales);
+      await page.getByText("连接测试服务").click();
+      await page.getByLabel("已发布能力").selectOption("sales.customer_month");
+      await page.getByLabel("客户编号").fill("C-102");
+      await page.locator("input[type=month]").fill("2026-11");
+      await page.getByText("预览查询条件").click();
+      await page.getByText("确认查询").click();
+      await page.locator("strong").filter({ hasText: "650.00 CNY" }).waitFor();
+      await page.getByText("查看证据").click();
+      await page.getByRole("link", { name: "导出证据" }).waitFor();
+      assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+      assert.deepEqual(errs, []);
+      if (process.env.SHOT_DIR)
+        await page.screenshot({
+          path: process.env.SHOT_DIR + "/console-" + width + ".png",
+        });
+      console.log("Web passed", width);
+      await page.close();
+    }
+  } finally {
+    await browser?.close();
+    await ui.close();
+  }
+}

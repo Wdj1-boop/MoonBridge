@@ -1,0 +1,7 @@
+import {
+  "moonbridge/core/backend",
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")

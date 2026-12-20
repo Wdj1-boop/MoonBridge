@@ -1,0 +1,355 @@
+///|
+#borrow(sql, data)
+extern "C" fn pq(sql : Bytes, data : Bytes) -> Bytes = "mb_sql"
+
+///|
+priv suberror Problem {
+  Reject(Int32, String)
+}
+
+///|
+fn env(key : String, fallback~ : String = "") -> String {
+  @env.get_env_var(key).unwrap_or(fallback)
+}
+
+///|
+fn check(ok : Bool, status : Int32, code : String) -> Unit raise {
+  if !ok {
+    raise Reject(status, code)
+  }
+}
+
+///|
+fn db(sql : String, args? : Json) -> Json raise {
+  let data = match args {
+    Some(v) => v.stringify()
+    None => ""
+  }
+  let out = @utf8.decode(
+    pq(@utf8.encode(sql + "\u0000"), @utf8.encode(data + "\u0000")),
+  )
+  if out == "!conflict" {
+    raise Reject(409, "CONFLICT")
+  }
+  if out.has_prefix("!") {
+    raise Reject(503, "STORE_UNAVAILABLE")
+  }
+  @json.parse(out)
+}
+
+///|
+fn transaction(f : () -> Json raise) -> Json raise {
+  ignore(db("BEGIN"))
+  errdefer ignore(db("ROLLBACK") catch { _ => @json.null })
+  let out = f()
+  ignore(db("COMMIT"))
+  out
+}
+
+///|
+fn obj(j : Json) -> Map[String, Json] {
+  match j {
+    Object(m) => m
+    _ => {}
+  }
+}
+
+///|
+fn arr(j : Json) -> Array[Json] {
+  match j {
+    Array(a) => a
+    _ => []
+  }
+}
+
+///|
+fn get(j : Json, k : String) -> Json {
+  obj(j).get(k).unwrap_or(@json.null)
+}
+
+///|
+fn str(j : Json) -> String {
+  match j {
+    String(s) => s
+    _ => ""
+  }
+}
+
+///|
+fn s(j : Json, k : String) -> String {
+  str(get(j, k))
+}
+
+///|
+fn n(j : Json, k : String) -> Int32 {
+  match get(j, k) {
+    Number(x, ..) => x.to_int()
+    _ => 0
+  }
+}
+
+///|
+fn strings(j : Json) -> Array[String] {
+  arr(j).map(str)
+}
+
+///|
+fn flag(j : Json, k : String) -> Bool {
+  get(j, k) == Json::boolean(true)
+}
+
+///|
+fn join(a : Json, b : Json) -> Json {
+  let m = obj(a).copy()
+  for k, v in obj(b) {
+    m[k] = v
+  }
+  Json::object(m)
+}
+
+///|
+fn select_fields(v : Json, fields : Array[String]) -> Json {
+  let m : Map[String, Json] = Map([])
+  for key in fields {
+    if obj(v).contains(key) {
+      m[key] = get(v, key)
+    }
+  }
+  Json::object(m)
+}
+
+///|
+fn exact(v : Json, keys : Array[String]) -> Unit raise {
+  check(v == select_fields(v, keys), 422, "UNEXPECTED_FIELDS")
+}
+
+///|
+fn required(j : Json, key : String, limit~ : Int32 = 128) -> String raise {
+  let value = s(j, key)
+  check(
+    !value.trim().is_empty() &&
+    value.length() <= limit &&
+    !value.contains("\u0000"),
+    422,
+    "INVALID_" + key,
+  )
+  value
+}
+
+///|
+fn uuid() -> String raise {
+  str(db("select to_jsonb(gen_random_uuid())"))
+}
+
+///|
+fn hash(v : Json) -> String raise {
+  str(
+    db(
+      "select to_jsonb(encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex'))",
+      args=v,
+    ),
+  )
+}
+
+///|
+fn event(
+  actor : String,
+  id : String,
+  action : String,
+  details~ : Json = @json.null,
+) -> Unit raise {
+  ignore(
+    db(
+      "insert into bridge.events(actor,ref,action,details) select x->>'actor',x->>'id',x->>'action',x->'details' from (select $1::jsonb x)t",
+      args={ "actor": actor, "id": id, "action": action, "details": details },
+    ),
+  )
+}
+
+///|
+fn log_event(action : String, id : String) -> Unit {
+  let j : Json = {
+    "event": action,
+    "ref": id,
+    "timeMs": @env.now().to_string(),
+  }
+  println(j.stringify())
+}
+
+///|
+fn actor(key : String, value : String) -> Json raise {
+  let cond = match key {
+    "token" => "token_hash=sha256(convert_to($1::jsonb->>'value','UTF8'))"
+    "subject" => "subject=$1::jsonb->>'value' and client='console' and agent=''"
+    _ => "id::text=$1::jsonb->>'value'"
+  }
+  let a = db(
+    "select to_jsonb(b)-'token_hash' from bridge.bindings b where active and valid_until>clock_timestamp() and " +
+    cond +
+    " for share",
+    args={ "value": value },
+  )
+  check(a != @json.null, 401, "INVALID_IDENTITY")
+  a
+}
+
+///|
+fn allowed(a : Json, scope : String) -> Bool {
+  !strings(get(a, "denied")).contains(scope) &&
+  @kernel.effective_scopes(
+    strings(get(a, "person_scopes")),
+    strings(get(a, "agent_scopes")),
+    strings(get(a, "client_scopes")),
+    [scope],
+  ).contains(scope)
+}
+
+///|
+fn need(a : Json, scope : String) -> Unit raise {
+  check(allowed(a, scope), 403, "NOT_AUTHORIZED")
+}
+
+///|
+fn console_only(a : Json) -> Unit raise {
+  check(s(a, "client") == "console", 403, "INTERACTIVE_ONLY")
+}
+
+///|
+fn definition(code : String) -> Json raise {
+  let v = db(
+    "select to_jsonb(d) from bridge.definitions d where code=$1::jsonb->>'code' and status='PUBLISHED' for share",
+    args={ "code": code },
+  )
+  check(v != @json.null, 422, "CAPABILITY_UNAVAILABLE")
+  v
+}
+
+///|
+fn settings() -> Json raise {
+  db("select to_jsonb(x) from bridge.settings x for share")
+}
+
+///|
+fn row(id : String) -> Json raise {
+  let r = db(
+    "select to_jsonb(r)||jsonb_build_object('expired',coalesce(expires<=clock_timestamp(),false)) from bridge.resources r where id::text=$1::jsonb->>'id' for update",
+    args={ "id": id },
+  )
+  check(r != @json.null, 404, "NOT_FOUND")
+  r
+}
+
+///|
+fn public_resource(r : Json) -> Json {
+  let fields = select_fields(r, [
+    "id", "kind", "state", "rev", "capability", "version", "target", "owner_name",
+    "department", "result", "digest", "created", "updated", "expires", "parent",
+    "command",
+  ])
+  join(fields, {
+    "status": s(r, "state"),
+    "input": get(get(r, "data"), "input"),
+  })
+}
+
+///|
+fn visible(a : Json, r : Json) -> Bool {
+  if s(r, "department") != s(a, "department") {
+    return false
+  }
+  let mine = s(r, "binding") == s(a, "id") ||
+    (s(a, "client") == "console" && s(a, "subject") == s(r, "owner_name"))
+  (mine && allowed(a, s(r, "scope"))) ||
+  (
+    s(a, "client") == "console" &&
+    (
+      allowed(a, "audit") ||
+      (s(r, "kind") == "operations" && allowed(a, "approve")) ||
+      (
+        ["operations", "tickets"].contains(s(r, "kind")) &&
+        allowed(a, "resolve")
+      )
+    )
+  )
+}
+
+///|
+fn create_resource(
+  a : Json,
+  d : Json,
+  kind : String,
+  state : String,
+  target : String,
+  data : Json,
+  result~ : Json = @json.null,
+  digest~ : String = "",
+  parent~ : String = "",
+) -> Json raise {
+  let p : Json = {
+    "a": a,
+    "code": s(d, "code"),
+    "version": n(d, "version"),
+    "kind": kind,
+    "state": state,
+    "target": target,
+    "data": data,
+    "result": result,
+    "digest": digest,
+    "parent": parent,
+  }
+  let v = db(
+    (
+      #|insert into bridge.resources as r (kind,binding,department,owner_name,capability,scope,version,epoch,target,state,data,result,digest,parent,expires)
+      #|select x->>'kind',(a->>'id')::uuid,a->>'department',a->>'subject',x->>'code',x->>'code',(x->>'version')::int,(a->>'epoch')::int,x->>'target',x->>'state',x->'data',x->'result',x->>'digest',nullif(x->>'parent','')::uuid,
+      #|case x->>'kind' when 'operations' then now()+interval '10 minutes' when 'plans' then now()+interval '5 minutes' end
+      #|from (select $1::jsonb x,$1::jsonb->'a' a)t returning to_jsonb(r)
+    ),
+    args=p,
+  )
+  event(s(a, "subject"), s(v, "id"), state, details={
+    "binding": s(a, "id"),
+    "version": n(d, "version"),
+    "capability": s(d, "code"),
+    "digest": digest,
+  })
+  v
+}
+
+///|
+fn change(
+  r : Json,
+  state : String,
+  result : Json,
+  who : String,
+  delay~ : Int32 = 0,
+) -> Json raise {
+  check(
+    @kernel.permits_execution_v1(s(r, "kind"), s(r, "state"), state),
+    409,
+    "ILLEGAL_TRANSITION",
+  )
+  let updated = db(
+    (
+      #|update bridge.resources r set state=x->>'state',result=x->'result',rev=rev+1,updated=clock_timestamp(),
+      #|lease=case when x->>'state'='COMMITTING' then now()+interval '45 seconds' else null end,
+      #|command=case when kind='operations' and x->>'state'='QUEUED' then gen_random_uuid() else command end,
+      #|due=now()+make_interval(secs=>(x->>'delay')::int)
+      #|from (select $1::jsonb x)t where id=(x->>'id')::uuid and rev=(x->>'rev')::int and fence=(x->>'fence')::bigint returning to_jsonb(r)
+    ),
+    args={
+      "id": s(r, "id"),
+      "rev": n(r, "rev"),
+      "fence": n(r, "fence"),
+      "state": state,
+      "result": result,
+      "delay": delay,
+    },
+  )
+  check(updated != @json.null, 409, "STALE_WORK")
+  event(who, s(r, "id"), state, details={
+    "rev": n(updated, "rev"),
+    "previous": s(r, "state"),
+    "command": s(updated, "command"),
+  })
+  updated
+}

@@ -68,6 +68,8 @@ pub fn parse_request_bytes_strict(BytesView) -> Result[ParsedEnvelope, ErrorCode
 
 pub fn parse_rfc3339_ms(String) -> Result[Int64, ErrorCode]
 
+pub fn permits_execution_v1(String, String, String) -> Bool
+
 pub fn project_readable(@json.Json, Array[String], Array[MaskRule]) -> @json.Json
 
 pub fn[S : StorePort] query_operation(S, String, TrustedIdentity, Int64, String, String) -> ApiResponse
