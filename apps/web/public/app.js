@@ -4,15 +4,16 @@ const esc = (value) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '
 const icon = (name, className = '') => `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const pretty = (value) => esc(JSON.stringify(value ?? {}, null, 2));
 const date = (value) => value ? new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '—';
-const routeNames = { overview: '概览与演示', business: '业务信息', knowledge: '知识库', chat: 'AI 会话', integration: '集成任务', serviceAuth: '服务认证', tools: '工具池', baseData: '基础信息', models: '模型配置', permissions: '权限策略', iam: '角色与成员', agents: 'Agent 协作', interfaces: '接口接入', middleware: '中间件', audit: '审计中心', guide: '接入指南' };
+const routeNames = { overview: '工作概览', business: '业务信息', knowledge: '知识库', chat: 'AI 会话', integration: '集成任务', operations: '写操作中心', serviceAuth: '服务认证', tools: '工具池', baseData: '基础信息', models: '模型供应商', permissions: '权限策略', iam: '角色与成员', organization: '组织与成员', agents: 'Agent 协作', interfaces: '接口接入', middleware: '中间件', audit: '审计中心', guide: '接入向导' };
 const state = {
   token: localStorage.getItem('moonbridge_token'), user: null, bootstrap: null, route: location.hash.slice(1) || 'overview',
   resourceType: 'customer', searchMode: 'keyword', records: [], query: '', overview: null,
   permissions: [], permissionResult: null, permissionSubjectType: 'all',
   agents: [], selectedAgent: 'agent-reader', template: 'inspect', currentRun: null, runs: [], runTimer: null,
+  setupProgress: null, setupStepId: null,
   integrationGoal: null, integrationPlan: null, integrationRun: null, integrationCatalog: null,
   listPages: {},
-  interfaces: [], middleware: null, middlewareTab: 'database', audits: [], auditDecision: '', renderId: 0,
+  interfaces: [], operations: [], organization: null, middleware: null, middlewareTab: 'database', audits: [], auditDecision: '', renderId: 0,
 };
 const filterDefaults = {
   business: { query: '', department: 'all', status: 'all' },
@@ -22,6 +23,7 @@ const filterDefaults = {
   agents: { query: '', role: 'all', department: 'all', status: 'all' },
   runs: { query: '', template: 'all', status: 'all', initiatedBy: 'all' },
   integration: { query: '', status: 'all' },
+  operations: { status: 'all' },
   serviceAuth: { query: '', status: 'all' },
   interfaces: { query: '', resourceType: 'all', action: 'all', connector: 'all', risk: 'all', status: 'all' },
   middleware: { query: '', provider: 'all', status: 'all' },
@@ -67,7 +69,7 @@ async function demoLogin(username) {
     toast(`已进入${result.user.displayName}演示`, result.user.role === 'admin' ? '可配置权限、接口和中间件，并运行全部场景。' : '业务访问将严格受部门与人员权限约束。');
   } catch (error) { toast('登录失败', error.message, 'error'); }
 }
-const routePermissions = { overview: 'workspace.overview.read', business: 'business.record.read', knowledge: 'knowledge.base.read', chat: 'chat.session.read', integration: 'integration.read', serviceAuth: 'integration.credential.manage', tools: 'tool.read', agents: 'agent.read', permissions: 'iam.permission.read', iam: 'iam.user.read', baseData: 'base_data.read', models: 'model.provider.read', interfaces: 'interface.read', middleware: 'middleware.read', audit: 'audit.read', guide: 'guide.read' };
+const routePermissions = { overview: 'workspace.overview.read', business: 'business.record.read', knowledge: 'knowledge.base.read', chat: 'chat.session.read', integration: 'integration.read', operations: 'operation.read', serviceAuth: 'integration.credential.manage', tools: 'tool.read', agents: 'agent.read', permissions: 'iam.permission.read', iam: 'iam.user.read', organization: 'iam.user.read', baseData: 'base_data.read', models: 'model.provider.read', interfaces: 'interface.read', middleware: 'middleware.read', audit: 'audit.read', guide: 'guide.read' };
 function can(permission, target = {}) {
   if (state.user?.role === 'admin') return true;
   const access = state.bootstrap?.access; if (!access?.permissions?.includes(permission)) return false;
@@ -79,16 +81,33 @@ function can(permission, target = {}) {
   return true;
 }
 function canRoute(route) { if (route === 'iam') return can('iam.user.read') || can('iam.role.read'); if (route === 'business') return can('business.record.read') && (state.bootstrap?.access?.effectiveInterfaces?.some(code => code.endsWith('.read'))); return can(routePermissions[route] ?? 'workspace.overview.read'); }
+function applySetupNavigation() {
+  const progress = state.setupProgress; if (!progress) return;
+  $('#setup-progress-label').textContent = `${progress.completed}/${progress.total}`;
+  $('#setup-progress-bar').style.width = `${progress.percent}%`;
+  const current = progress.steps.find(step => step.id === progress.currentStep);
+  $('#setup-current-label').textContent = progress.completed === progress.total ? '接入已完成，可重新验证' : `下一步：${current?.title ?? '继续配置'}`;
+  $$('[data-setup-step]').forEach(button => {
+    const step = progress.steps.find(item => item.id === button.dataset.setupStep); if (!step) return;
+    button.dataset.stepStatus = step.status;
+    const stateNode = button.querySelector('.nav-step-state');
+    if (stateNode) stateNode.textContent = step.complete ? '✓' : step.locked ? '锁' : step.stale ? '!' : '•';
+    button.title = step.complete ? `${step.title}：已完成，点击可返回修改` : step.reason;
+  });
+  const integration = $('.nav-item[data-route="integration"]');
+  if (integration) integration.classList.toggle('nav-dependency-locked', !progress.readiness.integration);
+}
 function applyAccessControl() {
   $$('.nav-item').forEach(item => { item.hidden = !canRoute(item.dataset.route); });
   $$('.main-nav .nav-group').forEach(group => { const items = $$('.nav-item', group); group.hidden = items.length > 0 && items.every(item => item.hidden); });
   const agentCount = $('.nav-item[data-route="agents"] .nav-count'); if (agentCount) agentCount.textContent = String(state.bootstrap?.agents?.length ?? 0);
   if (!canRoute(state.route)) state.route = 'overview';
+  applySetupNavigation();
   const roleNames = state.bootstrap?.access?.roles?.map(role => role.name) ?? [];
   $('#current-user-role').textContent = state.user.role === 'admin' ? '系统管理员' : roleNames.join(' / ') || '普通成员';
 }
 async function enterApp() {
-  const previousUserId = state.user?.id; state.bootstrap = await api('/api/bootstrap'); state.user = state.bootstrap.user; if (previousUserId && previousUserId !== state.user.id) { state.integrationPlan = null; state.integrationRun = null; state.integrationGoal = null; state.renderedRoute = null; }
+  const previousUserId = state.user?.id; state.bootstrap = await api('/api/bootstrap'); state.user = state.bootstrap.user; state.setupProgress = state.bootstrap.setup; if (previousUserId && previousUserId !== state.user.id) { state.integrationPlan = null; state.integrationRun = null; state.integrationGoal = null; state.renderedRoute = null; }
   $('#login-view').hidden = true; $('#app-shell').hidden = false;
   $('#current-user-name').textContent = state.user.displayName;
   $('#current-avatar').textContent = state.user.displayName.slice(0, 1);
@@ -109,7 +128,7 @@ function pageHead(eyebrow, title, description, actions = '') { return `<div clas
 function loading() { return `<div class="loading-state"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`; }
 function empty(title, description, iconName = 'database') { return `<div class="empty-state">${icon(iconName)}<h3>${esc(title)}</h3><p>${esc(description)}</p></div>`; }
 function badge(value, label = null) {
-  const map = { active: 'success', ready: 'success', succeeded: 'success', completed: 'success', ALLOW: 'allow', allow: 'allow', DENY: 'deny', deny: 'deny', denied: 'deny', failed: 'failed', disabled: 'danger', deleted: 'danger', degraded: 'warning', UNKNOWN: 'unknown', unknown: 'unknown', running: 'running', queued: 'neutral', completed_with_denials: 'warning', cancelling: 'warning' };
+  const map = { active: 'success', ready: 'success', succeeded: 'success', completed: 'success', ALLOW: 'allow', allow: 'allow', DENY: 'deny', deny: 'deny', denied: 'deny', failed: 'failed', disabled: 'danger', deleted: 'danger', degraded: 'warning', APPROVED: 'success', SUCCEEDED: 'success', APPROVAL_PENDING: 'warning', COMMITTING: 'running', MANUAL_REQUIRED: 'danger', REJECTED: 'danger', EXPIRED: 'warning', NOT_EXECUTED: 'neutral', UNKNOWN: 'unknown', unknown: 'unknown', running: 'running', queued: 'neutral', completed_with_denials: 'warning', cancelling: 'warning' };
   return `<span class="badge ${map[value] ?? 'neutral'}">${esc(label ?? value ?? 'unknown')}</span>`;
 }
 function jsonDetails(value, title = '查看结构化数据') { return `<details class="json-details"><summary>${esc(title)}</summary><pre>${pretty(value)}</pre></details>`; }
@@ -145,16 +164,31 @@ function clientListPage(route, items) { const { page, pageSize } = listState(rou
 
 function uniqueOptions(items, key, label = value => value) { return [...new Set(items.map(item => item[key]).filter(Boolean))].map(value => [value, label(value)]); }
 function runStatusLabel(status) { return baseLabel('run_status', status, status); }
-function setRoute(route) { if (!routeNames[route]) return; if (!canRoute(route)) { toast('无权访问该页面', '当前角色没有此菜单权限。', 'error'); return; } state.route = route; location.hash = route; $('#sidebar').classList.remove('open'); $('#sidebar-backdrop').classList.remove('open'); renderRoute(); }
+function setRoute(route) {
+  if (!routeNames[route]) return;
+  if (!canRoute(route)) { toast('无权访问该页面', '当前角色没有此菜单权限。', 'error'); return; }
+  const progress = state.setupProgress;
+  if (route === 'integration' && progress && !progress.readiness.integration) {
+    state.setupStepId = progress.readiness.interfaces ? 'credentials' : 'interfaces';
+    const reason = progress.readiness.interfaces ? '请先完成服务认证并通过连接测试，再进入集成任务。' : '请先完成接口与能力配置。';
+    toast('集成任务尚未解锁', reason, 'error'); route = 'guide';
+  }
+  if (route === 'serviceAuth' && progress && !progress.readiness.interfaces) {
+    state.setupStepId = 'interfaces'; toast('服务认证尚未解锁', '请先完成接口与能力配置。', 'error'); route = 'guide';
+  }
+  if (route === 'guide' && !state.setupStepId) state.setupStepId = progress?.currentStep ?? 'environment';
+  state.route = route; location.hash = route; $('#sidebar').classList.remove('open'); $('#sidebar-backdrop').classList.remove('open'); renderRoute();
+}
 async function renderRoute() {
   const renderId = ++state.renderId; clearTimeout(state.runTimer);
   if (!canRoute(state.route)) { main.innerHTML = empty('无权访问该页面', '当前角色没有此页面的访问权限。', 'shield'); return; }
   const preserveContent = state.renderedRoute === state.route && main.childElementCount > 0; const previousScrollTop = preserveContent ? window.scrollY : 0;
-  $$('.nav-item').forEach(item => { const active = item.dataset.route === state.route; item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
+  $$('.nav-item').forEach(item => { const active = item.dataset.route === state.route || (state.route === 'iam' && item.dataset.route === 'organization'); item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
   $('#breadcrumb-current').textContent = routeNames[state.route];
   if (preserveContent) main.setAttribute('aria-busy', 'true'); else main.innerHTML = loading();
   try {
-    const renderers = { overview: renderOverview, business: renderBusiness, knowledge: renderKnowledge, chat: renderChat, integration: renderIntegration, serviceAuth: renderServiceAuth, tools: renderTools, baseData: renderBaseData, models: renderModelProviders, permissions: renderPermissions, iam: renderIam, agents: renderAgents, interfaces: renderInterfaces, middleware: renderMiddleware, audit: renderAudit, guide: renderGuide };
+    state.setupProgress = await api('/api/setup/progress'); applySetupNavigation();
+    const renderers = { overview: renderOverview, business: renderBusiness, knowledge: renderKnowledge, chat: renderChat, integration: renderIntegration, operations: renderOperations, serviceAuth: renderServiceAuth, tools: renderTools, baseData: renderBaseData, models: renderModelProviders, permissions: renderPermissions, iam: renderIam, organization: renderOrganization, agents: renderAgents, interfaces: renderInterfaces, middleware: renderMiddleware, audit: renderAudit, guide: renderGuide };
     await renderers[state.route](renderId);
     if (renderId !== state.renderId) return;
     state.renderedRoute = state.route;
@@ -758,24 +792,51 @@ function integrationEvidenceMarkup(evidence) {
   if (!evidence) return empty('暂无集成执行证据', '运行跨系统任务后，这里会显示真实请求、响应与步骤状态。', 'layers');
   return `<div class="integration-result-head"><div><strong>${esc(evidence.run.goal)}</strong><small>${esc(evidence.run.id)} · ${date(evidence.run.createdAt)}</small></div>${badge(evidence.run.status, evidence.run.status)}</div><div class="dag-list">${evidence.steps.map((step, index) => `<div class="dag-step ${step.status === 'succeeded' ? 'succeeded' : step.status === 'failed' ? 'failed' : 'pending'}"><span class="dag-step-marker">${step.status === 'succeeded' ? icon('check') : step.status === 'failed' ? icon('x') : index + 1}</span><div class="dag-step-copy"><strong>${esc(step.name)}</strong><small>${esc(step.capability)} · ${esc(step.interfaceCode)} · 依赖 ${esc(step.dependsOn.join(', ') || '无')}</small><div class="dag-output">${esc(step.status)}${step.output ? ` · 返回 ${step.output.total ?? 0} 条` : ''}${step.error ? ` · ${esc(typeof step.error === 'string' ? step.error : step.error.message)}` : ''}</div>${jsonDetails({ input: step.input, output: step.output, request: step.request, response: step.response }, '查看脱敏请求与响应')}</div>${badge(step.status, step.status)}</div>`).join('')}</div>`;
 }
+function integrationView() { state.integrationView ??= { tab: 'task' }; return state.integrationView; }
+function integrationStepper() {
+  const hasPlan = Boolean(state.integrationPlan); const hasResult = Boolean(state.integrationRun);
+  const steps = [['goal', '01', '描述目标', hasPlan ? 'done' : 'active'], ['preview', '02', '预览计划', hasResult ? 'done' : hasPlan ? 'active' : ''], ['result', '03', '执行结果', hasResult ? 'active' : '']];
+  return `<div class="integration-stepper">${steps.map(([id, number, label, status], index) => `<div class="integration-stage ${status}"><span>${status === 'done' ? icon('check') : number}</span><div><strong>${label}</strong><small>${id === 'goal' ? '自然语言业务需求' : id === 'preview' ? '权限与依赖校验' : '真实接口与证据'}</small></div>${index < steps.length - 1 ? '<em></em>' : ''}</div>`).join('')}</div>`;
+}
 function integrationPlanMarkup(plan) {
   if (!plan) return '';
-  return `<section class="card integration-plan"><div class="card-head"><div><h2>自动执行计划</h2><p>客户定位完成后，订单、出货与财务查询并行执行；所有输入均由已登记映射生成。</p></div><span class="badge info">${esc(plan.policy.agentId)}</span></div><div class="card-body"><div class="integration-levels">${plan.parallelGroups.map((group, level) => `<div class="integration-level"><span>阶段 ${level + 1}</span><div>${group.map(stepId => { const step = plan.steps.find(item => item.id === stepId); return `<article class="integration-step-card"><strong>${esc(step.name)}</strong><small>${esc(step.serviceId)} / ${esc(step.interfaceCode)}</small><code>${esc(JSON.stringify(step.requestMapping.body ?? step.requestMapping.query ?? {}))}</code>${badge(step.allowed ? 'ALLOW' : 'DENY', step.allowed ? '权限通过' : step.permissionReason)}</article>`; }).join('')}</div></div>`).join('')}</div></div></section>`;
+  return `<section class="integration-plan"><div class="integration-section-head"><div><span class="mini-label">VALIDATED PLAN</span><h3>执行计划</h3><p>所有参数来自已登记接口映射，预览阶段不会调用业务接口。</p></div><span class="badge info">${esc(plan.policy.agentId)}</span></div><div class="integration-levels">${plan.parallelGroups.map((group, level) => `<div class="integration-level"><span>阶段 ${level + 1}</span><div>${group.map(stepId => { const step = plan.steps.find(item => item.id === stepId); return `<article class="integration-step-card"><span class="integration-step-index">${level + 1}</span><strong>${esc(step.name)}</strong><small>${esc(step.serviceId)} / ${esc(step.interfaceCode)}</small><code>${esc(JSON.stringify(step.requestMapping.body ?? step.requestMapping.query ?? {}))}</code>${badge(step.allowed ? 'ALLOW' : 'DENY', step.allowed ? '权限通过' : step.permissionReason)}</article>`; }).join('')}</div></div>`).join('')}</div></section>`;
 }
 function integrationRunMarkup(run) {
   if (!run) return '';
   const metrics = run.result?.metrics ?? {};
-  return `<section class="card integration-run-result"><div class="card-head"><div><h2>实时汇总结果</h2><p>${esc(run.id)} · 数字仅来自接口响应，金额按整数分汇总</p></div>${badge(run.status, run.status)}</div><div class="card-body"><div class="knowledge-stats integration-metrics"><span><strong>${metrics.orderCount ?? '—'}</strong><small>订单（笔）</small></span><span><strong>${metrics.shipmentCount ?? '—'}</strong><small>出货单（笔）</small></span><span><strong>${esc(metrics.profit ?? Object.values(metrics.profitByCurrency ?? {}).join(' / ') ?? '—')}</strong><small>利润 ${esc(metrics.currency ?? '')}</small></span></div><pre class="integration-answer">${esc(run.result?.answer ?? run.error ?? '')}</pre><button class="btn" data-action="integration-evidence" data-id="${esc(run.id)}">${icon('eye')} 查看完整执行证据</button></div></section>`;
+  const metricCards = run.result?.metricCards ?? [
+    { label: '订单（笔）', value: metrics.orderCount ?? '—' }, { label: '出货单（笔）', value: metrics.shipmentCount ?? '—' },
+    { label: `利润 ${metrics.currency ?? ''}`, value: metrics.profit ?? Object.values(metrics.profitByCurrency ?? {}).join(' / ') ?? '—' },
+  ];
+  const cards = metricCards.map(card => `<span><strong>${esc(card.value ?? '—')}</strong><small>${esc(card.label)}${card.kind === 'sum' && card.currency && !card.label.includes(card.currency) ? ` ${esc(card.currency)}` : ''}</small></span>`).join('');
+  return `<section class="integration-run-result"><div class="integration-section-head"><div><span class="mini-label">LIVE RESULT</span><h3>实时执行结果</h3><p class="mono">${esc(run.id)}</p></div>${badge(run.status, run.status)}</div><div class="integration-metrics">${cards}</div><pre class="integration-answer">${esc(run.result?.answer ?? run.error ?? '')}</pre><div class="integration-result-actions"><span>${icon('shield')} 数字仅来自本次真实接口响应</span><button class="btn" data-action="integration-evidence" data-id="${esc(run.id)}">${icon('eye')} 完整执行证据</button></div></section>`;
+}
+function integrationPreparation() {
+  const items = state.integrationCatalog?.items ?? []; const allowed = items.filter(item => item.allowed).length; const credentials = items.filter(item => item.credential.configured).length;
+  const selectedAgent = state.integrationPlan?.policy?.agentId ?? state.integrationRun?.agentId ?? '执行时自动选择';
+  return `<aside class="integration-prep"><div class="integration-prep-head"><span class="pulse-dot"></span><strong>执行准备</strong></div><div class="integration-prep-stats"><div><strong>${allowed}</strong><small>权限内能力</small></div><div><strong>${credentials}</strong><small>已配置认证</small></div></div><dl><div><dt>执行 Agent</dt><dd>${esc(selectedAgent)}</dd></div><div><dt>权限规则</dt><dd>用户 ∩ Agent ∩ 数据范围</dd></div><div><dt>参数来源</dt><dd>接口 Schema 与映射</dd></div></dl><div class="integration-prep-note">${icon('shield')} 模型只负责提出计划，Gateway 独立鉴权并执行。</div><button class="btn btn-sm btn-ghost" data-action="integration-tab" data-tab="catalog">查看全部能力 ${icon('chevron')}</button></aside>`;
+}
+function integrationTaskWorkspace() {
+  const examples = [
+    ['summary', '经营汇总', '帮我看下中兴公司客户在ERP系统中总共的下了多少订单，利润是多少，另外对应多少笔出货单'],
+    ['orders', '订单分析', '查询中兴公司在 ERP 中的订单数量'],
+    ['shipments', '出货查询', '查询中兴公司在 ERP 中有多少笔出货单'],
+  ];
+  return `${integrationStepper()}<div class="integration-command-grid"><section class="integration-goal-card"><div class="integration-section-head"><div><span class="mini-label">TASK COMPOSER</span><h3>描述你的业务目标</h3><p>无需选择模型、Agent 或工具，系统会生成并校验执行计划。</p></div><span class="badge success">AUTO DAG</span></div><div class="integration-goal-examples"><span>快速开始</span>${examples.map(([id, label, goal]) => `<button type="button" data-action="integration-goal-example" data-example="${id}" data-goal="${esc(goal)}">${label}</button>`).join('')}</div><form id="integration-task-form" class="form-stack"><label class="integration-goal-input"><span>业务任务</span><textarea name="goal" rows="3" required placeholder="例如：查询中兴公司在 ERP 中的订单、利润和出货单">${esc(state.integrationGoal ?? examples[0][2])}</textarea></label><div class="integration-goal-footer"><span>${icon('info')} 主体不明确或存在多条结果时会要求澄清，不会猜测。</span><div><button type="button" class="btn" data-action="preview-integration">${icon('layers')} 预览执行计划</button><button type="submit" class="btn btn-primary">${icon('play')} 执行真实任务</button></div></div></form></section>${integrationPreparation()}</div>${integrationRunMarkup(state.integrationRun)}${state.integrationRun ? `<details class="integration-plan-disclosure"><summary>${icon('layers')} 查看本次执行计划 <span>${state.integrationPlan?.steps?.length ?? 0} 个步骤</span></summary>${integrationPlanMarkup(state.integrationPlan)}</details>` : integrationPlanMarkup(state.integrationPlan)}`;
+}
+function integrationCatalogWorkspace() {
+  const data = state.integrationCatalog; const items = data.items;
+  const filters = filterBar('integration', [{ type: 'search', name: 'query', label: '搜索集成能力', placeholder: '搜索服务、模块、接口或能力编码' }, { name: 'status', label: '全部状态', options: [['allowed', '当前用户可调用'], ['credential', '已配置本人凭证']] }], items.length, data.total ?? items.length);
+  return `<section class="integration-catalog-view"><div class="integration-section-head"><div><span class="mini-label">CAPABILITY CATALOG</span><h3>可用能力</h3><p>统一来自“接口接入”的服务 → 模块 → 接口。</p></div><button class="btn btn-sm" data-action="integration-tab" data-tab="task">${icon('chevron')} 返回任务工作台</button></div>${filters}${items.length ? `<div class="integration-capability-grid">${items.map(item => `<article class="card integration-capability"><div><span class="badge ${item.allowed ? 'success' : 'danger'}">${item.allowed ? '可调用' : '无权限'}</span>${badge(item.credential.configured ? 'success' : 'unknown', item.credential.configured ? '已认证' : '待认证')}</div><strong>${esc(item.name)}</strong><small>${esc(item.service.name)} → ${esc(item.module.name)}</small><code>${esc(item.capability)}</code><p>${esc(item.method)} ${esc(item.path)} · ${esc(item.entity)} / ${esc(item.operation)}</p></article>`).join('')}</div>` : `<section class="card">${empty('没有匹配的集成能力', '请调整筛选条件，或先在接口接入中启用集成语义。', 'search')}</section>`}${listPager('integration', { ...data, items })}</section>`;
+}
+function renderIntegrationWorkspace() {
+  const view = integrationView(); const count = state.integrationCatalog?.total ?? state.integrationCatalog?.items?.length ?? 0;
+  main.innerHTML = `${pageHead('CROSS-SYSTEM ORCHESTRATION', '集成任务', '用自然语言描述目标，预览并执行受控的跨系统任务。', `<button class="btn ${view.tab === 'catalog' ? 'btn-primary' : ''}" data-action="integration-tab" data-tab="catalog">${icon('layers')} 能力目录 <span class="nav-count">${count}</span></button>`)}<div class="integration-view-tabs" role="tablist"><button role="tab" aria-selected="${view.tab === 'task'}" class="${view.tab === 'task' ? 'active' : ''}" data-action="integration-tab" data-tab="task">${icon('play')} 任务工作台</button><button role="tab" aria-selected="${view.tab === 'catalog'}" class="${view.tab === 'catalog' ? 'active' : ''}" data-action="integration-tab" data-tab="catalog">${icon('layers')} 能力目录 <span>${count}</span></button></div>${view.tab === 'catalog' ? integrationCatalogWorkspace() : integrationTaskWorkspace()}`;
 }
 async function renderIntegration(renderId) {
   const filter = filtersFor('integration'); const data = await api(`/api/integration/catalog?${listParams('integration', filter)}`); if (renderId !== state.renderId) return;
-  state.integrationCatalog = data; const items = data.items;
-  const filters = filterBar('integration', [{ type: 'search', name: 'query', label: '搜索集成能力', placeholder: '搜索服务、模块、接口或能力编码' }, { name: 'status', label: '全部状态', options: [['allowed', '当前用户可调用'], ['credential', '已配置本人凭证']] }], items.length, data.total ?? items.length);
-  main.innerHTML = `${pageHead('CROSS-SYSTEM ORCHESTRATION', '跨系统集成任务', '只描述业务目标，系统自动选择权限内 Agent、知识、接口与参数映射，不需要手动选择模型或工具。')}
-    <div class="integration-layout integration-layout-single"><section class="card integration-task-card"><div class="card-head"><div><h2>下发经营查询任务</h2><p>真实执行客户 → 订单 / 出货 / 财务的依赖编排</p></div><span class="badge success">AUTO DAG</span></div><div class="card-body"><form id="integration-task-form" class="form-stack"><label>业务任务<textarea name="goal" required placeholder="例如：查询中兴公司在 ERP 中的订单、利润和出货单">${esc(state.integrationGoal ?? '帮我看下中兴公司客户在ERP系统中总共的下了多少订单，利润是多少，另外对应多少笔出货单')}</textarea><span class="field-hint">缺少客户名称或存在多条客户时会要求澄清，不会猜测。</span></label><div class="form-actions"><button type="button" class="btn" data-action="preview-integration">${icon('layers')} 预览执行计划</button><button type="submit" class="btn btn-primary">${icon('play')} 执行真实任务</button></div></form></div></section>
-</div>
-    ${integrationRunMarkup(state.integrationRun)}${integrationPlanMarkup(state.integrationPlan)}
-    <section class="integration-catalog"><div class="section-heading"><div><h2>服务目录能力</h2><p>统一来自“接口接入”的服务 → 模块 → 接口，不维护第二份服务清单。</p></div></div>${filters}${items.length ? `<div class="integration-capability-grid">${items.map(item => `<article class="card integration-capability"><div><span class="badge ${item.allowed ? 'success' : 'danger'}">${item.allowed ? '可调用' : '无权限'}</span>${badge(item.credential.configured ? 'success' : 'unknown', item.credential.configured ? '已认证' : '待认证')}</div><strong>${esc(item.name)}</strong><small>${esc(item.service.name)} → ${esc(item.module.name)}</small><code>${esc(item.capability)}</code><p>${esc(item.method)} ${esc(item.path)} · ${esc(item.entity)} / ${esc(item.operation)}</p></article>`).join('')}</div>` : `<section class="card">${empty('没有匹配的集成能力', '请调整筛选条件，或先在接口接入中启用集成语义。', 'search')}</section>`}${listPager('integration', { ...data, items })}</section>`;
+  state.integrationCatalog = data; integrationView(); renderIntegrationWorkspace();
 }
 function serviceAuthStatus(credential) {
   if (!credential?.configured) return ['unknown', '未配置'];
@@ -799,7 +860,8 @@ async function renderServiceAuth(renderId) {
 
 function openIntegrationCredential(serviceId) {
   const service = (state.serviceAuthCatalog ?? state.integrationCatalog)?.services.find(item => item.id === serviceId);
-  openModal('配置本人服务认证', `<form id="integration-credential-form" data-id="${esc(serviceId)}" class="form-stack"><div class="inline-notice">${icon('shield')} 凭证属于当前登录用户 ${esc(state.user.displayName)}，不会共享给其他人员或写入模型上下文。保存后会立即执行真实登录测试。</div><label>服务<input value="${esc(service?.name ?? serviceId)}" disabled></label><label>服务账号<input name="username" required autocomplete="username" ${serviceId === 'service-legacy' ? 'value="admin"' : ''}></label><label>服务密码<input name="password" type="password" required autocomplete="current-password" ${serviceId === 'service-legacy' ? 'value="admin123"' : ''}></label>${serviceId === 'service-legacy' ? '<span class="field-hint">本地演示 ERP 管理员：admin / admin123。仅用于演示，请勿填写生产密码。</span>' : ''}<div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('check')} 加密保存并测试</button></div></form>`, 'USER-OWNED CREDENTIAL');
+  const legacyDemo = state.bootstrap?.demoMode && serviceId === 'service-legacy';
+  openModal('配置本人服务认证', `<form id="integration-credential-form" data-id="${esc(serviceId)}" class="form-stack"><div class="inline-notice">${icon('shield')} 凭证属于当前登录用户 ${esc(state.user.displayName)}，不会共享给其他人员或写入模型上下文。保存后会立即执行真实登录测试。</div><label>服务<input value="${esc(service?.name ?? serviceId)}" disabled></label><label>服务账号<input name="username" required autocomplete="username" ${legacyDemo ? 'value="admin"' : ''}></label><label>服务密码<input name="password" type="password" required autocomplete="current-password" ${legacyDemo ? 'value="admin123"' : ''}></label>${legacyDemo ? '<span class="field-hint">本地演示 ERP 管理员：admin / admin123。仅用于演示，请勿填写生产密码。</span>' : ''}<div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('check')} 加密保存并测试</button></div></form>`, 'USER-OWNED CREDENTIAL');
 }
 async function openIntegrationEvidence(runId) {
   const data = await api(`/api/integration/runs/${runId}/evidence`); openModal('跨系统执行证据', integrationEvidenceMarkup(data), 'REQUEST & RESPONSE EVIDENCE', true);
@@ -891,20 +953,179 @@ async function renderAudit(renderId) {
   const pagination = `<div class="pagination"><span>第 ${data.page} / ${data.pageCount} 页 · 共 ${data.total} 条 · 本页 ${data.items.length} 条</span><div><span class="fixed-page-size">每页 ${FIXED_LIST_PAGE_SIZE} 条</span><button class="btn btn-sm" data-action="audit-page" data-page="${data.page - 1}" ${data.page <= 1 ? 'disabled' : ''}>上一页</button><button class="btn btn-sm" data-action="audit-page" data-page="${data.page + 1}" ${data.page >= data.pageCount ? 'disabled' : ''}>下一页</button></div></div>`;
   main.innerHTML = `${pageHead('AUDIT & EVIDENCE', '审计中心', '按决策、主体、接口、Agent 和日期范围组合筛选真实审计证据。', `<button class="btn" data-action="refresh-route">${icon('refresh')} 刷新审计</button>`)}${auditFilterBar}<section class="card"><div class="card-head"><div><h2>审计记录</h2><p>共 ${data.total} 条 · 本页 ${data.items.length} 条 · 服务端分页查询</p></div><span class="badge neutral">只读证据视图</span></div>${data.items.length ? auditTable(data.items, 'audit-table-scroll') : empty('没有符合筛选条件的审计记录', '请调整日期、主体、接口名称或关键词。', 'audit')}${pagination}</section>`;
 }
+function orgTypeLabel(type) { return ({ group: '集团', company: '公司', department: '部门', team: '团队' })[type] ?? type; }
+function organizationOptions(selected = null) { const current = selected ?? state.organizationView?.selectedOrgId ?? 'dept-root'; return (state.organization?.orgs ?? []).map(org => `<option value="${esc(org.id)}" ${org.id === current ? 'selected' : ''}>${esc(org.path)} · ${esc(org.name)}</option>`).join(''); }
+function roleOptions(selected = null) { const current = selected ?? 'role-department-member'; return (state.iam?.allRoles ?? state.bootstrap?.roles ?? []).map(role => `<option value="${esc(role.id)}" ${role.id === current ? 'selected' : ''}>${esc(role.name)} · ${esc(role.code)}</option>`).join(''); }
+function organizationTypeOptions(selected) { return [['group', '集团'], ['company', '公司'], ['department', '部门'], ['team', '团队']].map(([value, label]) => `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`).join(''); }
+function orgView() {
+  state.organizationView ??= { selectedOrgId: 'dept-root', expanded: new Set(state.organization?.orgs.map(org => org.id) ?? ['dept-root']), query: '', type: 'all', tab: 'overview', editor: null };
+  if (!state.organizationView.expanded) state.organizationView.expanded = new Set(state.organization.orgs.map(org => org.id));
+  if (!state.organization.orgs.some(org => org.id === state.organizationView.selectedOrgId)) state.organizationView.selectedOrgId = state.organization.orgs[0]?.id ?? 'dept-root';
+  return state.organizationView;
+}
+function selectedOrg() { return state.organization.orgs.find(org => org.id === orgView().selectedOrgId) ?? state.organization.orgs[0]; }
+function directMembers(orgId) { return state.organization.assignments.filter(item => !item.revoked_at && item.department_id === orgId); }
+function directPositions(orgId) { return state.organization.positions.filter(item => item.department_id === orgId); }
+function renderOrgTreeNodes() {
+  const view = orgView(); const query = view.query.trim().toLowerCase(); const byParent = new Map(); const typed = state.organization.orgs.filter(org => view.type === 'all' || org.org_type === view.type);
+  for (const org of state.organization.orgs) { const key = org.parent_id ?? ''; if (!byParent.has(key)) byParent.set(key, []); byParent.get(key).push(org); }
+  if (query || view.type !== 'all') return typed.filter(org => !query || `${org.name} ${org.code} ${org.path}`.toLowerCase().includes(query)).map(org => `<div class="org-tree-search-result"><button class="org-tree-node ${org.id === view.selectedOrgId ? 'selected' : ''}" data-action="org-select" data-id="${esc(org.id)}" role="treeitem" aria-selected="${org.id === view.selectedOrgId}"><span class="org-node-icon">${icon(org.org_type === 'group' ? 'layers' : org.org_type === 'team' ? 'user' : 'database')}</span><span><strong>${esc(org.name)}</strong><small><span class="org-type-badge ${org.org_type}">${orgTypeLabel(org.org_type)}</span> · ${esc(org.path)}</small></span></button></div>`).join('') || `<div class="org-tree-empty">${icon('search')} 没有找到匹配组织</div>`;
+  const renderNode = (org, depth) => {
+    const children = byParent.get(org.id) ?? []; const expanded = view.expanded.has(org.id);
+    return `<div class="org-tree-branch" role="treeitem" aria-expanded="${children.length ? expanded : 'false'}"><div class="org-tree-row ${org.id === view.selectedOrgId ? 'selected' : ''}" style="--org-depth:${depth}">${children.length ? `<button class="org-tree-toggle" data-action="org-toggle" data-id="${esc(org.id)}" aria-label="${expanded ? '收起' : '展开'}${esc(org.name)}">${icon('chevron', expanded ? 'expanded' : '')}</button>` : '<span class="org-tree-spacer"></span>'}<button class="org-tree-node ${org.id === view.selectedOrgId ? 'selected' : ''}" data-action="org-select" data-id="${esc(org.id)}" aria-selected="${org.id === view.selectedOrgId}"><span class="org-node-icon">${icon(org.org_type === 'group' ? 'layers' : org.org_type === 'team' ? 'user' : 'database')}</span><span><strong>${esc(org.name)}</strong><small><span class="org-type-badge ${org.org_type}">${orgTypeLabel(org.org_type)}</span> · ${esc(org.code)}</small></span><span class="org-node-count">${directMembers(org.id).length}</span></button>${can('iam.department.manage') ? `<span class="org-node-actions"><button data-action="org-add-child" data-id="${esc(org.id)}" title="新增下级" aria-label="在${esc(org.name)}下新增">＋</button><button data-action="org-edit" data-id="${esc(org.id)}" title="编辑组织" aria-label="编辑${esc(org.name)}">✎</button></span>` : ''}</div>${children.length && expanded ? `<div class="org-tree-children" role="group">${children.map(child => renderNode(child, depth + 1)).join('')}</div>` : ''}</div>`;
+  };
+  return (byParent.get('') ?? []).map(org => renderNode(org, 0)).join('');
+}
+function organizationStats() {
+  const pending = state.organization.requests.filter(item => item.status === 'PENDING').length;
+  return `<div class="org-stat-grid"><button class="org-stat-card" data-action="org-tab" data-tab="overview"><span>${icon('layers')}</span><div><strong>${state.organization.orgs.length}</strong><small>组织节点</small></div><em>任意层级</em></button><button class="org-stat-card" data-action="org-tab" data-tab="people"><span>${icon('user')}</span><div><strong>${state.organization.positions.length}</strong><small>岗位数量</small></div><em>岗位角色分离</em></button><button class="org-stat-card" data-action="org-tab" data-tab="people"><span>${icon('user')}</span><div><strong>${state.organization.assignments.filter(item => !item.revoked_at).length}</strong><small>任职关系</small></div><em>支持跨部门</em></button><button class="org-stat-card ${pending ? 'attention' : ''}" data-action="org-tab" data-tab="approvals"><span>${icon('audit')}</span><div><strong>${pending}</strong><small>待审批变更</small></div><em>${pending ? '需要处理' : '全部已处理'}</em></button></div>`;
+}
+function orgWorkspaceHeader(org) {
+  const path = state.organization.orgs.filter(item => org.path?.startsWith(item.path ?? '__'));
+  return `<div class="org-workspace-head"><div class="org-identity"><span class="org-identity-icon">${icon(org.org_type === 'group' ? 'layers' : org.org_type === 'team' ? 'user' : 'database')}</span><div><span class="mini-label">${esc(orgTypeLabel(org.org_type))} · ${esc(org.code)}</span><h2>${esc(org.name)}</h2><p>${esc(org.path)}</p></div></div><div class="org-workspace-actions"><span class="org-version">v${org.version}</span>${can('iam.department.manage') ? `<button class="btn btn-sm" data-action="org-edit" data-id="${esc(org.id)}">${icon('layers')} 编辑组织</button>` : ''}${can('iam.user.assign_role') ? `<button class="btn btn-sm btn-primary" data-action="org-assign">${icon('plus')} 添加成员</button>` : ''}</div></div>`;
+}
+function orgOverview(org) {
+  const members = directMembers(org.id); const positions = directPositions(org.id); const descendants = state.organization.orgs.filter(item => item.id !== org.id && item.path?.startsWith(`${org.path}/`));
+  return `<div class="org-detail-grid"><section class="org-detail-card org-detail-wide"><div class="org-card-title"><h3>组织概览</h3><span>${descendants.length} 个下级节点</span></div><div class="org-mini-stats"><div><strong>${members.length}</strong><small>直接成员</small></div><div><strong>${positions.length}</strong><small>直接岗位</small></div><div><strong>${descendants.length}</strong><small>下级组织</small></div></div><dl class="org-definition"><div><dt>组织编码</dt><dd class="mono">${esc(org.code)}</dd></div><div><dt>上级组织</dt><dd>${esc(org.parent_id ?? '根节点')}</dd></div><div><dt>完整路径</dt><dd class="mono">${esc(org.path)}</dd></div><div><dt>数据版本</dt><dd>v${org.version}</dd></div></dl></section><section class="org-detail-card"><div class="org-card-title"><h3>快捷操作</h3><span>作用于当前组织</span></div><div class="org-quick-actions">${can('iam.user.assign_role') ? `<button data-action="org-position-create">${icon('plus')}<span><strong>新建岗位</strong><small>定义职责，再绑定角色</small></span></button><button data-action="org-position-role">${icon('shield')}<span><strong>绑定岗位角色</strong><small>为当前组织岗位配置角色</small></span></button><button data-action="org-batch-grant">${icon('user')}<span><strong>批量授权</strong><small>角色、范围和有效期</small></span></button><button data-action="org-interface-grant">${icon('shield')}<span><strong>角色数据权限</strong><small>接口、字段和数据范围</small></span></button>` : `<p class="muted">当前角色以查看权限为主。</p>`}</div></section><section class="org-detail-card org-detail-wide"><div class="org-card-title"><h3>成员与岗位</h3><button class="btn btn-sm btn-ghost" data-action="org-tab" data-tab="people">查看全部 ${icon('chevron')}</button></div><div class="org-people-preview">${members.length ? members.slice(0, 4).map(member => `<div class="org-person-chip"><span class="avatar avatar-sales">${esc(userName(member.user_id).slice(0, 1))}</span><div><strong>${esc(userName(member.user_id))}</strong><small>${esc(member.position_id ? state.organization.positions.find(position => position.id === member.position_id)?.name ?? member.position_id : '未绑定岗位')}</small></div>${member.is_primary ? badge('active', '主任职') : badge('neutral', '兼职')}</div>`).join('') : ''}${positions.slice(0, 3).map(position => `<div class="org-person-chip"><span class="org-node-icon">${icon('shield')}</span><div><strong>${esc(position.name)}</strong><small>${esc(position.code)} · 岗位</small></div>${badge(position.status)}</div>`).join('')}${!members.length && !positions.length ? `<div class="org-inline-empty">${icon('user')} 当前组织暂无成员和岗位，可点击“添加成员”开始配置。</div>` : ''}</div></section></div>`;
+}
+function orgPeople(org) {
+  const members = directMembers(org.id); const positions = directPositions(org.id);
+  return `<div class="org-people-layout"><section class="org-detail-card"><div class="org-card-title"><h3>岗位</h3>${can('iam.user.assign_role') ? `<button class="btn btn-sm" data-action="org-position-create">${icon('plus')} 新建岗位</button>` : ''}</div><div class="org-record-list">${positions.map(position => `<article class="org-record-row"><span class="org-record-icon">${icon('shield')}</span><div><strong>${esc(position.name)}</strong><small class="mono">${esc(position.code)}</small></div>${badge(position.status)}<button class="btn btn-sm btn-ghost" data-action="org-position-role">绑定角色</button></article>`).join('') || `<div class="org-inline-empty">暂无岗位</div>`}</div></section><section class="org-detail-card"><div class="org-card-title"><h3>成员任职</h3><span>${members.length} 人</span></div><div class="org-record-list">${members.map(member => `<article class="org-record-row"><span class="avatar avatar-sales">${esc(userName(member.user_id).slice(0, 1))}</span><div><strong>${esc(userName(member.user_id))}</strong><small>${esc(member.position_id ? state.organization.positions.find(position => position.id === member.position_id)?.name ?? member.position_id : '未绑定岗位')} · ${member.expires_at ? `至 ${date(member.expires_at)}` : '长期'}</small></div>${member.is_primary ? badge('active', '主任职') : badge('neutral', '兼职')}${can('iam.user.assign_role') && !member.is_primary ? `<button class="icon-btn" title="撤销任职" data-action="org-assignment-revoke" data-id="${esc(member.id)}">${icon('x')}</button>` : ''}</article>`).join('') || `<div class="org-inline-empty">暂无任职成员</div>`}</div></section></div>`;
+}
+function orgPermissions() {
+  const grants = state.organization.grants;
+  return `<div class="org-detail-grid"><section class="org-detail-card org-detail-wide"><div class="org-card-title"><div><h3>角色接口与数据权限</h3><p>允许逐条合并，显式禁止优先</p></div>${can('iam.permission.assign') ? `<button class="btn btn-sm btn-primary" data-action="org-interface-grant">${icon('plus')} 新增规则</button>` : ''}</div><div class="org-permission-list">${grants.map(grant => `<article class="org-permission-row"><div><strong>${esc(grant.role_id)}</strong><small class="mono">${esc(grant.interface_code)}</small></div><span>${badge(grant.effect)}${badge(grant.record_scope)}</span><div class="org-permission-meta">${grant.expires_at ? `至 ${date(grant.expires_at)}` : '长期'}${grant.fields_json && JSON.parse(grant.fields_json).length ? ` · ${JSON.parse(grant.fields_json).length} 个字段` : ' · 全部字段'}</div></article>`).join('') || '<div class="org-inline-empty">暂无角色接口规则</div>'}</div></section><section class="org-detail-card org-detail-wide"><div class="org-card-title"><div><h3>职责分离</h3><p>互斥权限不能组合授予</p></div>${can('iam.role.manage') ? `<button class="btn btn-sm" data-action="org-sod-create">${icon('plus')} 新增互斥</button>` : ''}</div><div class="org-sod-list">${state.organization.sod.map(rule => `<div class="org-sod-item"><span>${icon('warning')}</span><div><strong>${esc(rule.name)}</strong><small class="mono">${esc(rule.left_permission_code)} ↔ ${esc(rule.right_permission_code)}</small></div>${badge(rule.enabled ? 'active' : 'disabled')}</div>`).join('') || '<div class="org-inline-empty">尚未配置互斥规则</div>'}</div></section></div>`;
+}
+function orgApprovals() {
+  const pending = state.organization.requests.filter(item => item.status === 'PENDING');
+  return `<section class="org-detail-card"><div class="org-card-title"><div><h3>待审批变更</h3><p>申请人与审批人必须分离</p></div><span class="badge ${pending.length ? 'warning' : 'success'}">${pending.length} 项</span></div><div class="org-approval-list">${pending.map(item => `<article class="org-approval-card"><div class="org-approval-top"><div><span class="mini-label">${esc(item.request_type)}</span><h4>${esc(item.reason)}</h4></div>${badge(item.risk_level)}</div><div class="org-approval-meta"><span>${icon('user')} ${esc(userName(item.requested_by))}</span><span>${icon('audit')} ${esc(date(item.created_at))}</span></div>${jsonDetails(JSON.parse(item.payload_json), '查看变更内容')}<div class="org-approval-actions">${item.requested_by !== state.user.id && can('iam.role.manage') ? `<button class="btn btn-primary" data-action="org-approve" data-id="${esc(item.id)}">${icon('check')} 批准变更</button><button class="btn" data-action="org-reject" data-id="${esc(item.id)}">拒绝</button>` : '<span class="muted">需要另一位系统管理员审批</span>'}</div></article>`).join('') || `<div class="org-empty-approval">${icon('check')}<h3>所有变更都已处理</h3><p>新的敏感授权申请会出现在这里。</p></div>`}</div></section>`;
+}
+function orgEffective() {
+  const effective = state.organization.effective;
+  return `<div class="org-detail-grid"><section class="org-detail-card"><div class="org-card-title"><div><h3>角色来源</h3><p>直接角色与岗位角色合并</p></div><span class="badge info">实时求值</span></div><div class="org-effective-roles">${effective.assignments.map(item => `<div class="org-effective-role"><span>${icon(item.source === 'position' ? 'shield' : 'user')}</span><div><strong>${esc(item.role_id)}</strong><small>${esc(item.scope_type)} · ${esc(item.scope_id ?? '—')}${item.source === 'position' ? ' · 岗位继承' : ' · 直接授权'}</small></div></div>`).join('') || '<div class="org-inline-empty">暂无角色</div>'}</div></section><section class="org-detail-card org-detail-wide"><div class="org-card-title"><div><h3>有效接口与数据范围</h3><p>展示当前登录用户最终允许的接口</p></div></div><div class="org-effective-interfaces">${effective.interfaces.filter(item => item.effect === 'allow').map(item => `<div><code>${esc(item.interfaceCode)}</code>${badge(item.recordScope)}</div>`).join('') || '<div class="org-inline-empty">暂无接口权限</div>'}</div></section></div>`;
+}
+function openOrgEditor(mode, orgId) {
+  const view = orgView(); view.selectedOrgId = orgId; view.editor = { mode, orgId }; renderOrganizationWorkspace();
+  requestAnimationFrame(() => $('#org-inline-name')?.focus());
+}
+function renderOrgEditor() {
+  const editor = orgView().editor; if (!editor) return '';
+  const editing = editor.mode === 'edit'; const org = selectedOrg();
+  const defaultType = editing ? org.org_type : ({ group: 'company', company: 'department', department: 'team', team: 'team' })[org.org_type] ?? 'team';
+  return `<form id="org-inline-form" class="org-inline-editor" data-mode="${editor.mode}" data-id="${esc(org.id)}" data-version="${org.version}"><div class="org-inline-editor-head"><strong>${editing ? '编辑组织' : '新增下级组织'}</strong><button type="button" class="icon-btn" data-action="org-editor-cancel" aria-label="取消编辑">${icon('x')}</button></div><p>${editing ? `修改 ${esc(org.name)} 的名称、类型或上级。` : `在“${esc(org.name)}”下创建新组织。`}</p><label>组织名称<input id="org-inline-name" name="name" value="${editing ? esc(org.name) : ''}" required placeholder="输入组织名称"></label><label>组织类型<select name="orgType">${organizationTypeOptions(defaultType)}</select></label><label>上级组织<select name="parentId">${organizationOptions(editing ? org.parent_id : org.id)}</select></label><div class="org-inline-editor-actions"><button type="button" class="btn btn-sm" data-action="org-editor-cancel">取消</button><button type="submit" class="btn btn-sm btn-primary">${editing ? '保存修改' : '创建组织'}</button></div>${editing ? `<small>保存时校验 v${org.version}，防止覆盖其他人的修改。</small>` : ''}</form>`;
+}
+function renderOrganizationWorkspace() {
+  const view = orgView(); const org = selectedOrg(); const manager = can('iam.user.assign_role');
+  const tabs = [['overview', '概览'], ['people', '成员与岗位'], ['permissions', '权限规则'], ['approvals', `审批中心 ${state.organization.requests.filter(item => item.status === 'PENDING').length ? `(${state.organization.requests.filter(item => item.status === 'PENDING').length})` : ''}`]];
+  const actions = `<button class="btn" data-action="org-effective-open">${icon('shield')} 我的有效权限</button>${manager ? `<button class="btn btn-primary" data-action="org-batch-grant">${icon('user')} 批量授权</button>` : ''}`;
+  const content = view.tab === 'people' ? orgPeople(org) : view.tab === 'permissions' ? orgPermissions() : view.tab === 'approvals' ? orgApprovals() : orgOverview(org);
+  main.innerHTML = `${pageHead('ORGANIZATION WORKSPACE', '组织与成员', '选择组织后集中管理成员、岗位、角色和权限变更。', actions)}${organizationStats()}<div class="org-shell"><aside class="org-tree-panel"><div class="org-tree-head"><div><h2>组织目录</h2><span>${state.organization.orgs.length} 个节点</span></div>''</div><label class="org-tree-search">${icon('search')}<input id="org-tree-search" type="search" value="${esc(view.query)}" placeholder="搜索组织名称、编码或路径" aria-label="搜索组织"></label><select id="org-type-filter" class="org-type-filter" aria-label="按组织类型筛选"><option value="all" ${view.type === 'all' ? 'selected' : ''}>全部类型</option><option value="group" ${view.type === 'group' ? 'selected' : ''}>集团</option><option value="company" ${view.type === 'company' ? 'selected' : ''}>公司</option><option value="department" ${view.type === 'department' ? 'selected' : ''}>部门</option><option value="team" ${view.type === 'team' ? 'selected' : ''}>团队</option></select><div id="org-tree-nodes" class="org-tree-nodes" role="tree">${renderOrgTreeNodes()}</div>${renderOrgEditor()}${can('iam.department.manage') ? `<button class="org-tree-add" data-action="org-create">${icon('plus')} 新建组织</button>` : ''}<div class="org-tree-footer"><span class="pulse-dot"></span>选中组织后，右侧工作区同步更新</div></aside><section class="org-workspace">${orgWorkspaceHeader(org)}<div class="org-workspace-tabs" role="tablist"><button role="tab" data-route="iam">${icon('user')} 角色与成员</button>${tabs.map(([id, label]) => `<button role="tab" aria-selected="${view.tab === id}" class="${view.tab === id ? 'active' : ''}" data-action="org-tab" data-tab="${id}">${label}</button>`).join('')}</div><div class="org-workspace-content" role="tabpanel">${content}</div></section></div>`;
+}
+async function renderOrganization(renderId) {
+  const manager = can('iam.user.assign_role');
+  const [orgs, positions, assignments, requests, grants, effective, sod] = await Promise.all([
+    api('/api/iam/orgs'), api('/api/iam/positions'), api('/api/iam/org-assignments'), manager ? api('/api/iam/change-requests') : Promise.resolve({ items: [] }),
+    api('/api/iam/role-interface-grants'), api(`/api/iam/effective/${state.user.id}`), manager ? api('/api/iam/sod-rules') : Promise.resolve({ items: [] }),
+  ]);
+  if (renderId !== state.renderId) return;
+  state.organization = { orgs: orgs.items, positions: positions.items, assignments: assignments.items, requests: requests.items, grants: grants.items, effective, sod: sod.items };
+  if (!state.iam?.allRoles) { const roles = await api('/api/iam/roles'); state.iam = { ...(state.iam ?? {}), allRoles: roles.items }; }
+  orgView(); renderOrganizationWorkspace();
+}
+document.addEventListener('change', event => { if (event.target.id === 'org-type-filter') { orgView().type = event.target.value; renderOrganizationWorkspace(); } });
+document.addEventListener('input', event => {
+  if (event.target.id !== 'org-tree-search') return;
+  orgView().query = event.target.value; const nodes = document.querySelector('#org-tree-nodes'); if (nodes) nodes.innerHTML = renderOrgTreeNodes();
+});
+function operationBinding(operation) { return { paramsHash: operation.paramsHash, baseVersion: operation.baseVersion }; }
+function operationButtons(operation) {
+  const buttons = [`<button class="btn btn-sm" data-action="operation-view" data-id="${esc(operation.id)}">${icon('eye')} 详情</button>`];
+  if (operation.state === 'APPROVAL_PENDING' && can('operation.approve', { departmentId: operation.departmentId })) {
+    buttons.push(`<button class="btn btn-sm btn-primary" data-action="operation-approve" data-id="${esc(operation.id)}">${icon('check')} 审批</button>`);
+    buttons.push(`<button class="btn btn-sm btn-ghost" data-action="operation-reject" data-id="${esc(operation.id)}">拒绝</button>`);
+  }
+  if (operation.state === 'APPROVED' && operation.userId === state.user.id && can('operation.commit')) buttons.push(`<button class="btn btn-sm btn-primary" data-action="operation-commit" data-id="${esc(operation.id)}">${icon('check')} 提交</button>`);
+  if (operation.state === 'SUCCEEDED' && !operation.compensationId && !operation.compensationOf && can('operation.compensate')) buttons.push(`<button class="btn btn-sm" data-action="operation-compensate" data-id="${esc(operation.id)}">${icon('refresh')} 补偿</button>`);
+  if (operation.state === 'UNKNOWN' && can('operation.reconcile')) buttons.push(`<button class="btn btn-sm btn-primary" data-action="operation-reconcile" data-id="${esc(operation.id)}">${icon('refresh')} 只读对账</button>`);
+  return `<div class="table-actions">${buttons.join('')}</div>`;
+}
+function openOperationDetail(operation) {
+  openModal(`写操作 ${operation.id}`, `<div class="detail-stack"><div class="detail-grid"><div><span>接口</span><strong>${esc(operation.interfaceCode)}</strong></div><div><span>状态</span>${badge(operation.state)}</div><div><span>风险</span><strong>${esc(operation.risk)}</strong></div><div><span>记录版本</span><strong>v${esc(operation.baseVersion)}</strong></div><div><span>审批进度</span><strong>${operation.approvalCount} / ${operation.approvalsRequired}</strong></div><div><span>发起人</span><strong>${esc(userName(operation.userId))}</strong></div></div>${jsonDetails({ input: operation.input, preview: operation.preview, paramsHash: operation.paramsHash, contractVersion: operation.contractVersion }, '预检参数与前后差异')}${jsonDetails(operation.approvals, '审批证据')}${operation.reconciliation ? jsonDetails(operation.reconciliation, '对账证据') : ''}${operation.result ? jsonDetails(operation.result, '执行结果') : ''}<div class="form-actions"><button class="btn" data-action="close-modal">关闭</button>${operationButtons(operation)}</div></div>`, 'WRITE OPERATION', true);
+}
+function openOperationDryRun() {
+  const interfaces = state.bootstrap.interfaces.filter(item => ['create', 'update', 'delete', 'restore'].includes(item.action) && item.enabled && item.connector?.type === 'internal');
+  const agents = state.bootstrap.agents.filter(item => item.status === 'active');
+  openModal('新建写操作预检', `<form id="operation-dry-run-form" class="form-stack"><label>写接口<select name="interfaceCode" required>${interfaces.map(item => `<option value="${esc(item.code)}" ${item.code === 'customer.delete' ? 'selected' : ''}>${esc(item.name)} · ${esc(item.code)} · ${esc(item.risk)}</option>`).join('')}</select><span class="field-hint">仅列出当前支持真实非执行预检的内部写接口</span></label><label>Agent（可选）<select name="agentId"><option value="">仅使用当前用户身份</option>${agents.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label><label>输入参数 JSON<textarea name="input" class="schema-editor" required spellcheck="false">{
+  "id": "CUS-001",
+  "expectedVersion": 1
+}</textarea><span class="field-hint">修改和删除必须提供 id 与 expectedVersion；新增提供 title、content、departmentId 等合同字段。</span></label><div class="inline-notice">${icon('shield')} Dry Run 只生成预览，不写业务数据。提交前仍会复核权限、参数哈希、记录版本、接口合同和 Agent 版本。</div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary">${icon('check')} 执行 Dry Run</button></div></form>`, 'NON-EXECUTING DRY RUN', true);
+}
+async function renderOperations(renderId) {
+  const filter = filtersFor('operations'); const data = await api(`/api/operations?${listParams('operations', filter)}`); if (renderId !== state.renderId) return;
+  state.operations = data.items;
+  const filters = filterBar('operations', [{ name: 'status', label: '全部状态', options: [['approval_pending', '待审批'], ['approved', '待提交'], ['committing', '提交中'], ['unknown', '待对账'], ['manual_required', '人工处理'], ['succeeded', '已成功'], ['not_executed', '明确未执行'], ['failed', '失败']] }], data.items.length, data.total ?? data.items.length);
+  const rows = data.items.map(operation => `<tr><td><div class="cell-title"><span><strong class="mono">${esc(operation.id)}</strong><small>${esc(date(operation.createdAt))}</small></span></div></td><td><span class="mono">${esc(operation.interfaceCode)}</span></td><td>${badge(operation.risk)}</td><td>${badge(operation.state)}</td><td>${esc(userName(operation.userId))}</td><td>${operation.approvalCount} / ${operation.approvalsRequired}</td><td>v${esc(operation.baseVersion)}</td><td>${operationButtons(operation)}</td></tr>`).join('');
+  main.innerHTML = `${pageHead('WRITE SAFETY & RECONCILIATION', '写操作中心', '统一完成 Dry Run、审批、提交和 UNKNOWN 只读对账；任何无法确认的结果都会进入人工处理。', `${can('operation.dry_run') ? `<button class="btn btn-primary" data-action="operation-new">${icon('plus')} 新建预检</button>` : ''}<button class="btn" data-action="refresh-route">${icon('refresh')} 刷新</button>`)}${filters}<section class="card"><div class="card-head"><div><h2>写操作与审批证据</h2><p>共 ${data.total ?? data.items.length} 项 · 当前页 ${data.items.length} 项</p></div><span class="badge success">FAIL CLOSED</span></div><div class="table-wrap"><table><thead><tr><th>操作</th><th>接口</th><th>风险</th><th>状态</th><th>发起人</th><th>审批</th><th>版本</th><th>操作</th></tr></thead><tbody>${rows || `<tr><td colspan="8">${empty('暂无写操作', '点击“新建预检”开始一个不会直接写入业务数据的 Dry Run。', 'shield')}</td></tr>`}</tbody></table></div>${listPager('operations', data)}</section>`;
+}
+async function handleOperationAction(action, button) {
+  if (action === 'operation-new') { openOperationDryRun(); return; }
+  const operationId = button.dataset.id; let operation = state.operations.find(item => item.id === operationId);
+  if (action === 'operation-view') { operation ??= await api(`/api/operations/${operationId}`); openOperationDetail(operation); return; }
+  if (action === 'operation-reject' && !window.confirm('确认拒绝该写操作？拒绝后需要重新 Dry Run。')) return;
+  if (action === 'operation-commit' && !window.confirm('确认严格按照预检参数提交该写操作？')) return;
+  if (action === 'operation-compensate') {
+    await busy(button, async () => {
+      const prepared = await api(`/api/operations/${operationId}:compensate`, { method: 'POST', body: {} });
+      closeModal(); await renderRoute(); openOperationDetail(prepared); toast('补偿预检已创建', `${operationId} → ${prepared.id}`);
+    });
+    return;
+  }
+  await busy(button, async () => {
+    operation ??= await api(`/api/operations/${operationId}`);
+    if (action === 'operation-approve' || action === 'operation-reject') await api(`/api/operations/${operationId}/approvals`, { method: 'POST', body: { ...operationBinding(operation), decision: action === 'operation-approve' ? 'approve' : 'reject' } });
+    if (action === 'operation-commit') await api(`/api/operations/${operationId}:commit`, { method: 'POST', body: operationBinding(operation) });
+    if (action === 'operation-reconcile') await api(`/api/operations/${operationId}:reconcile`, { method: 'POST', body: {} });
+    closeModal(); await renderRoute(); const refreshed = await api(`/api/operations/${operationId}`); openOperationDetail(refreshed);
+    toast(action === 'operation-reconcile' ? '对账已完成' : '写操作状态已更新', `${operationId} · ${refreshed.state}`);
+  });
+}
+
 function guideAccordion(number, title, description, code, open = false) {
   return `<details class="guide-accordion" name="moonbridge-guide" ${open ? 'open' : ''}><summary><span class="guide-number">${number}</span><span><strong>${esc(title)}</strong><small>${esc(description)}</small></span>${icon('chevron')}</summary><div class="guide-accordion-body">${codeBlock(code)}</div></details>`;
 }
+function setupStepStatus(step) {
+  return step.complete ? ['success', '已完成'] : step.stale ? ['warning', '需要复核'] : step.locked ? ['neutral', '未解锁'] : ['info', '当前步骤'];
+}
+function setupChecklist(step) {
+  const items = {
+    environment: ['数据库连接正常', '本地缓存、队列、对象存储可用', '后台 Worker 已启动'],
+    baseData: ['业务类型已登记', '风险等级和接口动作已登记', 'HTTP 方法与业务状态已登记'],
+    interfaces: ['至少一个接口已启用集成编排', '请求与响应 Schema 已配置', '接口合同变更会触发后续复核'],
+    credentials: ['服务账号属于当前用户', '连接测试已通过', '接口更新后需要重新测试'],
+    verification: ['预览执行计划并确认依赖', '执行一次真实集成任务', '检查结果和完整证据'],
+  };
+  return `<ul class="setup-checklist">${(items[step.id] ?? []).map(item => `<li>${icon('check')}<span>${item}</span></li>`).join('')}</ul>`;
+}
+function renderGuideWorkspace() {
+  const progress = state.setupProgress; if (!progress) return;
+  const currentId = state.setupStepId ?? progress.currentStep; const step = progress.steps.find(item => item.id === currentId) ?? progress.steps[0];
+  const index = progress.steps.indexOf(step); const [statusClass, statusText] = setupStepStatus(step);
+  const previous = progress.steps[index - 1]; const next = progress.steps[index + 1];
+  main.innerHTML = `${pageHead('GUIDED SYSTEM ONBOARDING', '系统接入向导', '按依赖顺序完成配置；已完成步骤可以随时返回修改。', `<span class="badge ${progress.completed === progress.total ? 'success' : 'info'}">${progress.completed} / ${progress.total} 已完成</span>`)}
+    <div class="setup-progress-banner"><div><strong>${progress.percent}%</strong><span>整体接入进度</span></div><div class="setup-progress-banner-track"><span style="width:${progress.percent}%"></span></div><small>当前位置：${step.title} · ${statusText}</small></div>
+    <div class="setup-wizard-layout"><aside class="setup-step-nav" aria-label="接入步骤">${progress.steps.map((item, itemIndex) => { const [itemClass, itemText] = setupStepStatus(item); return `<button class="setup-step-button ${item.id === currentId ? 'active' : ''} ${item.status}" data-action="setup-step" data-id="${item.id}" aria-current="${item.id === currentId ? 'step' : 'false'}"><span class="setup-step-number">${item.complete ? icon('check') : String(itemIndex + 1).padStart(2, '0')}</span><span><strong>${item.title}</strong><small>${itemText}${item.locked ? ` · ${item.reason}` : ''}</small></span><em>${item.complete ? '可修改' : item.locked ? '锁定' : '进入'}</em></button>`; }).join('')}</aside>
+    <section class="setup-step-panel"><div class="setup-step-panel-head"><div><span class="mini-label">STEP ${String(index + 1).padStart(2, '0')} / ${String(progress.total).padStart(2, '0')}</span><h2>${step.title}</h2><p>${step.description}</p></div><span class="badge ${statusClass}">${statusText}</span></div>
+    ${step.stale ? `<div class="inline-notice warning">${icon('warning')} ${step.reason}。完成复核后，后续步骤才会恢复。</div>` : ''}
+    ${step.locked ? `<div class="setup-lock-reason">${icon('shield')}<div><strong>此步骤尚未解锁</strong><p>${step.reason}</p></div></div>` : `<div class="setup-step-checks">${setupChecklist(step)}</div>`}
+    <div class="setup-step-actions">${previous ? `<button class="btn" data-action="setup-prev" data-id="${previous.id}">${icon('chevron')} 返回上一步</button>` : ''}${!step.locked && canRoute(step.route) ? `<button class="btn btn-primary" data-route="${step.route}">${step.actionLabel} ${icon('chevron')}</button>` : ''}${next ? `<button class="btn" data-action="setup-next" data-id="${next.id}" ${!step.complete ? 'disabled' : ''} title="${!step.complete ? step.reason : `进入${next.title}`}">${next.title} ${icon('chevron')}</button>` : step.complete ? `<span class="badge success">全部接入步骤已完成</span>` : ''}</div>
+    <div class="setup-step-footnote">${step.complete ? '你可以返回此步骤修改配置；相关后续步骤会按变更时间自动要求复核。' : step.locked ? '完成前序步骤后会自动解锁，不会限制其他独立业务功能。' : '完成本步骤后，下一步将自动解锁。'}</div></section></div>`;
+}
 async function renderGuide(renderId) {
   if (renderId !== state.renderId) return;
-  const steps = [
-    guideAccordion('01', '启动完整应用', 'Node.js 22.13+，默认零外部中间件', 'cd D:\\MoonBridge\n.\\start.ps1 -WithTests\n# 打开 http://127.0.0.1:3210', true),
-    guideAccordion('02', '配置数据库与中间件', '通过 provider 和环境变量切换实现', '{\n  "database": { "provider": "postgres", "fallback": "sqlite" },\n  "cache": { "provider": "redis", "fallback": "memory" },\n  "objectStore": { "provider": "minio", "fallback": "local" },\n  "queue": { "provider": "rabbitmq", "fallback": "local" },\n  "registry": { "provider": "nacos", "fallback": "static" }\n}'),
-    guideAccordion('03', '登记老系统能力', '注册 CRUD 与权限信息接口', 'POST /api/interfaces\nAuthorization: Bearer <token>\n\n{\n  "code": "contract.read",\n  "name": "查询合同",\n  "resourceType": "contract",\n  "action": "read",\n  "method": "GET",\n  "path": "/api/contracts",\n  "connector": { "type": "http", "baseUrl": "http://127.0.0.1:9001" },\n  "fields": ["id", "title", "departmentId", "createdBy"]\n}'),
-    guideAccordion('04', '配置人员与 Agent 权限', '两侧独立授权，行级范围取交集', 'POST /api/permissions\n\n{\n  "interfaceCode": "contract.read",\n  "subjectType": "agent",\n  "subjectId": "agent-contract-reader",\n  "effect": "allow",\n  "recordScope": "department"\n}'),
-    guideAccordion('05', '通过统一 Gateway 调用', '只传 interfaceCode，不传任意 URL', 'POST /api/agent-runs\n\n{\n  "template": "single",\n  "agentId": "agent-contract-reader",\n  "input": {\n    "interfaceCode": "contract.read",\n    "input": { "query": "2026" }\n  }\n}'),
-  ].join('');
-main.innerHTML = `${pageHead('DEVELOPER ONBOARDING', '接入与配置指南', '每一步按需展开，避免所有代码和说明同时占据页面。', `<a class="btn" href="/api/health" target="_blank" rel="noreferrer">${icon('server')} 查看健康状态</a>`)}<div class="dashboard-grid"><section class="card"><div class="card-head"><div><h2>五步完成接入</h2><p>点击步骤标题展开或收起详细配置</p></div><span class="badge info">PROGRESSIVE DISCLOSURE</span></div><div class="card-body guide-accordion-list">${steps}</div></section><aside><section class="card"><div class="card-head"><h2>配置加载顺序</h2></div><div class="card-body"><div class="trust-flow"><div class="trust-step"><span class="trust-step-icon">${icon('file')}</span><div><strong>app.json / extends</strong><small>递归合并配置，检测循环引用</small></div></div><div class="trust-step"><span class="trust-step-icon">${icon('key')}</span><div><strong>环境变量插值</strong><small>敏感字段只脱敏展示</small></div></div><div class="trust-step"><span class="trust-step-icon">${icon('check')}</span><div><strong>Schema 与连接校验</strong><small>启动 fail-fast 或按配置回退</small></div></div><div class="trust-step"><span class="trust-step-icon">${icon('layers')}</span><div><strong>生命周期与健康检查</strong><small>init → ready/degraded → close</small></div></div></div></div></section><section class="card" style="margin-top:18px"><div class="card-head"><h2>可选驱动</h2></div><div class="card-body"><p class="muted">默认零生产依赖，启用外部组件时安装：</p>${codeBlock('npm install pg mysql2 redis minio amqplib')}<div class="inline-notice">${icon('warning')} 生产上线仍需 OIDC、KMS、高可用、渗透测试和容灾证据。</div></div></section></aside></div>`;
-}document.addEventListener('keydown', event => {
+  state.setupStepId ??= state.setupProgress?.currentStep ?? 'environment';
+  renderGuideWorkspace();
+}
+document.addEventListener('keydown', event => {
   if (event.key === 'Enter' && event.target.id === 'allowed-model-input') { event.preventDefault(); addProviderAllowedModels(event.target.value); event.target.value = ''; openProviderModelDropdown('allowed'); event.target.focus(); }
   if (event.key === 'Enter' && event.target.name === 'defaultModel' && event.target.closest('#default-model-combobox')) {
     event.preventDefault(); const [first] = providerModelsMatching(state.providerDefaultQuery ?? ''); if (first) event.target.value = first;
@@ -920,6 +1141,27 @@ document.addEventListener('click', async event => {
   const button = event.target.closest('[data-action]'); if (!button) return;
   const action = button.dataset.action; const recordId = button.dataset.id;
   try {
+    if (action === 'setup-step') { const step = state.setupProgress.steps.find(item => item.id === button.dataset.id); if (step.locked) { toast('步骤尚未解锁', step.reason, 'error'); return; } state.setupStepId = step.id; renderGuideWorkspace(); return; }
+    if (action === 'setup-prev') { state.setupStepId = button.dataset.id; renderGuideWorkspace(); return; }
+    if (action === 'setup-next') { state.setupStepId = button.dataset.id; renderGuideWorkspace(); return; }
+    if (action === 'org-effective-open') { openModal('我的有效权限', orgEffective(), 'EFFECTIVE PERMISSIONS', true); return; }
+    if (action === 'org-tab') { orgView().tab = button.dataset.tab; renderOrganizationWorkspace(); return; }
+    if (action === 'org-select') { orgView().selectedOrgId = button.dataset.id; orgView().tab = 'overview'; renderOrganizationWorkspace(); return; }
+    if (action === 'org-toggle') { const view = orgView(); if (view.expanded.has(button.dataset.id)) view.expanded.delete(button.dataset.id); else view.expanded.add(button.dataset.id); renderOrganizationWorkspace(); return; }
+    if (action === 'org-assignment-revoke') { await api(`/api/iam/org-assignments/${button.dataset.id}`, { method: 'DELETE' }); toast('任职已撤销'); await renderRoute(); return; }
+    if (action === 'org-create') { openOrgEditor('create', orgView().selectedOrgId); return; }
+    if (action === 'org-add-child') { openOrgEditor('create', button.dataset.id); return; }
+    if (action === 'org-edit') { openOrgEditor('edit', button.dataset.id); return; }
+    if (action === 'org-editor-cancel') { orgView().editor = null; renderOrganizationWorkspace(); return; }
+    if (action === 'org-move') { openOrgEditor('edit', button.dataset.id); return; }
+    if (action === 'org-position-create') { openModal('新建岗位', `<form id="org-position-form" class="form-stack"><label>岗位编码<input name="code" required></label><label>岗位名称<input name="name" required></label><label>所属组织<select name="departmentId">${organizationOptions()}</select></label><button class="btn btn-primary" type="submit">创建岗位</button></form>`, 'POSITION'); return; }
+    if (action === 'org-position-role') { openModal('绑定岗位角色', `<form id="org-position-role-form" class="form-stack"><label>岗位<select name="positionId">${state.organization.positions.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label><label>角色<select name="roleId">${roleOptions()}</select></label><label>到期时间（可选）<input name="expiresAt" type="datetime-local"></label><button class="btn btn-primary" type="submit">绑定角色</button></form>`, 'POSITION ROLE'); return; }
+    if (action === 'org-assign') { openModal('跨部门任职', `<form id="org-assignment-form" class="form-stack"><label>用户<select name="userId">${state.bootstrap.users.map(item => `<option value="${esc(item.id)}">${esc(item.displayName)}</option>`).join('')}</select></label><label>任职组织<select name="departmentId">${organizationOptions()}</select></label><label>岗位（可选）<select name="positionId"><option value="">不绑定岗位</option>${state.organization.positions.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label><label>到期时间（可选）<input name="expiresAt" type="datetime-local"></label><label class="checkbox-label"><input name="isPrimary" type="checkbox"> 设为主任职</label><button class="btn btn-primary" type="submit">保存任职</button></form>`, 'CROSS-DEPARTMENT ASSIGNMENT'); return; }
+    if (action === 'org-batch-grant') { openModal('批量角色授权', `<form id="org-batch-grant-form" class="form-stack"><label>用户 ID（逗号分隔）<textarea name="userIds" required>user-sales-member</textarea></label><label>角色<select name="roleId">${roleOptions()}</select></label><label>范围<select name="scopeType"><option value="department">本部门</option><option value="department_tree">本部门及下级</option><option value="own">本人</option><option value="tenant">租户</option></select></label><label>范围组织<select name="scopeId">${organizationOptions()}</select></label><label>到期时间（可选）<input name="expiresAt" type="datetime-local"></label><label>申请原因<textarea name="reason" required>业务权限变更</textarea></label><button class="btn btn-primary" type="submit">提交授权</button></form>`, 'BATCH GRANT'); return; }
+    if (action === 'org-interface-grant') { openModal('角色接口与数据权限', `<form id="org-interface-grant-form" class="form-stack"><label>角色<select name="roleId">${roleOptions()}</select></label><label>接口<select name="interfaceCode">${state.bootstrap.interfaces.map(item => `<option value="${esc(item.code)}">${esc(item.name)} · ${esc(item.code)} · ${esc(item.risk)}</option>`).join('')}</select></label><label>效果<select name="effect"><option value="allow">允许</option><option value="deny">显式禁止</option></select></label><label>数据范围<select name="recordScope"><option value="own">本人</option><option value="department" selected>本部门</option><option value="department_tree">本部门及下级</option><option value="tenant">租户</option><option value="custom">自定义规则</option></select></label><label>字段白名单（逗号分隔，留空不限）<input name="fields"></label><label>自定义规则 JSON<textarea name="customScope">{"departmentIds":["dept-sales"],"includeDescendants":true,"statuses":["active"]}</textarea></label><button class="btn btn-primary" type="submit">保存数据权限</button></form>`, 'ROLE INTERFACE GRANT', true); return; }
+    if (action === 'org-sod-create') { openModal('新增职责分离规则', `<form id="org-sod-form" class="form-stack"><label>规则编码<input name="code" required></label><label>规则名称<input name="name" required></label><label>互斥权限 A<input name="leftPermissionCode" value="business.record.delete" required></label><label>互斥权限 B<input name="rightPermissionCode" value="operation.approve" required></label><button class="btn btn-primary" type="submit">保存互斥规则</button></form>`, 'SEPARATION OF DUTIES'); return; }
+    if (action === 'org-approve' || action === 'org-reject') { await api(`/api/iam/change-requests/${button.dataset.id}/approve`, { method: 'POST', body: { decision: action === 'org-approve' ? 'approve' : 'reject', comment: '组织权限审批' } }); toast('权限变更已处理'); await renderRoute(); return; }
+    if (action.startsWith('operation-')) { await handleOperationAction(action, button); return; }
     if (action === 'reset-filters') { const page = button.dataset.page; state.filters[page] = structuredClone(filterDefaults[page]); if (page === 'business') state.query = ''; if (page === 'audit') { state.auditDecision = ''; state.auditPage = 1; } state.listPages[page] = { ...listState(page), page: 1 }; await renderRoute(); return; }
     if (action === 'refresh-route') await renderRoute();
     else if (action === 'logout') { try { await api('/api/auth/logout', { method: 'POST' }); } finally { showLogin(); } }
@@ -956,6 +1198,8 @@ document.addEventListener('click', async event => {
     else if (action === 'permission-filter') { state.permissionSubjectType = button.dataset.type; state.permissionPage = 1; await renderRoute(); }
     else if (action === 'delete-permission') { const rule = state.permissions.find(item => item.id === recordId); openModal('删除授权规则', `<div class="inline-notice danger">${icon('warning')} 删除后，后续调用会立即重新按默认拒绝求值；已经开始的步骤仍会独立复核。</div><dl class="detail-grid" style="margin-top:16px"><dt>主体</dt><dd>${esc(subjectName(rule.subjectType, rule.subjectId))}</dd><dt>接口</dt><dd class="mono">${esc(rule.interfaceCode)}</dd><dt>决策 / 范围</dt><dd>${esc(rule.effect)} / ${esc(scopeLabel(rule.recordScope))}</dd></dl><div class="form-actions"><button class="btn" data-action="close-modal">取消</button><button class="btn btn-danger" data-action="confirm-delete-permission" data-id="${esc(rule.id)}">确认删除</button></div>`, 'POLICY CHANGE'); }
     else if (action === 'confirm-delete-permission') await busy(button, async () => { await api(`/api/permissions/${recordId}`, { method: 'DELETE' }); closeModal(); state.permissionResult = null; toast('授权规则已删除', '后续权限求值立即生效。'); await renderRoute(); });
+    else if (action === 'integration-tab') { integrationView().tab = button.dataset.tab; renderIntegrationWorkspace(); return; }
+    else if (action === 'integration-goal-example') { state.integrationGoal = button.dataset.goal; state.integrationPlan = null; state.integrationRun = null; renderIntegrationWorkspace(); return; }
     else if (action === 'preview-integration') await busy(button, async () => { const goal = formData($('#integration-task-form')).goal; state.integrationGoal = goal; state.integrationPlan = await api('/api/integration/plans:preview', { method: 'POST', body: { goal } }); state.integrationRun = null; toast('执行计划已生成', '参数来自接口文档与映射，尚未调用业务接口。'); await renderRoute(); });
     else if (action === 'integration-credential') openIntegrationCredential(recordId);
     else if (action === 'test-integration-credential') await busy(button, async () => { const result = await api(`/api/integration/services/${recordId}/credential/test`, { method: 'POST', body: {} }); toast('服务认证测试通过', result.message); await renderRoute(); });
@@ -1122,6 +1366,22 @@ document.addEventListener('submit', async event => {
   event.preventDefault(); const form = event.target; const button = event.submitter; const values = formData(form);
   await busy(button, async () => {
     try {
+      if (form.id === 'org-inline-form') {
+        const editing = form.dataset.mode === 'edit';
+        const result = await api(editing ? `/api/iam/orgs/${form.dataset.id}` : '/api/iam/orgs', { method: editing ? 'PATCH' : 'POST', body: { ...values, expectedVersion: Number(form.dataset.version) } });
+        const view = orgView(); view.selectedOrgId = result.id; view.expanded.add(result.parent_id); view.expanded.add(result.id); view.editor = null;
+        closeModal(); toast(editing ? '组织修改已保存' : '组织已创建', result.name); await renderRoute(); return;
+      }
+      if (form.id === 'org-position-form') { await api('/api/iam/positions', { method: 'POST', body: values }); closeModal(); toast('岗位已创建'); await renderRoute(); return; }
+      if (form.id === 'org-position-role-form') { await api('/api/iam/position-roles', { method: 'POST', body: { ...values, expiresAt: values.expiresAt ? new Date(values.expiresAt).toISOString() : null } }); closeModal(); toast('岗位角色已绑定'); await renderRoute(); return; }
+      if (form.id === 'org-assignment-form') { await api('/api/iam/org-assignments', { method: 'POST', body: { ...values, isPrimary: values.isPrimary === 'on', expiresAt: values.expiresAt ? new Date(values.expiresAt).toISOString() : null } }); closeModal(); toast('任职关系已保存'); await renderRoute(); return; }
+      if (form.id === 'org-batch-grant-form') { const result = await api('/api/iam/batch-grants', { method: 'POST', body: { ...values, userIds: values.userIds.split(',').map(item => item.trim()).filter(Boolean), expiresAt: values.expiresAt ? new Date(values.expiresAt).toISOString() : null } }); closeModal(); toast(result.status === 'PENDING' ? '敏感授权已进入审批' : '批量授权已生效', result.id ?? `${result.count} 人`); await renderRoute(); return; }
+      if (form.id === 'org-interface-grant-form') { const result = await api('/api/iam/role-interface-grants', { method: 'POST', body: { ...values, fields: values.fields ? values.fields.split(',').map(item => item.trim()).filter(Boolean) : [], customScope: values.recordScope === 'custom' ? JSON.parse(values.customScope) : null } }); closeModal(); toast(result.status === 'PENDING' ? '敏感数据权限已进入审批' : '角色数据权限已生效', result.id ?? ''); await renderRoute(); return; }
+      if (form.id === 'org-sod-form') { await api('/api/iam/sod-rules', { method: 'POST', body: values }); closeModal(); toast('职责分离规则已创建'); await renderRoute(); return; }
+      if (form.getAttribute('id') === 'operation-dry-run-form') {
+        const result = await api('/api/operations:dry-run', { method: 'POST', body: { interfaceCode: values.interfaceCode, agentId: values.agentId || undefined, input: JSON.parse(values.input) } });
+        closeModal(); state.filters.operations.status = 'all'; await renderRoute(); openOperationDetail(result); toast('Dry Run 已完成', `${result.id} · ${result.state}`); return;
+      }
       if (form.getAttribute('id') === 'business-search-form') { state.query = values.query.trim(); await renderRoute(); return; }
       if (form.getAttribute('id') === 'record-form') {
         const recordId = form.dataset.id; const current = recordId ? findRecord(recordId) : null;

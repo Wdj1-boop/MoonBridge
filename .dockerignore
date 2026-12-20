@@ -1,0 +1,12 @@
+.git
+.gitignore
+node_modules
+data
+coverage
+playwright-report
+test-results
+docs/screenshots
+*.log
+.env
+.env.*
+config/*.local.json

@@ -74,7 +74,7 @@
         <div class="login-card-head"><span class="mini-label">WELCOME BACK</span><h2>进入控制台</h2><p>验证真实业务与 Agent 权限闭环</p></div>
         <form id="login-form" class="form-stack">
           <label>用户名<input name="username" autocomplete="username" value="admin" required></label>
-          <label>密码<input name="password" type="password" autocomplete="current-password" value="Demo@12345" required></label>
+          <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
           <button class="btn btn-primary btn-full" type="submit">登录控制台 <svg><use href="#i-arrow"/></svg></button>
         </form>
         <div class="divider"><span>或使用演示身份</span></div>
@@ -83,7 +83,7 @@
           <button data-demo-user="sales"><span class="avatar avatar-sales">销</span><span><strong>客户运营人员</strong><small>本部门业务权限</small></span><svg><use href="#i-chevron"/></svg></button>
           <button data-demo-user="finance"><span class="avatar avatar-finance">财</span><span><strong>财务结算人员</strong><small>验证跨部门访问隔离</small></span><svg><use href="#i-chevron"/></svg></button>
         </div>
-        <p class="login-hint"><svg><use href="#i-info"/></svg> 演示账号统一密码：Demo@12345</p>
+        <p class="login-hint"><svg><use href="#i-info"/></svg> 演示环境可一键登录；正式环境请使用管理员分配的凭证</p>
       </div>
       <p class="login-footer">MOONBRIDGE CONTROL · P1 FULL-STACK DEMO</p>
     </div>
@@ -94,12 +94,18 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head"><div class="brand"><span class="brand-mark"><svg><use href="#i-logo"/></svg></span><span>MoonBridge<span class="brand-dot">.</span></span></div><span class="version-badge">P1</span></div>
       <div class="tenant-card"><span class="tenant-icon"><svg><use href="#i-building"/></svg></span><span><small>当前租户</small><strong>云桥科技</strong></span><span class="status-dot"></span></div>
+      <button class="setup-progress-card" data-route="guide" aria-label="继续系统接入">
+        <span class="setup-progress-top"><span>系统接入</span><strong id="setup-progress-label">0/5</strong></span>
+        <span class="setup-progress-track"><span id="setup-progress-bar"></span></span>
+        <span class="setup-progress-current" id="setup-current-label">正在检查接入状态…</span>
+      </button>
       <nav class="main-nav" aria-label="主导航">
         <section class="nav-group" aria-labelledby="nav-workspace">
           <span class="nav-section" id="nav-workspace">工作台</span>
-          <button class="nav-item" data-route="overview"><svg><use href="#i-home"/></svg><span>概览与演示</span></button>
+          <button class="nav-item" data-route="overview"><svg><use href="#i-home"/></svg><span>工作概览</span></button>
           <button class="nav-item" data-route="chat"><svg><use href="#i-bot"/></svg><span>AI 会话</span></button>
-          <button class="nav-item" data-route="integration"><svg><use href="#i-layers"/></svg><span>集成任务</span></button>
+          <button class="nav-item" data-route="integration" data-setup-step="verification"><svg><use href="#i-layers"/></svg><span>集成任务</span><span class="nav-step-state"></span></button>
+          <button class="nav-item" data-route="operations"><svg><use href="#i-shield"/></svg><span>写操作中心</span></button>
         </section>
         <section class="nav-group" aria-labelledby="nav-business">
           <span class="nav-section" id="nav-business">业务与知识</span>
@@ -113,21 +119,21 @@
         </section>
         <section class="nav-group" aria-labelledby="nav-integration">
           <span class="nav-section" id="nav-integration">接入与配置</span>
-          <button class="nav-item" data-route="interfaces"><svg><use href="#i-plug"/></svg><span>接口接入</span></button>
-          <button class="nav-item" data-route="serviceAuth"><svg><use href="#i-shield"/></svg><span>服务认证</span></button>
-          <button class="nav-item" data-route="middleware"><svg><use href="#i-layers"/></svg><span>中间件</span></button>
-          <button class="nav-item" data-route="models"><svg><use href="#i-bot"/></svg><span>模型配置</span></button>
-          <button class="nav-item" data-route="baseData"><svg><use href="#i-database"/></svg><span>基础信息</span></button>
-          <button class="nav-item" data-route="guide"><svg><use href="#i-book"/></svg><span>接入指南</span></button>
+          <button class="nav-item" data-route="guide"><svg><use href="#i-book"/></svg><span>接入向导</span></button>
+          <button class="nav-item" data-route="middleware" data-setup-step="environment"><svg><use href="#i-layers"/></svg><span>运行环境</span><span class="nav-step-state"></span></button>
+          <button class="nav-item" data-route="baseData" data-setup-step="baseData"><svg><use href="#i-database"/></svg><span>基础信息</span><span class="nav-step-state"></span></button>
+          <button class="nav-item" data-route="interfaces" data-setup-step="interfaces"><svg><use href="#i-plug"/></svg><span>接口接入</span><span class="nav-step-state"></span></button>
+          <button class="nav-item" data-route="serviceAuth" data-setup-step="credentials"><svg><use href="#i-shield"/></svg><span>服务认证</span><span class="nav-step-state"></span></button>
+          <button class="nav-item" data-route="models"><svg><use href="#i-bot"/></svg><span>模型供应商 <small class="nav-optional">可选</small></span></button>
         </section>
         <section class="nav-group" aria-labelledby="nav-governance">
-          <span class="nav-section" id="nav-governance">权限与治理</span>
+          <span class="nav-section" id="nav-governance">组织与治理</span>
+          <button class="nav-item" data-route="organization"><svg><use href="#i-layers"/></svg><span>组织与成员</span></button>
           <button class="nav-item" data-route="permissions"><svg><use href="#i-shield"/></svg><span>权限策略</span></button>
-          <button class="nav-item" data-route="iam"><svg><use href="#i-user"/></svg><span>角色与成员</span></button>
           <button class="nav-item" data-route="audit"><svg><use href="#i-audit"/></svg><span>审计中心</span></button>
         </section>
       </nav>
-      <div class="sidebar-bottom"><div class="security-note"><svg><use href="#i-shield"/></svg><div><strong>策略执行已启用</strong><span>Default deny · 全链路审计</span></div></div><div class="sidebar-meta"><span>v0.2.0</span><span>Apache-2.0</span></div></div>
+      <div class="sidebar-bottom"><div class="security-note"><svg><use href="#i-shield"/></svg><div><strong>策略执行已启用</strong><span>Default deny · 全链路审计</span></div></div><div class="sidebar-meta"><span>v0.5.2</span><span>Apache-2.0</span></div></div>
     </aside>
     <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
     <div class="workspace">

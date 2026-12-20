@@ -5,7 +5,12 @@ node_modules/
 
 # Local runtime state and generated evidence
 data/
-docs/
+docs/*
+!docs/README.md
+!docs/architecture/
+!docs/architecture/**
+!docs/design/
+!docs/design/**
 coverage/
 playwright-report/
 test-results/

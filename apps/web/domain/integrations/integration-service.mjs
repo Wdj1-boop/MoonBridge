@@ -9,12 +9,11 @@ export class IntegrationService {
     this.store = store; this.gateway = gateway; this.auth = auth; this.access = access; this.router = router; this.config = config;
     this.planner = new IntegrationPlanner(store, gateway.permissions, models); this.executor = new IntegrationExecutor(store, gateway, auth); this.aggregator = new IntegrationAggregator();
   }
-  isIntegrationTask(goal) { return isIntegrationTask(goal); }
+  async isIntegrationTask(goal) { return isIntegrationTask(goal, await this.planner.capabilities()); }
   async resolveAgent(user, goal, supplied = null) {
     if (supplied) return publicAgent(supplied);
-    const routed = publicAgent((await this.router.route(user, goal)).agent); const goalSpec = parseGoal(goal); const capabilities = await this.planner.capabilities();
-    const entities = new Set(['customer', ...goalSpec.metrics.map(metric => ({ orderCount: 'order', shipmentCount: 'shipment', profit: 'finance' })[metric])]);
-    const relevant = capabilities.filter(item => entities.has(item.entity)); const agents = (await this.store.agents()).filter(item => item.status === 'active' && (user.role === 'admin' || item.department_id === user.departmentId));
+    const routed = publicAgent((await this.router.route(user, goal)).agent); const capabilities = await this.planner.capabilities(); const goalSpec = parseGoal(goal, capabilities);
+    const relevant = capabilities.filter(item => item.requestMapping?.semantic?.root || (item.requestMapping?.semantic?.metrics ?? []).some(metric => goalSpec.metrics.includes(metric.code)) || (!item.requestMapping?.semantic && ['customer', 'order', 'shipment', 'finance'].includes(item.entity))); const agents = (await this.store.agents()).filter(item => item.status === 'active' && (user.role === 'admin' || item.department_id === user.departmentId));
     const candidates = [routed, ...agents.map(publicAgent).filter(item => item.id !== routed.id)]; const scored = [];
     for (const agent of candidates) {
       let allowedCount = 0; for (const capability of relevant) if ((await this.gateway.permissions.baseCheck(user, capability.code, agent)).allowed) allowedCount++;

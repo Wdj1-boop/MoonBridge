@@ -36,7 +36,7 @@ async function waitRun(runId, user = 'admin') {
 
 test('health and authenticated bootstrap are available', async () => {
   const health = await api('/api/health', 'GET', undefined, null); assert.equal(health.status, 200); assert.equal(health.body.data.database.active, 'sqlite');
-  const bootstrap = await api('/api/bootstrap'); assert.equal(bootstrap.status, 200); assert.equal(bootstrap.body.data.agents.length, 4); assert.equal(bootstrap.body.data.interfaces.length, 14);
+  const bootstrap = await api('/api/bootstrap'); assert.equal(bootstrap.status, 200); assert.equal(bootstrap.body.data.agents.length, 4); assert.equal(bootstrap.body.data.interfaces.length, 16);
 });
 
 test('department row scope filters list and direct read without leaking finance records', async () => {

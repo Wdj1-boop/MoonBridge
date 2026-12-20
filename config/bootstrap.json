@@ -958,6 +958,17 @@
       "metadata": {
         "recordEnabled": false
       }
+    },
+    {
+      "id": "base_interface_action_restore",
+      "category": "interface_action",
+      "code": "restore",
+      "name": "恢复",
+      "description": "恢复软删除记录",
+      "sortOrder": 65,
+      "active": true,
+      "builtIn": true,
+      "metadata": {}
     }
   ],
   "departments": [
@@ -1001,6 +1012,14 @@
       "displayName": "周明 · 财务结算",
       "departmentId": "dept-finance",
       "role": "member"
+    },
+    {
+      "id": "user-sales-member",
+      "username": "operator",
+      "password": "Demo@12345",
+      "displayName": "陈曦 · 运营专员",
+      "departmentId": "dept-sales",
+      "role": "member"
     }
   ],
   "interfaces": [
@@ -1024,7 +1043,15 @@
         "createdBy",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal",
+        "compensation": {
+          "interfaceCode": "customer.delete",
+          "mode": "delete-created"
+        }
+      }
     },
     {
       "code": "customer.read",
@@ -1046,7 +1073,11 @@
         "createdBy",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal"
+      }
     },
     {
       "code": "customer.update",
@@ -1068,7 +1099,15 @@
         "createdBy",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal",
+        "compensation": {
+          "interfaceCode": "customer.update",
+          "mode": "restore-before"
+        }
+      }
     },
     {
       "code": "customer.delete",
@@ -1085,7 +1124,15 @@
         "status",
         "version",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal",
+        "compensation": {
+          "interfaceCode": "customer.restore",
+          "mode": "restore-deleted"
+        }
+      }
     },
     {
       "code": "customer.search",
@@ -1107,7 +1154,11 @@
         "createdBy",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal"
+      }
     },
     {
       "code": "asset.create",
@@ -1129,7 +1180,15 @@
         "createdBy",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal",
+        "compensation": {
+          "interfaceCode": "asset.delete",
+          "mode": "delete-created"
+        }
+      }
     },
     {
       "code": "asset.read",
@@ -1151,7 +1210,11 @@
         "createdBy",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal"
+      }
     },
     {
       "code": "asset.update",
@@ -1173,7 +1236,15 @@
         "createdBy",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal",
+        "compensation": {
+          "interfaceCode": "asset.update",
+          "mode": "restore-before"
+        }
+      }
     },
     {
       "code": "asset.delete",
@@ -1190,7 +1261,15 @@
         "status",
         "version",
         "updatedAt"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal",
+        "compensation": {
+          "interfaceCode": "asset.restore",
+          "mode": "restore-deleted"
+        }
+      }
     },
     {
       "code": "permission.info.read",
@@ -1205,7 +1284,11 @@
         "effect",
         "recordScope",
         "source"
-      ]
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal"
+      }
     },
     {
       "id": "if_erp.customer.search",
@@ -1266,6 +1349,17 @@
         "capability": "erp.customer.search",
         "body": {
           "keyword": "{{goal.customerName}}"
+        },
+        "semantic": {
+          "root": true,
+          "stepId": "customer",
+          "name": "定位客户",
+          "subject": {
+            "label": "客户",
+            "keywords": [
+              "客户"
+            ]
+          }
         }
       },
       "responseMapping": {
@@ -1344,6 +1438,31 @@
         "capability": "erp.order.search",
         "body": {
           "customerId": "{{steps.customer.output.selected.customerId}}"
+        },
+        "semantic": {
+          "metrics": [
+            {
+              "code": "orderCount",
+              "stepId": "orders",
+              "name": "查询客户订单",
+              "label": "订单",
+              "displayLabel": "订单（笔）",
+              "unit": "笔",
+              "kind": "count",
+              "idFields": [
+                "orderId",
+                "id"
+              ],
+              "keywords": [
+                "订单",
+                "order"
+              ],
+              "dependsOn": [
+                "customer"
+              ],
+              "order": 1
+            }
+          ]
         }
       },
       "responseMapping": {
@@ -1420,6 +1539,32 @@
         "capability": "erp.shipment.search",
         "body": {
           "customerId": "{{steps.customer.output.selected.customerId}}"
+        },
+        "semantic": {
+          "metrics": [
+            {
+              "code": "shipmentCount",
+              "stepId": "shipments",
+              "name": "查询出货单",
+              "label": "出货单",
+              "displayLabel": "出货单（笔）",
+              "unit": "笔",
+              "kind": "count",
+              "idFields": [
+                "shipmentId",
+                "id"
+              ],
+              "keywords": [
+                "出货",
+                "发货",
+                "shipment"
+              ],
+              "dependsOn": [
+                "customer"
+              ],
+              "order": 2
+            }
+          ]
         }
       },
       "responseMapping": {
@@ -1499,6 +1644,31 @@
         "capability": "erp.finance.profit",
         "body": {
           "customerId": "{{steps.customer.output.selected.customerId}}"
+        },
+        "semantic": {
+          "metrics": [
+            {
+              "code": "profit",
+              "stepId": "finance",
+              "name": "查询订单利润",
+              "label": "利润",
+              "displayLabel": "利润",
+              "kind": "sum",
+              "field": "profit",
+              "currencyField": "currency",
+              "keywords": [
+                "利润",
+                "财务",
+                "成本",
+                "profit",
+                "finance"
+              ],
+              "dependsOn": [
+                "customer"
+              ],
+              "order": 3
+            }
+          ]
         }
       },
       "responseMapping": {
@@ -1516,6 +1686,50 @@
       },
       "matchStrategy": "all",
       "integrationEnabled": true
+    },
+    {
+      "code": "customer.restore",
+      "name": "恢复客户信息",
+      "resourceType": "customer",
+      "action": "restore",
+      "method": "PATCH",
+      "path": "/internal/customers/:id/restore",
+      "risk": "R2",
+      "fields": [
+        "id",
+        "resourceType",
+        "title",
+        "status",
+        "version",
+        "updatedAt"
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal"
+      },
+      "id": "if_customer.restore"
+    },
+    {
+      "code": "asset.restore",
+      "name": "恢复资产信息",
+      "resourceType": "asset",
+      "action": "restore",
+      "method": "PATCH",
+      "path": "/internal/assets/:id/restore",
+      "risk": "R2",
+      "fields": [
+        "id",
+        "resourceType",
+        "title",
+        "status",
+        "version",
+        "updatedAt"
+      ],
+      "requestMapping": {},
+      "connector": {
+        "type": "internal"
+      },
+      "id": "if_asset.restore"
     }
   ],
   "permissions": [
@@ -1702,6 +1916,22 @@
       "effect": "allow",
       "recordScope": "department",
       "fields": []
+    },
+    {
+      "id": "perm-sales-customer-restore",
+      "interfaceCode": "customer.restore",
+      "subjectType": "department",
+      "subjectId": "dept-sales",
+      "effect": "allow",
+      "recordScope": "department"
+    },
+    {
+      "id": "perm-sales-asset-restore",
+      "interfaceCode": "asset.restore",
+      "subjectType": "department",
+      "subjectId": "dept-sales",
+      "effect": "allow",
+      "recordScope": "department"
     }
   ],
   "agents": [

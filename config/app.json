@@ -6,7 +6,17 @@
   },
   "auth": {
     "demoMode": true,
-    "sessionTtlSeconds": 28800
+    "sessionTtlSeconds": 28800,
+    "oidc": {
+      "enabled": false,
+      "issuer": "",
+      "audience": "",
+      "jwksUrl": "",
+      "usernameClaim": "preferred_username",
+      "tenantClaim": "tenant_id",
+      "cacheSeconds": 300,
+      "staleIfErrorSeconds": 900
+    }
   },
   "database": {
     "provider": "sqlite",
@@ -110,7 +120,9 @@
     }
   },
   "security": {
-    "configEncryptionKey": "${MODEL_CONFIG_ENCRYPTION_KEY:-moonbridge-local-demo-key-change-in-production}"
+    "configEncryptionKey": "${MODEL_CONFIG_ENCRYPTION_KEY:-moonbridge-local-demo-key-change-in-production}",
+    "tenantMode": "single",
+    "tenantId": "default"
   },
   "context": {
     "maxInputTokens": 6000,
@@ -130,7 +142,18 @@
   "orchestration": {
     "defaultAgentId": "agent-coordinator",
     "autoKnowledge": true,
-    "autoTools": true
+    "autoTools": true,
+    "worker": {
+      "enabled": true,
+      "leaseMs": 15000,
+      "heartbeatMs": 5000,
+      "pollMs": 1000,
+      "recoveryBatchSize": 100,
+      "outboxMaxAttempts": 10,
+      "outboxLeaseMs": 10000,
+      "outboxRetryBaseMs": 100,
+      "maxReadOnlyAttempts": 3
+    }
   },
   "capabilities": {
     "mcpServers": []
@@ -138,5 +161,10 @@
   "integration": {
     "maxSteps": 12,
     "credentialRefreshSkewSeconds": 60
+  },
+  "operations": {
+    "approvalTtlSeconds": 600,
+    "enforcePreparedWrites": false,
+    "commitUnknownAfterSeconds": 300
   }
 }

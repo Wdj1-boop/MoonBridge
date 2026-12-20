@@ -1,4 +1,4 @@
-import { ApiError, assert, hashPassword, id, json, now } from '../../common/utils.mjs';
+import { ApiError, assert, id, json, now } from '../../common/utils.mjs';
 
 const P = (code, name, domain, resource, action, menu = null, risk = 'R1') => ({ code, name, domain, resource, action, menuCode: menu, riskLevel: risk });
 export const PERMISSION_DEFINITIONS = [
@@ -46,15 +46,22 @@ export const PERMISSION_DEFINITIONS = [
   P('iam.permission.assign', '分配接口权限', 'iam', 'permission', 'assign', 'permissions', 'R3'),
   P('iam.permission.delete', '删除接口权限', 'iam', 'permission', 'delete', 'permissions', 'R3'),
   P('audit.read', '读取审计', 'audit', 'event', 'read', 'audit'),
+  P('operation.read', '查看写操作与审批证据', 'operation', 'operation', 'read', 'operations'),
+  P('operation.dry_run', '执行写操作预检', 'operation', 'operation', 'dry_run', 'operations', 'R2'),
+  P('operation.approve', '审批高风险写操作', 'operation', 'operation', 'approve', 'operations', 'R3'),
+  P('operation.commit', '提交已审批写操作', 'operation', 'operation', 'commit', 'operations', 'R2'),
+  P('operation.reconcile', '执行只读写操作对账', 'operation', 'operation', 'reconcile', 'operations', 'R2'),
+  P('operation.compensate', '创建补偿写操作', 'operation', 'operation', 'compensate', 'operations', 'R2'),
   P('guide.read', '读取接入指南', 'workspace', 'guide', 'read', 'guide'),
 ];
-const BUSINESS = ['workspace.overview.read', 'business.record.read', 'business.record.create', 'business.record.update', 'business.record.delete', 'knowledge.base.read', 'knowledge.document.read', 'knowledge.search.execute', 'chat.session.read', 'chat.session.create', 'chat.memory.manage', 'agent.read', 'agent.invoke', 'tool.read', 'tool.execute', 'iam.permission.read', 'audit.read', 'guide.read', 'base_data.read', 'integration.read', 'integration.run', 'integration.credential.manage'];
-const MANAGER = [...BUSINESS, 'knowledge.base.manage', 'knowledge.document.ingest', 'chat.session.delete', 'iam.role.read', 'iam.user.read', 'iam.user.update', 'iam.user.assign_role', 'iam.permission.read', 'iam.permission.assign', 'iam.permission.delete'];
-const AUDITOR = ['workspace.overview.read', 'business.record.read', 'knowledge.base.read', 'knowledge.document.read', 'knowledge.search.execute', 'chat.session.read', 'agent.read', 'tool.read', 'model.provider.read', 'interface.read', 'middleware.read', 'base_data.read', 'iam.permission.read', 'audit.read', 'guide.read'];
+const BUSINESS = ['workspace.overview.read', 'business.record.read', 'business.record.create', 'business.record.update', 'business.record.delete', 'knowledge.base.read', 'knowledge.document.read', 'knowledge.search.execute', 'chat.session.read', 'chat.session.create', 'chat.memory.manage', 'agent.read', 'agent.invoke', 'tool.read', 'tool.execute', 'iam.permission.read', 'audit.read', 'guide.read', 'base_data.read', 'integration.read', 'integration.run', 'integration.credential.manage', 'operation.read', 'operation.dry_run', 'operation.commit', 'operation.reconcile', 'operation.compensate'];
+const MANAGER = [...BUSINESS, 'knowledge.base.manage', 'knowledge.document.ingest', 'chat.session.delete', 'iam.role.read', 'iam.user.read', 'iam.user.update', 'iam.user.assign_role', 'iam.permission.read', 'iam.permission.assign', 'iam.permission.delete', 'operation.approve'];
+const AUDITOR = ['workspace.overview.read', 'business.record.read', 'knowledge.base.read', 'knowledge.document.read', 'knowledge.search.execute', 'chat.session.read', 'agent.read', 'tool.read', 'model.provider.read', 'interface.read', 'middleware.read', 'base_data.read', 'iam.permission.read', 'audit.read', 'operation.read', 'guide.read'];
 const scopeRank = { own: 0, project: 1, department: 2, department_tree: 3, tenant: 4 };
+const nextExpiry = rows => rows.reduce((earliest, row) => row.expires_at && Date.parse(row.expires_at) > Date.now() ? Math.min(earliest, Date.parse(row.expires_at)) : earliest, Number.POSITIVE_INFINITY);
 
 export class AccessControlService {
-  constructor(store) { this.store = store; this.cache = new Map(); this.version = 1; }
+  constructor(store) { this.store = store; this.cache = new Map(); this.roleCache = new Map(); this.version = 1; }
   async init() {
     const timestamp = now();
     for (const permission of PERMISSION_DEFINITIONS) await this.store.insert('permission_definitions', { code: permission.code, tenant_id: 'default', name: permission.name,
@@ -74,8 +81,7 @@ export class AccessControlService {
     }
     await this.store.insert('user_role_assignments', { id: 'ura-admin-system', tenant_id: 'default', user_id: 'user-admin', role_id: 'role-system-admin', scope_type: 'tenant', scope_id: 'default', valid_from: timestamp, expires_at: null, assigned_by: 'user-admin', role_permission_version: 1, created_at: timestamp, updated_at: timestamp }, true);
     await this.store.insert('user_role_assignments', { id: 'ura-sales-manager', tenant_id: 'default', user_id: 'user-sales', role_id: 'role-department-manager', scope_type: 'department', scope_id: 'dept-sales', valid_from: timestamp, expires_at: null, assigned_by: 'user-admin', role_permission_version: 1, created_at: timestamp, updated_at: timestamp }, true);
-    await this.store.insert('users', { id: 'user-sales-member', tenant_id: 'default', username: 'operator', password_hash: hashPassword('Demo@12345'), display_name: '陈曦 · 运营专员', department_id: 'dept-sales', role: 'member', active: 1, auth_epoch: 1, created_at: timestamp }, true);
-    await this.store.insert('user_role_assignments', { id: 'ura-sales-member', tenant_id: 'default', user_id: 'user-sales-member', role_id: 'role-department-member', scope_type: 'department', scope_id: 'dept-sales', valid_from: timestamp, expires_at: null, assigned_by: 'user-admin', role_permission_version: 1, created_at: timestamp, updated_at: timestamp }, true);
+    if (await this.store.user('user-sales-member')) await this.store.insert('user_role_assignments', { id: 'ura-sales-member', tenant_id: 'default', user_id: 'user-sales-member', role_id: 'role-department-member', scope_type: 'department', scope_id: 'dept-sales', valid_from: timestamp, expires_at: null, assigned_by: 'user-admin', role_permission_version: 1, created_at: timestamp, updated_at: timestamp }, true);
     await this.store.insert('user_role_assignments', { id: 'ura-finance-member', tenant_id: 'default', user_id: 'user-finance', role_id: 'role-department-member', scope_type: 'department', scope_id: 'dept-finance', valid_from: timestamp, expires_at: null, assigned_by: 'user-admin', role_permission_version: 1, created_at: timestamp, updated_at: timestamp }, true);
     await this.store.insert('delegation_policies', { id: 'delegation-sales-default', tenant_id: 'default', name: '客户运营部委派策略',
       allowed_role_ids_json: JSON.stringify(['role-department-member']), allowed_permission_codes_json: JSON.stringify(MANAGER), max_scope: 'department', max_role_level: 50,
@@ -83,27 +89,33 @@ export class AccessControlService {
     await this.store.insert('department_managers', { id: 'manager-sales', tenant_id: 'default', department_id: 'dept-sales', user_id: 'user-sales',
       delegation_policy_id: 'delegation-sales-default', assigned_by: 'user-admin', created_at: timestamp, updated_at: timestamp }, true);
   }
-  invalidate() { this.version++; this.cache.clear(); }
+  invalidate() { this.version++; this.cache.clear(); this.roleCache.clear(); }
   isAdmin(user) { return user.role === 'admin'; }
   async systemAdmin(user) { if (this.isAdmin(user)) return true; return (await this.assignments(user.id)).some(item => item.role_id === 'role-system-admin' && item.scope_type === 'tenant' && Date.parse(item.valid_from) <= Date.now() && (!item.expires_at || Date.parse(item.expires_at) > Date.now())); }
   async role(roleId) { return this.store.get('SELECT * FROM roles WHERE id=? AND tenant_id=?', [roleId, 'default']); }
   async rolePermissions(roleId, seen = new Set()) {
-    if (seen.has(roleId) || seen.size > 3) return new Map(); const role = await this.role(roleId); if (!role || role.status !== 'active') return new Map();
+    if (seen.has(roleId) || seen.size > 3) return new Map();
+    if (!seen.size && this.roleCache.has(roleId)) return this.roleCache.get(roleId);
+    const role = await this.role(roleId); if (!role || role.status !== 'active') return new Map();
     const next = new Set(seen); next.add(roleId); const result = role.parent_role_id ? await this.rolePermissions(role.parent_role_id, next) : new Map();
     for (const row of await this.store.all('SELECT * FROM role_permissions WHERE role_id=?', [roleId])) result.set(row.permission_code, { effect: row.effect, constraints: json(row.constraints_json, {}), roleId, depth: next.size - 1 });
+    if (!seen.size) this.roleCache.set(roleId, result);
     return result;
   }
-  async assignments(userId) { return this.store.all('SELECT * FROM user_role_assignments WHERE user_id=? AND tenant_id=?', [userId, 'default']); }
+
+  async assignments(userId) { return this.industrial ? this.industrial.roleAssignments(userId) : this.store.all('SELECT * FROM user_role_assignments WHERE user_id=? AND tenant_id=?', [userId, 'default']); }
   async access(user) {
-    const key = `${user.id}:${this.version}`; if (this.cache.has(key)) return this.cache.get(key);
+    const key = `${user.id}:${this.version}`; const cached = this.cache.get(key); if (cached && cached.expiresAt > Date.now()) return cached.value;
     const assignments = (await this.assignments(user.id)).filter(item => Date.parse(item.valid_from) <= Date.now() && (!item.expires_at || Date.parse(item.expires_at) > Date.now()));
     const roles = []; for (const assignment of assignments) { const role = await this.role(assignment.role_id); if (role) roles.push({ ...role, assignment }); }
-    const permissionCodes = this.isAdmin(user) ? PERMISSION_DEFINITIONS.map(item => item.code) : [...new Set((await Promise.all(roles.map(role => this.rolePermissions(role.id)))).flatMap(map => [...map.entries()].filter(([, value]) => value.effect === 'allow').map(([code]) => code)))];
+    const roleMaps = await Promise.all(roles.map(role => this.rolePermissions(role.id)));
+    const deniedCodes = new Set(roleMaps.flatMap(map => [...map.entries()].filter(([, value]) => value.effect === 'deny').map(([code]) => code)));
+    const permissionCodes = this.isAdmin(user) ? PERMISSION_DEFINITIONS.map(item => item.code) : [...new Set(roleMaps.flatMap(map => [...map.entries()].filter(([code, value]) => value.effect === 'allow' && !deniedCodes.has(code)).map(([code]) => code)))];
     const visibleMenus = []; for (const code of permissionCodes) { const definition = PERMISSION_DEFINITIONS.find(item => item.code === code); if (definition?.menuCode && !visibleMenus.includes(definition.menuCode)) visibleMenus.push(definition.menuCode); }
     const managers = await this.store.all('SELECT * FROM department_managers WHERE user_id=?', [user.id]);
     const result = { roles: roles.map(role => ({ id: role.id, code: role.code, name: role.name, level: role.level, scopeType: role.assignment.scope_type, scopeId: role.assignment.scope_id })),
       permissions: permissionCodes, visibleMenus, departmentIds: managers.map(row => row.department_id), isDepartmentManager: managers.length > 0 };
-    this.cache.set(key, result); return result;
+    this.cache.set(key, { value: result, expiresAt: nextExpiry(assignments) }); return result;
   }
   async children(departmentId) {
     const departments = await this.store.departments(); const result = new Set([departmentId]); let changed = true;
@@ -129,6 +141,7 @@ export class AccessControlService {
       if (covered) candidates.push({ ...permission, scope, assignment });
     }
     if (!candidates.length) return { allowed: false, reason: 'NO_ALLOW_RULE' };
+    if (candidates.some(candidate => candidate.effect === 'deny')) return { allowed: false, reason: 'EXPLICIT_DENY' };
     candidates.sort((a, b) => scopeRank[a.scope.type] - scopeRank[b.scope.type] || a.depth - b.depth);
     const best = candidates[0]; const same = candidates.filter(item => scopeRank[item.scope.type] === scopeRank[best.scope.type] && item.depth === best.depth);
     const denied = same.find(item => item.effect === 'deny'); if (denied) return { allowed: false, reason: 'EXPLICIT_DENY', rule: denied };

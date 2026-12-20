@@ -83,6 +83,7 @@ export function publicPermission(rule) {
     effect: rule.effect,
     recordScope: rule.record_scope ?? rule.recordScope ?? 'own',
     fields: json(rule.fields_json ?? rule.fields, []),
+    customScope: json(rule.custom_scope_json ?? rule.customScope, null),
     createdBy: rule.created_by ?? rule.createdBy,
     createdAt: rule.created_at ?? rule.createdAt,
   };

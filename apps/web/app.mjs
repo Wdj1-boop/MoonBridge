@@ -6,6 +6,7 @@ import { send } from './interfaces/http/response.mjs';
 import { AgentRegistry, TaskOrchestrator } from './domain/agents/agent-registry.mjs';
 import { loadConfig, projectRoot } from './config/loader.mjs';
 import { GatewayService } from './domain/interfaces/gateway.mjs';
+import { WriteOperationService } from './domain/interfaces/write-operation-service.mjs';
 import { AgentModelService } from './models/agent-model-service.mjs';
 import { InterfaceImportService } from './domain/interfaces/interface-import.mjs';
 import { ModelProviderService } from './models/model-provider-service.mjs';
@@ -15,6 +16,7 @@ import { ToolService } from './domain/tools/tool-service.mjs';
 import { ConversationService } from './domain/conversations/conversation-service.mjs';
 import { AccessControlService } from './domain/identity/access-control.mjs';
 import { IamService } from './domain/identity/iam-service.mjs';
+import { IndustrialIamService } from './domain/identity/industrial-iam-service.mjs';
 import { AgentRoutingService } from './domain/agents/agent-routing-service.mjs';
 import { McpService } from './domain/agents/mcp-service.mjs';
 import { InterfaceAdminService } from './domain/interfaces/interface-admin-service.mjs';
@@ -22,6 +24,7 @@ import { CapabilityService } from './domain/agents/capability-service.mjs';
 import { IntegrationAuthService } from './domain/integrations/integration-auth-service.mjs';
 import { IntegrationService } from './domain/integrations/integration-service.mjs';
 import { RuntimeConfigService } from './domain/configuration/runtime-config-service.mjs';
+import { SetupProgressService } from './domain/configuration/setup-progress-service.mjs';
 import { VectorService } from './infrastructure/vectors/vector-service.mjs';
 import { MiddlewareManager } from './infrastructure/middleware/manager.mjs';
 import { AuthService, PermissionService } from './domain/identity/security.mjs';
@@ -48,8 +51,9 @@ export async function createApplication(options = {}) {
   const access = new AccessControlService(store); await access.init();
   const iam = new IamService(store, access);
   const permissions = new PermissionService(store);
+  const industrial = new IndustrialIamService(store, access, permissions, iam); access.industrial = industrial; permissions.industrial = industrial; await industrial.init();
   const interfaceAdmin = new InterfaceAdminService(store, permissions, config, access);
-  const auth = new AuthService(store, middleware.cache, config.auth);
+  const auth = new AuthService(store, middleware.cache, { ...config.auth, tenantMode: config.security.tenantMode, tenantId: config.security.tenantId });
   const vector = new VectorService(store, middleware);
   const gateway = new GatewayService(store, permissions, vector, config);
   const providerRegistry = new ModelProviderService(store, config);
@@ -60,15 +64,18 @@ export async function createApplication(options = {}) {
   const context = new ContextService(store, config, models);
   const importer = new InterfaceImportService(store, config);
   const registry = new AgentRegistry(store, models);
-  const orchestrator = new TaskOrchestrator(store, gateway, middleware, registry, models);
+  const operations = new WriteOperationService(store, gateway, registry, access, config.operations);
+  const orchestrator = new TaskOrchestrator(store, gateway, middleware, registry, models, config.orchestration.worker);
   const router = new AgentRoutingService(store, knowledge, access, config.orchestration);
   const mcp = new McpService(config, access);
   const capabilities = new CapabilityService(store, access, permissions, knowledge, mcp, tools, models);
   const integrationAuth = new IntegrationAuthService(store, providerRegistry, config); await integrationAuth.init();
   const integrations = new IntegrationService(store, gateway, integrationAuth, access, router, models, config);
+  const setupProgress = new SetupProgressService(store, middleware, databaseStatus);
   const conversation = new ConversationService(store, knowledge, context, tools, registry, models, gateway, config, access, router, mcp, capabilities, integrations);
   const logs = [];
   const log = (entry) => { logs.push({ at: now(), ...entry }); if (logs.length > 100) logs.shift(); if (!options.silent) console.log(`[moonbridge] ${entry.message}`, entry.detail ?? ''); };
+  orchestrator.onError = error => log({ message: 'Durable worker execution failed', detail: error.message });
   middleware.registry.on('change', payload => {
     if (Array.isArray(payload.interfaces)) Promise.all(payload.interfaces.map(item => interfaceAdmin.upsertInterface(item, 'nacos'))).then(() => log({ message: 'Nacos interfaces synchronized', detail: payload.interfaces.length })).catch(error => log({ message: 'Nacos sync failed', detail: error.message }));
   });
@@ -76,9 +83,9 @@ export async function createApplication(options = {}) {
   const initialRegistryConfig = await middleware.registry.getConfig();
   if (Array.isArray(initialRegistryConfig.interfaces)) for (const item of initialRegistryConfig.interfaces) await interfaceAdmin.upsertInterface(item, 'nacos');
   try { await vector.indexAll(); } catch (error) { log({ message: 'Vector index initialization degraded', detail: error.message }); databaseStatus.vectorIndexError = error.message; }
-  for (const run of await store.runs(200)) if (['queued', 'running', 'cancelling'].includes(run.status)) await store.updateRun(run.id, { status: 'unknown', error: '服务进程重启；为防止重复写，任务未自动重放', currentStep: null });
+  await orchestrator.init();
 
-  const api = createApiRouter({ config, store, middleware, access, iam, permissions, auth, gateway, providerRegistry, knowledge, models, tools, context, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs });
+  const api = createApiRouter({ config, store, middleware, access, iam, industrial, permissions, auth, gateway, operations, providerRegistry, knowledge, models, tools, context, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs, setupProgress });
 
   const publicRoot = path.join(projectRoot, 'apps', 'web', 'public');
   const server = http.createServer(async (request, response) => {
@@ -105,8 +112,8 @@ export async function createApplication(options = {}) {
     }
   });
   return {
-    server, config, runtimeConfig, store, middleware, permissions, interfaceAdmin, access, iam, gateway, registry, orchestrator, knowledge, conversation, tools, router, mcp, capabilities, integrations, integrationAuth, databaseStatus,
+    server, config, runtimeConfig, store, middleware, permissions, interfaceAdmin, access, iam, industrial, gateway, operations, registry, orchestrator, knowledge, conversation, tools, router, mcp, capabilities, integrations, integrationAuth, databaseStatus, setupProgress,
     async start() { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(config.server.port, config.server.host, resolve); }); return server.address(); },
-    async close() { for (const timer of orchestrator.active.values()) clearImmediate(timer); await conversation.close(); await knowledge.close(); await new Promise(resolve => server.listening ? server.close(resolve) : resolve()); await middleware.close(); await store.close(); },
+    async close() { await new Promise(resolve => server.listening ? server.close(resolve) : resolve()); await orchestrator.close(); await conversation.close(); await knowledge.close(); await middleware.close(); await store.close(); },
   };
 }

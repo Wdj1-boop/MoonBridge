@@ -1,0 +1,41 @@
+# MoonBridge 生产运行手册
+
+## 交付边界
+
+已实现并验证：权限与字段交集、持久化 Worker、只读恢复、outbox、写操作预检/审批/提交/对账、通用语义编排、HTTP Dry Run、OIDC、审计哈希链和运行指标。
+
+默认配置仍是演示。生产当前显式使用 `security.tenantMode=single` 和 `tenantId=default`，不支持的租户身份会被拒绝。高可用、KMS、备份恢复、渗透测试、容量和完整多租户迁移必须在目标环境另行验收，不能直接视为免验收 GA。
+
+## 启动前
+
+1. 使用 Node.js 24。
+2. 设置非默认 `MODEL_CONFIG_ENCRYPTION_KEY`。
+3. 设置不含 `Demo@12345` 的 `MOONBRIDGE_BOOTSTRAP`。
+4. 设置 `NODE_ENV=production` 和 `MOONBRIDGE_CONFIG=config/app.production.example.json`。
+5. 保持 `operations.enforcePreparedWrites=true`。
+6. 老系统使用 HTTPS origin；HTTP 写入配置独立 `connector.dryRun.path`。
+
+## OIDC
+
+在 `auth.oidc` 配置 `enabled=true`、`issuer`、`audience`、`jwksUrl`、`usernameClaim=preferred_username`、`tenantClaim=tenant_id`。当前支持 RS256。用户必须预先登记，JWT 不自动创建账号或权限；租户与身份版本声明必须和本地一致。
+
+## 探针与发布检查
+
+- `GET /api/health`：基本信息。
+- `GET /api/ready`：数据库就绪。
+- `GET /api/metrics`：Worker、任务、写操作、outbox 和审计指标，需要 `middleware.read`。
+- `GET /api/audit/verify`：审计链完整性，需要 `audit.read`。
+
+写操作必须在“写操作中心”完成 Dry Run、审批和提交。R2 单审批，R3 双审批且禁止自审。UNKNOWN 只能只读对账；NOT_EXECUTED 需要重新预检；MANUAL_REQUIRED 必须人工核对，禁止重放。
+
+补偿通过原接口的 `connector.compensation` 契约创建新操作，不会直接反向改库。新增使用删除补偿，修改恢复预检前值，删除通过 restore 接口恢复。补偿仍需审批；记录已被后续操作改变时返回 `COMPENSATION_CONFLICT`。
+
+## 运行注意事项
+
+- outbox 是至少一次投递，消费者按 `eventId` 去重。
+- dead_letter 必须人工处理，不能直接清空。
+- 审计链验证失败时停止依赖相关证据自动决策。
+- 上线前还需 IdP/JWKS 故障演练、KMS 密钥轮换、数据库与队列高可用、备份恢复、容量压测、SSRF/提示词注入测试，以及完整多租户隔离验收。
+
+
+组织层级、岗位角色、批量授权和审批的操作说明见[工业级组织与权限模型](industrial-iam.zh-CN.md)。生产旧版敏感授权接口会返回 `IAM_APPROVAL_REQUIRED`，必须使用新审批流程。

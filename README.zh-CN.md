@@ -32,6 +32,14 @@ npm start
 ## 可直接演示的能力
 
 - **真实业务闭环**：客户/资产信息新增、查询、修改、软删除、乐观版本、幂等写入和审计。
+- **持久化任务执行**：queued 任务可跨进程恢复，Worker 通过原子领取、租约心跳和 fencing token 防止重复执行；执行中失联的任务转为 UNKNOWN，不自动重放。
+- **写操作安全状态机**：内部及合同化 HTTP 写操作支持非执行 Dry Run，审批绑定参数哈希、记录版本、接口合同和身份版本；R2 单审批、R3 双审批且禁止自审，生产模式强制 R2/R3 先审批后写入。
+- **对账与人工处理**：写操作中心支持预检、审批、提交和 UNKNOWN 只读对账；结果明确区分 SUCCEEDED、NOT_EXECUTED 和 MANUAL_REQUIRED。
+- **契约化补偿**：新增可补偿删除、修改可恢复前值、软删除可恢复记录；补偿仍需独立预检与审批，后续版本冲突会阻止过期补偿。
+- **明确租户边界**：完整多租户迁移前使用显式单租户生产模式，密码会话和 OIDC 身份都拒绝不支持的租户。
+- **可靠事件与恢复**：事务型 outbox、稳定事件 ID、失败重试、只读任务步骤级恢复和运行指标。
+- **通用语义编排**：在 `requestMapping.semantic` 中配置指标、关键词、依赖、计数与金额语义，无需修改规划器即可扩展新业务指标。
+- **企业身份与证据完整性**：可选 OIDC RS256/JWKS 认证，审计事件顺序号、前序哈希、内容哈希及篡改验证 API。
 - **权限可视化**：部门、人员、Agent 独立授权，实时权限求值器，行级数据范围。
 - **Agent 严格访问控制**：`effective = user ∩ agent ∩ row scope`，Agent 不继承用户部门权限。
 - **多 Agent 协作**：注册表、DAG、共享状态、工具调用、取消、结果汇总和证据下载。
@@ -47,7 +55,7 @@ npm start
 - **AI 会话与记忆**：通过统一运行链与 Agent 对话，查看检索证据和上下文快照；长会话自动压缩且原始消息不可变；重复实体进入带权限范围与 TTL 的记忆对象并在后续复用。
 - **自动智能编排**：统一 AI 会话入口按任务自动选择权限内 Agent 和知识库，无需手动选择模型或知识库，内置 Skill、可选 MCP JSON-RPC 工具及能力不匹配提示。
 - **工具生命周期治理**：接口型临时工具注册、按版本统计使用量、按配置阈值触发审批、管理员通过后升级为项目工具，并保留停用、废弃和升级记录。
-- **多角色权限体系**：自定义角色、受限继承、范围授权、委派策略、部门负责人授权上限、角色版本、最后管理员保护及授权变更审计。
+- **工业组织权限体系**：集团/公司/部门/团队任意层级、跨部门任职、岗位与角色分离、继承与显式禁止、批量及临时授权、敏感审批、职责分离、自定义数据范围、有效权限查询和到期感知缓存。
 - **前后端一致鉴权**：服务端驱动菜单与能力、路由守卫、操作级按钮、统一权限求值、审计与数据范围过滤，直接调用隐藏或跨部门接口同样返回拒绝。
 - **基础信息分级可见**：管理员可管理全部业务与技术字典；部门负责人仅读取本部门业务与授权相关字典；普通成员只读取权限内业务类型和基础状态。`/api/base-data` 与 `/api/bootstrap` 使用同一套服务端过滤规则。
 - **基础信息驱动**：管理员可维护业务类型、风险等级、接口动作、HTTP 方法、业务状态、Agent 角色、权限范围及运行标签；各页面下拉选项统一读取。
@@ -102,7 +110,11 @@ npm start
 
 ## 配置
 
-默认配置：[`config/app.json`](config/app.json)。初始化数据：[`config/bootstrap.json`](config/bootstrap.json)。外部组件示例：[`config/app.external.example.json`](config/app.external.example.json)。
+默认配置：[`config/app.json`](config/app.json)。初始化数据：[`config/bootstrap.json`](config/bootstrap.json)。外部组件示例：[`config/app.external.example.json`](config/app.external.example.json)。生产配置模板：[`config/app.production.example.json`](config/app.production.example.json)。
+
+完整目标架构与验收路线见[生产化全量设计](docs/architecture/production-hardening.zh-CN.md)，部署检查见[生产运行手册](docs/architecture/production-runbook.zh-CN.md)。
+
+生产模式可通过 `NODE_ENV=production` 或 `MOONBRIDGE_ENV=production` 启用。启动时会失败关闭以下危险配置：演示免密登录、默认或短加密密钥、外部主数据库回退本地 SQLite、非回环地址的明文 HTTP 模型/老系统地址。生产环境还必须通过 `MOONBRIDGE_BOOTSTRAP` 指定不包含 `Demo@12345` 默认密码的初始化数据。当前这些检查只是安全基线，不代表已经完成 OIDC、完整多租户和高可用验收。
 
 ```json
 {
@@ -150,9 +162,12 @@ npm install pg mysql2 redis minio amqplib
 
 ```powershell
 npm run check          # 前后端 JavaScript 语法
-npm test               # 53 组真实 API / 权限 / 分页 / 配置管理 / RAG / 跨系统集成测试
+npm test               # 97 组 API / 组织岗位 / 内联编辑 / 权限继承 / 接入依赖 / 审批补偿 / RAG 测试
 npm run test:browser   # 需服务已启动且本机安装 Chrome
 npm run test:integration-browser # 自包含 Chrome 跨系统任务验收
+npm run test:operations-browser # 自包含 Chrome 写操作预检、审批与提交验收
+npm run test:organization-browser # 自包含 Chrome 组织、岗位与跨部门授权验收
+npm run test:setup-browser      # 自包含 Chrome 接入依赖、锁定、解锁与进度验收
 ```
 
 原有 MoonBit 内核：

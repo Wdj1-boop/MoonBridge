@@ -5,12 +5,13 @@ import { readBody, tokenFrom, send, listResult, includesQuery, decisionPublic } 
 import { ApiError, assert, id, json, now, publicAgent, publicBaseData, publicInterface, publicPermission, publicUser, redact, safeJson, text } from '../../common/utils.mjs';
 
 export function createApiRouter(services) {
-  const { config, store, middleware, access, iam, permissions, auth, gateway, providerRegistry, knowledge, models, tools, context: conversationContext, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs } = services;
+  const { config, store, middleware, access, iam, industrial, permissions, auth, gateway, operations, providerRegistry, knowledge, models, tools, context: conversationContext, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs, setupProgress } = services;
   const context = conversationContext;
 
   async function api(request, response, url, requestId) {
     const pathname = url.pathname;
-    if (pathname === '/api/health' && request.method === 'GET') return send(response, 200, { ok: true, data: { service: 'MoonBridge Control', version: '0.2.0', time: now(), database: databaseStatus, middleware: middleware.status() }, requestId });
+    if (pathname === '/api/ready' && request.method === 'GET') { try { await store.health(); return send(response, 200, { ok: true, data: { status: 'ready', worker: orchestrator.status() }, requestId }); } catch { return send(response, 503, { ok: false, error: { code: 'NOT_READY', message: '服务尚未就绪', requestId } }, requestId); } }
+    if (pathname === '/api/health' && request.method === 'GET') return send(response, 200, { ok: true, data: { service: 'MoonBridge Control', version: '0.5.2', time: now(), database: databaseStatus, middleware: middleware.status(), worker: orchestrator.status() }, requestId });
     if (pathname === '/api/auth/login' && request.method === 'POST') {
       const body = await readBody(request, config.server.requestBodyLimit); const result = await auth.login(body.username, body.password, false);
       return send(response, 200, { ok: true, data: result, requestId });
@@ -21,6 +22,7 @@ export function createApiRouter(services) {
       return send(response, 200, { ok: true, data: result, requestId });
     }
     const user = await auth.me(tokenFrom(request));
+    if (pathname === '/api/setup/progress' && request.method === 'GET') { await access.require(user, 'guide.read'); return send(response, 200, { ok: true, data: await setupProgress.get(user), requestId }); }
     const permit = (permissionCode, target = {}) => access.require(user, permissionCode, target);
     const accessView = async () => {
       const view = await access.access(user);
@@ -44,12 +46,13 @@ export function createApiRouter(services) {
       }
     };
 
-    if (pathname === '/api/auth/me' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, demoMode: config.auth.demoMode, access: await accessView() }, requestId });
+    if (pathname === '/api/auth/me' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, demoMode: config.auth.demoMode, setup: await setupProgress.get(user), access: await accessView() }, requestId });
     if (pathname === '/api/auth/logout' && request.method === 'POST') { await auth.logout(tokenFrom(request)); return send(response, 200, { ok: true, data: { loggedOut: true }, requestId }); }
+    if (pathname === '/api/metrics' && request.method === 'GET') { await permit('middleware.read'); return send(response, 200, { ok: true, data: { worker: orchestrator.status(), runs: await store.statusCounts('agent_runs'), operations: await store.statusCounts('operations'), outbox: await store.statusCounts('outbox_events'), audit: await store.verifyAuditChain(user.tenantId) }, requestId }); }
     const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readBody(request, pathname === '/api/interfaces/import/preview' ? Math.ceil(config.legacy.importMaxBytes * 1.5) : pathname.startsWith('/api/knowledge-bases/') ? Math.ceil(config.knowledge.maxFileBytes * 1.5) : config.server.requestBodyLimit) : {};
 
     const baseDataScope = pathname === '/api/bootstrap' && request.method === 'GET' ? await interfaceAdmin.scopedBaseData(user) : null;
-    if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), modelProviders: models.catalog(), providerConfigs: (await access.authorize(user, 'model.provider.read')).allowed ? await providerRegistry.list(await access.systemAdmin(user)) : [], services: await interfaceAdmin.serviceCatalog(), baseData: baseDataScope.items, baseDataScope: baseDataScope.kind, demoMode: config.auth.demoMode, access: await accessView() }, requestId });
+    if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), modelProviders: models.catalog(), providerConfigs: (await access.authorize(user, 'model.provider.read')).allowed ? await providerRegistry.list(await access.systemAdmin(user)) : [], services: await interfaceAdmin.serviceCatalog(), baseData: baseDataScope.items, baseDataScope: baseDataScope.kind, demoMode: config.auth.demoMode, setup: await setupProgress.get(user), access: await accessView() }, requestId });
     if (pathname === '/api/overview' && request.method === 'GET') return send(response, 200, { ok: true, data: { stats: await store.overview(), database: databaseStatus, middleware: middleware.status(), recentAudits: (await store.audits({ limit: 8 })).filter(row => user.role === 'admin' || row.actor_id === user.id), effective: (await permissions.effective(user)).filter(item => item.effect === 'allow').length }, requestId });
     if (pathname === '/api/middleware' && request.method === 'GET') { await permit('middleware.read'); return send(response, 200, { ok: true, data: { database: { ...databaseStatus, health: await store.health() }, components: await middleware.health(), config: redact(config), configSchema: MIDDLEWARE_CONFIG_SCHEMAS, runtime: runtimeConfig.status(), logs }, requestId }); }
 
@@ -66,11 +69,35 @@ export function createApiRouter(services) {
     if (pathname === '/api/iam/users' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await iam.listUsers(user) }, requestId });
     const iamUserRolesMatch = pathname.match(/^\/api\/iam\/users\/([^/]+)\/roles$/);
     if (iamUserRolesMatch && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await iam.userRoles(user, iamUserRolesMatch[1]) }, requestId });
-    if (iamUserRolesMatch && request.method === 'POST') return send(response, 201, { ok: true, data: await iam.assignRole(user, iamUserRolesMatch[1], body), requestId });
+    if (iamUserRolesMatch && request.method === 'POST') { assert(config.environment !== 'production' || !await industrial.roleSensitive(body.roleId), 409, 'IAM_APPROVAL_REQUIRED', '生产环境敏感角色授权必须通过 /api/iam/batch-grants 审批'); return send(response, 201, { ok: true, data: await iam.assignRole(user, iamUserRolesMatch[1], body), requestId }); }
     const iamAssignmentMatch = pathname.match(/^\/api\/iam\/assignments\/([^/]+)$/);
     if (iamAssignmentMatch && request.method === 'DELETE') return send(response, 200, { ok: true, data: await iam.revokeRole(user, iamAssignmentMatch[1]), requestId });
     if (pathname === '/api/iam/department-managers' && request.method === 'POST') return send(response, 201, { ok: true, data: await iam.assignManager(user, body), requestId });
     if (pathname === '/api/iam/changes' && request.method === 'GET') { await permit('iam.department.manage'); return send(response, 200, { ok: true, data: { items: await iam.changes(user) }, requestId }); }
+    if (pathname === '/api/iam/orgs' && request.method === 'GET') { await permit('iam.user.read'); return send(response, 200, { ok: true, data: { items: await industrial.orgs() }, requestId }); }
+    if (pathname === '/api/iam/orgs' && request.method === 'POST') { await permit('iam.department.manage'); return send(response, 201, { ok: true, data: await industrial.createOrg(user, body), requestId }); }
+    const orgEditMatch = pathname.match(/^\/api\/iam\/orgs\/([^/]+)$/);
+    if (orgEditMatch && request.method === 'PATCH') { await permit('iam.department.manage'); return send(response, 200, { ok: true, data: await industrial.updateOrg(user, orgEditMatch[1], body), requestId }); }
+    const orgMoveMatch = pathname.match(/^\/api\/iam\/orgs\/([^/]+)\/move$/);
+    if (orgMoveMatch && request.method === 'POST') { await permit('iam.department.manage'); return send(response, 200, { ok: true, data: await industrial.moveOrg(user, orgMoveMatch[1], body), requestId }); }
+    if (pathname === '/api/iam/positions' && request.method === 'GET') { await permit('iam.user.read'); return send(response, 200, { ok: true, data: { items: await industrial.positions() }, requestId }); }
+    if (pathname === '/api/iam/positions' && request.method === 'POST') { await permit('iam.user.assign_role'); return send(response, 201, { ok: true, data: await industrial.createPosition(user, body), requestId }); }
+    if (pathname === '/api/iam/position-roles' && request.method === 'POST') { await permit('iam.user.assign_role'); return send(response, 201, { ok: true, data: await industrial.bindPositionRole(user, body), requestId }); }
+    if (pathname === '/api/iam/org-assignments' && request.method === 'GET') { await permit('iam.user.read'); return send(response, 200, { ok: true, data: { items: await industrial.orgAssignments(url.searchParams.get('userId')) }, requestId }); }
+    if (pathname === '/api/iam/org-assignments' && request.method === 'POST') { await permit('iam.user.assign_role'); return send(response, 201, { ok: true, data: await industrial.assignOrg(user, body), requestId }); }
+    const orgAssignmentMatch = pathname.match(/^\/api\/iam\/org-assignments\/([^/]+)$/);
+    if (orgAssignmentMatch && request.method === 'DELETE') { await permit('iam.user.assign_role'); return send(response, 200, { ok: true, data: await industrial.revokeOrgAssignment(user, orgAssignmentMatch[1]), requestId }); }
+    if (pathname === '/api/iam/batch-grants' && request.method === 'POST') { await permit('iam.user.assign_role'); return send(response, 201, { ok: true, data: await industrial.batchGrant(user, body), requestId }); }
+    if (pathname === '/api/iam/role-interface-grants' && request.method === 'GET') { await permit('iam.permission.read'); return send(response, 200, { ok: true, data: { items: await store.all('SELECT * FROM role_interface_grants ORDER BY role_id, interface_code') }, requestId }); }
+    if (pathname === '/api/iam/role-interface-grants' && request.method === 'POST') { await permit('iam.permission.assign'); return send(response, 201, { ok: true, data: await industrial.grantInterface(user, body), requestId }); }
+    if (pathname === '/api/iam/change-requests' && request.method === 'GET') { await permit('iam.role.read'); return send(response, 200, { ok: true, data: { items: await industrial.requests() }, requestId }); }
+    const changeRequestMatch = pathname.match(/^\/api\/iam\/change-requests\/([^/]+)\/approve$/);
+    if (changeRequestMatch && request.method === 'POST') { await permit('iam.role.manage'); return send(response, 200, { ok: true, data: await industrial.approveRequest(user, changeRequestMatch[1], body), requestId }); }
+    if (pathname === '/api/iam/sod-rules' && request.method === 'GET') { await permit('iam.role.read'); return send(response, 200, { ok: true, data: { items: await industrial.sodRules() }, requestId }); }
+    if (pathname === '/api/iam/sod-rules' && request.method === 'POST') { await permit('iam.role.manage'); return send(response, 201, { ok: true, data: await industrial.addSodRule(user, body), requestId }); }
+    const effectiveMatch = pathname.match(/^\/api\/iam\/effective\/([^/]+)$/);
+    if (effectiveMatch && request.method === 'GET') { await permit('iam.permission.read'); assert(effectiveMatch[1] === user.id || await access.systemAdmin(user), 403, 'ACCESS_DENIED', '只能查询本人有效权限'); return send(response, 200, { ok: true, data: await industrial.effective(effectiveMatch[1]), requestId }); }
+
     if (pathname === '/api/iam/evaluate' && request.method === 'POST') {
       const checked = body.userId && user.role === 'admin' ? publicUser(await store.user(body.userId)) : user;
       return send(response, 200, { ok: true, data: await access.authorize(checked, body.permission, body.target ?? {}), requestId });
@@ -206,6 +233,19 @@ export function createApiRouter(services) {
       return send(response, 200, { ok: true, data: result, requestId });
     }
 
+    if (pathname === '/api/operations:dry-run' && request.method === 'POST') { await permit('operation.dry_run'); return send(response, 201, { ok: true, data: await operations.dryRun(user, body), requestId }); }
+    if (pathname === '/api/operations' && request.method === 'GET') { await permit('operation.read'); return send(response, 200, { ok: true, data: listResult(await operations.list(user, { status: url.searchParams.get('status') }), url), requestId }); }
+    const operationReconcileMatch = pathname.match(/^\/api\/operations\/([^/]+):reconcile$/);
+    if (operationReconcileMatch && request.method === 'POST') { await permit('operation.reconcile'); return send(response, 200, { ok: true, data: await operations.reconcile(user, operationReconcileMatch[1]), requestId }); }
+    const operationCompensateMatch = pathname.match(/^\/api\/operations\/([^/]+):compensate$/);
+    if (operationCompensateMatch && request.method === 'POST') { await permit('operation.compensate'); return send(response, 201, { ok: true, data: await operations.compensate(user, operationCompensateMatch[1]), requestId }); }
+    const operationApprovalMatch = pathname.match(/^\/api\/operations\/([^/]+)\/approvals$/);
+    if (operationApprovalMatch && request.method === 'POST') { await permit('operation.approve'); return send(response, 200, { ok: true, data: await operations.approve(user, operationApprovalMatch[1], body), requestId }); }
+    const operationCommitMatch = pathname.match(/^\/api\/operations\/([^/]+):commit$/);
+    if (operationCommitMatch && request.method === 'POST') { await permit('operation.commit'); return send(response, 200, { ok: true, data: await operations.commit(user, operationCommitMatch[1], body), requestId }); }
+    const operationMatch = pathname.match(/^\/api\/operations\/([^/]+)$/);
+    if (operationMatch && request.method === 'GET') { await permit('operation.read'); return send(response, 200, { ok: true, data: await operations.view(user, operationMatch[1]), requestId }); }
+
     if (pathname === '/api/interfaces/import/preview' && request.method === 'POST') { await permit('interface.manage'); return send(response, 200, { ok: true, data: await importer.preview(user, body), requestId }); }
     if (pathname === '/api/interfaces/import/commit' && request.method === 'POST') { await permit('interface.manage'); return send(response, 200, { ok: true, data: await importer.commit(user, body.importId, body.selectedCodes, body.onDuplicate, (...args) => interfaceAdmin.upsertInterface(...args), (...args) => interfaceAdmin.upsertBaseData(...args), (...args) => interfaceAdmin.upsertService(...args), (...args) => interfaceAdmin.upsertModule(...args)), requestId }); }    if (pathname === '/api/interfaces' && request.method === 'GET') {
       let items = (await store.interfaces()).map(publicInterface);
@@ -238,6 +278,7 @@ export function createApiRouter(services) {
       return send(response, 200, { ok: true, data: { items }, requestId });
     }
     if (pathname === '/api/permissions' && request.method === 'POST') {
+      const requestedInterface = await store.interfaceByCode(body.interfaceCode); assert(config.environment !== 'production' || !['R2', 'R3'].includes(requestedInterface?.risk), 409, 'IAM_APPROVAL_REQUIRED', '生产环境敏感接口授权必须通过 /api/iam/role-interface-grants 审批');
       await assertPermissionSubject(body);
       assert(await store.interfaceByCode(body.interfaceCode), 400, 'SCHEMA_INVALID', '接口未注册');
       assert(['user', 'department', 'agent'].includes(body.subjectType), 400, 'SCHEMA_INVALID', 'subjectType 仅支持 user/department/agent');
@@ -289,6 +330,7 @@ export function createApiRouter(services) {
       response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="${run.id}.json"` }); return response.end(content);
     }
 
+    if (pathname === '/api/audit/verify' && request.method === 'GET') { await permit('audit.read'); return send(response, 200, { ok: true, data: await store.verifyAuditChain(user.tenantId), requestId }); }
     if (pathname === '/api/audit' && request.method === 'GET') {
       const boundary = (value, end = false) => {
         if (!value) return null;

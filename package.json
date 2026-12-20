@@ -1,6 +1,6 @@
 {
   "name": "moonbridge",
-  "version": "0.2.0",
+  "version": "0.5.2",
   "private": true,
   "type": "module",
   "description": "Configurable legacy-system gateway with department, user and multi-Agent access control.",
@@ -13,7 +13,10 @@
     "test": "node --test --test-concurrency=1 apps/web/tests/*.test.mjs",
     "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js",
     "test:browser": "node apps/web/tests/browser-smoke.mjs",
-    "test:integration-browser": "node apps/web/tests/integration-browser-smoke.mjs"
+    "test:integration-browser": "node apps/web/tests/integration-browser-smoke.mjs",
+    "test:operations-browser": "node apps/web/tests/operations-browser-smoke.mjs",
+    "test:organization-browser": "node apps/web/tests/organization-browser-smoke.mjs",
+    "test:setup-browser": "node apps/web/tests/setup-browser-smoke.mjs"
   },
   "license": "Apache-2.0",
   "devDependencies": {

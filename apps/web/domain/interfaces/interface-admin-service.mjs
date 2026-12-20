@@ -82,7 +82,7 @@ export class InterfaceAdminService {
     return publicBaseData(await this.store.baseDataById(itemId));
   }
   async upsertInterface(input, actorId) {
-    assert(['create', 'read', 'update', 'delete', 'search', 'permission'].includes(input.action), 400, 'SCHEMA_INVALID', '接口 action 不受支持');
+    assert(['create', 'read', 'update', 'delete', 'restore', 'search', 'permission'].includes(input.action), 400, 'SCHEMA_INVALID', '接口 action 不受支持');
     const resourceType = await this.store.baseDataValue('business_type', input.resourceType);
     assert(resourceType && resourceType.active, 400, 'BASE_DATA_INVALID', '业务类型未登记或已停用，请先在基础信息中配置');
     const riskLevel = await this.store.baseDataValue('risk_level', input.risk ?? 'R0');

@@ -109,7 +109,7 @@ export class ConversationService {
   async run(runId, user, messageContent) {
     const run = await this.store.get('SELECT * FROM ai_runs WHERE id=?', [runId]); if (!run || run.status === 'cancelled') return;
     const session = await this.session(run.session_id, user); let agent = await this.registry.get(run.agent_id);
-    if (this.integrations?.isIntegrationTask(messageContent)) {
+    if ((await this.integrations?.isIntegrationTask(messageContent))) {
       agent = await this.integrations.resolveAgent(user, messageContent);
       if (agent.id !== run.agent_id) {
         await this.store.update('ai_runs', runId, { agent_id: agent.id }); await this.store.update('ai_sessions', session.id, { agent_id: agent.id, routing_reason: `按集成接口权限自动路由 · ${agent.name}`, updated_at: now() });
@@ -135,7 +135,7 @@ export class ConversationService {
       { id: 'skill-knowledge-search', kind: 'skill', description: '根据任务自动匹配并检索权限内知识库', version: '1' },
       { id: 'skill-context-compress', kind: 'skill', description: '在上下文达到阈值时自动压缩历史消息', version: '1' },
       ...await this.mcp.available(user)];
-    if (this.integrations?.isIntegrationTask(messageContent)) {
+    if ((await this.integrations?.isIntegrationTask(messageContent))) {
       for (const capability of await this.integrations.planner.capabilities()) {
         const allowed = await this.gateway.permissions.baseCheck(user, capability.code, agent);
         if (allowed.allowed) customTools.push({ id: `interface:${capability.code}`, toolKey: capability.capability, kind: 'interface', version: sha256(safeJson({ requestSchema: capability.requestSchema, responseSchema: capability.responseSchema, requestMapping: capability.requestMapping, responseMapping: capability.responseMapping, updatedAt: capability.updatedAt })).slice(0, 16), description: `${capability.service.name} / ${capability.module.name} / ${capability.name}` });
@@ -144,7 +144,7 @@ export class ConversationService {
     const policy = { tenantId: 'default', projectId: session.project_id, userId: user.id, agentId: agent.id, departmentId: user.departmentId, authEpoch: user.authEpoch ?? 1, knowledgeBaseIds: json(session.knowledge_base_ids_json, []), remoteContentPolicy: this.config.agentModel.allowRemoteContent ? 'allow' : 'approved_only' };
     const snapshot = await this.context.buildSnapshot(session, { id: runId, messageContent }, policy, retrievalItems, customTools);
     await this.event(runId, 'context_preparing', 'context.snapshot', { snapshotId: snapshot.snapshotId, summaries: snapshot.summaries.length, memories: snapshot.memories.length });
-    if (this.integrations?.isIntegrationTask(messageContent)) {
+    if ((await this.integrations?.isIntegrationTask(messageContent))) {
       await this.stage(runId, 'integration_executing');
       const integrated = await this.integrations.run(user, messageContent, { agent, aiRunId: runId, onEvent: async (type, payload) => this.event(runId, 'integration_executing', type, payload) });
       await this.stage(runId, 'responding');

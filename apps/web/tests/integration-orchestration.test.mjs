@@ -101,3 +101,29 @@ test('remote model can interpret goals only inside the schema-constrained metric
   assert.equal(plan.goalSpec.plannerMode, 'remote_model_schema_constrained'); assert.deepEqual(plan.goalSpec.metrics.sort(), ['orderCount', 'profit']); assert.ok(!plan.goalSpec.metrics.includes('unsafeMetric'));
   assert.ok(calls[0][1].content.includes('requestSchema')); assert.ok(!calls[0][1].content.includes('admin123'));
 });
+
+
+test('new semantic metrics execute without changing planner code', async () => {
+  const registered = await api('/api/interfaces', 'POST', {
+    code: 'erp.return.search', name: 'ERP 退货单查询', resourceType: 'order', action: 'search', method: 'POST', path: '/integration/orders/search',
+    risk: 'R0', fields: [], serviceId: 'service-legacy', moduleId: 'module-legacy-order', matchStrategy: 'all', integrationEnabled: true,
+    requestSchema: { type: 'object', required: ['customerId'], properties: { customerId: { type: 'string' } }, additionalProperties: false },
+    responseSchema: { type: 'object', required: ['orderId', 'customerId', 'departmentId'], properties: { orderId: { type: 'string' }, customerId: { type: 'string' }, departmentId: { type: 'string' } } },
+    connector: { type: 'http', baseUrl: `http://127.0.0.1:${legacy.address().port}` },
+    requestMapping: {
+      capability: 'erp.return.search', body: { customerId: '{{steps.customer.output.selected.customerId}}' },
+      semantic: { metrics: [{ code: 'returnCount', stepId: 'returns', name: '查询退货单', label: '退货', displayLabel: '退货（笔）', unit: '笔', kind: 'count', idFields: ['orderId', 'id'], keywords: ['退货', 'return'], dependsOn: ['customer'], order: 4 }] },
+    },
+    responseMapping: { itemsPath: 'data.items', fields: { orderId: 'orderId', customerId: 'customerId', orderDate: 'orderDate', amount: 'amount', currency: 'currency', departmentId: 'departmentId', createdBy: 'createdBy' } },
+  });
+  assert.equal(registered.status, 201, JSON.stringify(registered.body));
+  const granted = await api('/api/permissions', 'POST', { interfaceCode: 'erp.return.search', subjectType: 'agent', subjectId: 'agent-reader', effect: 'allow', recordScope: 'department' });
+  assert.equal(granted.status, 201);
+  const newGoal = '查询中兴公司在 ERP 中的退货单';
+  assert.equal(await app.integrations.isIntegrationTask(newGoal), true);
+  const run = await api('/api/integration/runs', 'POST', { goal: newGoal });
+  assert.equal(run.status, 201, JSON.stringify(run.body)); assert.equal(run.body.data.status, 'completed', JSON.stringify(run.body));
+  assert.equal(run.body.data.result.metrics.returnCount, 3);
+  assert.equal(run.body.data.result.metricCards[0].label, '退货（笔）');
+  assert.ok(run.body.data.result.answer.includes('退货共 3 笔'), run.body.data.result.answer);
+});

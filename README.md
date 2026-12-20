@@ -32,6 +32,14 @@ Open **http://127.0.0.1:3210**. To enable the optional legacy demo API, run `.\s
 ## Included Capabilities
 
 - **Real business workflows**: create, query, update, soft-delete, optimistic versioning, idempotent writes, and audit trails for customer and asset records.
+- **Durable task execution**: queued runs recover across processes through atomic claims, lease heartbeats, and fencing tokens; expired in-flight runs become UNKNOWN rather than replaying automatically.
+- **Write-operation safety**: internal and contracted HTTP writes support non-executing dry runs with approvals bound to parameter hashes, record versions, interface contracts, and identity versions. R2 requires one approval, R3 requires two distinct approvers, and production rejects direct R2/R3 writes.
+- **Reconciliation workbench**: preview, approve, commit, and reconcile UNKNOWN operations with distinct SUCCEEDED, NOT_EXECUTED, and MANUAL_REQUIRED outcomes.
+- **Contract-bound compensation**: compensate creates with deletion, restore previous values after updates, and restore soft-deleted records through fresh Dry Run and approval workflows; stale compensation is rejected.
+- **Explicit tenant boundary**: production uses an explicit single-tenant mode until full tenant migration is available, rejecting unsupported identities in both password sessions and OIDC.
+- **Reliable events and recovery**: transactional outbox with stable event IDs, retries, read-only step recovery, and operational metrics.
+- **Semantic orchestration**: configure metrics, keywords, dependencies, count and money semantics in `requestMapping.semantic` without changing planner code.
+- **Enterprise identity and evidence integrity**: optional OIDC RS256/JWKS authentication and sequence/previous/content hash verification for audit events.
 - **Visual authorization**: independent department, user, and Agent grants, a real-time permission evaluator, and row-level scopes.
 - **Strict Agent access control**: `effective = user ∩ agent ∩ row scope`; Agents never inherit department permissions from users.
 - **Multi-Agent orchestration**: registry, DAG plans, shared state, tool invocation, cancellation, result aggregation, and evidence download.
@@ -47,7 +55,7 @@ Open **http://127.0.0.1:3210**. To enable the optional legacy demo API, run `.\s
 - **AI conversations and memory**: chat with Agents through a unified run workflow, inspect retrieval evidence and context snapshots, compress long histories without deleting source messages, and reuse repeated entities through permission-scoped, expiring memory objects.
 - **Automatic orchestration**: a unified AI session entry routes each task to an authorized Agent and matching knowledge bases without manual model or knowledge selection, with built-in skills, optional MCP JSON-RPC tools, and capability-mismatch explanations.
 - **Tool lifecycle governance**: register interface-backed temporary tools, track versioned usage, trigger approval from configurable thresholds, promote tools to a project pool after administrator approval, and preserve suspension, deprecation, and upgrade history.
-- **Multi-role authorization**: custom role definitions, bounded inheritance, scoped assignments, delegation policies, department-manager ceilings, versioned role changes, last-administrator protection, and auditable grant/revoke workflows.
+- **Industrial organization authorization**: arbitrary group/company/department/team hierarchies, cross-department memberships, position/role separation, inheritance and explicit denies, batch and temporary grants, sensitive-change approval, separation of duties, custom data scopes, effective-permission queries, and expiry-aware caches.
 - **Role-aware UI and API enforcement**: server-driven menus and capabilities, route guards, operation-level buttons, centralized authorization, scoped audit/data filtering, and direct-API denial for hidden or cross-department actions.
 - **Role-scoped base data**: administrators manage all dictionaries, department managers receive business and delegation dictionaries, and members receive only authorized business types and basic states. `/api/base-data` and `/api/bootstrap` apply the same server-side visibility rules.
 - **Base-data driven options**: administrators manage business types, risk levels, interface actions, HTTP methods, record states, Agent roles, permission scopes, and runtime labels, with all page dropdowns populated from the same source.
@@ -101,7 +109,11 @@ Configure production models with `AGENT_MODEL_BASE_URL`, `AGENT_MODEL_API_KEY`, 
 
 ## Configuration
 
-Default configuration: [`config/app.json`](config/app.json). Bootstrap data: [`config/bootstrap.json`](config/bootstrap.json). External middleware example: [`config/app.external.example.json`](config/app.external.example.json).
+Default configuration: [`config/app.json`](config/app.json). Bootstrap data: [`config/bootstrap.json`](config/bootstrap.json). External middleware example: [`config/app.external.example.json`](config/app.external.example.json). Production configuration template: [`config/app.production.example.json`](config/app.production.example.json).
+
+See the [production hardening design](docs/architecture/production-hardening.zh-CN.md) and [production runbook](docs/architecture/production-runbook.zh-CN.md) (Chinese).
+
+Set `NODE_ENV=production` or `MOONBRIDGE_ENV=production` to enable fail-closed startup checks for demo authentication, default/short encryption keys, external-database fallback to local SQLite, and cleartext non-loopback model or legacy-system URLs. Production also requires `MOONBRIDGE_BOOTSTRAP` to reference bootstrap data without the `Demo@12345` default password. These checks are a security baseline, not a substitute for OIDC, full tenant isolation, or production high-availability acceptance.
 
 ```json
 {
@@ -151,9 +163,12 @@ Dependency direction is API routes → domain services → model/infrastructure 
 
 ```bash
 npm run check          # JavaScript syntax checks
-npm test               # 53 API, authorization, pagination, runtime configuration, RAG, and cross-system integration tests
+npm test               # 97 API, organization, inline editing, role inheritance, onboarding, Worker, OIDC, audit, and RAG tests
 npm run test:browser   # requires a running Web service and local Chrome
 npm run test:integration-browser # self-contained Chrome integration workflow
+npm run test:operations-browser # self-contained Chrome Dry Run, approval and Commit workflow
+npm run test:organization-browser # self-contained Chrome organization, position and grant workflow
+npm run test:setup-browser      # self-contained Chrome setup dependencies, locking and progress workflow
 ```
 
 MoonBit kernel:
