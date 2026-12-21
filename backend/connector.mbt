@@ -253,6 +253,26 @@ async fn metric(r : Json, m : Json, spec : Json, snapshot : String) -> Json {
 async fn execute_query(r : Json) -> Json {
   let spec = get(definition(s(r, "capability")), "spec")
   let input = get(get(r, "data"), "input")
+  if s(spec, "type") == "registered" {
+    let a = authorized(r)
+    let output = invoke_registered(a, s(r, "capability"), input)
+    return { "status": "COMPLETED", "output": output, "interfaceId": s(r, "capability") }
+  }
+  if s(spec, "type") == "orchestration" {
+    return execute_orchestration(r)
+  }
+  if s(spec, "type") == "knowledge" {
+    return execute_rag_import(r)
+  }
+  if s(spec, "type") == "assistant-plan" {
+    return execute_assistant_plan_job(r)
+  }
+  if s(spec, "type") == "orchestration-plan" {
+    log_event("orchestration.plan.execute", s(r, "id"))
+    let result = execute_orchestration_plan_job(r)
+    log_event("orchestration.plan.done", s(r, "id"))
+    return result
+  }
   let root = call_erp("resolve", r, {
     "subject": s(spec, "subject"),
     "month": s(input, "month"),
@@ -397,6 +417,7 @@ async fn post_model(config : Json, body : Json) -> Json {
   let token = s(config, "apiKey")
   let url = model_endpoint(config)
   check(
+    supported_model_provider(provider) &&
     valid_model_url(url, provider) &&
     (provider == "ollama" || token.length() >= 24),
     503,

@@ -335,6 +335,8 @@ const summaries: Record<string, string> = {
 type FrameProps = {
   name: string;
   department: string;
+  departments?: { id: string; name: string }[];
+  onDepartmentChange?: (department: string) => void;
   writes: boolean;
   demo: boolean;
   tab: string;
@@ -348,6 +350,8 @@ type FrameProps = {
 export function Frame({
   name,
   department,
+  departments = [],
+  onDepartmentChange,
   writes,
   demo,
   tab,
@@ -365,7 +369,7 @@ export function Frame({
         <Building2 />
         <div>
           <small>当前部门</small>
-          <b title={department}>{departmentLabel(department)}</b>
+          {departments.length > 1 && onDepartmentChange ? <select aria-label="当前部门" value={department} onChange={event => onDepartmentChange(event.target.value)}>{departments.map(item => <option key={item.id} value={item.id}>{departmentLabel(item.id)}</option>)}</select> : <b title={department}>{departmentLabel(department)}</b>}
         </div>
       </div>
       <nav aria-label="主导航">

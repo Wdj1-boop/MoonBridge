@@ -187,46 +187,171 @@ async fn embed_texts(texts : Array[String]) -> Json {
 fn rag_documents(a : Json) -> Json raise {
   console_only(a)
   let rows = arr(db(
-    "select coalesce(jsonb_agg(jsonb_build_object('id',d.id,'title',d.title,'fileName',d.file_name,'scope',d.scope,'splitMethod',d.split_method,'embeddingModel',d.embedding_model,'status',d.status,'created',d.created,'chunkCount',(select count(*) from bridge.rag_chunks c where c.document_id=d.id)) order by created desc),'[]') from bridge.rag_documents d where department=$1::jsonb->>'department'",
+    "select coalesce(jsonb_agg(jsonb_build_object('id',d.id,'title',d.title,'fileName',d.file_name,'scope',d.scope,'sourceRef',d.source_ref,'splitMethod',d.split_method,'embeddingModel',d.embedding_model,'status',d.status,'revision',d.revision,'indexVersion',d.index_version,'error',d.error,'created',d.created,'chunkCount',(select count(*) from bridge.rag_chunks c where c.document_id=d.id)) order by created desc),'[]') from bridge.rag_documents d where department=$1::jsonb->>'department'",
     args={ "department": s(a, "department") },
   ))
   Json::array(rows.filter(row => allowed(a, s(row, "scope"))))
 }
 
 ///|
-async fn rag_import(req : @http.RequestHeader, input : Json) -> Json {
-  exact(input, ["title", "fileName", "content", "splitMethod", "scope"])
-  let a = transaction(() => authenticate(req))
+fn content_sha256(content : String) -> String raise {
+  str(db("select to_jsonb(encode(sha256(convert_to($1::jsonb->>'content','UTF8')),'hex'))", args={ "content": content }))
+}
+
+///|
+fn valid_sha256(value : String) -> Bool {
+  value.length() == 64 && value.to_lower() == value && value.iter().all(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))
+}
+
+///|
+fn public_rag_upload(row : Json) -> Json {
+  select_fields(row, ["id", "scope", "title", "file_name", "split_method", "total_chunks", "total_bytes", "state", "document_id", "execution_id", "created", "expires"])
+}
+
+///|
+fn rag_upload_view(a : Json, id : String) -> Json raise {
   console_only(a)
-  let scope = required(input, "scope")
-  need(a, scope)
-  let title = required(input, "title", limit=300)
-  let fileName = required(input, "fileName", limit=300)
-  let content = required(input, "content", limit=1000000)
-  let splitMethod = required(input, "splitMethod", limit=20)
-  check(["fixed", "semantic", "hybrid"].contains(splitMethod), 422, "CHUNK_METHOD_INVALID")
-  let chunks = split_chunks(content, splitMethod)
-  check(!chunks.is_empty() && chunks.length() <= 500, 422, "CHUNK_LIMIT")
-  let embedded = embed_texts(chunks)
-  let vectors = arr(get(embedded, "vectors"))
-  check(vectors.length() == chunks.length(), 502, "EMBEDDING_COUNT")
-  transaction(() => {
-    let fresh = authenticate(req)
-    need(fresh, scope)
-    let document = db(
-      "insert into bridge.rag_documents(department,scope,title,file_name,split_method,embedding_model) select $1::jsonb->>'department',$1::jsonb->>'scope',$1::jsonb->>'title',$1::jsonb->>'fileName',$1::jsonb->>'splitMethod',$1::jsonb->>'model' returning jsonb_build_object('id',id,'title',title)",
-      args={ "department": s(fresh, "department"), "scope": scope, "title": title, "fileName": fileName, "splitMethod": splitMethod, "model": s(embedded, "model") },
-    )
-    let id = s(document, "id")
-    for i in 0..<chunks.length() {
-      ignore(db(
-        "insert into bridge.rag_chunks(document_id,seq,content,embedding) select ($1::jsonb->>'document')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'content',$1::jsonb->'embedding'",
-        args={ "document": id, "seq": i, "content": chunks[i], "embedding": vectors[i] },
-      ))
-    }
-    event(s(fresh, "subject"), id, "rag.document.import", details={ "chunks": chunks.length(), "splitMethod": splitMethod, "embeddingModel": s(embedded, "model") })
-    join(document, { "chunks": chunks.length(), "embeddingModel": s(embedded, "model") })
+  let row = db("select to_jsonb(u) from bridge.rag_uploads u where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") })
+  check(row != @json.null, 404, "NOT_FOUND")
+  join(public_rag_upload(row), {
+    "chunks": db("select coalesce(jsonb_agg(jsonb_build_object('seq',seq,'sha256',sha256,'bytes',octet_length(content),'created',created) order by seq),'[]') from bridge.rag_upload_chunks where upload_id=($1::jsonb->>'id')::uuid", args={ "id": id }),
   })
+}
+
+///|
+fn create_rag_upload(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["title", "fileName", "splitMethod", "scope", "totalChunks", "totalBytes"])
+  let scope = required(b, "scope")
+  need(a, scope)
+  ignore(required(b, "title", limit=300))
+  ignore(required(b, "fileName", limit=300))
+  let splitMethod = required(b, "splitMethod", limit=20)
+  check(["fixed", "semantic", "hybrid"].contains(splitMethod), 422, "CHUNK_METHOD_INVALID")
+  let chunks = n(b, "totalChunks")
+  let bytes = n(b, "totalBytes")
+  check(chunks >= 1 && chunks <= 256 && bytes >= 1 && bytes <= 1048576, 422, "UPLOAD_LIMIT")
+  let row = db(
+    "insert into bridge.rag_uploads as u(binding,department,scope,title,file_name,split_method,total_chunks,total_bytes) select ($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'scope',$1::jsonb->>'title',$1::jsonb->>'fileName',$1::jsonb->>'splitMethod',($1::jsonb->>'totalChunks')::int,($1::jsonb->>'totalBytes')::int returning to_jsonb(u)",
+    args=join(b, { "binding": s(a, "id"), "department": s(a, "department") }),
+  )
+  event(s(a, "subject"), s(row, "id"), "rag.upload.create", details={ "chunks": chunks, "bytes": bytes })
+  public_rag_upload(row)
+}
+
+///|
+fn save_rag_upload_chunk(a : Json, id : String, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["seq", "content", "sha256"])
+  let upload = db("select to_jsonb(u) from bridge.rag_uploads u where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' for update", args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") })
+  check(upload != @json.null, 404, "NOT_FOUND")
+  need(a, s(upload, "scope"))
+  check(s(upload, "state") == "OPEN", 409, "UPLOAD_NOT_OPEN")
+  check(db("select to_jsonb(now()<($1::jsonb->>'expires')::timestamptz)", args={ "expires": s(upload, "expires") }) == Json::boolean(true), 410, "UPLOAD_EXPIRED")
+  let seq = n(b, "seq")
+  check(seq >= 0 && seq < n(upload, "total_chunks"), 422, "UPLOAD_CHUNK_SEQUENCE")
+  let content = required(b, "content", limit=65536)
+  let supplied = required(b, "sha256", limit=64)
+  check(valid_sha256(supplied) && content_sha256(content) == supplied, 422, "UPLOAD_CHUNK_DIGEST")
+  ignore(db(
+    "insert into bridge.rag_upload_chunks(upload_id,seq,content,sha256) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'content',$1::jsonb->>'sha256') on conflict(upload_id,seq) do update set content=excluded.content,sha256=excluded.sha256,created=now()",
+    args={ "id": id, "seq": seq, "content": content, "sha256": supplied },
+  ))
+  check(db("select to_jsonb((coalesce(sum(octet_length(content)),0)<=($1::jsonb->>'totalBytes')::int)) from bridge.rag_upload_chunks where upload_id=($1::jsonb->>'id')::uuid", args={ "id": id, "totalBytes": n(upload, "total_bytes") }) == Json::boolean(true), 413, "UPLOAD_TOTAL_LIMIT")
+  event(s(a, "subject"), id, "rag.upload.chunk", details={ "seq": seq, "sha256": supplied })
+  rag_upload_view(a, id)
+}
+
+///|
+fn complete_rag_upload(a : Json, id : String, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, [])
+  let upload = db("select to_jsonb(u) from bridge.rag_uploads u where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' for update", args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") })
+  check(upload != @json.null, 404, "NOT_FOUND")
+  need(a, s(upload, "scope"))
+  check(s(upload, "state") == "OPEN", 409, "UPLOAD_NOT_OPEN")
+  check(db("select to_jsonb(now()<($1::jsonb->>'expires')::timestamptz)", args={ "expires": s(upload, "expires") }) == Json::boolean(true), 410, "UPLOAD_EXPIRED")
+  let valid = db(
+    "select to_jsonb(count(*)=($1::jsonb->>'totalChunks')::int and min(seq)=0 and max(seq)=($1::jsonb->>'totalChunks')::int-1 and sum(octet_length(content))=($1::jsonb->>'totalBytes')::int and bool_and(sha256=encode(sha256(convert_to(content,'UTF8')),'hex'))) from bridge.rag_upload_chunks where upload_id=($1::jsonb->>'id')::uuid",
+    args={ "id": id, "totalChunks": n(upload, "total_chunks"), "totalBytes": n(upload, "total_bytes") },
+  )
+  check(valid == Json::boolean(true), 422, "UPLOAD_INCOMPLETE")
+  let document = db(
+    "insert into bridge.rag_documents(department,scope,title,file_name,split_method,embedding_model,status) select $1::jsonb->>'department',$1::jsonb->>'scope',$1::jsonb->>'title',$1::jsonb->>'file_name',$1::jsonb->>'split_method','pending','processing' from bridge.rag_uploads where id=($1::jsonb->>'id')::uuid returning jsonb_build_object('id',id,'title',title)",
+    args={ "id": id, "department": s(a, "department"), "scope": s(upload, "scope"), "title": s(upload, "title"), "file_name": s(upload, "file_name"), "split_method": s(upload, "split_method") },
+  )
+  let documentId = s(document, "id")
+  ignore(db("update bridge.rag_uploads set state='QUEUED',document_id=($1::jsonb->>'document')::uuid where id=($1::jsonb->>'id')::uuid", args={ "id": id, "document": documentId }))
+  let execution = create_resource(a, definition("knowledge.index"), "runs", "QUEUED", documentId, { "input": { "uploadId": id, "documentId": documentId } }, scope=s(upload, "scope"))
+  ignore(db("update bridge.rag_uploads set execution_id=($1::jsonb->>'execution')::uuid where id=($1::jsonb->>'id')::uuid", args={ "id": id, "execution": s(execution, "id") }))
+  event(s(a, "subject"), documentId, "rag.document.queued", details={ "uploadId": id, "executionId": s(execution, "id") })
+  join(public_resource(execution), { "runId": s(execution, "id"), "uploadId": id, "documentId": documentId })
+}
+
+///|
+fn rag_import(req : @http.RequestHeader, input : Json) -> Json raise {
+  exact(input, ["title", "fileName", "content", "splitMethod", "scope"])
+  transaction(() => {
+    let a = authenticate(req)
+    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+      let content = required(input, "content", limit=1000000)
+      let bytes = n(db("select jsonb_build_object('value',octet_length($1::jsonb->>'content'))", args={ "content": content }), "value")
+      check(bytes >= 1 && bytes <= 1048576, 413, "UPLOAD_TOTAL_LIMIT")
+      let upload = create_rag_upload(a, {
+        "title": get(input, "title"), "fileName": get(input, "fileName"),
+        "splitMethod": get(input, "splitMethod"), "scope": get(input, "scope"),
+        "totalChunks": 1, "totalBytes": bytes,
+      })
+      ignore(save_rag_upload_chunk(a, s(upload, "id"), { "seq": 0, "content": content, "sha256": content_sha256(content) }))
+      complete_rag_upload(a, s(upload, "id"), {})
+    })
+  })
+}
+
+///|
+fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, queryVector~ : Json = @json.null, queryModel~ : String = "local-keywords-v1") -> Array[Json] raise {
+  let granted = strings(get(a, "person_scopes")).filter(item => allowed(a, item))
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope,d.embedding_model from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready' and d.scope in (select jsonb_array_elements_text($1::jsonb->'granted')) and ($1::jsonb->>'scope'='' or d.scope=$1::jsonb->>'scope') limit 5000)x",
+    args={ "department": s(a, "department"), "granted": granted, "scope": scope },
+  ))
+  let vector = if queryVector == @json.null { keyword_embedding(query) } else { queryVector }
+  let help = question_is_help(query)
+  let scored : Array[Json] = []
+  for row in rows {
+    let haystack = s(row, "title") + s(row, "content")
+    let lexical = help || embedding_keywords.iter().any(keyword => query.contains(keyword) && haystack.contains(keyword))
+    let score = if s(row, "embedding_model") == queryModel {
+      similarity_score(vector, get(row, "embedding"), lexical)
+    } else if lexical {
+      20
+    } else {
+      0
+    }
+    if score >= 20 {
+      scored.push(join(select_fields(row, ["document_id", "seq", "content", "title", "file_name", "scope", "embedding_model"]), { "id": s(row, "document_id") + "#" + n(row, "seq").to_string(), "score": score }))
+    }
+  }
+  scored.sort_by((left, right) => n(right, "score") - n(left, "score"))
+  let output : Array[Json] = []
+  for item in scored {
+    if output.length() >= limit { break }
+    output.push(item)
+  }
+  output
+}
+
+///|
+async fn knowledge_query_remote(a : Json, query : String, scope : String, limit : Int32) -> (Array[Json], String) {
+  let embedded = embed_texts([query])
+  let vector = arr(get(embedded, "vectors"))[0]
+  let model = s(embedded, "model")
+  (knowledge_query(a, query, scope, limit, queryVector=vector, queryModel=model), model)
+}
+
+///|
+fn question_is_help(query : String) -> Bool {
+  ["帮助", "你能做什么", "如何使用"].iter().any(keyword => query.contains(keyword))
 }
 
 ///|
@@ -237,27 +362,8 @@ async fn rag_search(req : @http.RequestHeader, input : Json) -> Json {
   let query = required(input, "query", limit=3000)
   let scope = s(input, "scope")
   if !scope.is_empty() { need(a, scope) }
-  let embedded = embed_texts([query])
-  let vector = arr(get(embedded, "vectors"))[0]
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.id,c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready')x",
-    args={ "department": s(a, "department") },
-  ))
-  let scored : Array[Json] = []
-  for row in rows {
-    if !scope.is_empty() && s(row, "scope") != scope { continue }
-    if !allowed(a, s(row, "scope")) { continue }
-    let lexical = embedding_keywords.iter().any(keyword => query.contains(keyword) && s(row, "content").contains(keyword))
-    let score = similarity_score(vector, get(row, "embedding"), lexical)
-    scored.push(join(select_fields(row, ["document_id", "seq", "content", "title", "file_name", "scope"]), { "score": score }))
-  }
-  scored.sort_by((left, right) => n(right, "score") - n(left, "score"))
-  let output : Array[Json] = []
-  for item in scored {
-    if output.length() >= 6 { break }
-    output.push(item)
-  }
-  { "items": output, "embeddingModel": s(embedded, "model"), "rerank": "vector-dot + lexical-exact" }
+  let (output, model) = knowledge_query_remote(a, query, scope, 6)
+  { "items": output, "embeddingModel": model, "rerank": "authorized-filter + compatible-vector + lexical-exact" }
 }
 
 ///|
@@ -265,7 +371,42 @@ fn delete_rag_document(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
   exact(b, ["id"])
   let id = required(b, "id")
-  ignore(db("delete from bridge.rag_documents where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
-  event(s(a, "subject"), id, "rag.document.delete")
+  ignore(db("update bridge.rag_documents set status='revoked' where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") }))
+  event(s(a, "subject"), id, "rag.document.revoke")
   rag_documents(a)
+}
+
+///|
+async fn execute_rag_import(r : Json) -> Json {
+  ignore(authorized(r))
+  let input = get(get(r, "data"), "input")
+  let uploadId = s(input, "uploadId")
+  let documentId = s(input, "documentId")
+  let upload = db("select to_jsonb(u) from bridge.rag_uploads u where id=($1::jsonb->>'id')::uuid and document_id=($1::jsonb->>'document')::uuid", args={ "id": uploadId, "document": documentId })
+  check(upload != @json.null && s(upload, "binding") == s(r, "binding") && s(upload, "department") == s(r, "department"), 404, "UPLOAD_NOT_FOUND")
+  errdefer {
+    ignore(db("update bridge.rag_documents set status='failed',error='INDEXING_FAILED' where id=($1::jsonb->>'document')::uuid and status='processing'", args={ "document": documentId }) catch { _ => @json.null })
+    ignore(db("update bridge.rag_uploads set state='FAILED' where id=($1::jsonb->>'id')::uuid and state='QUEUED'", args={ "id": uploadId }) catch { _ => @json.null })
+  }
+  let parts = strings(db("select coalesce(jsonb_agg(c.content order by c.seq),'[]') from bridge.rag_upload_chunks c where upload_id=($1::jsonb->>'id')::uuid", args={ "id": uploadId }))
+  check(parts.length() == n(upload, "total_chunks"), 422, "UPLOAD_INCOMPLETE")
+  let chunks = split_chunks(parts.join("\n"), s(upload, "split_method"))
+  check(!chunks.is_empty() && chunks.length() <= 500, 422, "CHUNK_LIMIT")
+  let embedded = embed_texts(chunks)
+  let vectors = arr(get(embedded, "vectors"))
+  check(vectors.length() == chunks.length(), 502, "EMBEDDING_COUNT")
+  ignore(transaction(() => {
+    ignore(authorized(r))
+    let current = db("select to_jsonb(d) from bridge.rag_documents d where id=($1::jsonb->>'document')::uuid and status='processing' for update", args={ "document": documentId })
+    check(current != @json.null, 409, "DOCUMENT_STATE_CHANGED")
+    ignore(db("delete from bridge.rag_chunks where document_id=($1::jsonb->>'document')::uuid", args={ "document": documentId }))
+    for i in 0..<chunks.length() {
+      ignore(db("insert into bridge.rag_chunks(document_id,seq,content,embedding) select ($1::jsonb->>'document')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'content',$1::jsonb->'embedding'", args={ "document": documentId, "seq": i, "content": chunks[i], "embedding": vectors[i] }))
+    }
+    ignore(db("update bridge.rag_documents set status='ready',embedding_model=$1::jsonb->>'model',index_version=gen_random_uuid(),error='' where id=($1::jsonb->>'document')::uuid", args={ "document": documentId, "model": s(embedded, "model") }))
+    ignore(db("update bridge.rag_uploads set state='COMPLETED' where id=($1::jsonb->>'id')::uuid", args={ "id": uploadId }))
+    event("worker", documentId, "rag.document.indexed", details={ "chunks": chunks.length(), "embeddingModel": s(embedded, "model"), "uploadId": uploadId })
+    @json.null
+  }))
+  { "status": "COMPLETED", "documentId": documentId, "uploadId": uploadId, "chunks": chunks.length(), "embeddingModel": s(embedded, "model") }
 }

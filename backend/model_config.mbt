@@ -6,7 +6,13 @@ fn local_model_url(url : String) -> Bool {
 }
 
 ///|
+fn supported_model_provider(provider : String) -> Bool {
+  ["openai-compatible", "ollama"].contains(provider)
+}
+
+///|
 fn valid_model_url(url : String, provider : String) -> Bool {
+  supported_model_provider(provider) &&
   !url.contains("@") &&
   !url.contains("#") &&
   !url.contains("?") &&
@@ -72,7 +78,7 @@ fn model_config_view(a : Json, manage : Bool) -> Json raise {
     return join(current, {
       "source": "database",
       "canManage": allowed(a, "catalog"),
-      "usable": flag(current, "enabled") && allowed(a, "model"),
+    "usable": flag(current, "enabled") && supported_model_provider(s(current, "providerType")) && allowed(a, "model"),
     })
   }
   let url = env("MB_MODEL_URL")
@@ -152,7 +158,7 @@ fn save_model_config(a : Json, b : Json) -> Json raise {
   check(get(b, "clearApiKey") is True || get(b, "clearApiKey") is False, 422, "INVALID_MODEL_CONFIG")
   ignore(required(b, "name", limit=100))
   let provider = required(b, "providerType", limit=40)
-  check(["openai-compatible", "ollama", "deepseek", "qwen", "doubao", "azure-openai", "custom"].contains(provider), 422, "INVALID_MODEL_PROVIDER")
+  check(supported_model_provider(provider), 422, "INVALID_MODEL_PROVIDER")
   let url = required(b, "baseUrl", limit=1000)
   check(valid_model_url(url, provider), 422, "INVALID_MODEL_URL")
   ignore(required(b, "defaultModel", limit=190))
@@ -274,6 +280,9 @@ fn model_catalog_url(config : Json) -> String {
 async fn model_catalog(config : Json, requireDefault~ : Bool = true) -> Json {
   let provider = s(config, "providerType")
   let model = s(config, "defaultModel")
+  if !supported_model_provider(provider) {
+    return { "healthy": false, "models": [], "error": "该供应商协议尚未通过执行验收" }
+  }
   try {
     let url = model_catalog_url(config)
     let token = s(config, "apiKey")

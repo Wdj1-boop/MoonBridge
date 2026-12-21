@@ -1,0 +1,1196 @@
+openapi: 3.1.0
+info:
+  title: MoonBridge Native API
+  version: 1.0.0
+  description: 授权查询、受控变更、后台知识索引、通用接口和接入验收契约。业务前缀为 /api/v1。
+servers:
+  - url: /
+security:
+  - bearerAuth: []
+  - proxyIdentity: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+    proxyIdentity:
+      type: apiKey
+      in: header
+      name: X-MoonBridge-Subject
+  parameters:
+    idempotency:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 160
+    resourceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Error:
+      type: object
+      required:
+        - code
+        - traceId
+      properties:
+        code:
+          type: string
+        traceId:
+          type: string
+          format: uuid
+    Resource:
+      type: object
+      required:
+        - id
+        - kind
+        - state
+        - rev
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - plans
+            - runs
+            - jobs
+            - operations
+            - tickets
+        state:
+          type: string
+        rev:
+          type: integer
+          minimum: 1
+        result:
+          type: object
+          additionalProperties: true
+        digest:
+          type: string
+        command:
+          type: string
+          format: uuid
+          nullable: true
+    PlanInput:
+      type: object
+      additionalProperties: false
+      required:
+        - capability
+        - input
+      properties:
+        capability:
+          type: string
+        input:
+          type: object
+          additionalProperties: true
+    Upload:
+      type: object
+      additionalProperties: false
+      required:
+        - title
+        - fileName
+        - splitMethod
+        - scope
+        - totalChunks
+        - totalBytes
+      properties:
+        title:
+          type: string
+          maxLength: 300
+        fileName:
+          type: string
+          maxLength: 300
+        splitMethod:
+          type: string
+          enum:
+            - fixed
+            - semantic
+            - hybrid
+        scope:
+          type: string
+        totalChunks:
+          type: integer
+          minimum: 1
+          maximum: 256
+        totalBytes:
+          type: integer
+          minimum: 1
+          maximum: 1048576
+          description: 各分块原始 UTF-8 字节数之和
+  responses:
+    Error:
+      description: 请求被拒绝，响应包含稳定错误码和追踪号
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+paths:
+  /health:
+    get:
+      security: []
+      responses:
+        "200":
+          description: 进程与构建版本正常
+  /ready:
+    get:
+      security: []
+      responses:
+        "200":
+          description: 数据库可用
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/me:
+    get:
+      responses:
+        "200":
+          description: 当前身份、部门、权限、模型与接入状态
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/plans:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanInput"
+      responses:
+        "201":
+          description: READY、NEEDS_INPUT 或 BLOCKED 计划，五分钟有效且只能执行一次
+        "422":
+          $ref: "#/components/responses/Error"
+  /api/v1/runs:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - planId
+              properties:
+                planId:
+                  type: string
+                  format: uuid
+      responses:
+        "202":
+          description: 查询任务已持久化，使用返回 runId 轮询
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/runs/{id}:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 当前任务及授权内结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Resource"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/operations:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 预检或人工办理任务已创建
+        "422":
+          $ref: "#/components/responses/Error"
+  /api/v1/operations/{id}:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 操作、差异、审批与查证状态
+  /api/v1/operations/{id}/{action}:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - submit
+              - decisions
+              - commit
+              - cancel
+              - reconcile
+              - compensations
+              - claim
+              - proposals
+              - reviews
+        - $ref: "#/components/parameters/idempotency"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"3"'
+      responses:
+        "200":
+          description: 审批或状态查询完成
+        "202":
+          description: 提交、补偿或查证任务已接受
+        "409":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+  /api/v1/evidence/{id}:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 授权内资源及不可变事件时间线
+  /api/v1/integration/invoke:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 写接口仅返回未执行预检
+        "202":
+          description: 只读任务已由 Worker 领取
+  /api/v1/integration/interfaces/advance:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 草稿验证、独立复核或发布状态迁移完成
+        "403":
+          $ref: "#/components/responses/Error"
+  /api/v1/orchestrations:
+    get:
+      responses:
+        "200":
+          description: 当前身份任务与逐步检查点
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 最多八步的顺序任务已创建
+        "422":
+          $ref: "#/components/responses/Error"
+  /api/v1/rag/documents:
+    get:
+      responses:
+        "200":
+          description: 当前授权范围文档、索引版本和错误状态
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 完整文本已登记，后台索引中
+        "413":
+          $ref: "#/components/responses/Error"
+  /api/v1/rag/uploads:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Upload"
+      responses:
+        "200":
+          description: 上传会话已创建
+  /api/v1/rag/uploads/{id}/chunks:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 分块及 SHA-256 已校验
+        "410":
+          $ref: "#/components/responses/Error"
+  /api/v1/rag/uploads/{id}/complete:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 分块完整，后台索引任务已创建
+        "422":
+          $ref: "#/components/responses/Error"
+  /api/v1/rag/search:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 先按当前授权过滤，再进行兼容向量与关键词排序
+  /api/v1/setup:
+    get:
+      responses:
+        "200":
+          description: 首次接入依赖及完成状态
+  /api/v1/setup/complete:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 所有依赖满足，接入已完成
+        "409":
+          $ref: "#/components/responses/Error"
+  /mcp:
+    post:
+      description: MCP 2025-11-25，仅暴露当前身份与 Agent 交集内的只读、状态和预检工具，不提供审批或提交。
+      responses:
+        "200":
+          description: JSON-RPC 2.0 响应
+  /api/v1/org/roles:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 角色与成员授权
+  /api/v1/org/roles/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存角色
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/org/roles/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除角色
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/org/changes:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 组织变更记录
+  /api/v1/org/assignments/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存成员授权
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/org/assignments/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 撤销成员授权
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/middleware:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 中间件配置
+  /api/v1/middleware/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存中间件配置
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/middleware/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除中间件配置
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/middleware/test:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 中间件连接测试
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/agents:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: Agent 注册表
+  /api/v1/agents/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存 Agent
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/agents/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除 Agent
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/catalog:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 服务与接口目录
+  /api/v1/integration/services/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存服务
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/services/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除服务
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/interfaces/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存接口或待审草稿
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/interfaces/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除接口
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/conversations:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 会话列表
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 创建会话
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/conversations/{id}/messages:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 会话消息
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 发送会话消息
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/conversations/{id}/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除会话
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/assistant/chat:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 助手消息与任务入口
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/assistant/plan:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 异步助手规划
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/assistant/orchestrate:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 异步编排规划
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/suggestions:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 生成查询条件建议
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/model-config:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 模型供应商配置
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存模型供应商
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/model-config/default:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 切换默认供应商
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/model-config/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除非默认供应商
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/model-config/test:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 模型连接测试
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/model-config/discover:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 获取模型目录
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/model-status:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 当前模型状态
+  /api/v1/capabilities:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 已发布能力目录
+  /api/v1/definitions:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 能力定义版本
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 能力定义生命周期
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/bindings:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 当前部门授权绑定
+  /api/v1/metrics:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 运行指标与 Worker 心跳
+  /api/v1/history:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 当前身份任务历史
+  /api/v1/policy/evaluate:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 权限求值
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/controls:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 停写或恢复写入
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/rag/documents/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 撤销文档发布
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/rag/uploads/{id}:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 上传会话与分块状态

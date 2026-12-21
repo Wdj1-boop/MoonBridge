@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import pg from "pg";
 import YAML from "yaml";
+import { applyMigrations } from "./migrations.mjs";
 assert.equal(process.env.PGHOST, "127.0.0.1");
 const database = "mb_test_" + randomUUID().replaceAll("-", "");
 const admin = new pg.Client({ database: "postgres" });
@@ -42,7 +43,7 @@ const erp = http.createServer(async (req, res) => {
   const parts = [];
   for await (const part of req) parts.push(part);
   const p = JSON.parse(Buffer.concat(parts));
-  if (req.url === "/model") {
+  if (req.url === "/model/chat/completions") {
     modelCalls++;
     assert.equal(req.headers.authorization, "Bearer " + key.model);
     res.end(
@@ -196,7 +197,7 @@ const port = Number(process.env.TEST_PORT || 18321),
   base = "http://127.0.0.1:" + port;
 let env;
 function launch(name) {
-  const profile = process.env.PROFILE || "debug";
+  const profile = process.env.PROFILE || "release";
   const file =
     "_build/native/" +
     profile +
@@ -240,9 +241,11 @@ async function api(
   assert.equal(res.status, status, path + ": " + text.slice(0, 400));
   return JSON.parse(text);
 }
-async function poll(path, states, who = "sales") {
-  for (let i = 0; i < 90; i++) {
-    const r = await api(path, null, who);
+async function poll(path, states, who = "sales", maxAttempts = 90) {
+  let last;
+  for (let i = 0; i < maxAttempts; i++) {
+    last = await api(path, null, who);
+    const r = last;
     if (states.includes(r.state)) return r;
     assert.ok(
       !["INVALIDATED", "FAILED", "REJECTED", "MANUAL_REQUIRED"].includes(
@@ -252,7 +255,7 @@ async function poll(path, states, who = "sales") {
     );
     await wait(150);
   }
-  throw new Error("timeout " + path);
+  throw new Error("timeout " + path + " " + JSON.stringify(last));
 }
 const query = {
   capability: cap,
@@ -292,18 +295,8 @@ async function ready(job) {
 }
 try {
   await db.connect();
-  for (const f of ["001_bridge", "002_catalog"])
-    await db.query(fs.readFileSync("migrations/" + f + ".sql", "utf8"));
-  await db.query(
-    fs
-      .readFileSync("migrations/003_runtime.sql", "utf8")
-      .replaceAll("mb_runtime", runtime),
-  );
-  await db.query(
-    fs
-      .readFileSync("migrations/004_steps.sql", "utf8")
-      .replaceAll("mb_runtime", runtime),
-  );
+  await applyMigrations(db, { runtimeRole: runtime });
+  await applyMigrations(db, { runtimeRole: runtime });
   await db.query(
     "create role " +
       login +
@@ -345,7 +338,8 @@ try {
   };
   Object.assign(env, {
     MB_MODEL_ENABLED: "true",
-    MB_MODEL_URL: env.MB_ERP_URL + "/model",
+    MB_MODEL_CONFIG_KEY: randomUUID(),
+    MB_MODEL_URL: env.MB_ERP_URL + "/model/chat/completions",
     MB_MODEL_TOKEN: key.model,
     MB_MODEL_NAME: "fixture",
     MB_EVENTS_URL: env.MB_ERP_URL + "/events",
@@ -719,6 +713,74 @@ try {
     403,
   );
   console.log("Scoped delegation / metric revocation / evidence denial passed");
+  await api("integration/services/save", {
+    id: "review-erp", name: "Review ERP", baseUrl: env.MB_ERP_URL,
+    authType: "bearer", credential: key.read, status: "active",
+  });
+  await api("integration/interfaces/save", {
+    id: "review.orders", serviceId: "review-erp", module: "sales", name: "订单",
+    description: "订单 contract review", method: "POST", path: "/read", action: "read",
+    scope: cap, requestSchema: { type: "object", properties: {}, required: [] },
+    responseMapping: { departmentField: "department" }, status: "active",
+  });
+  await db.query("update bridge.interface_catalog set status='draft',author='sales',reviewer='' where id='review.orders'");
+  await api("integration/interfaces/advance", { id: "review.orders", action: "validate" }, "sales");
+  await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "sales", 403);
+  await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "reviewer");
+  await api("integration/interfaces/advance", { id: "review.orders", action: "publish" }, "reviewer");
+  await db.query("delete from bridge.limits");
+  const genericKey = randomUUID();
+  const genericBody = { interfaceId: "review.orders", input: {} };
+  const genericFirst = await api("integration/invoke", genericBody, "sales", 202, undefined, genericKey);
+  const genericReplay = await api("integration/invoke", genericBody, "sales", 202, undefined, genericKey);
+  assert.equal(genericReplay.id, genericFirst.id);
+  await poll("runs/" + genericFirst.runId, ["COMPLETED"]);
+  const documentKey = randomUUID();
+  const documentBody = { title: "幂等文档", fileName: "idempotent.md", content: "订单与毛利规则", splitMethod: "hybrid", scope: cap };
+  const documentFirst = await api("rag/documents", documentBody, "sales", 202, undefined, documentKey);
+  const documentReplay = await api("rag/documents", documentBody, "sales", 202, undefined, documentKey);
+  assert.equal(documentReplay.id, documentFirst.id);
+  assert.equal(documentReplay.documentId, documentFirst.documentId);
+  await poll("runs/" + documentFirst.runId, ["COMPLETED"]);
+  const expiredUpload = await api("rag/uploads", { title: "过期上传", fileName: "expired.md", splitMethod: "hybrid", scope: cap, totalChunks: 1, totalBytes: 1 });
+  await db.query("update bridge.rag_uploads set expires=now()-interval '1 second' where id=$1", [expiredUpload.id]);
+  await api("rag/uploads/" + expiredUpload.id + "/complete", {}, "sales", 410);
+  const assistantKey = randomUUID();
+  const assistantFirst = await api("assistant/plan", { message: "上月订单", conversationId: "" }, "sales", 202, undefined, assistantKey);
+  const assistantReplay = await api("assistant/plan", { message: "上月订单", conversationId: "" }, "sales", 202, undefined, assistantKey);
+  assert.equal(assistantReplay.planningRunId, assistantFirst.planningRunId);
+  const assistantPlanned = await poll("runs/" + assistantFirst.planningRunId, ["COMPLETED"]);
+  assert.deepEqual(assistantPlanned.result.plan.metrics, ["order_count"]);
+  await db.query("insert into bridge.agent_registry(id,name,role,scopes) values('review-agent','Review agent','executor',array[$1])", [cap]);
+  for (const worker of workers) worker.kill();
+  env.MB_MODEL_ENABLED = "false";
+  workers = [launch("worker"), launch("worker")];
+  assert.ok(workers.every(worker => worker.exitCode === null), "Worker exited before orchestration");
+  const orchestrationKey = randomUUID();
+  const orchestrationFirst = await api("orchestrations", { goal: "订单", conversationId: "" }, "sales", 202, undefined, orchestrationKey);
+  const orchestrationReplay = await api("orchestrations", { goal: "订单", conversationId: "" }, "sales", 202, undefined, orchestrationKey);
+  assert.equal(orchestrationReplay.planningRunId, orchestrationFirst.planningRunId);
+  const orchestrationPlanned = await poll("runs/" + orchestrationFirst.planningRunId, ["COMPLETED"], "sales", 500);
+  const orchestrationId = orchestrationPlanned.result.orchestrationId;
+  assert.ok(orchestrationId);
+  for (let i = 0; i < 90; i++) {
+    const runs = await api("orchestrations");
+    const current = runs.find(item => item.id === orchestrationId);
+    if (current?.state === "COMPLETED") break;
+    await wait(100);
+    if (i === 89) throw Error("orchestration did not complete");
+  }
+  console.log("Special-route idempotency and asynchronous planning passed");
+  assert.equal((await api("setup")).ready, false);
+  await api("setup/complete", {}, "sales", 409);
+  await db.query("insert into bridge.org_roles(id,name,level,scopes) values('setup-role','Setup role',1,'{}')");
+  await db.query("insert into bridge.org_assignments(subject,department,role_id,updated_by) values('sales','sales-east','setup-role','reviewer')");
+  assert.equal((await api("setup")).ready, true);
+  await api("setup/complete", {}, "sales");
+  assert.equal((await api("me")).setupRequired, false);
+  console.log("Interface review and dependency-checked setup passed");
+  await db.query("insert into bridge.bindings(subject,department,client,agent,person_scopes,client_scopes,agent_scopes,valid_until) values('sales','other','console','',array[$1],array[$1],array[$1],now()+interval '2 hours')", [cap]);
+  await db.query("delete from bridge.limits");
   const prodPort = port + 1,
     secret = randomUUID();
   env = {
@@ -747,6 +809,42 @@ try {
     ).status,
     200,
   );
+  const productionRequest = async (path, body, who = "sales", department = "sales-east", expected = 200) => {
+    const response = await fetch("http://127.0.0.1:" + prodPort + "/api/v1/" + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        "X-MoonBridge-Subject": who,
+        "X-MoonBridge-Proxy": secret,
+        "X-MoonBridge-Department": department,
+        "Content-Type": "application/json",
+        Origin: "https://example.invalid",
+        ...(body ? { "Idempotency-Key": randomUUID() } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, path + ": " + JSON.stringify(data));
+    return data;
+  };
+  assert.equal((await productionRequest("me")).department, "sales-east");
+  assert.equal((await productionRequest("me", null, "sales", "other")).department, "other");
+  assert.equal((await productionRequest("me", null, "sales", "sales-east")).departments.length, 2);
+  await productionRequest("me", null, "sales", "forbidden", 401);
+  const oldDefinition = await db.query("select version from bridge.definitions where code='review.orders' and status='PUBLISHED'");
+  const pendingCatalog = await productionRequest("integration/interfaces/save", {
+    id: "review.orders", serviceId: "review-erp", module: "sales", name: "订单",
+    description: "new pending contract", method: "POST", path: "/read", action: "read",
+    scope: cap, requestSchema: { type: "object", properties: {}, required: [] },
+    responseMapping: { departmentField: "department" }, status: "active",
+  });
+  assert.equal(pendingCatalog.interfaces[0].status, "draft");
+  assert.equal(pendingCatalog.interfaces[0].catalogStatus, "active");
+  assert.equal((await db.query("select version from bridge.definitions where code='review.orders' and status='PUBLISHED'")).rows[0].version, oldDefinition.rows[0].version);
+  await productionRequest("integration/interfaces/advance", { id: "review.orders", action: "validate" });
+  await productionRequest("integration/interfaces/advance", { id: "review.orders", action: "review" }, "reviewer");
+  await productionRequest("integration/interfaces/advance", { id: "review.orders", action: "publish" }, "reviewer");
+  assert.ok((await db.query("select version from bridge.definitions where code='review.orders' and status='PUBLISHED'")).rows[0].version > oldDefinition.rows[0].version);
+  console.log("Department context and zero-downtime pending publication passed");
   console.log(
     "Runtime DB permissions, revoked reviewer and production identity boundary passed",
   );

@@ -51,7 +51,9 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
     ["org", "roles"] => org_roles(a)
     ["org", "changes"] => org_changes(a)
     ["middleware"] => middleware_list(a)
+    ["setup"] => setup_status(a)
     ["rag", "documents"] => rag_documents(a)
+    ["rag", "uploads", id] => rag_upload_view(a, id)
     ["agents"] => agent_list(a)
     ["integration", "catalog"] => integration_catalog(a)
     ["orchestrations"] => orchestration_runs(a)
@@ -67,11 +69,13 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
         "name": s(a, "subject"),
         "client": s(a, "client"),
         "department": s(a, "department"),
+        "departments": db("select coalesce(jsonb_agg(jsonb_build_object('id',department,'name',department) order by department),'[]') from bridge.bindings where subject=$1::jsonb->>'subject' and client='console' and agent='' and active and valid_until>now()", args={ "subject": s(a, "subject") }),
         "rights": rights.filter(x => allowed(a, x)),
         "capabilities": catalog(a),
         "model": model_config_view(a, false),
         "writes": flag(settings(), "writes") &&
         env("MB_WRITE_CONTRACT") == "verified",
+        "setupRequired": allowed(a, "catalog") && !setup_complete(),
       }
     }
     ["capabilities"] => catalog(a)
@@ -94,7 +98,7 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
       console_only(a)
       need(a, "operate")
       db(
-        "select jsonb_build_object('states',(select jsonb_object_agg(state,c) from(select state,count(*) c from bridge.resources group by state)t),'deadLetters',(select count(*) from bridge.outbox where dead),'oldestUnknown',(select min(updated) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'writes',(select writes from bridge.settings))",
+        "select jsonb_build_object('states',(select jsonb_object_agg(state,c) from(select state,count(*) c from bridge.resources group by state)t),'deadLetters',(select count(*) from bridge.outbox where dead),'oldestQueued',(select min(created) from bridge.resources where state='QUEUED'),'oldestUnknown',(select min(updated) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'unresolved',(select count(*) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'outboxBacklog',(select count(*) from bridge.outbox where delivered is null and not dead),'workers',(select coalesce(jsonb_agg(to_jsonb(w) order by id),'[]') from bridge.worker_heartbeats w),'staleWorkers',(select count(*) from bridge.worker_heartbeats where seen_at<now()-interval '15 seconds'),'auditArchiveFailures',(select count(*) from bridge.audit_archive_runs where status='FAILED' and finished>now()-interval '24 hours'),'lastAuditArchive',(select to_jsonb(a) from bridge.audit_archive_runs a order by started desc limit 1),'writes',(select writes from bridge.settings))",
       )
     }
     ["history"] => {
@@ -153,17 +157,22 @@ fn command(
 ) -> Json raise {
   match path {
     ["rag", "documents", "delete"] => delete_rag_document(a, b)
+    ["rag", "uploads"] => create_rag_upload(a, b)
+    ["rag", "uploads", id, "chunks"] => save_rag_upload_chunk(a, id, b)
+    ["rag", "uploads", id, "complete"] => complete_rag_upload(a, id, b)
     ["org", "roles", "save"] => save_org_role(a, b)
     ["org", "roles", "delete"] => delete_org_role(a, b)
     ["org", "assignments", "save"] => assign_org_role(a, b)
     ["org", "assignments", "delete"] => delete_org_assignment(a, b)
     ["middleware", "save"] => save_middleware(a, b)
+    ["setup", "complete"] => complete_setup(a, b)
     ["middleware", "delete"] => delete_middleware(a, b)
     ["agents", "save"] => save_agent(a, b)
     ["agents", "delete"] => delete_agent(a, b)
     ["integration", "services", "save"] => save_service(a, b)
     ["integration", "services", "delete"] => delete_service(a, b)
     ["integration", "interfaces", "save"] => save_interface(a, b)
+    ["integration", "interfaces", "advance"] => advance_interface(a, b)
     ["integration", "interfaces", "delete"] => delete_interface(a, b)
     ["conversations"] => create_conversation(a, b)
     ["conversations", id, "messages"] => chat(a, id, b)
@@ -278,7 +287,7 @@ fn once(
       let current = row(s(res, "id"))
       accessible(a, current)
       return join(
-        select_fields(res, ["jobId", "runId", "planId", "issue", "executable"]),
+        select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable"]),
         public_resource(current),
       )
     }

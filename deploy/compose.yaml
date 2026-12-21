@@ -15,6 +15,8 @@ x-app: &app
     context: ..
     dockerfile: deploy/Dockerfile
     target: runtime
+    args:
+      DEBIAN_IMAGE: ${DEBIAN_IMAGE:-debian:bookworm-slim}
   restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
@@ -55,8 +57,13 @@ services:
       MB_ERP_WRITE_TOKEN: ${MB_ERP_WRITE_TOKEN:-}
       MB_EVENTS_URL: ${MB_EVENTS_URL:-}
       MB_EVENTS_TOKEN: ${MB_EVENTS_TOKEN:-}
+      MB_MODEL_ENABLED: ${MB_MODEL_ENABLED:-false}
+      MB_MODEL_URL: ${MB_MODEL_URL:-}
+      MB_MODEL_NAME: ${MB_MODEL_NAME:-}
+      MB_MODEL_TOKEN: ${MB_MODEL_TOKEN:-}
+      MB_MODEL_CONFIG_KEY: ${MB_MODEL_CONFIG_KEY:-}
   oidc:
-    image: quay.io/oauth2-proxy/oauth2-proxy:v7.14.2
+    image: ${OAUTH2_PROXY_IMAGE:-quay.io/oauth2-proxy/oauth2-proxy:v7.14.2}
     restart: unless-stopped
     environment:
       OAUTH2_PROXY_PROVIDER: oidc
@@ -78,6 +85,9 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
       target: web
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:stable-alpine}
     restart: unless-stopped
     ports: ["127.0.0.1:8080:8080"]
     depends_on:
@@ -88,4 +98,5 @@ services:
     environment:
       MB_PROXY_SECRET: ${MB_PROXY_SECRET}
       MB_ORIGIN: ${MB_ORIGIN}
+      MB_PUBLIC_HOST: ${MB_PUBLIC_HOST:?set public host without scheme}
       NGINX_ENVSUBST_FILTER: ^MB_

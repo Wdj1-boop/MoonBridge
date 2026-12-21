@@ -177,17 +177,17 @@ fn log_event(action : String, id : String) -> Unit {
 }
 
 ///|
-fn actor(key : String, value : String) -> Json raise {
+fn actor(key : String, value : String, department~ : String = "") -> Json raise {
   let cond = match key {
     "token" => "token_hash=sha256(convert_to($1::jsonb->>'value','UTF8'))"
-    "subject" => "subject=$1::jsonb->>'value' and client='console' and agent=''"
+    "subject" => "subject=$1::jsonb->>'value' and client='console' and agent='' and ($1::jsonb->>'department'='' or department=$1::jsonb->>'department')"
     _ => "id::text=$1::jsonb->>'value'"
   }
   let a = db(
     "select to_jsonb(b)-'token_hash' from bridge.bindings b where active and valid_until>clock_timestamp() and " +
     cond +
-    " for share",
-    args={ "value": value },
+    " order by department limit 1 for share",
+    args={ "value": value, "department": department },
   )
   check(a != @json.null, 401, "INVALID_IDENTITY")
   a
@@ -281,6 +281,7 @@ fn create_resource(
   state : String,
   target : String,
   data : Json,
+  scope~ : String = "",
   result~ : Json = @json.null,
   digest~ : String = "",
   parent~ : String = "",
@@ -288,6 +289,7 @@ fn create_resource(
   let p : Json = {
     "a": a,
     "code": s(d, "code"),
+    "scope": if scope.is_empty() { s(d, "code") } else { scope },
     "version": n(d, "version"),
     "kind": kind,
     "state": state,
@@ -300,7 +302,7 @@ fn create_resource(
   let v = db(
     (
       #|insert into bridge.resources as r (kind,binding,department,owner_name,capability,scope,version,epoch,target,state,data,result,digest,parent,expires)
-      #|select x->>'kind',(a->>'id')::uuid,a->>'department',a->>'subject',x->>'code',x->>'code',(x->>'version')::int,(a->>'epoch')::int,x->>'target',x->>'state',x->'data',x->'result',x->>'digest',nullif(x->>'parent','')::uuid,
+      #|select x->>'kind',(a->>'id')::uuid,a->>'department',a->>'subject',x->>'code',x->>'scope',(x->>'version')::int,(a->>'epoch')::int,x->>'target',x->>'state',x->'data',x->'result',x->>'digest',nullif(x->>'parent','')::uuid,
       #|case x->>'kind' when 'operations' then now()+interval '10 minutes' when 'plans' then now()+interval '5 minutes' end
       #|from (select $1::jsonb x,$1::jsonb->'a' a)t returning to_jsonb(r)
     ),

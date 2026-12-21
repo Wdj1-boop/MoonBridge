@@ -6,15 +6,15 @@ import { randomUUID, createHmac } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
+import { applyMigrations, backfillLegacyKnowledge } from "./migrations.mjs";
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
 const { env } = process;
 const win = process.platform === "win32";
 const root = path.join(win ? env.LOCALAPPDATA : env.HOME, "MoonBridge-dev");
-const host = "127.0.0.1",
-  port = Number(env.PORT || 3210);
-if (!Number.isInteger(port) || port < 1024 || port > 65535)
-  throw Error("Invalid PORT");
+const host = "127.0.0.1", port = 3210;
+if (env.PORT && Number(env.PORT) !== port)
+  throw Error("Native local demo uses fixed port 3210");
 const origin = "http://" + host + ":" + port;
 const modelEnv = Object.fromEntries(
   ["MB_MODEL_ENABLED", "MB_MODEL_URL", "MB_MODEL_NAME", "MB_MODEL_TOKEN"].map(
@@ -129,26 +129,7 @@ async function provision() {
   const dbPassword = derive("runtime");
   const tokens = {};
   try {
-    for (const file of [
-      "001_bridge",
-      "002_catalog",
-      "003_runtime",
-      "004_steps",
-      "005_assistant",
-      "006_model_config",
-      "007_model_providers",
-      "008_enterprise",
-      "009_enterprise_grants",
-      "010_hybrid_chunks",
-      "011_model_provider_types",
-      "012_model_provider_check_cleanup",
-      "013_model_provider_scalar_values",
-    ])
-      await db.query(
-        fs
-          .readFileSync("migrations/" + file + ".sql", "utf8")
-          .replaceAll("mb_runtime", runtime),
-      );
+    await applyMigrations(db, { runtimeRole: runtime, legacyLocal: true });
     await db.query("begin");
     if (
       !(await db.query("select 1 from pg_roles where rolname=$1", [login]))
@@ -182,7 +163,7 @@ async function provision() {
       tokens["MB_LOCAL_" + name.toUpperCase()] = token;
       await db.query(
         "insert into bridge.bindings as b(subject,department,client,token_hash,person_scopes,client_scopes,agent_scopes,valid_until) values($1,'sales-east','console',sha256(convert_to($2,'UTF8')),$3,$4,$4,'infinity') " +
-          "on conflict(subject,client,agent) do update set token_hash=excluded.token_hash,person_scopes=excluded.person_scopes,client_scopes=excluded.client_scopes,agent_scopes=excluded.agent_scopes " +
+          "on conflict(subject,department,client,agent) do update set token_hash=excluded.token_hash,person_scopes=excluded.person_scopes,client_scopes=excluded.client_scopes,agent_scopes=excluded.agent_scopes " +
           "where b.token_hash is distinct from excluded.token_hash or b.person_scopes is distinct from excluded.person_scopes or b.client_scopes is distinct from excluded.client_scopes or b.agent_scopes is distinct from excluded.agent_scopes",
         [name, token, scopes, delegated],
       );
@@ -227,11 +208,15 @@ async function provision() {
       { id: "demo.procurement.purchases", module: "采购", name: "供应商采购查询", description: "查询供应商采购订单", path: "/purchases", scope: "procurement.supplier_month", schema: objectSchema("supplierId") },
     ];
     for (const item of interfaces) await db.query("insert into bridge.interface_catalog(id,service_id,module,name,description,method,path,scope,request_schema) values($1,'demo-erp',$2,$3,$4,'POST',$5,$6,$7) on conflict(id) do nothing", [item.id, item.module, item.name, item.description, item.path, item.scope || "sales.customer_month", JSON.stringify(item.schema)]);
+    await db.query("update bridge.interface_catalog set response_mapping=jsonb_build_object('departmentField','department') where service_id='demo-erp' and response_mapping='{}'::jsonb");
+    await db.query("insert into bridge.definitions(code,version,spec,status,author,reviewer) select id,1,jsonb_build_object('type','registered','name',name,'risk','R1','subject','interfaceId','metrics','[]'::jsonb,'period',false),'PUBLISHED','system','system' from bridge.interface_catalog where service_id='demo-erp' on conflict(code,version) do nothing");
     const demoDocumentId = "00000000-0000-4000-8000-000000000001";
     const demoContent = "客户订单按 placedAt 统计，出货单按 shippedAt 统计，毛利和利润按已过账日期 postedAt 统计。查询必须使用员工所属部门和权限范围内的数据。";
     const demoVector = ["订单", "出货", "利润", "客户", "供应商", "权限", "模型", "备注", "采购", "财务", "合同", "库存", "员工", "部门", "任务", "知识"].map(keyword => demoContent.includes(keyword) ? 1000 : 0);
     await db.query("insert into bridge.rag_documents(id,department,scope,title,file_name,split_method,embedding_model) values($1,'sales-east','sales.customer_month','客户经营统计口径','customer-guide.md','semantic','local-keywords-v1') on conflict(id) do nothing", [demoDocumentId]);
     await db.query("insert into bridge.rag_chunks(document_id,seq,content,embedding) values($1,0,$2,$3) on conflict(document_id,seq) do nothing", [demoDocumentId, demoContent, JSON.stringify(demoVector)]);
+    await backfillLegacyKnowledge(db);
+    await db.query("insert into bridge.setup_state(id,completed,completed_by) values(true,true,'local-demo') on conflict(id) do update set completed=true,completed_by='local-demo'");
 
     const { rows } = YAML.parse(
       fs.readFileSync("docs/design/erp-pilot.yaml", "utf8"),
@@ -273,7 +258,7 @@ async function main() {
   if (env.MB_MODE === "production")
     throw Error("Local demo disabled in production. Use deploy/README.md");
   const existing = await health();
-  if (existing?.localDemo && existing?.service === "MoonBridge Native") {
+  if (existing?.localDemo && existing?.service === "MoonBridge Native" && existing?.version === "1.0.0") {
     if (process.argv.includes("--smoke")) {
       const { smoke, modelSmoke } = await import("./local-smoke.mjs");
       const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
@@ -284,14 +269,13 @@ async function main() {
     console.log("MoonBridge Native already running at " + origin);
     return;
   }
+  if (existing?.localDemo) throw Error("Port 3210 serves an incompatible MoonBridge Native version; stop that identified instance first");
   await new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.once("error", () =>
       reject(
         Error(
-          "Port " +
-            port +
-            " is occupied. Stop the old server or choose a different PORT.",
+          "Port 3210 is occupied by another service. Identify and stop that service before starting MoonBridge Native.",
         ),
       ),
     );
@@ -317,8 +301,20 @@ async function main() {
     "apps/api",
     "apps/worker",
   ]);
-  if (!fs.existsSync("apps/console/node_modules/.bin/vite"))
+  const lockState = "apps/console/node_modules/.moonbridge-package-lock.sha256";
+  const lockDigest = (await import("node:crypto")).createHash("sha256")
+    .update(fs.readFileSync("apps/console/package-lock.json"))
+    .digest("hex");
+  const dependenciesReady = [
+    "apps/console/node_modules/.bin/vite",
+    "apps/console/node_modules/pdfjs-dist/package.json",
+    "apps/console/node_modules/fflate/package.json",
+  ].every((file) => fs.existsSync(file)) &&
+    fs.existsSync(lockState) && fs.readFileSync(lockState, "utf8") === lockDigest;
+  if (!dependenciesReady) {
     npm("ci", "--include=dev", "--no-audit", "--no-fund");
+    fs.writeFileSync(lockState, lockDigest);
+  }
   npm("run", "build");
   const index = fs.readFileSync("apps/console/dist/index.html", "utf8");
   const js = index.match(/src="(\/assets\/[\w-]+\.js)"/)?.[1],
@@ -334,6 +330,7 @@ async function main() {
     PGPASSWORD: dbPassword,
     MB_LIBPQ: path.join(pgBin, "libpq.dll"),
     MB_MODE: "test",
+    MB_BUILD_VERSION: "1.0.0",
     MB_LOCAL_DEMO: "1",
     MB_LISTEN: host + ":" + port,
     MB_ORIGIN: origin,

@@ -79,7 +79,9 @@ export async function smoke(origin) {
       const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat");
       const currentId = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       await page.getByLabel("向 AI 提问或下发任务").fill(text);
+      const planning = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/plan");
       await click("发送");
+      const planningBody = await (await planning).json();
       const chatResponse = await response;
       assert.equal(chatResponse.status(), 200);
       assert.equal((await chatResponse.json()).conversationId, currentId);
@@ -320,7 +322,11 @@ export async function modelSmoke(origin) {
   const salesToken = (await (await login("sales", "Demo@12345")).json()).token;
   const cleanup = async () => {
     const current = await (await api("model-config", adminToken)).json();
-    const remaining = current.providers?.[0];
+    for (const provider of (current.providers || []).filter(item => !item.isDefault)) {
+      const removed = await api("model-config/delete", adminToken, { id: provider.id });
+      assert.equal(removed.status, 200);
+    }
+    const remaining = current.providers?.find(item => item.isDefault) || current.providers?.[0];
     const response = await api("model-config", adminToken, {
       id: remaining?.id || "",
       name: "本地默认模型",
@@ -357,30 +363,39 @@ export async function modelSmoke(origin) {
       const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat");
       const currentId = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       await page.getByLabel("向 AI 提问或下发任务").fill(text);
+      const planning = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/plan");
       await click("发送");
+      const planningBody = await (await planning).json();
       const chatResponse = await response;
       assert.equal(chatResponse.status(), 200);
       assert.equal((await chatResponse.json()).conversationId, currentId);
       await page.locator(".assistant-message.assistant").nth(count).waitFor({ timeout: 45000 });
+      return planningBody;
     };
     try {
       await page.goto(origin);
       await signIn("管理员");
       await click("模型配置");
-      await page.locator(".model-provider-card").first().getByRole("button", { name: "编辑", exact: true }).click();
+      await page.waitForFunction(() => document.querySelector(".model-provider-card") || document.body.innerText.includes("尚未登记模型供应商"));
+      const firstInstall = await page.locator(".model-provider-card").count() === 0;
+      if (firstInstall) await click("新增供应商");
+      else await page.locator(".model-provider-card").first().getByRole("button", { name: "编辑", exact: true }).click();
       await page.getByLabel("供应商名称").waitFor();
+      if (firstInstall) await page.getByLabel("供应商名称").fill("本地默认模型");
       await page.getByLabel("模型接入方式").selectOption("openai-compatible");
       await page.getByLabel("默认模型名称").fill(modelName);
       await page.getByLabel("模型服务地址").fill(baseUrl);
       await page.getByLabel("模型 API Key").fill(secret);
       await page.getByLabel("启用默认模型", { exact: true }).check();
       const saved = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/model-config");
-      await click("保存修改");
+      await click(firstInstall ? "创建供应商" : "保存修改");
       assert.equal((await saved).status(), 200);
       await page.getByText(/模型供应商已保存/).waitFor();
       assert.equal((await page.locator("body").innerText()).includes(secret), false);
       const publicConfig = await (await api("model-config", adminToken)).json();
       assert.equal(publicConfig.defaultModel, modelName);
+      assert.equal(publicConfig.baseUrl, baseUrl);
+      assert.equal(publicConfig.enabled, true);
       assert.equal(publicConfig.apiKeyConfigured, true);
       assert.equal(JSON.stringify(publicConfig).includes(secret), false);
       await page.screenshot({ path: "docs/screenshots/native-model-config.png", fullPage: true });
@@ -403,7 +418,8 @@ export async function modelSmoke(origin) {
       const before = await (await api("conversations", salesToken)).json();
       const activeTitle = await page.locator(".conversation-link.active strong").innerText();
 
-      await send("公司的客户备注规则是什么？");
+      const customerPlan = await send("公司的客户备注规则是什么？");
+      assert.ok(customerPlan, "model planning returned null after provider was enabled");
       await page.getByText(/模型回答：客户备注修改只能先生成预检/).waitFor();
       assert.equal(await page.locator(".assistant-message.assistant").last().locator(".assistant-planner").innerText(), "默认模型规划");
       await send("查询中兴公司上月的订单、出货和毛利");
@@ -414,7 +430,7 @@ export async function modelSmoke(origin) {
       assert.equal(after.length, before.length);
       assert.equal(modelRequests.length, 3);
       assert.equal(modelRequests[0].authorization, `Bearer ${secret}`);
-      assert.equal(modelRequests[0].input.knowledge.some(item => item.id === "demo-note-policy"), true);
+      assert.equal(modelRequests[0].input.knowledge.some(item => item.document_id && Number.isInteger(item.seq) && item.content.includes("备注")), true);
       assert.ok(modelRequests.at(-1).input.history.length >= 4);
       assert.equal(modelRequests.at(-1).payload.model, modelName);
       await page.screenshot({ path: "docs/screenshots/native-ai-continuous.png", fullPage: true });

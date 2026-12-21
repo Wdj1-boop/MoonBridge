@@ -72,6 +72,8 @@ async function request<T>(
     "Content-Type": "application/json",
   };
   if (bearer) headers.Authorization = "Bearer " + bearer;
+  const department = sessionStorage.getItem("moonbridge.native.department");
+  if (department) headers["X-MoonBridge-Department"] = department;
   if (rev) headers["If-Match"] = '"' + rev + '"';
   if (body) headers["Idempotency-Key"] = crypto.randomUUID();
   const r = await fetch("/api/v1/" + path, {
@@ -88,6 +90,28 @@ async function request<T>(
     throw Error(label(x.code));
   }
   return x;
+}
+
+async function waitForRun(id: string, timeoutMs = 65000): Promise<any> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const current = await request<Item>("runs/" + id);
+    if (["COMPLETED", "PARTIAL", "FAILED", "INVALIDATED"].includes(current.state)) return current;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw Error("规划任务仍在执行，请稍后从任务记录中查看");
+}
+
+async function waitForOrchestration(id: string, conversationId: string): Promise<AssistantMessage[]> {
+  const deadline = Date.now() + 65000;
+  while (Date.now() < deadline) {
+    const runs = await request<any[]>("orchestrations");
+    const current = runs.find(item => item.id === id);
+    if (current && ["COMPLETED", "PARTIAL", "FAILED"].includes(current.state))
+      return request<AssistantMessage[]>(`conversations/${conversationId}/messages`);
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  throw Error("编排任务仍在执行，请稍后从任务记录中查看");
 }
 
 const theme = (k: string) =>
@@ -235,6 +259,7 @@ function App() {
   const refresh = async () => {
     const data = await request<Actor>("me");
     setMe(data);
+    if (data.setupRequired) setTab("接入向导");
     setItems(await request<Item[]>("history"));
     if (tab === "AI 助手") await ensureConversation(data.name);
     if (!data.capabilities.some((c) => c.code === code))
@@ -294,12 +319,22 @@ function App() {
     const message = chatInput.trim();
     if (!message) return;
     const id = await ensureConversation();
-    const plan = await request<unknown>("assistant/plan", { message, conversationId: id });
+    const pending = await request<any>("assistant/plan", { message, conversationId: id });
+    const plan = pending?.planningRunId ? (await waitForRun(pending.planningRunId)).result?.plan : pending;
     const result = await request<{ conversationId: string; state?: string; messages: AssistantMessage[] }>("assistant/chat", { conversationId: id, message, ...(plan ? { plan } : {}) });
     setConversationId(result.conversationId);
     if (result.state === "ORCHESTRATE_REQUIRED") {
-      const orchestrated = await request<{ messages: AssistantMessage[] }>("assistant/orchestrate", { conversationId: id, goal: message });
-      setMessages(orchestrated.messages);
+      const queued = await request<any>("assistant/orchestrate", { conversationId: id, goal: message });
+      if (queued.planningRunId) {
+        const planned = await waitForRun(queued.planningRunId);
+        if (planned.result?.orchestrationId) {
+          setMessages(await waitForOrchestration(planned.result.orchestrationId, id));
+        } else if (planned.result?.messages) {
+          setMessages(planned.result.messages);
+        }
+      } else {
+        setMessages(queued.messages);
+      }
     } else {
       setMessages(result.messages);
     }
@@ -632,7 +667,7 @@ function App() {
     "我的业务",
     "Agent 协作",
     "审批与处理",
-    ...(right("catalog") ? ["接口编排", "组织权限", "中间件", "能力管理", "模型配置"] : []),
+    ...(right("catalog") ? ["接入向导", "接口编排", "组织权限", "中间件", "能力管理", "模型配置"] : []),
     "访问治理",
     ...(right("operate") ? ["运行监控"] : []),
   ];
@@ -652,6 +687,8 @@ function App() {
     <Frame
       name={me.name}
       department={me.department}
+      departments={me.departments}
+      onDepartmentChange={next => { sessionStorage.setItem("moonbridge.native.department", next); location.reload(); }}
       writes={me.writes}
       demo={localDemo}
       busy={busy}
@@ -666,6 +703,7 @@ function App() {
       }
       logout={() => {
         sessionStorage.removeItem(sessionKey);
+        sessionStorage.removeItem("moonbridge.native.department");
         bearer = "";
         location.reload();
       }}
@@ -768,11 +806,6 @@ function App() {
                     <select aria-label="模型接入方式" value={modelConfig.providerType} onChange={event => setModelConfig({ ...modelConfig, providerType: event.target.value as ModelConfig["providerType"] })}>
                       <option value="openai-compatible">OpenAI 兼容 API</option>
                       <option value="ollama">本地大模型 · Ollama</option>
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="qwen">通义千问 · Qwen</option>
-                      <option value="doubao">豆包 · Doubao</option>
-                      <option value="azure-openai">Azure OpenAI</option>
-                      <option value="custom">自定义 OpenAI 兼容服务</option>
                     </select>
                   </label>
                 </div>
@@ -828,7 +861,7 @@ function App() {
             </Modal>}
           </div>
         )}
-        {["接口编排", "知识库", "Agent 协作", "组织权限", "中间件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} />}
+        {["接入向导", "接口编排", "知识库", "Agent 协作", "组织权限", "中间件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} />}
         {tab === "我的业务" && <div className="agent-subtabs" role="tablist" aria-label="我的业务工作区"><button role="tab" aria-selected={businessSection === "launch"} className={businessSection === "launch" ? "active" : ""} onClick={() => { setBusinessSection("launch"); open(); }}>发起业务</button><button role="tab" aria-selected={businessSection === "records"} className={businessSection === "records" ? "active" : ""} onClick={() => setBusinessSection("records")}>最近任务 <span>{records.length}</span></button></div>}
         {tab === "我的业务" && businessSection === "launch" && (
           <div className="columns">

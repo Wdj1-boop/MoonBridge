@@ -149,7 +149,19 @@ fn run_plan(a : Json, b : Json) -> Json raise {
     s(p, "target"),
     join(get(p, "data"), b),
   )
+  let consumed = db(
+    "update bridge.resources p set state='CONSUMED',rev=rev+1,updated=clock_timestamp() where id=($1::jsonb->>'id')::uuid and state='READY' returning to_jsonb(p)",
+    args={ "id": s(p, "id") },
+  )
+  check(consumed != @json.null, 409, "PLAN_ALREADY_USED")
   join(public_resource(run), { "runId": s(run, "id") })
+}
+
+///|
+fn planning_scope(a : Json) -> String raise {
+  let scopes = strings(get(a, "person_scopes")).filter(scope => allowed(a, scope))
+  check(!scopes.is_empty(), 403, "NOT_AUTHORIZED")
+  scopes[0]
 }
 
 ///|

@@ -10,7 +10,7 @@ export type ModelProvider = {
   id: string;
   name: string;
   enabled: boolean;
-  providerType: "openai-compatible" | "ollama" | "deepseek" | "qwen" | "doubao" | "azure-openai" | "custom";
+  providerType: "openai-compatible" | "ollama";
   baseUrl: string;
   defaultModel: string;
   allowedModels: string[];
@@ -41,6 +41,8 @@ export type Actor = {
   capabilities: Cap[];
   rights: string[];
   writes: boolean;
+  setupRequired?: boolean;
+  departments?: { id: string; name: string }[];
   model: ModelConfig;
 };
 export type Metric = {

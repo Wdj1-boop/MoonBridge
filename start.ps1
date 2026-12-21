@@ -12,6 +12,8 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $root
 
 if ($Mode -in @('native', 'web')) {
+  if ($env:PORT -and [int]$env:PORT -ne 3210) { throw 'The Native local demo uses fixed port 3210.' }
+  $env:PORT = '3210'
   $node = Get-Command node -ErrorAction Stop
   $options = @('apps/console/local.mjs')
   if ($WithTests) { $options += '--test' }

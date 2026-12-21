@@ -1,8 +1,11 @@
-FROM debian:bookworm-slim AS compiler
+ARG DEBIAN_IMAGE=debian:bookworm-slim
+FROM ${DEBIAN_IMAGE} AS compiler
 ARG MOON_VERSION=1.0.0-rc2%2Bca74ebe6d
+ARG MOON_ARCHIVE_SHA256=bfc70b6806cc3f4bee8a15ef5ead4b74f152982801168cee663de4cc77d2d4ca
+ARG MOON_CORE_SHA256=34512ac4ba2847b4c372424dd068baf82a862a7c103bedac259f5b977cff8b64
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make && rm -rf /var/lib/apt/lists/*
 ENV MOON_HOME=/opt/moon PATH=/opt/moon/bin:$PATH
-RUN mkdir -p "$MOON_HOME/lib" && curl -fsSL --retry 3 "https://cli.moonbitlang.com/binaries/${MOON_VERSION}/moonbit-linux-x86_64.tar.gz" -o /tmp/mb.tar.gz && tar -xzf /tmp/mb.tar.gz -C "$MOON_HOME" && chmod +x /opt/moon/bin/* /opt/moon/bin/internal/tcc && curl -fsSL --retry 3 "https://cli.moonbitlang.com/cores/core-${MOON_VERSION}.tar.gz" -o /tmp/core.tar.gz && tar -xzf /tmp/core.tar.gz -C "$MOON_HOME/lib" && moon -C /opt/moon/lib/core bundle --warn-list -a --target native
+RUN mkdir -p "$MOON_HOME/lib" && curl -fsSL --retry 3 "https://cli.moonbitlang.com/binaries/${MOON_VERSION}/moonbit-linux-x86_64.tar.gz" -o /tmp/mb.tar.gz && echo "$MOON_ARCHIVE_SHA256  /tmp/mb.tar.gz" | sha256sum -c - && tar -xzf /tmp/mb.tar.gz -C "$MOON_HOME" && chmod +x /opt/moon/bin/* /opt/moon/bin/internal/tcc && curl -fsSL --retry 3 "https://cli.moonbitlang.com/cores/core-${MOON_VERSION}.tar.gz" -o /tmp/core.tar.gz && echo "$MOON_CORE_SHA256  /tmp/core.tar.gz" | sha256sum -c - && tar -xzf /tmp/core.tar.gz -C "$MOON_HOME/lib" && moon -C /opt/moon/lib/core bundle --warn-list -a --target native
 WORKDIR /src
 COPY moon.mod moon.pkg ./
 COPY kernel/ kernel/
@@ -11,18 +14,20 @@ COPY apps/api/ apps/api/
 COPY apps/worker/ apps/worker/
 RUN moon check --target native --deny-warn && moon test --target native kernel backend && moon build --release --target native apps/api apps/worker && mkdir /out && for target in api worker; do cp _build/native/release/build/apps/$target/$target.exe /out/$target; done
 
-FROM debian:bookworm-slim AS runtime
+FROM ${DEBIAN_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=compiler /out/ /app/
 USER 65532:65532
 CMD ["/app/api"]
 
-FROM node:24-alpine AS webbuild
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE} AS webbuild
 WORKDIR /ui
 COPY apps/console/package*.json ./
 RUN npm ci --no-audit
 COPY apps/console/ ./
 RUN npm run build
-FROM nginx:stable-alpine AS web
+ARG NGINX_IMAGE=nginx:stable-alpine
+FROM ${NGINX_IMAGE} AS web
 COPY --from=webbuild /ui/dist/ /usr/share/nginx/html/
 COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template

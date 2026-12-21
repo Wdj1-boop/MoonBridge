@@ -1,5 +1,7 @@
 # MoonBridge Native
 
+当前 1.0.0 的实施差异见 [实施清单](docs/design/08-triage.md)，构建与验收结果见 [实施验证记录](docs/design/09-implementation.md)。生产部署使用 [运行手册](deploy/README.md)，本地演示固定使用 3210 端口。
+
 [English](README.md) | 中文
 
 ## 启动新版工作台

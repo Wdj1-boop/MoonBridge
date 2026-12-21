@@ -20,7 +20,7 @@ Other systems still require a registered interface and a verified connector cont
 
 The model receives the question, recent conversation text, authorized capability metadata and permission-scoped knowledge—never ERP credentials or raw business rows. It can answer knowledge questions and plan subsequent tool calls. Messages identify whether the default model or the bounded local planner was used. If the model is disabled or fails, the local planner is used and every plan is validated again by the server.
 
-The MoonBit Native API serves React locally. A separate Native worker processes jobs in PostgreSQL. The local ERP uses synthetic records. Production uses enterprise authentication. See the [setup and deployment guide](deploy/README.md), [acceptance evidence](deploy/ACCEPTANCE.md) and [ERP contract](deploy/ERP.md).
+The MoonBit Native API serves React locally. A separate Native worker processes jobs in PostgreSQL, including registered interfaces and document indexing. The local ERP uses synthetic records. Production uses enterprise authentication and a draft, independent review and publish flow for generic interfaces. See the [setup and deployment guide](deploy/README.md), [acceptance evidence](deploy/ACCEPTANCE.md), [implementation decisions](docs/design/08-triage.md), [verification record](docs/design/09-implementation.md) and [ERP contract](deploy/ERP.md).
 
 ---
 

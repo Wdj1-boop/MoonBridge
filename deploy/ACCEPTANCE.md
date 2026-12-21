@@ -1,11 +1,13 @@
 # MoonBridge Native 验收记录
 
+**2026-12-21 更新**　当前 1.0.0 实施结果以 [实施验证与交付记录](../docs/design/09-implementation.md) 为准。Native 50 项、Wasm 34 项、旧版 97 项、完整本地浏览器流程、首装升级、离线导入和备份恢复均已执行。本文保留下方验收口径和历史说明。
+
 **结论**　2026-12-20，Windows x64 候选版可构建、启动和对接约定的 HTTP 服务。已通过下列本地测试。没有企业生产环境、真实用户委派、ERP 凭证或签字报表，因此不能签署客户生产验收。此清单区分本次实测、设计限制和外部依赖。
 
 ## 复现与环境
 
 - MoonBit moon 0.1.20261207、moonc 1.0.0-rc2+ca74ebe6d、MSVC x64、PostgreSQL 17.12、Node 24.17.0、Chrome。原生运行路径使用 MoonBit 和 libpq，Node 仅用于前端构建、测试与外部服务模拟。
-- deploy/build.ps1 -Browser 在隔离库执行。Native 严格检查、Native 内核及领域测试、Wasm 内核测试、两个 Release 程序、TypeScript 编译和 Vite 构建。Native 40 项和 Wasm 34 项包含同一组内核用例，不能相加视为独立覆盖。
+- deploy/build.ps1 -Browser 在隔离库执行。Native 严格检查、Native 内核及领域测试、Wasm 内核测试、两个 Release 程序、TypeScript 编译和 Vite 构建。Native 50 项和 Wasm 34 项包含同一组内核用例，不能相加视为独立覆盖。
 - apps/console/verify.mjs 每次生成随机数据库、低权限数据库登录、独立人员与应用、两个实际 Worker 和一个 API。注入本地 HTTP ERP、模型及事件接收端。部分就绪检查另起 production 模式 API，模拟受信代理请求。测试末尾回收进程与临时库。测试预期出现的 SQLSTATE 23505 来自重复审批负例。
 - apps/console/browser.mjs 使用本机 Chrome 跑 React 开发入口与真实 Release 后端，验证 1280 和 390 两种视口的查询、执行、证据查看与导出入口。构建后静态资源单独交付。真实 Nginx 与 OIDC 会话尚未运行。
 - deploy/rehearse.ps1 在两个新建小库验证重复迁移、人员登记、pg_dump、pg_restore、恢复停写与核对。未做生产规模的 WAL 恢复。

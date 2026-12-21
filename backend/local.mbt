@@ -59,11 +59,13 @@ async fn local_page(
   let content = @fs.read_binary("apps/console/dist" + file)
   conn.send_response(200, "OK", extra_headers={
     "Content-Type": mime + "; charset=utf-8",
+    "Content-Length": content.length().to_string(),
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   })
-  conn.write(content)
+  conn.write(content) catch { _ => () }
+  conn.end_response() catch { _ => () }
   true
 }
 

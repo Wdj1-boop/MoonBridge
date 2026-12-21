@@ -32,7 +32,7 @@ fn authenticate(
       401,
       "INVALID_PROXY",
     )
-    actor("subject", subject)
+    actor("subject", subject, department=header(req, "X-MoonBridge-Department"))
   } else {
     check(
       auth.has_prefix("Bearer ") && auth.length() >= 39 && auth.length() <= 512,
@@ -72,13 +72,14 @@ async fn dispatch(
       {
         "status": "ok",
         "service": "MoonBridge Native",
+        "version": env("MB_BUILD_VERSION", fallback="1.0.0"),
         "localDemo": local_demo(),
       },
     )
   }
   if path == "/ready" {
     ignore(settings())
-    return (200, { "status": "ready" })
+    return (200, { "status": "ready", "version": env("MB_BUILD_VERSION", fallback="1.0.0") })
   }
   let origin = header(req, "Origin")
   check(origin == "" || origin == env("MB_ORIGIN"), 403, "ORIGIN_DENIED")
@@ -143,6 +144,7 @@ async fn dispatch(
     201
   } else if path == "/api/v1/operations" ||
     path == "/api/v1/runs" ||
+    (path.has_prefix("/api/v1/rag/uploads/") && path.has_suffix("/complete")) ||
     path.has_suffix("/commit") ||
     path.has_suffix("/compensations") ||
     path.has_suffix("/reconcile") ||
@@ -199,6 +201,7 @@ pub async fn serve() -> Unit {
   log_event("api.start", s(settings(), "installation"))
   server.run_forever(
     (req, conn) => {
+      if env("MB_HTTP_LOG") == "true" { log_event("http.request", req.meth.to_string() + " " + req.path) }
       let trace = uuid() catch { _ => "unavailable" }
       let mut input = @json.null
       let (status, out) = try {
@@ -228,9 +231,9 @@ pub async fn serve() -> Unit {
             "/api/v1/rag/search" => rag_search(req, input)
             "/api/v1/integration/invoke" => invoke_interface(req, input)
             "/api/v1/middleware/test" => middleware_test(req, input)
-            _ => orchestrate(req, input)
+            _ => queue_orchestration(req, input)
           }
-          (200, output)
+          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan"].contains(req.path) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
         } else if req.path == "/api/v1/model-config/test" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
@@ -269,7 +272,8 @@ pub async fn serve() -> Unit {
             415,
             "JSON_REQUIRED",
           )
-          (200, assistant_plan(req, input))
+          let output = assistant_plan(req, input)
+          (if !s(output, "planningRunId").is_empty() { 202 } else { 200 }, output)
         } else if req.path == "/api/v1/suggestions" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||

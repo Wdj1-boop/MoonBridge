@@ -15,6 +15,7 @@
 | 后端、安全、运维 | [02 授权、写入状态机与异常处理](02-execution.md) |
 | 前后端、第三方开发者 | [03 数据设计、API 与 MCP 契约](03-contracts.md) |
 | 研发负责人、测试、交付 | [04 工程路线、部署和验收](04-delivery.md) |
+| 融合实施与发布 | [05 融合方案](05-fusion.md) · [06 验收矩阵](06-release-checks.md) · [07 数据切换](07-cutover.md) · [08 实施决策](08-triage.md) · [09 验证记录](09-implementation.md) |
 
 ## 1. 客户与购买理由
 

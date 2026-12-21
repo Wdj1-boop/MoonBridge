@@ -196,3 +196,79 @@ test "retrieval relevance is a readable bounded percentage" {
   assert_true(score >= 0 && score <= 100)
   assert_true(similarity_score(left, right, false) < score)
 }
+
+///|
+test "registered interface schemas enforce nested types and bounds" {
+  let schema : Json = {
+    "type": "object",
+    "properties": {
+      "customerId": { "type": "string", "minLength": 3, "maxLength": 12 },
+      "filters": {
+        "type": "object",
+        "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 10 } },
+        "required": ["limit"],
+      },
+      "states": { "type": "array", "items": { "type": "string", "enum": ["OPEN", "CLOSED"] }, "maxItems": 2 },
+    },
+    "required": ["customerId", "filters"],
+    "additionalProperties": false,
+  }
+  validate_interface_input(schema, { "customerId": "C-102", "filters": { "limit": 2 }, "states": ["OPEN"] })
+  let invalidInputs : Array[Json] = [
+    { "customerId": "C-102", "filters": { "limit": 0 } },
+    { "customerId": "C-102", "filters": { "limit": 2.5 } },
+    { "customerId": "C-102", "filters": { "limit": 2 }, "states": ["OTHER"] },
+    { "customerId": "C-102", "filters": { "limit": 2 }, "extra": true },
+  ]
+  for input in invalidInputs {
+    let denied = try {
+      validate_interface_input(schema, input)
+      false
+    } catch {
+      _ => true
+    }
+    assert_true(denied)
+  }
+}
+
+///|
+test "registered transport separates path query and body values" {
+  let input : Json = { "customerId": "C/102", "month": "2026-11", "note": "a b" }
+  let get = transport_request("/customers/{customerId}", "GET", input)
+  assert_eq(get.0, "/customers/C%2F102?month=2026-11&note=a%20b")
+  assert_eq(get.1, {})
+  let post = transport_request("/customers/{customerId}", "POST", input)
+  assert_eq(post.0, "/customers/C%2F102")
+  assert_eq(obj(post.1).contains("customerId"), false)
+  assert_eq(s(post.1, "month"), "2026-11")
+  let projected = project_interface_output({ "items": [{ "id": "A", "secret": "x" }] }, { "fields": ["id"] })
+  assert_eq(projected.stringify(), "{\"items\":[{\"id\":\"A\"}]}")
+}
+
+///|
+test "role inheritance is bounded and disabled roots lose grants" {
+  let roles : Array[Json] = [
+    { "id": "parent", "parent_id": "", "status": "active", "scopes": ["read"], "denied": [] },
+    { "id": "child", "parent_id": "parent", "status": "active", "scopes": ["write"], "denied": ["read"] },
+  ]
+  let inherited = role_closure(roles, "child")
+  assert_eq(strings(get(inherited, "scopes")), ["write", "read"])
+  assert_eq(strings(get(inherited, "denied")), ["read"])
+  let disabled = role_closure([roles[0], join(roles[1], { "status": "disabled" })], "child")
+  assert_eq(strings(get(disabled, "scopes")), [])
+  let cycle = [join(roles[0], { "parent_id": "child" }), roles[1]]
+  let denied = try {
+    ignore(role_closure(cycle, "child"))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(denied)
+}
+
+///|
+test "unsupported model protocols remain disabled" {
+  assert_false(supported_model_provider("deepseek"))
+  assert_false(valid_model_url("https://api.deepseek.com/v1", "deepseek"))
+  assert_true(supported_model_provider("openai-compatible"))
+}

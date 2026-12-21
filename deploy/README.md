@@ -2,7 +2,7 @@
 
 **发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [验收矩阵](ACCEPTANCE.md) 和客户签字记录决定。
 
-当前项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动新版本地演示。Dockerfile 和 apps/web 仍属于旧原型。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。旧数据、授权及审批不自动迁移。
+当前项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动新版本地演示，固定使用 3210。根 Dockerfile 与 deploy/Dockerfile 均构建 Native API、Worker 和独立控制台镜像，apps/web 只通过显式 legacy 命令保留。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。旧数据、授权及审批不自动迁移。
 
 ## 本地演示
 
@@ -47,6 +47,12 @@ npm --prefix apps/console run build
 
 1. 使用企业维护的 PostgreSQL，建立独立 UTF-8 数据库。启用加密备份、传输加密与访问控制。禁止业务用户直连。迁移在维护窗口由专用迁移管理员执行。003 需要管理角色权限。在共享集群先检查同名 mb_runtime 角色归属和权限。该角色不应拥有其他库的业务权限。
 2. 用 psql 连接目标库，核对 current_database()、current_user 和服务地址。按文件名前缀顺序执行 migrations 下所有 SQL，每份都有独立事务，失败时停止。数据库已存在的同名对象仍需复核结构。部署前留可恢复备份。
+
+也可以在部署管理机使用统一迁移器。它会检查编号、历史 SHA-256、目标数据库和最终表结构，并记录执行批次。无基线的既有数据库会拒绝自动接管，必须先由两名管理员核对后建立基线。
+
+```sh
+MB_MIGRATE_EXPECT_DATABASE="$PGDATABASE" MB_MIGRATE_ALLOW_REMOTE=yes node apps/console/migrate.mjs
+```
 3. 为生产服务创建独立 LOGIN，如 bridge_login。不要使用迁移管理员或超级用户运行服务。以交互式密码管理或企业密钥服务配置凭证，将 mb_runtime 角色授给登录用户。此版本 API 与 Worker 共享一套运行权限，正式扩大范围前可再拆分。
 4. 对照身份提供方的真实用户标识登记授权。单点登录使用代理返回的 X-Auth-Request-User 值，必须是稳定、不可重用的企业标识。OIDC 和 MCP 两种入口要映射到同一自然人，才能交接申请。所有授权都有到期时间。
 
@@ -85,6 +91,7 @@ COMMIT;
 | MB_LIBPQ | Windows 中 libpq.dll 完整可信路径，配套依赖 DLL 保持在 PostgreSQL bin 目录。Linux 使用 libpq.so.5 |
 | MB_MODE、MB_LISTEN | 生产设 production，默认仅 127.0.0.1:8321。Compose 内部端口不映射到公网。test 只允许回环 API，绝不在生产启用 |
 | MB_ORIGIN、MB_PROXY_SECRET | 外部 HTTPS 源，不带末尾斜线。代理共享秘密使用至少 32 字节的随机值编码为十六进制，仅代理和 API 持有。禁止不可信输入进入 nginx 配置 |
+| MB_PUBLIC_HOST | 不带协议和路径的公开主机名。nginx 拒绝其他 Host，MB_ORIGIN 必须与该主机及实际 HTTPS 端口一致 |
 | MB_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_COOKIE_SECRET、OIDC_EMAIL_DOMAIN | 企业身份源及 oauth2-proxy 注册配置。cookie 密钥用符合该代理要求的独立 32 字节随机密钥。回调路径 /oauth2/callback |
 | MB_INTROSPECT_URL、MB_INTROSPECT_ID、MB_INTROSPECT_SECRET | MCP 的 HTTPS 令牌内省端点，使用独立客户端 Basic 凭证。缺失时不能使用生产 MCP。需返回 active、iss、aud、exp、scope、sub、client_id。aud 包含外部源加 /mcp，scope 包含 moonbridge |
 | MB_ERP_ID、MB_ERP_URL | 固定环境实例标识及 HTTPS 服务根路径。API 和 Worker 使用相同 ID。更换目标必须更换 ID，旧目标未决单查清前不要切换 |
@@ -92,6 +99,8 @@ COMMIT;
 | MB_WRITE_CONTRACT | 默认 manual。仅当 ERP 通过 [契约测试](ERP.md) 后设 verified。数据库 writes 初始为 false，需运维人员再显式开启 |
 | MB_MODEL_ENABLED、MB_MODEL_URL、MB_MODEL_NAME、MB_MODEL_TOKEN、MB_MODEL_CONFIG_KEY | 模型默认关闭。管理员可在「模型配置」维护多个 OpenAI 兼容远程 API 或回环 Ollama，执行启停、连接测试、默认切换和非默认项删除，密钥分别加密存入 PostgreSQL且不回显；生产必须配置至少 32 字符的随机 MB_MODEL_CONFIG_KEY。环境变量仅作为无页面配置时的回退，远程地址必须 HTTPS。模型只接收近期会话、脱敏问题、权限内能力及知识，服务端重新校验计划，写操作仍只能预检 |
 | MB_EVENTS_URL、MB_EVENTS_TOKEN | 可选 HTTPS 事件接收端，需 JSON 回传同一 eventId。关闭时事件仍落库，需监控存储增长。令牌最少 24 字符 |
+| MB_WORKER_ID | 可选 Worker 稳定实例标识，用于心跳监控。副本之间必须不同，未配置时自动生成 |
+| MB_EXPECT_DATABASE、MB_AUDIT_ARCHIVE_DIR | 审计归档防误连校验和绝对归档目录。目录位于加密受控存储，执行 node deploy/audit-archive.mjs 后生成本地 JSONL、SHA-256 和数据库清单 |
 
 ## 四、启动
 
@@ -109,10 +118,16 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml exec api curl -fsS 
 
 上线前使用企业可信制品仓库复核编译器、依赖和基础镜像来源，锁定镜像摘要，扫描运行镜像。先验证无权限身份被拒绝，再以两个不同人员身份走读写，并检查企业身份服务退出与撤权。MCP 受保护资源发现路径为 /.well-known/oauth-protected-resource/mcp，采用 [MCP 授权](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) 与 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) 内省方案。工作台依赖 [oauth2-proxy 配置](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/)，需确认真实代理返回的主体字段。尚未验证具体企业 IdP。
 
+多部门用户使用独立 Binding。代理透传 `X-MoonBridge-Department`，后端只接受该主体已经授权的部门，控制台切换部门后重新加载。通用接口在生产环境先保存 pending 草稿，经过验证、另一人员复核和发布后才替换线上定义，复核期间旧定义继续执行。助手和编排规划由 Worker 异步执行，浏览器使用 planningRunId 恢复原任务。
+
+OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护，修改路由清单后执行 `node deploy/generate-openapi.mjs`，CI 使用 `--check` 防止漂移。
+
+生产构建建议通过 `DEBIAN_IMAGE`、`NODE_IMAGE`、`NGINX_IMAGE` 和 `OAUTH2_PROXY_IMAGE` 指定企业批准的完整镜像摘要。未指定时使用开发标签，不能据此认为上游已锁定。Docker Hub 认证在本次环境不可达，未写入无法验证的摘要。MoonBit 工具包和 core 已在两个 Dockerfile 中固定 SHA-256，升级版本时必须同时复核并更新摘要。
+
 ## 五、监控和应急
 
 - /health 用于进程检查，/ready 检查数据库，授权的 /api/v1/metrics 返回任务状态、未知单最早时间、死信与写入开关。监控数据库存储、队列延迟、最早未决时间和 Worker 存活。运行日志输出事件名与追踪标识，数据库失败只打印 SQLSTATE。23505 表示唯一约束冲突，需结合业务事件判断是否重复提交。生产禁止输出原始 token、完整 ERP 响应或包含参数的数据库日志。
-- 任务领取使用 45 秒租约、递增 fence 和行版本。一次外部操作设置 30 秒上限。写入失联后只查证。预检 10 分钟后失效，计划有效期 5 分钟。当前 Worker 不为长任务续租，需按观察到的下游响应时长限制批量。若发生连接池或数据库瓶颈需压测后分进程扩容。
+- 任务领取使用 75 秒租约、递增 fence 和行版本。普通外部操作设置 30 秒上限，知识、编排和模型规划上限为 60 秒，因此不会在租约内被另一 Worker 重复领取。写入失联后只查证。预检 10 分钟后失效，计划有效期 5 分钟且只能执行一次。若发生连接池或数据库瓶颈需压测后分进程扩容。
 - 需要停写时先在运行监控关闭开关或由管理员执行 UPDATE bridge.settings SET writes=false,revision=revision+1。已发送的命令仍要查证。切勿直接删除未知单、变更命令号或用另一张申请替代未决命令。暂停时保持只读查证凭证有效。
 - 事件发件箱按 eventId 去重，最多八次投递。未认领与超时工单按最近更新时间阈值 15 分钟、60 分钟产生事件。另行将死信、未决时长和归档失败接入企业告警。发件箱在 Worker 空闲时处理，持续高负载下要监控积压。
 - 修复接收端后按已核实的单个 eid 重置 dead、attempts、lease、due 并保留处理审计。重发事件不能用于重发 ERP 命令。证据归档与保留按客户审批的期限执行。没有独立归档时本地审计不能抵御数据库特权管理员篡改。

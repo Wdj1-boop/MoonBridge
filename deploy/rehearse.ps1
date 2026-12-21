@@ -21,7 +21,9 @@ try {
  }
  $env:PGDATABASE=$source
  foreach($iteration in 1..2){
-  Get-ChildItem -Path "$PSScriptRoot/../migrations/*.sql"|Sort-Object Name|ForEach-Object {Invoke-DatabaseCheck @('-f',$_.FullName)}
+  $env:MB_MIGRATE_EXPECT_DATABASE=$source
+  & node "$PSScriptRoot/../apps/console/migrate.mjs"
+  if($LASTEXITCODE){throw 'Migration rehearsal failed'}
  }
  Invoke-DatabaseCheck @('-v','subject=backup-review','-v','department=demo','-v','profile=reviewer','-v','days=1','-f',"$PSScriptRoot/enroll.sql")
  Invoke-DatabaseCheck @('-c',"UPDATE bridge.settings SET writes=true")
@@ -32,7 +34,8 @@ try {
  if($LASTEXITCODE){throw 'pg_restore failed'}
  Invoke-DatabaseCheck @('-c',"UPDATE bridge.settings SET writes=false,revision=revision+1")
  $counts=Invoke-DatabaseCheck @('-At','-c',"SELECT (SELECT count(*) FROM bridge.bindings),(SELECT count(*) FROM bridge.events),(SELECT count(*) FROM bridge.definitions),writes FROM bridge.settings")
- if ($counts -ne '1|1|3|f') {throw 'Restored data mismatch'}
+ $parts=$counts -split '\|'
+ if ($parts.Count -ne 4 -or $parts[0] -ne '1' -or $parts[1] -ne '1' -or [int]$parts[2] -lt 5 -or $parts[3] -ne 'f') {throw 'Restored data mismatch'}
  Write-Output "Restore verified in $($clock.ElapsedMilliseconds) ms. Writes disabled."
 } finally {
  $env:PGDATABASE='postgres'

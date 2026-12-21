@@ -9,8 +9,19 @@ type Props = { tab: string; api: Api; me: Actor };
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 const csv = (value: string) => value.split(",").map(item => item.trim()).filter(Boolean);
 const parse = (value: string, fallback: any = {}) => value.trim() ? JSON.parse(value) : fallback;
+const terminalStates = ["COMPLETED", "PARTIAL", "FAILED", "INVALIDATED"];
+async function waitForResource(api: Api, path: string, timeoutMs = 45000): Promise<any> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await api(path);
+    if (terminalStates.includes(result.state)) return result;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw Error("任务仍在执行，请稍后从任务记录中查看结果");
+}
 
 async function documentText(file: File) {
+  if (file.size > 10 * 1024 * 1024) throw Error("单个文件不能超过 10 MiB");
   const extension = file.name.split(".").pop()?.toLowerCase() || "";
   if (["txt", "md", "markdown", "json", "csv", "log"].includes(extension)) return file.text();
   if (extension === "html" || extension === "htm") {
@@ -19,7 +30,8 @@ async function documentText(file: File) {
   if (extension === "pdf") {
     const pdfjs: any = await import("pdfjs-dist/legacy/build/pdf.mjs");
     pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.mjs", import.meta.url).toString();
-    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useSystemFonts: true, isEvalSupported: false, disableWorker: true }).promise;
+    if (pdf.numPages > 200) throw Error("PDF 不能超过 200 页");
     const pages: string[] = [];
     for (let index = 1; index <= pdf.numPages; index++) {
       const page = await pdf.getPage(index);
@@ -31,6 +43,8 @@ async function documentText(file: File) {
   if (extension === "docx") {
     const { unzipSync, strFromU8 } = await import("fflate");
     const files = unzipSync(new Uint8Array(await file.arrayBuffer()));
+    const expanded = Object.values(files).reduce((sum, item) => sum + item.length, 0);
+    if (expanded > 10 * 1024 * 1024) throw Error("DOCX 解压后不能超过 10 MiB");
     if (!files["word/document.xml"]) throw Error("DOCX 缺少 word/document.xml");
     const xml = new DOMParser().parseFromString(strFromU8(files["word/document.xml"]), "application/xml");
     return Array.from(xml.getElementsByTagName("w:p")).map(node => node.textContent || "").join("\n");
@@ -107,7 +121,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
       <div className="compact-list">{serviceInterfaces.filter((item: any) => item.module === selectedModuleName).map((item: any) => <div className="compact-row" key={item.id}>
         <div><strong>{item.module} / {item.name}</strong><small>{item.method} {item.path} · {scopeName(item.scope)}</small></div>
         <span className={"badge " + (item.action === "read" ? "blue" : "amber")}>{item.action === "read" ? "只读" : "写预检"}</span>
-        <div className="entity-actions"><button onClick={() => invoke(item)}>调试</button><button onClick={() => setIface({ ...item, serviceId: item.service_id, requestSchema: item.request_schema, responseMapping: item.response_mapping })}>编辑</button><button className="danger" onClick={() => run(async () => { await api("integration/interfaces/delete", { id: item.id }); await load(); })}>删除</button></div>
+        <div className="entity-actions">{["draft", "validated", "reviewed"].includes(item.status) && <button className="primary" onClick={() => run(async () => { await api("integration/interfaces/advance", { id: item.id, action: item.status === "draft" ? "validate" : item.status === "validated" ? "review" : "publish" }); await load(); })}>{item.status === "draft" ? "验证" : item.status === "validated" ? "独立复核" : "发布"}</button>}<button onClick={() => invoke(item)}>调试</button><button onClick={() => setIface({ ...item, serviceId: item.service_id, requestSchema: item.request_schema, responseMapping: item.response_mapping })}>编辑</button><button className="danger" onClick={() => run(async () => { await api("integration/interfaces/delete", { id: item.id }); await load(); })}>删除</button></div>
       </div>)}</div>
       {!serviceInterfaces.some((item: any) => item.module === selectedModuleName) && <Empty title="当前模块暂无接口">点击右上角“新增接口”登记接口契约。</Empty>}
     </section>}
@@ -117,7 +131,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
       <div><span className="eyebrow">CONTRACT INVOCATION</span><h3>接口契约调试</h3></div>
       <label>选择接口<select value={debug.interfaceId} onChange={e => setDebug({ ...debug, interfaceId: e.target.value })}><option value="">请选择</option>{catalog.interfaces.map((item: any) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select></label>
       <label>请求参数 JSON<textarea className="code-input" rows={7} value={debug.input} onChange={e => setDebug({ ...debug, input: e.target.value })} /></label>
-      <div className="entity-actions"><button className="primary" disabled={!debug.interfaceId} onClick={() => run(async () => { const response = await api("integration/invoke", { interfaceId: debug.interfaceId, input: parse(debug.input) }); setResult(pretty(response)); })}><Play />执行权限校验并调用</button></div>
+      <div className="entity-actions"><button className="primary" disabled={!debug.interfaceId} onClick={() => run(async () => { const response = await api("integration/invoke", { interfaceId: debug.interfaceId, input: parse(debug.input) }); const completed = response.runId ? await waitForResource(api, "runs/" + response.runId) : response; setResult(pretty(completed)); })}><Play />执行权限校验并调用</button></div>
       {result && <pre className="result-block">{result}</pre>}
     </div>
     </Modal>}
@@ -168,7 +182,7 @@ function KnowledgePage({ api, me }: { api: Api; me: Actor }) {
     {admin && section === "import" && <section className="upload-panel"><div><span className="eyebrow">DOCUMENT INGESTION</span><h3>导入企业文档</h3><p>支持 TXT、Markdown、HTML、JSON、CSV、PDF、DOCX；Embedding 在中间件中配置。</p></div>
       <div className="form-grid"><label>知识标题<input value={title} onChange={e => setTitle(e.target.value)} placeholder={file?.name || "例如：客户经营统计口径"} /></label><label className="permission-field">知识访问范围<div className="permission-control"><ShieldCheck /><select aria-label="知识访问范围" title={selectedCapability?.code} value={scope} onChange={e => setScope(e.target.value)}>{me.capabilities.map(cap => <option key={cap.code} value={cap.code}>{cap.name}</option>)}</select></div><small className="permission-help">仅具有“{selectedCapability?.name || "未分配权限"}”权限的员工可以检索和使用这份文档。</small></label></div>
       <div className="form-grid"><div className="chunk-policy"><strong>智能混合切分</strong><small>标题、段落和句子边界优先，单块最长约 900 字符，相邻块保留 150 字符重叠上下文。</small></div><label>文档文件<input type="file" accept=".txt,.md,.markdown,.html,.htm,.json,.csv,.log,.pdf,.docx" onChange={e => setFile(e.target.files?.[0])} /></label></div>
-      <button className="primary" disabled={!file || !title || !scope || busy} onClick={() => run(async () => { const content = await documentText(file!); if (!content.trim()) throw Error("文档没有可导入的文本"); await api("rag/documents", { title, fileName: file!.name, content, splitMethod, scope }); setFile(undefined); setTitle(""); setResult({ items: [] }); await load(); })}><Upload />切分、向量化并写入</button>
+      <button aria-busy={busy} className="primary" disabled={!file || !title || !scope || busy} onClick={() => run(async () => { const content = await documentText(file!); if (!content.trim()) throw Error("文档没有可导入的文本"); if (content.length > 1000000) throw Error("解析后的文本不能超过 100 万字符"); const queued = await api("rag/documents", { title, fileName: file!.name, content, splitMethod, scope }); const completed = await waitForResource(api, "runs/" + queued.runId); if (completed.state !== "COMPLETED") throw Error(completed.result?.error || "后台索引失败，请检查向量模型配置"); setFile(undefined); setTitle(""); setResult({ items: [] }); await load(); })}><Upload />切分、向量化并写入</button>
     </section>}
     {section === "search" && <section className="search-panel"><label>权限内知识检索<div className="search-line"><input value={query} onChange={e => setQuery(e.target.value)} /><button className="primary" disabled={busy} onClick={() => run(async () => setResult(await api("rag/search", { query, scope: "" })))}><Search />检索并精排</button></div></label>{result.embeddingModel && <small>{result.embeddingModel} · {result.rerank}</small>}</section>}
     {section === "search" && <section className="enterprise-grid">
@@ -176,7 +190,7 @@ function KnowledgePage({ api, me }: { api: Api; me: Actor }) {
       {section === "search" && result.items.map((item: any) => <article className="enterprise-card" key={`${item.document_id}-${item.seq}`}><div className="entity-head"><span className="entity-icon"><FileText /></span><div><strong>{item.title}</strong><small>知识块 #{item.seq + 1} · 相关度 {item.score}%</small></div><span className="scope-chip">{scopeName(item.scope)}</span></div><p>{item.content}</p></article>)}
     </section>}
     {section === "import" && <section className="enterprise-grid">
-      {documents.map((doc: any) => <article className="enterprise-card" key={doc.id}><div className="entity-head"><span className="entity-icon"><FileText /></span><div><strong>{doc.title}</strong><small>{doc.fileName} · {doc.chunkCount} 块 · {doc.embeddingModel}</small></div><span className="badge green">{doc.status === "ready" ? "可检索" : doc.status}</span></div><div className="entity-meta"><span>{doc.splitMethod === "hybrid" ? "智能混合切分" : doc.splitMethod === "fixed" ? "固定长度（兼容）" : "语义切分（兼容）"}</span><span>{scopeName(doc.scope)}</span><span>{fmt(doc.created)}</span></div>{admin && <div className="entity-actions"><button className="danger" onClick={() => run(async () => { await api("rag/documents/delete", { id: doc.id }); await load(); })}><Trash2 />删除文档</button></div>}</article>)}
+      {documents.map((doc: any) => <article className="enterprise-card" key={doc.id}><div className="entity-head"><span className="entity-icon"><FileText /></span><div><strong>{doc.title}</strong><small>{doc.fileName} · {doc.chunkCount} 块 · {doc.embeddingModel}</small></div><span className={"badge " + (doc.status === "ready" ? "green" : doc.status === "failed" ? "red" : "amber")}>{doc.status === "ready" ? "可检索" : doc.status}</span></div><div className="entity-meta"><span>{doc.splitMethod === "hybrid" ? "智能混合切分" : doc.splitMethod === "fixed" ? "固定长度（兼容）" : "语义切分（兼容）"}</span><span>{scopeName(doc.scope)}</span><span>版本 {doc.revision} · {fmt(doc.created)}</span></div>{doc.error && <p role="alert">{doc.error}</p>}{admin && doc.status !== "revoked" && <div className="entity-actions"><button className="danger" onClick={() => run(async () => { await api("rag/documents/delete", { id: doc.id }); await load(); })}><Trash2 />撤销发布</button></div>}</article>)}
     </section>}
   </div>;
 }
@@ -202,6 +216,11 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
     setSelectedRunId(current => current || runRows[0]?.id || "");
   };
   useEffect(() => { void load().catch(e => setError(e.message)); }, []);
+  useEffect(() => {
+    if (!runs.some(item => ["QUEUED", "RUNNING"].includes(item.state))) return;
+    const timer = setInterval(() => { void load().catch(e => setError(e.message)); }, 500);
+    return () => clearInterval(timer);
+  }, [runs]);
   const run = async (work: () => Promise<void>) => { setError(""); try { await work(); } catch (e: any) { setError(e.message); } };
   const filteredRuns = runs.filter(item => (!filter || item.goal.toLowerCase().includes(filter.toLowerCase()) || item.id.includes(filter)) && (!stateFilter || item.state === stateFilter));
   const pageCount = Math.max(1, Math.ceil(filteredRuns.length / 5));
@@ -219,7 +238,7 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
       <button role="tab" aria-selected={section === "agents"} className={section === "agents" ? "active" : ""} onClick={() => setSection("agents")}><Bot />Agent 管理 <span>{agents.length}</span></button>
     </div>
     {error && <p role="alert" className="enterprise-error">{error}</p>}
-    {section === "launch" && <section className="task-launcher"><label>任务目标<textarea rows={3} value={goal} onChange={e => setGoal(e.target.value)} /></label><button className="primary" onClick={() => run(async () => { const result = await api("orchestrations", { goal }); setSelectedRunId(result.runId); setSection("tasks"); await load(); })}><Play />自动规划并执行</button></section>}
+    {section === "launch" && <section className="task-launcher"><label>任务目标<textarea rows={3} value={goal} onChange={e => setGoal(e.target.value)} /></label><button className="primary" onClick={() => run(async () => { const queued = await api("orchestrations", { goal }); const planned = await waitForResource(api, "runs/" + queued.planningRunId); if (!planned.result?.orchestrationId) throw Error(planned.result?.answer || "当前权限内没有可执行步骤"); setSelectedRunId(planned.result.orchestrationId); setSection("tasks"); await load(); })}><Play />自动规划并执行</button></section>}
     {section === "tasks" && <>
       <div className="run-filters">
         <label>搜索任务<input value={filter} onChange={e => { setFilter(e.target.value); setPage(1); }} placeholder="输入目标或任务编号" /></label>
@@ -309,7 +328,23 @@ function MiddlewarePage({ api }: { api: Api }) {
   </div>;
 }
 
+function SetupPage({ api }: { api: Api }) {
+  const [data, setData] = useState<any>({ steps: [], ready: false, completed: false });
+  const [error, setError] = useState("");
+  const load = async () => setData(await api("setup"));
+  useEffect(() => { void load().catch(e => setError(e.message)); }, []);
+  return <div className="enterprise-page">
+    <Toolbar eyebrow="GUIDED ONBOARDING" title="首次接入向导" description="按真实依赖依次检查身份、组织授权、系统连接、能力契约和执行验证。完成后仍可从系统接入重新查看。" />
+    {error && <p role="alert" className="enterprise-error">{error}</p>}
+    <section className="enterprise-grid">
+      {data.steps.map((step: any, index: number) => <article className="enterprise-card" key={step.id}><div className="entity-head"><span className="entity-icon"><ListChecks /></span><div><strong>{index + 1}. {step.title}</strong><small>入口：{step.target}</small></div><span className={"badge " + (step.done ? "green" : "amber")}>{step.done ? "已满足" : "待完成"}</span></div></article>)}
+    </section>
+    <div className="actions end"><button onClick={() => void load().catch(e => setError(e.message))}><Activity />重新检查</button><button className="primary" disabled={!data.ready || data.completed} onClick={() => void (async () => { try { await api("setup/complete", {}); location.reload(); } catch (e: any) { setError(e.message); } })()}><ShieldCheck />{data.completed ? "接入已完成" : "确认接入完成"}</button></div>
+  </div>;
+}
+
 export function EnterprisePage({ tab, api, me }: Props) {
+  if (tab === "接入向导") return <SetupPage api={api} />;
   if (tab === "接口编排") return <IntegrationPage api={api} me={me} />;
   if (tab === "知识库") return <KnowledgePage api={api} me={me} />;
   if (tab === "Agent 协作") return <AgentPage api={api} me={me} />;

@@ -283,40 +283,7 @@ fn list_conversations(a : Json) -> Json raise {
 
 ///|
 fn knowledge_matches(a : Json, question : String, scope : String) -> Array[Json] raise {
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(k) order by updated desc),'[]') from bridge.knowledge_documents k where department=$1::jsonb->>'department' and active",
-    args={ "department": s(a, "department") },
-  ))
-  let output : Array[Json] = []
-  for document in rows {
-    let relevant = (scope == "" || s(document, "scope") == scope) && allowed(a, s(document, "scope"))
-    let keyword = if question.contains("毛利") || question.contains("利润") { "毛利" } else if question.contains("订单") { "订单" } else if question.contains("出货") || question.contains("发货") { "出货" } else if question.contains("采购") || question.contains("供应商") { "采购" } else if question.contains("备注") || question.contains("修改") { "备注" } else if question.contains("库存") { "库存" } else { "" }
-    let text = s(document, "title") + s(document, "content")
-    if relevant && ((!keyword.is_empty() && text.contains(keyword)) || question.contains("帮助") || question.contains("你能做什么")) {
-      if output.length() < 3 {
-        output.push(select_fields(document, ["id", "title", "content", "scope"]))
-      }
-    }
-  }
-  let ragRows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,d.title,d.scope from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready')x",
-    args={ "department": s(a, "department") },
-  ))
-  for row in ragRows {
-    if output.length() >= 3 { break }
-    if !allowed(a, s(row, "scope")) || (!scope.is_empty() && s(row, "scope") != scope) { continue }
-    let haystack = s(row, "title") + s(row, "content")
-    let relevant = embedding_keywords.iter().any(keyword => question.contains(keyword) && haystack.contains(keyword))
-    if relevant || question.contains("帮助") || question.contains("你能做什么") {
-      output.push({
-        "id": s(row, "document_id") + "#" + n(row, "seq").to_string(),
-        "title": s(row, "title") + " · 知识块 " + n(row, "seq").to_string(),
-        "content": s(row, "content"),
-        "scope": s(row, "scope"),
-      })
-    }
-  }
-  output
+  knowledge_query(a, question, scope, 3)
 }
 
 ///|
@@ -425,7 +392,12 @@ async fn model_chat_plan(a : Json, message : String, capabilities : Array[Json],
   if !flag(config, "enabled") {
     return @json.null
   }
-  let knowledge = try { knowledge_matches(a, message, "") } catch { _ => [] }
+  let knowledge = try {
+    let (items, _) = knowledge_query_remote(a, message, "", 3)
+    items
+  } catch {
+    _ => []
+  }
   let promptInput : Json = {
     "question": message,
     "history": history,
@@ -451,7 +423,14 @@ async fn model_chat_plan(a : Json, message : String, capabilities : Array[Json],
     exact(plan, ["action", "capability", "target", "month", "metrics", "note", "unsupported"])
     if flag(plan, "unsupported") || valid_chat_plan(plan, capabilities) { plan } else { @json.null }
   } catch {
-    _ => @json.null
+    Reject(_, reason) => {
+      log_event("model.planner.fallback", reason)
+      @json.null
+    }
+    _ => {
+      log_event("model.planner.fallback", "MODEL_UNAVAILABLE")
+      @json.null
+    }
   }
 }
 
@@ -559,14 +538,37 @@ fn delete_conversation(a : Json, conversation : String) -> Json raise {
 }
 
 ///|
-async fn assistant_plan(req : @http.RequestHeader, input : Json) -> Json {
-  let a = transaction(() => authenticate(req))
-  console_only(a)
+fn assistant_plan(req : @http.RequestHeader, input : Json) -> Json raise {
   exact(input, ["message", "conversationId"])
-  let message = required(input, "message", limit=3000)
-  if ["你能做什么", "你会什么", "帮助", "公司信息", "你能查什么", "如何使用", "大模型是什么", "模型是什么", "使用什么模型", "用的什么模型", "后台模型", "当前模型"].iter().any(keyword => message.contains(keyword)) {
-    return @json.null
-  }
+  transaction(() => {
+    let a = authenticate(req)
+    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+      console_only(a)
+      let message = required(input, "message", limit=3000)
+      if ["你能做什么", "你会什么", "帮助", "公司信息", "你能查什么", "如何使用", "大模型是什么", "模型是什么", "使用什么模型", "用的什么模型", "后台模型", "当前模型"].iter().any(keyword => message.contains(keyword)) {
+        return @json.null
+      }
+      let conversation = s(input, "conversationId")
+      if !conversation.is_empty() { ignore(conversation_row(a, conversation)) }
+      let job = create_resource(
+        a,
+        definition("assistant.plan"),
+        "runs",
+        "QUEUED",
+        if conversation.is_empty() { "assistant" } else { conversation },
+        { "input": { "message": message, "conversationId": conversation } },
+        scope=planning_scope(a),
+      )
+      join(public_resource(job), { "planningRunId": s(job, "id") })
+    })
+  })
+}
+
+///|
+async fn execute_assistant_plan_job(r : Json) -> Json {
+  let a = authorized(r)
+  let input = get(get(r, "data"), "input")
+  let message = s(input, "message")
   let conversation = s(input, "conversationId")
   let history : Array[Json] = if conversation.is_empty() {
     []
@@ -577,5 +579,8 @@ async fn assistant_plan(req : @http.RequestHeader, input : Json) -> Json {
       args={ "conversation": conversation },
     ))
   }
-  model_chat_plan(a, message, arr(catalog(a)), history)
+  let capabilities = arr(catalog(a))
+  let proposed = model_chat_plan(a, message, capabilities, history)
+  let plan = if proposed == @json.null { local_chat_plan(message, capabilities) } else { proposed }
+  { "status": "COMPLETED", "plan": plan }
 }

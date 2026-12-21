@@ -1,12 +1,37 @@
-FROM node:24-alpine
-WORKDIR /app
-ENV NODE_ENV=production
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-COPY . .
-RUN mkdir -p /app/data && chown -R node:node /app
-USER node
-EXPOSE 3210
-VOLUME ["/app/data"]
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD node -e "fetch('http://127.0.0.1:3210/api/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
-CMD ["node", "apps/web/server.mjs"]
+ARG DEBIAN_IMAGE=debian:bookworm-slim
+FROM ${DEBIAN_IMAGE} AS compiler
+ARG MOON_VERSION=1.0.0-rc2%2Bca74ebe6d
+ARG MOON_ARCHIVE_SHA256=bfc70b6806cc3f4bee8a15ef5ead4b74f152982801168cee663de4cc77d2d4ca
+ARG MOON_CORE_SHA256=34512ac4ba2847b4c372424dd068baf82a862a7c103bedac259f5b977cff8b64
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make && rm -rf /var/lib/apt/lists/*
+ENV MOON_HOME=/opt/moon PATH=/opt/moon/bin:$PATH
+RUN mkdir -p "$MOON_HOME/lib" && curl -fsSL --retry 3 "https://cli.moonbitlang.com/binaries/${MOON_VERSION}/moonbit-linux-x86_64.tar.gz" -o /tmp/mb.tar.gz && echo "$MOON_ARCHIVE_SHA256  /tmp/mb.tar.gz" | sha256sum -c - && tar -xzf /tmp/mb.tar.gz -C "$MOON_HOME" && chmod +x /opt/moon/bin/* /opt/moon/bin/internal/tcc && curl -fsSL --retry 3 "https://cli.moonbitlang.com/cores/core-${MOON_VERSION}.tar.gz" -o /tmp/core.tar.gz && echo "$MOON_CORE_SHA256  /tmp/core.tar.gz" | sha256sum -c - && tar -xzf /tmp/core.tar.gz -C "$MOON_HOME/lib" && moon -C /opt/moon/lib/core bundle --warn-list -a --target native
+WORKDIR /src
+COPY moon.mod moon.pkg ./
+COPY kernel/ kernel/
+COPY backend/ backend/
+COPY apps/api/ apps/api/
+COPY apps/worker/ apps/worker/
+RUN moon check --target native --deny-warn && moon test --target native kernel backend && moon build --release --target native apps/api apps/worker && mkdir /out && for target in api worker; do cp _build/native/release/build/apps/$target/$target.exe /out/$target; done
+
+FROM ${DEBIAN_IMAGE} AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates curl && rm -rf /var/lib/apt/lists/*
+COPY --from=compiler /out/ /app/
+ENV MB_LISTEN=0.0.0.0:8321 MB_BUILD_VERSION=1.0.0
+USER 65532:65532
+EXPOSE 8321
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8321/ready || exit 1
+CMD ["/app/api"]
+
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE} AS webbuild
+WORKDIR /ui
+COPY apps/console/package*.json ./
+RUN npm ci --no-audit
+COPY apps/console/ ./
+RUN npm run build
+
+ARG NGINX_IMAGE=nginx:stable-alpine
+FROM ${NGINX_IMAGE} AS web
+COPY --from=webbuild /ui/dist/ /usr/share/nginx/html/
+COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template

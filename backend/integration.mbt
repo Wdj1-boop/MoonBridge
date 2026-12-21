@@ -5,7 +5,10 @@ fn integration_catalog(a : Json) -> Json raise {
   let interfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i) order by service_id,module,id),'[]') from bridge.interface_catalog i"))
   {
     "services": Json::array(services.map(row => join(select_fields(row, ["id", "name", "base_url", "auth_type", "status", "updated"]), { "credentialConfigured": get(row, "credential_encrypted") != @json.null }))),
-    "interfaces": interfaces,
+    "interfaces": Json::array(interfaces.map(row => join(row, {
+      "catalogStatus": s(row, "status"),
+      "status": if s(row, "pending_status").is_empty() { s(row, "status") } else { s(row, "pending_status") },
+    }))),
   }
 }
 
@@ -58,17 +61,38 @@ fn save_interface(a : Json, b : Json) -> Json raise {
   ignore(required(b, "name", limit=160))
   check(["GET", "POST"].contains(s(b, "method")), 422, "METHOD_INVALID")
   let path = required(b, "path", limit=1000)
-  check(path.has_prefix("/") && !path.contains("..") && !path.contains("#"), 422, "INTERFACE_PATH_INVALID")
+  check(path.has_prefix("/") && !path.contains("..") && !path.contains("#") && !path.contains("?"), 422, "INTERFACE_PATH_INVALID")
   check(["read", "write"].contains(s(b, "action")), 422, "ACTION_INVALID")
   ignore(required(b, "scope"))
   check(get(b, "requestSchema") is Object(_) && get(b, "responseMapping") is Object(_), 422, "CONTRACT_INVALID")
-  check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_STATUS")
+  check(s(get(b, "requestSchema"), "type") == "object", 422, "REQUEST_OBJECT_REQUIRED")
+  if s(b, "action") == "read" && s(b, "status") == "active" {
+    ignore(required(get(b, "responseMapping"), "departmentField"))
+  }
+  check(["draft", "validated", "reviewed", "active", "disabled"].contains(s(b, "status")), 422, "INVALID_STATUS")
   let id = if s(b, "id").is_empty() { s(b, "serviceId") + "." + s(b, "module") + "." + uuid() } else { s(b, "id") }
-  ignore(db(
-    "insert into bridge.interface_catalog(id,service_id,module,name,description,method,path,action,scope,request_schema,response_mapping,status) select $1::jsonb->>'id',$1::jsonb->>'serviceId',$1::jsonb->>'module',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'method',$1::jsonb->>'path',$1::jsonb->>'action',$1::jsonb->>'scope',$1::jsonb->'requestSchema',$1::jsonb->'responseMapping',$1::jsonb->>'status' on conflict(id) do update set module=excluded.module,name=excluded.name,description=excluded.description,method=excluded.method,path=excluded.path,action=excluded.action,scope=excluded.scope,request_schema=excluded.request_schema,response_mapping=excluded.response_mapping,status=excluded.status,updated=now()",
-    args=join(b, { "id": id }),
-  ))
-  event(s(a, "subject"), id, "integration.interface.save", details={ "action": s(b, "action"), "scope": s(b, "scope") })
+  let existing = if s(b, "id").is_empty() { @json.null } else { db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id'", args={ "id": id }) }
+  let who = s(a, "subject")
+  if env("MB_MODE") == "production" && s(b, "status") != "disabled" {
+    let pending = join(b, { "id": id, "status": "draft", "author": who, "reviewer": "" })
+    if existing == @json.null {
+      ignore(db(
+        "insert into bridge.interface_catalog(id,service_id,module,name,description,method,path,action,scope,request_schema,response_mapping,status,author,reviewer,pending,pending_status) select $1::jsonb->>'id',$1::jsonb->>'serviceId',$1::jsonb->>'module',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'method',$1::jsonb->>'path',$1::jsonb->>'action',$1::jsonb->>'scope',$1::jsonb->'requestSchema',$1::jsonb->'responseMapping','disabled',$1::jsonb->>'author','',$1::jsonb,'draft'",
+        args=pending,
+      ))
+    } else {
+      ignore(db("update bridge.interface_catalog set pending=$1::jsonb,pending_status='draft',author=$1::jsonb->>'author',reviewer='',updated=now() where id=$1::jsonb->>'id'", args=pending))
+    }
+  } else {
+    let effectiveStatus = if env("MB_MODE") == "production" { "disabled" } else { s(b, "status") }
+    let input = join(b, { "id": id, "status": effectiveStatus, "author": who, "reviewer": if effectiveStatus == "active" { "local-demo" } else { "" } })
+    ignore(db(
+      "insert into bridge.interface_catalog(id,service_id,module,name,description,method,path,action,scope,request_schema,response_mapping,status,author,reviewer,pending,pending_status) select $1::jsonb->>'id',$1::jsonb->>'serviceId',$1::jsonb->>'module',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'method',$1::jsonb->>'path',$1::jsonb->>'action',$1::jsonb->>'scope',$1::jsonb->'requestSchema',$1::jsonb->'responseMapping',$1::jsonb->>'status',$1::jsonb->>'author',$1::jsonb->>'reviewer','{}','' on conflict(id) do update set service_id=excluded.service_id,module=excluded.module,name=excluded.name,description=excluded.description,method=excluded.method,path=excluded.path,action=excluded.action,scope=excluded.scope,request_schema=excluded.request_schema,response_mapping=excluded.response_mapping,status=excluded.status,author=excluded.author,reviewer=excluded.reviewer,pending='{}',pending_status='',updated=now()",
+      args=input,
+    ))
+    sync_interface_definition(id, who)
+  }
+  event(who, id, "integration.interface.save", details={ "action": s(b, "action"), "scope": s(b, "scope"), "status": if env("MB_MODE") == "production" && s(b, "status") != "disabled" { "draft" } else { s(b, "status") } })
   integration_catalog(a)
 }
 
@@ -77,8 +101,76 @@ fn delete_interface(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
   exact(b, ["id"])
   let id = required(b, "id")
+  ignore(db("update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'id' and status='PUBLISHED'", args={ "id": id }))
   ignore(db("delete from bridge.interface_catalog where id=$1::jsonb->>'id'", args={ "id": id }))
   event(s(a, "subject"), id, "integration.interface.delete")
+  integration_catalog(a)
+}
+
+///|
+fn sync_interface_definition(id : String, who : String) -> Unit raise {
+  let row = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id'", args={ "id": id })
+  check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
+  if ["active", "disabled"].contains(s(row, "status")) {
+    ignore(db("update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'id' and status='PUBLISHED'", args={ "id": id }))
+  }
+  if s(row, "status") == "active" {
+    ignore(db(
+      "insert into bridge.definitions(code,version,spec,status,author,reviewer) select i.id,coalesce((select max(version) from bridge.definitions where code=i.id),0)+1,jsonb_build_object('type','registered','name',i.name,'risk',case when i.action='read' then 'R1' else 'R2' end,'subject','interfaceId','metrics','[]'::jsonb,'period',false),'PUBLISHED',$1::jsonb->>'who',$1::jsonb->>'who' from bridge.interface_catalog i where i.id=$1::jsonb->>'id'",
+      args={ "id": id, "who": who },
+    ))
+  }
+}
+
+///|
+fn advance_interface(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  need(a, "catalog")
+  exact(b, ["id", "action"])
+  let id = required(b, "id")
+  let action = required(b, "action")
+  let row = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id' for update", args={ "id": id })
+  check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
+  let pending = !s(row, "pending_status").is_empty()
+  let candidate = if pending { get(row, "pending") } else { row }
+  let state = if pending { s(row, "pending_status") } else { s(row, "status") }
+  let who = s(a, "subject")
+  let next = match (state, action) {
+    ("draft", "validate") => {
+      let schema = if pending { get(candidate, "requestSchema") } else { get(candidate, "request_schema") }
+      check(s(schema, "type") == "object" && get(schema, "properties") is Object(_), 422, "CONTRACT_INVALID")
+      for key in strings(get(schema, "required")) {
+        check(obj(get(schema, "properties")).contains(key), 422, "CONTRACT_REQUIRED_MAPPING")
+      }
+      if s(candidate, "action") == "read" {
+        let mapping = if pending { get(candidate, "responseMapping") } else { get(candidate, "response_mapping") }
+        ignore(required(mapping, "departmentField"))
+      }
+      "validated"
+    }
+    ("validated", "review") => {
+      check(who != s(candidate, "author"), 403, "NO_SELF_REVIEW")
+      "reviewed"
+    }
+    ("reviewed", "publish") => {
+      need(a, "publish")
+      check(!s(row, "reviewer").is_empty() && s(row, "reviewer") != s(candidate, "author"), 409, "INDEPENDENT_REVIEW_REQUIRED")
+      "active"
+    }
+    _ => raise Reject(409, "INTERFACE_STATE_CONFLICT")
+  }
+  if next == "active" && pending {
+    ignore(db(
+      "update bridge.interface_catalog i set service_id=x->>'serviceId',module=x->>'module',name=x->>'name',description=x->>'description',method=x->>'method',path=x->>'path',action=x->>'action',scope=x->>'scope',request_schema=x->'requestSchema',response_mapping=x->'responseMapping',status='active',pending='{}',pending_status='',updated=now() from (select $1::jsonb x)t where i.id=x->>'id'",
+      args=candidate,
+    ))
+  } else if pending {
+    ignore(db("update bridge.interface_catalog set pending_status=$1::jsonb->>'status',reviewer=case when $1::jsonb->>'action'='review' then $1::jsonb->>'who' else reviewer end,updated=now() where id=$1::jsonb->>'id'", args={ "id": id, "status": next, "action": action, "who": who }))
+  } else {
+    ignore(db("update bridge.interface_catalog set status=$1::jsonb->>'status',reviewer=case when $1::jsonb->>'action'='review' then $1::jsonb->>'who' else reviewer end,updated=now() where id=$1::jsonb->>'id'", args={ "id": id, "status": next, "action": action, "who": who }))
+  }
+  if next == "active" { sync_interface_definition(id, who) }
+  event(who, id, "integration.interface." + action, details={ "status": next, "author": s(candidate, "author") })
   integration_catalog(a)
 }
 
@@ -117,15 +209,58 @@ fn delete_agent(a : Json, b : Json) -> Json raise {
 
 ///|
 fn validate_interface_input(schema : Json, input : Json) -> Unit raise {
-  check(input is Object(_), 422, "INPUT_OBJECT_REQUIRED")
-  let properties = get(schema, "properties")
-  for key in strings(get(schema, "required")) {
-    let value = get(input, key)
-    check(value != @json.null && ((value is String(_) && !str(value).trim().is_empty()) || !(value is String(_))), 422, "INPUT_REQUIRED_" + key)
+  validate_value(schema, input, "input", 0)
+}
+
+///|
+fn validate_value(schema : Json, value : Json, path : String, depth : Int32) -> Unit raise {
+  check(depth <= 12, 422, "SCHEMA_DEPTH_LIMIT")
+  let wrapper : Json = { "value": value }
+  let valid = match s(schema, "type") {
+    "object" => value is Object(_)
+    "array" => value is Array(_)
+    "string" => value is String(_)
+    "integer" => value is Number(_) && value == @json.to_json(n(wrapper, "value"))
+    "number" => value is Number(_)
+    "boolean" => value is True || value is False
+    "" => true
+    _ => false
   }
-  if properties is Object(_) && !obj(properties).is_empty() {
-    for key, _ in obj(input) {
-      check(obj(properties).contains(key), 422, "INPUT_UNEXPECTED_" + key)
+  check(valid, 422, "INPUT_TYPE_" + path)
+  let allowed = arr(get(schema, "enum"))
+  check(allowed.is_empty() || allowed.contains(value), 422, "INPUT_ENUM_" + path)
+  if value is String(_) {
+    let size = str(value).length()
+    check(size >= n(schema, "minLength") && (n(schema, "maxLength") == 0 || size <= n(schema, "maxLength")), 422, "INPUT_LENGTH_" + path)
+  }
+  if value is Number(_) {
+    let actual = match value { Number(x, ..) => x
+      _ => 0.0 }
+    let minimum = match get(schema, "minimum") { Number(x, ..) => x
+      _ => actual }
+    let maximum = match get(schema, "maximum") { Number(x, ..) => x
+      _ => actual }
+    check(actual >= minimum && actual <= maximum, 422, "INPUT_RANGE_" + path)
+  }
+  if value is Array(_) {
+    let items = arr(value)
+    check(items.length() >= n(schema, "minItems") && (n(schema, "maxItems") == 0 || items.length() <= n(schema, "maxItems")), 422, "INPUT_ITEMS_" + path)
+    if get(schema, "items") is Object(_) {
+      for i in 0..<items.length() {
+        validate_value(get(schema, "items"), items[i], path + "." + i.to_string(), depth + 1)
+      }
+    }
+  }
+  if value is Object(_) {
+    let properties = get(schema, "properties")
+    check(properties is Object(_), 422, "SCHEMA_PROPERTIES_" + path)
+    for key in strings(get(schema, "required")) {
+      let item = get(value, key)
+      check(item != @json.null && (!(item is String(_)) || !str(item).trim().is_empty()), 422, "INPUT_REQUIRED_" + path + "." + key)
+    }
+    for key, item in obj(value) {
+      check(obj(properties).contains(key), 422, "INPUT_UNEXPECTED_" + path + "." + key)
+      validate_value(get(properties, key), item, path + "." + key, depth + 1)
     }
   }
 }
@@ -138,6 +273,38 @@ fn rendered_path(path : String, input : Json) -> String {
     output = output.replace(old="{" + key + "}", new=@percent.encode(raw))
   }
   output
+}
+
+///|
+fn transport_request(path : String, httpMethod : String, input : Json) -> (String, Json) raise {
+  let rendered = rendered_path(path, input)
+  check(!rendered.contains("{") && !rendered.contains("}"), 422, "INPUT_PATH_PARAMETER")
+  let query : Array[String] = []
+  let body : Map[String, Json] = Map([])
+  for key, value in obj(input) {
+    if path.contains("{" + key + "}") { continue }
+    let raw = if str(value).is_empty() { value.stringify() } else { str(value) }
+    if httpMethod == "GET" {
+      query.push(@percent.encode(key) + "=" + @percent.encode(raw))
+    } else {
+      body[key] = value
+    }
+  }
+  let suffix = if query.is_empty() { "" } else { "?" + query.join("&") }
+  (rendered + suffix, Json::object(body))
+}
+
+///|
+fn project_interface_output(output : Json, mapping : Json) -> Json {
+  let fields = strings(get(mapping, "fields"))
+  if fields.is_empty() { return output }
+  if output is Array(_) {
+    return Json::array(arr(output).map(item => select_fields(item, fields)))
+  }
+  if get(output, "items") is Array(_) {
+    return join(output, { "items": Json::array(arr(get(output, "items")).map(item => select_fields(item, fields))) })
+  }
+  select_fields(output, fields)
 }
 
 ///|
@@ -165,8 +332,7 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
     check(!source.is_empty(), 404, "SOURCE_UNAVAILABLE")
     return local_erp("read", { "source": source, "target": target, "department": s(a, "department") })
   }
-  let path = rendered_path(s(row, "path"), input)
-  check(!path.contains("{") && !path.contains("}"), 422, "INPUT_PATH_PARAMETER")
+  let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
   let token = s(row, "credential")
   let conn = if s(row, "auth_type") == "bearer" {
@@ -175,7 +341,7 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
     @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json" })
   }
   defer conn.close()
-  if s(row, "method") == "POST" { conn.write(@utf8.encode(input.stringify())) }
+  if s(row, "method") == "POST" { conn.write(@utf8.encode(transportBody.stringify())) }
   let response = conn.end_request()
   check(response.code >= 200 && response.code < 300, 502, "INTERFACE_HTTP_STATUS")
   let buf = @buffer.Buffer()
@@ -189,25 +355,37 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
     let items = if get(output, "items") is Array(_) { arr(get(output, "items")) } else { arr(output) }
     for item in items { check(s(item, departmentField) == s(a, "department"), 502, "RESPONSE_SCOPE_MISMATCH") }
   }
-  output
+  project_interface_output(output, get(row, "response_mapping"))
 }
 
 ///|
-async fn invoke_interface(req : @http.RequestHeader, input : Json) -> Json {
+fn invoke_interface(req : @http.RequestHeader, input : Json) -> Json raise {
   exact(input, ["interfaceId", "input"])
-  let a = transaction(() => authenticate(req))
-  console_only(a)
-  let id = required(input, "interfaceId")
-  let row = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id'", args={ "id": id })
-  check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
-  need(a, s(row, "scope"))
-  if s(row, "action") == "write" {
-    validate_interface_input(get(row, "request_schema"), get(input, "input"))
-    return { "state": "PREVIEW_REQUIRED", "interfaceId": id, "input": get(input, "input"), "executed": false }
-  }
-  let output = invoke_registered(a, id, get(input, "input"))
-  event(s(a, "subject"), id, "integration.interface.invoke")
-  { "state": "SUCCEEDED", "interfaceId": id, "output": output, "executed": true }
+  transaction(() => {
+    let a = authenticate(req)
+    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+      console_only(a)
+      let id = required(input, "interfaceId")
+      let row = db("select to_jsonb(i) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active'", args={ "id": id })
+      check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
+      need(a, s(row, "scope"))
+      validate_interface_input(get(row, "request_schema"), get(input, "input"))
+      if s(row, "action") == "write" {
+        return { "state": "PREVIEW_REQUIRED", "interfaceId": id, "input": get(input, "input"), "executed": false }
+      }
+      let job = create_resource(
+        a,
+        definition(id),
+        "runs",
+        "QUEUED",
+        id,
+        { "input": get(input, "input") },
+        scope=s(row, "scope"),
+      )
+      event(s(a, "subject"), s(job, "id"), "integration.interface.queued", details={ "interfaceId": id })
+      join(public_resource(job), { "runId": s(job, "id"), "executed": false })
+    })
+  })
 }
 
 ///|
@@ -226,7 +404,7 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
         ],
       })
       let plan = @json.parse(s(get(arr(get(response, "choices"))[0], "message"), "content"), reject_duplicate_keys=true)
-      return plan
+      if !arr(get(plan, "steps")).is_empty() { return plan }
     } catch {
       _ => ()
     }
@@ -240,9 +418,19 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
         let input : Json = if get(row, "request_schema") is Object(_) {
           let values : Map[String, Json] = Map([])
           for key in strings(get(get(row, "request_schema"), "required")) {
-            if key.to_lower().contains("month") { values[key] = "2026-11" }
-            else if key.to_lower().contains("customer") { values[key] = "C-102" }
-            else if key.to_lower().contains("supplier") { values[key] = "V-102" }
+            if key.to_lower().contains("month") {
+              let month = normalized_month(goal)
+              if !month.is_empty() { values[key] = @json.to_json(month) }
+              else if local_demo() { values[key] = "2026-11" }
+            }
+            else if key.to_lower().contains("customer") {
+              let target = find_target(goal, { "subject": "customerId" })
+              if !target.is_empty() { values[key] = @json.to_json(target) }
+            }
+            else if key.to_lower().contains("supplier") {
+              let target = find_target(goal, { "subject": "supplierId" })
+              if !target.is_empty() { values[key] = @json.to_json(target) }
+            }
           }
           Json::object(values)
         } else { {} }
@@ -264,95 +452,179 @@ fn orchestration_runs(a : Json) -> Json raise {
 }
 
 ///|
-async fn orchestrate(req : @http.RequestHeader, input : Json) -> Json {
-  exact(input, ["goal", "conversationId"])
-  let a = transaction(() => authenticate(req))
-  console_only(a)
-  let goal = required(input, "goal", limit=3000)
-  let plan = orchestration_plan(a, goal)
-  let steps = arr(get(plan, "steps"))
-  if steps.is_empty() && !s(input, "conversationId").is_empty() {
-    return transaction(() => {
-      let fresh = authenticate(req)
-      let conversation = s(input, "conversationId")
-      ignore(conversation_row(fresh, conversation))
-      let answer = "当前员工与 Agent 的权限交集内没有匹配该任务的接口能力，请联系部门负责人或系统管理员配置。"
-      ignore(append_assistant_message(conversation, "assistant", answer, { "state": "NEEDS_INPUT", "plannerMode": "orchestrator" }))
-      { "state": "NEEDS_INPUT", "answer": answer, "messages": conversation_messages(fresh, conversation) }
-    })
-  }
+fn validate_orchestration_steps(a : Json, steps : Array[Json]) -> Unit raise {
   check(!steps.is_empty() && steps.length() <= 8, 422, "ORCHESTRATION_NO_MATCH")
-  let run = transaction(() => {
-    let fresh = authenticate(req)
-    db("insert into bridge.orchestration_runs(binding,department,goal,state) select ($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'goal','RUNNING' returning jsonb_build_object('id',id,'state',state)", args={ "binding": s(fresh, "id"), "department": s(fresh, "department"), "goal": goal })
-  })
-  let runId = s(run, "id")
-  let shared : Map[String, Json] = Map([])
-  let mut completed = 0
-  let mut previews = 0
-  let mut failed = ""
-  for i in 0..<steps.length() {
-    let step = steps[i]
-    let interfaceId = s(step, "interfaceId")
-    let agentId = s(step, "agentId")
-    let current = transaction(() => authenticate(req))
-    let agent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id' and status='active'", args={ "id": agentId })
+  for step in steps {
+    exact(step, ["interfaceId", "agentId", "input"])
+    let interfaceId = required(step, "interfaceId")
+    let agentId = required(step, "agentId")
     let interface = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id' and status='active'", args={ "id": interfaceId })
-    if agent == @json.null || interface == @json.null || !strings(get(agent, "scopes")).contains(s(interface, "scope")) {
-      failed = "AGENT_OR_INTERFACE_DENIED"
-      break
-    }
-    if s(interface, "action") == "write" {
-      validate_interface_input(get(interface, "request_schema"), get(step, "input"))
-      let preview : Json = { "state": "PREVIEW_REQUIRED", "executed": false, "input": get(step, "input") }
-      ignore(db("insert into bridge.orchestration_steps(run_id,seq,agent_id,interface_id,input,state,output) select ($1::jsonb->>'run')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'agent',$1::jsonb->>'interface',$1::jsonb->'input','PREVIEW_REQUIRED',$1::jsonb->'output'", args={ "run": runId, "seq": i, "agent": agentId, "interface": interfaceId, "input": get(step, "input"), "output": preview }))
-      shared[interfaceId] = preview
-      previews += 1
-      continue
-    }
-    let output = try {
-      let result = invoke_registered(current, interfaceId, get(step, "input"))
-      ignore(transaction(() => {
-        ignore(db("insert into bridge.orchestration_steps(run_id,seq,agent_id,interface_id,input,state,output) select ($1::jsonb->>'run')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'agent',$1::jsonb->>'interface',$1::jsonb->'input','SUCCEEDED',$1::jsonb->'output'", args={ "run": runId, "seq": i, "agent": agentId, "interface": interfaceId, "input": get(step, "input"), "output": result }))
-        result
-      }))
-      result
-    } catch {
-      _ => {
-        ignore(db("insert into bridge.orchestration_steps(run_id,seq,agent_id,interface_id,input,state,error) select ($1::jsonb->>'run')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'agent',$1::jsonb->>'interface',$1::jsonb->'input','FAILED',$1::jsonb->>'error'", args={ "run": runId, "seq": i, "agent": agentId, "interface": interfaceId, "input": get(step, "input"), "error": "INTERFACE_EXECUTION_FAILED" }))
-        failed = "INTERFACE_EXECUTION_FAILED"
-        @json.null
-      }
-    }
-    if output == @json.null { break }
-    shared[interfaceId] = output
-    completed += 1
+    let agent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id' and status='active'", args={ "id": agentId })
+    check(interface != @json.null && agent != @json.null, 422, "ORCHESTRATION_INVALID_STEP")
+    need(a, s(interface, "scope"))
+    check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
+    validate_interface_input(get(interface, "request_schema"), get(step, "input"))
   }
-  let state = if failed.is_empty() { "COMPLETED" } else if completed > 0 { "PARTIAL" } else { "FAILED" }
-  let answer = if failed.is_empty() {
-    "已完成 " + completed.to_string() + " 个只读步骤" + (if previews > 0 { "，生成 " + previews.to_string() + " 个写操作预检（未执行）" } else { "" }) + "，结果已写入共享状态。"
-  } else {
-    "已完成 " + completed.to_string() + " 个步骤，后续步骤因 " + failed + " 停止，请查看证据。"
-  }
+}
+
+///|
+fn queue_orchestration(req : @http.RequestHeader, input : Json) -> Json raise {
+  exact(input, ["goal", "conversationId"])
   transaction(() => {
-    ignore(db("update bridge.orchestration_runs set state=$1::jsonb->>'state',shared_state=$1::jsonb->'shared',answer=$1::jsonb->>'answer',updated=now() where id=($1::jsonb->>'run')::uuid", args={ "state": state, "shared": Json::object(shared), "answer": answer, "run": runId }))
-    let fresh = authenticate(req)
-    event(s(fresh, "subject"), runId, "orchestration.complete", details={ "state": state, "steps": completed, "previews": previews, "error": failed })
-    let mut result : Json = { "runId": runId, "state": state, "answer": answer, "sharedState": Json::object(shared) }
-    let conversation = s(input, "conversationId")
+    let a = authenticate(req)
+    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+      console_only(a)
+      let goal = required(input, "goal", limit=3000)
+      let conversation = s(input, "conversationId")
+      if !conversation.is_empty() { ignore(conversation_row(a, conversation)) }
+      let job = create_resource(
+        a,
+        definition("orchestration.plan"),
+        "runs",
+        "QUEUED",
+        if conversation.is_empty() { "orchestration" } else { conversation },
+        { "input": { "goal": goal, "conversationId": conversation } },
+        scope=planning_scope(a),
+      )
+      join(public_resource(job), { "planningRunId": s(job, "id") })
+    })
+  })
+}
+
+///|
+fn create_orchestration_from_plan(a : Json, goal : String, conversation : String, steps : Array[Json]) -> Json raise {
+  transaction(() => {
+    validate_orchestration_steps(a, steps)
+    if !conversation.is_empty() { ignore(conversation_row(a, conversation)) }
+    let run = db(
+      "insert into bridge.orchestration_runs(binding,department,goal,state,conversation_id) select ($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'goal','QUEUED',nullif($1::jsonb->>'conversation','')::uuid returning jsonb_build_object('id',id,'state',state)",
+      args={ "binding": s(a, "id"), "department": s(a, "department"), "goal": goal, "conversation": conversation },
+    )
+    let runId = s(run, "id")
+    let first = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id'", args={ "id": s(steps[0], "interfaceId") })
+    for i in 0..<steps.length() {
+      let step = steps[i]
+      let interfaceId = s(step, "interfaceId")
+      let version = n(definition(interfaceId), "version")
+      ignore(db(
+        "insert into bridge.orchestration_steps(run_id,seq,agent_id,interface_id,input,state,checkpoint) select ($1::jsonb->>'run')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'agent',$1::jsonb->>'interface',$1::jsonb->'input','PENDING',jsonb_build_object('definitionVersion',($1::jsonb->>'version')::int)",
+        args={ "run": runId, "seq": i, "agent": s(step, "agentId"), "interface": interfaceId, "input": get(step, "input"), "version": version },
+      ))
+    }
+    let execution = create_resource(
+      a,
+      definition("orchestration.run"),
+      "runs",
+      "QUEUED",
+      runId,
+      { "input": { "orchestrationId": runId } },
+      scope=s(first, "scope"),
+    )
+    ignore(db("update bridge.orchestration_runs set execution_id=($1::jsonb->>'execution')::uuid where id=($1::jsonb->>'run')::uuid", args={ "execution": s(execution, "id"), "run": runId }))
+    event(s(a, "subject"), runId, "orchestration.queued", details={ "steps": steps.length(), "executionId": s(execution, "id") })
+    let mut result : Json = { "status": "COMPLETED", "runId": runId, "orchestrationId": runId, "executionRunId": s(execution, "id"), "state": "QUEUED", "answer": "任务已排队，执行期间会逐步保存结果。" }
     if !conversation.is_empty() {
-      ignore(conversation_row(fresh, conversation))
-      let steps = db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'run')::uuid", args={ "run": runId })
-      ignore(append_assistant_message(conversation, "assistant", answer, {
-        "orchestrationId": runId,
-        "state": state,
-        "sharedState": Json::object(shared),
-        "steps": steps,
-        "plannerMode": "orchestrator",
-      }))
-      ignore(db("update bridge.conversations set updated=now() where id=($1::jsonb->>'id')::uuid", args={ "id": conversation }))
-      result = join(result, { "messages": conversation_messages(fresh, conversation) })
+      ignore(append_assistant_message(conversation, "assistant", s(result, "answer"), { "orchestrationId": runId, "state": "QUEUED", "plannerMode": "orchestrator" }))
+      result = join(result, { "messages": conversation_messages(a, conversation) })
     }
     result
   })
+}
+
+///|
+async fn execute_orchestration_plan_job(r : Json) -> Json {
+  let a = authorized(r)
+  let input = get(get(r, "data"), "input")
+  let goal = s(input, "goal")
+  let conversation = s(input, "conversationId")
+  let plan = orchestration_plan(a, goal)
+  let steps = arr(get(plan, "steps"))
+  if steps.is_empty() {
+    let answer = "当前员工与 Agent 的权限交集内没有匹配该任务的接口能力，请联系部门负责人或系统管理员配置。"
+    if !conversation.is_empty() {
+      ignore(conversation_row(a, conversation))
+      ignore(append_assistant_message(conversation, "assistant", answer, { "state": "NEEDS_INPUT", "plannerMode": "orchestrator" }))
+    }
+    return { "status": "COMPLETED", "state": "NEEDS_INPUT", "answer": answer, "messages": if conversation.is_empty() { [] } else { conversation_messages(a, conversation) } }
+  }
+  create_orchestration_from_plan(a, goal, conversation, steps)
+}
+
+///|
+async fn execute_orchestration(r : Json) -> Json {
+  let runId = s(get(get(r, "data"), "input"), "orchestrationId")
+  let run = db("select to_jsonb(o) from bridge.orchestration_runs o where id=($1::jsonb->>'id')::uuid", args={ "id": runId })
+  check(run != @json.null && s(run, "binding") == s(r, "binding"), 404, "ORCHESTRATION_NOT_FOUND")
+  ignore(db("update bridge.orchestration_runs set state='RUNNING',updated=now() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')", args={ "id": runId }))
+  let steps = arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'id')::uuid", args={ "id": runId }))
+  let shared = obj(get(run, "shared_state")).copy()
+  let mut completed = steps.filter(step => ["SUCCEEDED", "PREVIEW_REQUIRED"].contains(s(step, "state"))).length()
+  let mut previews = steps.filter(step => s(step, "state") == "PREVIEW_REQUIRED").length()
+  let mut failed = ""
+  for step in steps {
+    if ["SUCCEEDED", "PREVIEW_REQUIRED"].contains(s(step, "state")) { continue }
+    let interfaceId = s(step, "interface_id")
+    let stepKey = n(step, "seq").to_string() + ":" + interfaceId
+    let output = try {
+      let a = actor("id", s(r, "binding"))
+      check(n(a, "epoch") == n(r, "epoch") && s(a, "department") == s(r, "department"), 409, "AUTH_OR_EXPIRY_CHANGED")
+      let agent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id' and status='active'", args={ "id": s(step, "agent_id") })
+      let interface = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id' and status='active'", args={ "id": interfaceId })
+      check(agent != @json.null && interface != @json.null, 422, "AGENT_OR_INTERFACE_DENIED")
+      check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
+      check(n(definition(interfaceId), "version") == n(get(step, "checkpoint"), "definitionVersion"), 409, "VERSION_CHANGED")
+      validate_interface_input(get(interface, "request_schema"), get(step, "input"))
+      if s(interface, "action") == "write" {
+        ({ "state": "PREVIEW_REQUIRED", "executed": false, "input": get(step, "input") } : Json)
+      } else {
+        invoke_registered(a, interfaceId, get(step, "input"))
+      }
+    } catch {
+      Reject(_, reason) => { "failed": reason }
+      _ => { "failed": "INTERFACE_EXECUTION_FAILED" }
+    }
+    if s(output, "failed") != "" {
+      failed = s(output, "failed")
+      ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "error": failed }))
+      break
+    }
+    let state = if s(output, "state") == "PREVIEW_REQUIRED" { "PREVIEW_REQUIRED" } else { "SUCCEEDED" }
+    shared[stepKey] = output
+    ignore(transaction(() => {
+      ignore(db("update bridge.orchestration_steps set state=$1::jsonb->>'state',output=$1::jsonb->'output',checkpoint=checkpoint||jsonb_build_object('stepKey',$1::jsonb->>'stepKey','completed',true),updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "state": state, "output": output, "stepKey": stepKey }))
+      ignore(db("update bridge.orchestration_runs set shared_state=$1::jsonb->'shared',updated=now() where id=($1::jsonb->>'run')::uuid", args={ "shared": Json::object(shared), "run": runId }))
+      @json.null
+    }))
+    completed += 1
+    if state == "PREVIEW_REQUIRED" { previews += 1 }
+  }
+  let state = if failed.is_empty() { "COMPLETED" } else if completed > 0 { "PARTIAL" } else { "FAILED" }
+  let answer = if failed.is_empty() {
+    "已完成 " + completed.to_string() + " 个只读步骤" + (if previews > 0 { "，其中 " + previews.to_string() + " 个写操作仅生成预检，未执行" } else { "" }) + "。"
+  } else {
+    "已完成 " + completed.to_string() + " 个步骤，后续步骤因 " + failed + " 停止，已完成结果已保留。"
+  }
+  ignore(transaction(() => {
+    ignore(db("update bridge.orchestration_runs set state=$1::jsonb->>'state',shared_state=$1::jsonb->'shared',answer=$1::jsonb->>'answer',updated=now() where id=($1::jsonb->>'run')::uuid", args={ "state": state, "shared": Json::object(shared), "answer": answer, "run": runId }))
+    event("worker", runId, "orchestration.complete", details={ "state": state, "steps": completed, "previews": previews, "error": failed })
+    let conversation = s(run, "conversation_id")
+    if !conversation.is_empty() {
+      ignore(append_assistant_message(conversation, "assistant", answer, { "orchestrationId": runId, "state": state, "sharedState": Json::object(shared), "plannerMode": "orchestrator", "orchestrationError": failed }))
+    }
+    @json.null
+  }))
+  { "status": state, "orchestrationId": runId, "sharedState": Json::object(shared), "answer": answer, "orchestrationError": failed }
+}
+
+///|
+fn fail_orchestration(r : Json, reason : String) -> Unit raise {
+  if s(r, "capability") != "orchestration.run" { return }
+  let runId = s(get(get(r, "data"), "input"), "orchestrationId")
+  if runId.is_empty() { return }
+  ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',updated=now() where run_id=($1::jsonb->>'run')::uuid and seq=(select min(seq) from bridge.orchestration_steps where run_id=($1::jsonb->>'run')::uuid and state not in ('SUCCEEDED','PREVIEW_REQUIRED','FAILED'))", args={ "run": runId, "error": reason }))
+  let run = db("update bridge.orchestration_runs as o set state='FAILED',answer=$1::jsonb->>'answer',updated=now() where id=($1::jsonb->>'run')::uuid returning to_jsonb(o)", args={ "run": runId, "answer": "任务已停止，已完成步骤保留。失败原因：" + reason })
+  event("worker", runId, "orchestration.failed", details={ "error": reason })
+  if run != @json.null && !s(run, "conversation_id").is_empty() {
+    ignore(append_assistant_message(s(run, "conversation_id"), "assistant", s(run, "answer"), { "orchestrationId": runId, "state": "FAILED", "orchestrationError": reason, "plannerMode": "orchestrator" }))
+  }
 }

@@ -41,7 +41,7 @@ fn claim() -> Json raise {
   }
   let leased = db(
     (
-      #|update bridge.resources r set fence=fence+1,attempts=attempts+1,lease=now()+interval '45 seconds'
+      #|update bridge.resources r set fence=fence+1,attempts=attempts+1,lease=now()+interval '75 seconds'
       #|where id=($1::jsonb->>'id')::uuid returning to_jsonb(r)
     ),
     args={ "id": s(candidate, "id") },
@@ -103,11 +103,14 @@ fn complete(job : Json, answer : Json) -> Json raise {
     return change(r, state, result, "worker", delay~)
   }
   let a = authorized(r) catch {
-    Reject(code, _) if code < 500 =>
+    Reject(code, reason) if code < 500 => {
+      fail_orchestration(r, reason)
       return change(r, "INVALIDATED", @json.null, "worker")
+    }
     e => raise e
   }
   if s(answer, "error") != "" {
+    fail_orchestration(r, s(answer, "error"))
     return change(r, "FAILED", answer, "worker")
   }
   if s(r, "kind") == "runs" {
@@ -179,7 +182,8 @@ async fn tick() -> Unit {
   }
   let id = s(job, "id")
   log_event(s(job, "state"), id)
-  let answer : Json = @async.with_timeout(30000, () => {
+  let timeout = if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan"].contains(s(job, "capability")) { 60000 } else { 30000 }
+  let answer : Json = @async.with_timeout(timeout, () => {
     match s(job, "kind") {
       "runs" => execute_query(job)
       "jobs" => prepare(job)
@@ -241,8 +245,14 @@ pub async fn worker() -> Unit {
     )
   }
   log_event("worker.start", s(settings(), "installation"))
+  let workerId = env("MB_WORKER_ID", fallback="worker-" + uuid())
+  let mut lastHeartbeat = 0UL
   let mut last_notify = 0UL
   while true {
+    if @env.now() - lastHeartbeat > 5000UL {
+      ignore(db("insert into bridge.worker_heartbeats(id,version,seen_at) values($1::jsonb->>'id',$1::jsonb->>'version',now()) on conflict(id) do update set version=excluded.version,seen_at=now()", args={ "id": workerId, "version": env("MB_BUILD_VERSION", fallback="1.0.0") }))
+      lastHeartbeat = @env.now()
+    }
     if @env.now() - last_notify > 30000UL {
       notify_overdue() catch {
         _ => log_event("notify.failed", "store")

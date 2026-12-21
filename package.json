@@ -1,9 +1,9 @@
 {
   "name": "moonbridge",
-  "version": "0.5.2",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Configurable legacy-system gateway with department, user and multi-Agent access control.",
+  "description": "MoonBit Native enterprise AI execution platform with controlled connectors, approvals, evidence and recovery.",
   "engines": {
     "node": ">=22.13.0"
   },
@@ -13,6 +13,9 @@
     "start:legacy": "node apps/web/server.mjs",
     "test:local": "node apps/console/local.mjs --test --smoke",
     "test": "node --test --test-concurrency=1 apps/web/tests/*.test.mjs",
+    "test:console": "node --test --test-concurrency=1 apps/console/migrations.test.mjs",
+    "test:migrations": "node apps/console/migration-verify.mjs",
+    "test:legacy-import": "node apps/console/legacy-import-verify.mjs",
     "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js",
     "test:browser": "node apps/web/tests/browser-smoke.mjs",
     "test:integration-browser": "node apps/web/tests/integration-browser-smoke.mjs",

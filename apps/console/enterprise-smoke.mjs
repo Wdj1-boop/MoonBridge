@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
 import { PDFDocument, StandardFonts } from "pdf-lib";
@@ -58,11 +58,28 @@ export async function enterpriseSmoke(origin) {
     const data = await response.json();
     return { status: response.status, data };
   };
+  const waitResource = async (id, token = salesToken) => {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const result = await api("runs/" + id, token);
+      if (["COMPLETED", "PARTIAL", "FAILED", "INVALIDATED"].includes(result.data.state)) return result.data;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw Error("resource completion timeout");
+  };
+  const waitOrchestration = async id => {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const rows = await api("orchestrations", salesToken);
+      const result = rows.data.find(item => item.id === id);
+      if (result && ["COMPLETED", "PARTIAL", "FAILED"].includes(result.state)) return result;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw Error("orchestration completion timeout");
+  };
   const cleanup = async () => {
     const documents = await api("rag/documents", adminToken);
     if (documents.status === 200) {
       for (const document of documents.data) {
-        if (document.title !== "客户经营统计口径") await api("rag/documents/delete", adminToken, { id: document.id });
+        if (!document.sourceRef && document.title !== "客户经营统计口径" && document.status !== "revoked") await api("rag/documents/delete", adminToken, { id: document.id });
       }
     }
     for (const [path, body] of [
@@ -83,8 +100,13 @@ export async function enterpriseSmoke(origin) {
     assert.equal(catalog.status, 200);
     assert.ok(catalog.data.interfaces.some(item => item.id === "demo.sales.orders"));
     const local = await api("integration/invoke", salesToken, { interfaceId: "demo.sales.orders", input: { customerId: "C-102", month: "2026-11" } });
-    assert.equal(local.status, 200);
-    assert.equal(local.data.output.items.length, 4);
+    assert.equal(local.status, 202);
+    const localDone = await waitResource(local.data.runId);
+    assert.equal(localDone.result.output.items.length, 4);
+    const plan = await api("plans", salesToken, { capability: "sales.customer_month", input: { customerId: "C-102", month: "2026-11", metrics: ["order_count"] } });
+    assert.equal(plan.status, 201);
+    assert.equal((await api("runs", salesToken, { planId: plan.data.id })).status, 202);
+    assert.equal((await api("runs", salesToken, { planId: plan.data.id })).status, 422);
 
     const secret = "external-smoke-token-123456";
     assert.equal((await api("integration/services/save", adminToken, { id: "mock-erp", name: "外部 Mock ERP", baseUrl, authType: "bearer", credential: secret, status: "active" })).status, 200);
@@ -94,12 +116,12 @@ export async function enterpriseSmoke(origin) {
     assert.equal((await api("integration/interfaces/save", adminToken, { id: "mock.write", serviceId: "mock-erp", module: "客户", name: "客户备注修改", description: "备注", method: "POST", path: "/external/write", action: "write", scope: "crm.customer_note_update", requestSchema: schema, responseMapping: {}, status: "active" })).status, 200);
     assert.equal((await api("integration/interfaces/save", adminToken, { id: "mock.inventory", serviceId: "mock-erp", module: "库存", name: "库存查询", description: "库存数量和仓库信息", method: "POST", path: "/external/inventory", action: "read", scope: "sales.customer_month", requestSchema: schema, responseMapping: { departmentField: "department" }, status: "active" })).status, 200);
     const external = await api("integration/invoke", salesToken, { interfaceId: "mock.orders", input: { customerId: "C-102", month: "2026-11" } });
-    assert.equal(external.status, 200);
-    assert.equal(external.data.output.items[0].orderId, "EXT1");
+    assert.equal(external.status, 202);
+    assert.equal((await waitResource(external.data.runId)).result.output.items[0].orderId, "EXT1");
     assert.equal(calls.at(-1).authorization, `Bearer ${secret}`);
     const bad = await api("integration/invoke", salesToken, { interfaceId: "mock.bad", input: { customerId: "C-102", month: "2026-11" } });
-    assert.equal(bad.status, 502);
-    assert.equal(bad.data.code, "RESPONSE_SCOPE_MISMATCH");
+    assert.equal(bad.status, 202);
+    assert.equal((await waitResource(bad.data.runId)).result.error, "RESPONSE_SCOPE_MISMATCH");
     assert.equal((await api("integration/invoke", salesToken, { interfaceId: "mock.orders", input: { month: "2026-11" } })).status, 422);
     const writePreview = await api("integration/invoke", salesToken, { interfaceId: "mock.write", input: { customerId: "C-102", month: "2026-11" } });
     assert.equal(writePreview.status, 200);
@@ -112,16 +134,19 @@ export async function enterpriseSmoke(origin) {
     const conversationId = chatConversation.data.conversationId;
     const fallback = await api("assistant/chat", salesToken, { conversationId, message: "查询库存信息" });
     assert.equal(fallback.data.state, "ORCHESTRATE_REQUIRED");
-    const assistantRun = await api("assistant/orchestrate", salesToken, { conversationId, goal: "查询库存信息" });
-    assert.equal(assistantRun.data.state, "COMPLETED");
-    assert.ok(assistantRun.data.sharedState["mock.inventory"]);
-    assert.equal(assistantRun.data.messages.at(-1).payload.orchestrationId, assistantRun.data.runId);
+    const assistantRun = await api("assistant/orchestrate", salesToken, { conversationId, goal: "查询客户 C-102 在 2026-11 的库存信息" });
+    assert.equal(assistantRun.data.state, "QUEUED", JSON.stringify(assistantRun));
+    const assistantPlanned = await waitResource(assistantRun.data.planningRunId);
+    const assistantDone = await waitOrchestration(assistantPlanned.result.orchestrationId);
+    assert.ok(Object.keys(assistantDone.shared_state).some(key => key.endsWith(":mock.inventory")), JSON.stringify(assistantDone));
+    const assistantMessages = await api("conversations/" + conversationId + "/messages", salesToken);
+    assert.equal(assistantMessages.data.at(-1).payload.orchestrationId, assistantPlanned.result.orchestrationId);
     assert.equal((await api("integration/interfaces/delete", adminToken, { id: "mock.inventory" })).status, 200);
 
     assert.equal((await api("middleware/save", adminToken, { id: "embedding-smoke", kind: "embedding", provider: "openai-compatible", url: baseUrl + "/v1", model: "bge-m3", username: "", secret, settings: {}, enabled: true })).status, 200);
     const imported = await api("rag/documents", adminToken, { title: "远程向量订单口径", fileName: "orders.md", content: "客户订单和毛利按权限口径统计。", splitMethod: "semantic", scope: "sales.customer_month" });
-    assert.equal(imported.status, 200);
-    assert.equal(imported.data.embeddingModel, "bge-m3");
+    assert.equal(imported.status, 202);
+    assert.equal((await waitResource(imported.data.runId, adminToken)).result.embeddingModel, "bge-m3");
     assert.ok(calls.some(call => call.url === "/v1/embeddings"));
     assert.equal((await api("middleware/test", adminToken, { id: "embedding-smoke" })).data.healthy, true);
     assert.equal((await api("middleware/save", adminToken, { id: "custom-search-smoke", kind: "elasticsearch", provider: "elastic", url: baseUrl, model: "", username: "", secret: "", settings: {}, enabled: true })).status, 200);
@@ -131,27 +156,53 @@ export async function enterpriseSmoke(origin) {
     assert.equal(searched.status, 200);
     assert.equal(searched.data.embeddingModel, "bge-m3");
     assert.ok(searched.data.items.length > 0);
+    assert.ok(searched.data.items.some(item => item.embedding_model === "bge-m3" && item.score > 20));
+
+    const uploadParts = ["客户订单按下单日期统计。", "毛利按已过账日期统计。"];
+    const uploadBody = uploadParts.join("\n");
+    const upload = await api("rag/uploads", adminToken, { title: "分块上传验收", fileName: "chunks.md", splitMethod: "hybrid", scope: "sales.customer_month", totalChunks: 2, totalBytes: uploadParts.reduce((sum, part) => sum + Buffer.byteLength(part), 0) });
+    assert.equal(upload.status, 200);
+    const uploadId = upload.data.id;
+    const digest = content => createHash("sha256").update(content).digest("hex");
+    assert.equal((await api("rag/uploads/" + uploadId + "/chunks", adminToken, { seq: 0, content: uploadParts[0], sha256: digest(uploadParts[0]) })).status, 200);
+    assert.equal((await api("rag/uploads/" + uploadId + "/complete", adminToken, {})).status, 422);
+    assert.equal((await api("rag/uploads/" + uploadId + "/chunks", adminToken, { seq: 1, content: uploadParts[1], sha256: digest("wrong") })).status, 422);
+    assert.equal((await api("rag/uploads/" + uploadId + "/chunks", adminToken, { seq: 1, content: uploadParts[1], sha256: digest(uploadParts[1]) })).status, 200);
+    const uploadDone = await api("rag/uploads/" + uploadId + "/complete", adminToken, {});
+    assert.equal(uploadDone.status, 202);
+    assert.equal((await waitResource(uploadDone.data.runId, adminToken)).state, "COMPLETED");
 
     const run = await api("orchestrations", salesToken, { goal: "查询中兴公司客户订单、出货和毛利并汇总" });
-    assert.equal(run.status, 200);
-    assert.equal(run.data.state, "COMPLETED");
+    assert.equal(run.status, 202);
+    const orchestrationPlanned = await waitResource(run.data.planningRunId);
+    const orchestrationDone = await waitOrchestration(orchestrationPlanned.result.orchestrationId);
+    assert.equal(orchestrationDone.state, "COMPLETED");
     const salesRuns = await api("orchestrations", salesToken);
     assert.ok(salesRuns.data[0].steps.length >= 3);
-    assert.ok(salesRuns.data[0].shared_state["demo.sales.orders"]);
-    assert.equal((await api("orchestrations", adminToken)).data.some(item => item.id === run.data.runId), false);
+    assert.ok(Object.keys(salesRuns.data[0].shared_state).some(key => key.endsWith(":demo.sales.orders")));
+    assert.equal((await api("orchestrations", adminToken)).data.some(item => item.id === orchestrationPlanned.result.orchestrationId), false);
 
     assert.equal((await api("org/roles/save", adminToken, { id: "role-smoke-child", parentId: "role-employee", name: "验收子角色", level: 20, scopes: ["model"], denied: [], status: "active" })).status, 200);
     assert.equal((await api("org/assignments/save", adminToken, { subject: "sales", department: "sales-east", roleId: "role-smoke-child" })).status, 200);
+    assert.equal((await api("org/roles/save", adminToken, { id: "role-smoke-child", parentId: "role-employee", name: "验收子角色", level: 20, scopes: [], denied: [], status: "active" })).status, 200);
+    assert.equal((await api("policy/evaluate", salesToken, { scope: "model" })).data.allowed, false);
+    assert.equal((await api("org/roles/save", adminToken, { id: "role-smoke-child", parentId: "role-employee", name: "验收子角色", level: 20, scopes: ["model"], denied: [], status: "active" })).status, 200);
+    assert.equal((await api("policy/evaluate", salesToken, { scope: "model" })).data.allowed, true);
+    assert.equal((await api("org/roles/save", adminToken, { id: "role-employee", parentId: "", name: "企业业务员", level: 10, scopes: ["sales.customer_month", "crm.customer_note_update", "procurement.supplier_month"], denied: ["sales.customer_month#posted_gross_profit"], status: "active" })).status, 200);
+    assert.ok(!(await api("me", salesToken)).data.capabilities.find(item => item.code === "sales.customer_month").metrics.includes("posted_gross_profit"));
+    assert.equal((await api("org/roles/save", adminToken, { id: "role-employee", parentId: "", name: "企业业务员", level: 10, scopes: ["sales.customer_month", "crm.customer_note_update", "procurement.supplier_month"], denied: [], status: "active" })).status, 200);
     assert.equal((await api("org/assignments/save", adminToken, { subject: "sales", department: "sales-east", roleId: "role-manager" })).status, 200);
     assert.equal((await api("org/roles", salesToken)).status, 200);
     assert.equal((await api("org/assignments/save", salesToken, { subject: "finance", department: "sales-east", roleId: "role-admin" })).status, 403);
     assert.equal((await api("org/assignments/save", adminToken, { subject: "sales", department: "sales-east", roleId: "role-employee" })).status, 200);
     assert.equal((await api("org/roles/delete", adminToken, { id: "role-smoke-child" })).status, 200);
+    assert.ok((await api("me", adminToken)).data.capabilities.some(item => item.code === "sales.customer_month"));
 
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(15000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") console.error("BROWSER", message.text()); });
     await page.goto(origin);
     await page.getByLabel("密码", { exact: true }).fill("Demo@12345");
     await page.getByRole("button", { name: "登录工作台", exact: true }).click();
@@ -165,7 +216,7 @@ export async function enterpriseSmoke(origin) {
     await page.locator(".debug-panel textarea").fill('{"customerId":"C-102","month":"2026-11"}');
     await click("执行权限校验并调用");
     await page.locator(".result-block").waitFor();
-    assert.match(await page.locator(".result-block").innerText(), /SUCCEEDED/);
+    assert.match(await page.locator(".result-block").innerText(), /COMPLETED/);
     await page.screenshot({ path: "docs/screenshots/native-integration-catalog.png", fullPage: true });
     await click("关闭弹窗");
     await page.locator(".debug-panel").waitFor({ state: "hidden" });
@@ -185,11 +236,16 @@ export async function enterpriseSmoke(origin) {
     const pdfBytes = await pdf.save();
     await page.locator('input[type="file"]').setInputFiles({ name: "guide.pdf", mimeType: "application/pdf", buffer: Buffer.from(pdfBytes) });
     await page.getByLabel("知识标题").fill("PDF 订单指南");
+    assert.equal(await page.getByRole("button", { name: "切分、向量化并写入", exact: true }).isDisabled(), false, await page.locator(".upload-panel").innerText());
     await click("切分、向量化并写入");
+    await page.waitForFunction(() => { const button = Array.from(document.querySelectorAll("button")).find(item => item.textContent === "切分、向量化并写入"); return button && button.getAttribute("aria-busy") === "false"; }, null, { timeout: 45000 });
     await page.getByText("PDF 订单指南", { exact: true }).first().waitFor();
     const docx = zipSync({ "word/document.xml": strToU8('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>供应商采购和出货统计规则</w:t></w:r></w:p></w:body></w:document>') });
     await page.locator('input[type="file"]').setInputFiles({ name: "supplier.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(docx) });
     await page.getByLabel("知识标题").fill("DOCX 采购规则");
+    const docxUpload = await page.getByRole("button", { name: "切分、向量化并写入", exact: true });
+    const formState = await page.locator(".upload-panel").innerText() + " | title=" + await page.getByLabel("知识标题").inputValue() + " | scope=" + await page.getByLabel("知识访问范围").inputValue() + " | files=" + await page.locator('input[type="file"]').evaluate(input => input.files.length);
+    assert.equal(await docxUpload.isDisabled(), false, formState);
     await click("切分、向量化并写入");
     await page.getByText("DOCX 采购规则", { exact: true }).first().waitFor();
 
