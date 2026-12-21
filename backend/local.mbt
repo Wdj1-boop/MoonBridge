@@ -40,6 +40,19 @@ async fn local_page(
     (env("MB_LOCAL_JS"), "text/javascript")
   } else if req.path == env("MB_LOCAL_CSS") {
     (env("MB_LOCAL_CSS"), "text/css")
+  } else if req.path.has_prefix("/assets/") && !req.path.contains("..") {
+    let mime = if req.path.has_suffix(".css") {
+      "text/css"
+    } else if req.path.has_suffix(".js") || req.path.has_suffix(".mjs") {
+      "text/javascript"
+    } else if req.path.has_suffix(".woff2") {
+      "font/woff2"
+    } else if req.path.has_suffix(".svg") {
+      "image/svg+xml"
+    } else {
+      "application/octet-stream"
+    }
+    (req.path, mime)
   } else {
     return false
   }

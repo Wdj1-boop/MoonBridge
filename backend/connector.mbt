@@ -390,3 +390,33 @@ async fn observe(r : Json) -> Json {
     _ => { "outcome": "UNKNOWN" }
   }
 }
+
+///|
+async fn post_model(config : Json, body : Json) -> Json {
+  let provider = s(config, "providerType")
+  let token = s(config, "apiKey")
+  let url = model_endpoint(config)
+  check(
+    valid_model_url(url, provider) &&
+    (provider == "ollama" || token.length() >= 24),
+    503,
+    "MODEL_CONFIGURATION",
+  )
+  @async.with_timeout(60000, () => {
+    let conn = if token.is_empty() {
+      @http.post_stream(url, headers={ "Content-Type": "application/json" })
+    } else {
+      @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token })
+    }
+    defer conn.close()
+    conn.write(@utf8.encode(body.stringify()))
+    let res = conn.end_request()
+    check(res.code == 200, 502, "MODEL_UPSTREAM_STATUS")
+    let buf = @buffer.Buffer()
+    while conn.read() is Some(part) {
+      check(buf.length() + part.length() <= 1048576, 502, "MODEL_UPSTREAM_LIMIT")
+      buf.write_bytesview(part)
+    }
+    @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+  })
+}

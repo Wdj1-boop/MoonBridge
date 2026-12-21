@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Boxes,
@@ -23,11 +23,20 @@ import {
   TriangleAlert,
   ChartNoAxesCombined,
   LockKeyhole,
+  MessageSquareText,
+  Plus,
+  Trash2,
+  Bot,
+  User,
+  BookOpen,
+  BrainCircuit,
+  Save,
 } from "lucide-react";
 import {
   SignIn,
   Frame,
   Empty,
+  Modal,
   Toast,
   Confirm,
   Raw,
@@ -38,10 +47,17 @@ import {
   type Item,
   type Cap,
   type Definition,
+  type ModelConfig,
+  type ModelProvider,
+  type ConversationSummary,
+  type AssistantMessage,
   label,
   fmt,
+  actorLabel,
+  departmentLabel,
 } from "./model";
 import { Brand } from "./Brand";
+import { EnterprisePage } from "./enterprise";
 import "./ui.css";
 
 let bearer = "";
@@ -62,12 +78,15 @@ async function request<T>(
     method: body ? "POST" : "GET",
     headers,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(path === "model-config/test" ? 15000 : 12000),
   });
   if (!r.headers.get("content-type")?.includes("application/json"))
     throw Error("请通过企业身份入口重新登录");
   const x = await r.json();
-  if (!r.ok) throw Error(label(x.code) + " · " + x.traceId);
+  if (!r.ok) {
+    console.warn("MoonBridge request error", x.code, x.traceId);
+    throw Error(label(x.code));
+  }
   return x;
 }
 
@@ -103,7 +122,8 @@ const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 function App() {
   const [connecting, setConnecting] = useState(true);
   const [me, setMe] = useState<Actor>(),
-    [tab, setTab] = useState("我的业务"),
+    [tab, setTab] = useState("AI 助手"),
+    [businessSection, setBusinessSection] = useState<"launch" | "records">("launch"),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
   const [items, setItems] = useState<Item[]>([]),
@@ -118,6 +138,12 @@ function App() {
     [question, setQuestion] = useState(""),
     [remote, setRemote] = useState(false),
     [defs, setDefs] = useState<Definition[]>([]),
+    [modelConfig, setModelConfig] = useState<ModelConfig>(),
+    [modelProviders, setModelProviders] = useState<ModelProvider[]>([]),
+    [modelEditorOpen, setModelEditorOpen] = useState(false),
+    [modelListOpen, setModelListOpen] = useState(false),
+    [modelListQuery, setModelListQuery] = useState(""),
+    [modelTestProvider, setModelTestProvider] = useState<ModelProvider>(),
     [spec, setSpec] = useState(""),
     [newCode, setNewCode] = useState(""),
     [report, setReport] = useState(""),
@@ -159,7 +185,15 @@ function App() {
     }[]
   >([]);
   const [binding, setBinding] = useState("");
+  const [conversationId, setConversationId] = useState("");
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [messages, setMessages] = useState<AssistantMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [conversationFilter, setConversationFilter] = useState("");
+  const [contextOpen, setContextOpen] = useState(false);
+  const messagePane = useRef<HTMLDivElement>(null);
   const right = (r: string) => !!me?.rights.includes(r);
+  const contextDocuments = messages.flatMap(message => message.payload.knowledge || []).filter((document, index, all) => all.findIndex(item => item.id === document.id) === index);
   const choose = (c?: Cap) => {
     if (localDemo) {
       setTarget(c?.subject === "supplierId" ? "V-102" : "C-102");
@@ -202,6 +236,7 @@ function App() {
     const data = await request<Actor>("me");
     setMe(data);
     setItems(await request<Item[]>("history"));
+    if (tab === "AI 助手") await ensureConversation(data.name);
     if (!data.capabilities.some((c) => c.code === code))
       choose(
         (localDemo &&
@@ -209,13 +244,179 @@ function App() {
           data.capabilities[0],
       );
   };
+  const loadConversationList = async () => {
+    setConversations(await request<ConversationSummary[]>("conversations"));
+  };
+  const ensureConversation = async (owner = me?.name || "") => {
+    if (conversationId) {
+      setMessages(await request<AssistantMessage[]>(`conversations/${conversationId}/messages`));
+      await loadConversationList();
+      return conversationId;
+    }
+    const list = await request<ConversationSummary[]>("conversations");
+    setConversations(list);
+    const storageKey = `moonbridge.native.conversation.${owner}`;
+    const saved = sessionStorage.getItem(storageKey);
+    const existing = list.find(item => item.conversationId === saved) || list[0];
+    if (existing) {
+      sessionStorage.setItem(storageKey, existing.conversationId);
+      setConversationId(existing.conversationId);
+      setMessages(await request<AssistantMessage[]>(`conversations/${existing.conversationId}/messages`));
+      return existing.conversationId;
+    }
+    const created = await request<{ conversationId: string }>("conversations", { title: "员工 AI 助手" });
+    sessionStorage.setItem(storageKey, created.conversationId);
+    setConversationId(created.conversationId);
+    setMessages([]);
+    await loadConversationList();
+    return created.conversationId;
+  };
+  const selectConversation = async (id: string) => {
+    sessionStorage.setItem(`moonbridge.native.conversation.${me?.name || ""}`, id);
+    setConversationId(id);
+    setMessages(await request<AssistantMessage[]>(`conversations/${id}/messages`));
+  };
+  const newConversation = async () => {
+    const created = await request<{ conversationId: string }>("conversations", { title: "员工 AI 助手" });
+    sessionStorage.setItem(`moonbridge.native.conversation.${me?.name || ""}`, created.conversationId);
+    setConversationId(created.conversationId);
+    setMessages([]);
+    await loadConversationList();
+  };
+  const removeConversation = async () => {
+    if (!conversationId || !(await ask("删除会话", "会话将从列表中删除，相关任务证据仍保留用于审计。", true))) return;
+    await request(`conversations/${conversationId}/delete`, {});
+    setConversationId("");
+    setMessages([]);
+    await newConversation();
+  };
+  const sendChat = async () => {
+    const message = chatInput.trim();
+    if (!message) return;
+    const id = await ensureConversation();
+    const plan = await request<unknown>("assistant/plan", { message, conversationId: id });
+    const result = await request<{ conversationId: string; state?: string; messages: AssistantMessage[] }>("assistant/chat", { conversationId: id, message, ...(plan ? { plan } : {}) });
+    setConversationId(result.conversationId);
+    if (result.state === "ORCHESTRATE_REQUIRED") {
+      const orchestrated = await request<{ messages: AssistantMessage[] }>("assistant/orchestrate", { conversationId: id, goal: message });
+      setMessages(orchestrated.messages);
+    } else {
+      setMessages(result.messages);
+    }
+    setChatInput("");
+    await loadConversationList();
+  };
+  const applyModelConfig = (data: ModelConfig, preferredId = "") => {
+    const list = data.providers || [];
+    setModelProviders(list);
+    const id = preferredId || data.savedProviderId || data.testedProviderId || data.id;
+    const selected = list.find(provider => provider.id === id) || data;
+    setModelConfig({
+      ...selected,
+      id: selected.source === "environment" ? "" : selected.id,
+      source: selected.source || "database",
+      canManage: true,
+      usable: false,
+      apiKey: "",
+      clearApiKey: false,
+    });
+  };
+  const loadModelProviders = async () => {
+    applyModelConfig(await request<ModelConfig>("model-config"));
+  };
+  const newModelProvider = () => {
+    setModelEditorOpen(true);
+    setModelConfig({
+      id: "",
+      name: "新模型供应商",
+      enabled: true,
+      providerType: "openai-compatible",
+      baseUrl: "",
+      defaultModel: "",
+      allowedModels: [],
+      availableModels: [],
+      apiKeyConfigured: false,
+      status: "active",
+      isDefault: modelProviders.length === 0,
+      healthStatus: "unknown",
+      healthError: "",
+      healthAt: "",
+      updatedAt: "",
+      source: "database",
+      canManage: true,
+      usable: false,
+      apiKey: "",
+      clearApiKey: false,
+    });
+  };
+  const saveModelConfig = async () => {
+    if (!modelConfig) return;
+    const saved = await request<ModelConfig>("model-config", {
+      id: modelConfig.id,
+      name: modelConfig.name,
+      enabled: modelConfig.enabled,
+      isDefault: modelConfig.isDefault,
+      providerType: modelConfig.providerType,
+      baseUrl: modelConfig.baseUrl,
+      defaultModel: modelConfig.defaultModel,
+      allowedModels: modelConfig.allowedModels,
+      availableModels: modelConfig.availableModels,
+      apiKey: modelConfig.apiKey || "",
+      clearApiKey: !!modelConfig.clearApiKey,
+    });
+    applyModelConfig(saved);
+    setModelEditorOpen(false);
+    setMe(await request<Actor>("me"));
+    notify("模型供应商已保存，员工将自动使用默认供应商");
+  };
+  const testModelProvider = async (id: string) => {
+    const result = await request<ModelConfig>("model-config/test", { id });
+    applyModelConfig(result, id);
+    const tested = result.providers?.find(provider => provider.id === id);
+    setModelTestProvider(tested);
+    if (result.healthy) notify("模型目录已获取，默认模型可用");
+    else setMsg(tested?.healthError || "模型连接或模型目录验证失败");
+  };
+  const discoverModelProvider = async () => {
+    if (!modelConfig) return;
+    const result = await request<{ healthy: boolean; models: string[]; error: string }>("model-config/discover", {
+      id: modelConfig.id,
+      providerType: modelConfig.providerType,
+      baseUrl: modelConfig.baseUrl,
+      apiKey: modelConfig.apiKey || "",
+    });
+    setModelConfig({ ...modelConfig, availableModels: result.models });
+    if (result.healthy) notify(`已获取 ${result.models.length} 个可用模型，可选择或手动输入`);
+    else setMsg(result.error);
+  };
+  const defaultModelProvider = async (id: string) => {
+    const result = await request<ModelConfig>("model-config/default", { id });
+    applyModelConfig(result, id);
+    setMe(await request<Actor>("me"));
+    notify("默认模型供应商已切换");
+  };
+  const deleteModelProvider = async (provider: ModelProvider) => {
+    setModelEditorOpen(false);
+    if (!(await ask("删除模型供应商", `确认删除“${provider.name}”？默认供应商不能直接删除。`, true))) return;
+    const result = await request<ModelConfig>("model-config/delete", { id: provider.id });
+    applyModelConfig(result);
+    setMe(await request<Actor>("me"));
+    notify("模型供应商已删除");
+  };
+
+  const assistantMetric = (metric: any) => {
+    if (metric.amounts) return Object.entries(metric.amounts).map(([currency, value]) => `${value} ${currency}`).join(" / ");
+    return `${metric.value ?? "—"}${metric.unit || ""}`;
+  };
   const load = async (t: string) => {
     setTab(t);
     if (t === tab) notify("");
     open();
     setReport("");
     await refresh();
+    if (t === "AI 助手") await ensureConversation();
     if (t === "能力管理") setDefs(await request<Definition[]>("definitions"));
+    if (t === "模型配置") await loadModelProviders();
     if (t === "访问治理" && right("audit"))
       setBindings(await request("bindings"));
     if (t === "运行监控") setReport(pretty(await request("metrics")));
@@ -239,6 +440,25 @@ function App() {
       await refresh();
     }).finally(() => setConnecting(false));
   }, []);
+  useEffect(() => {
+    const pane = messagePane.current;
+    if (pane) pane.scrollTo({ top: pane.scrollHeight, behavior: "smooth" });
+  }, [conversationId, messages.length, messages.at(-1)?.payload.state]);
+
+  useEffect(() => {
+    if (tab !== "AI 助手" || !conversationId) return;
+    const pending = messages.some(message => ["QUEUED", "RUNNING", "COMMITTING"].includes(message.payload.state || ""));
+    if (!pending) return;
+    let active = true;
+    const timer = setInterval(async () => {
+      try {
+        const next = await request<AssistantMessage[]>(`conversations/${conversationId}/messages`);
+        if (active) setMessages(next);
+      } catch { /* Keep the last authorized conversation state. */ }
+    }, 1000);
+    return () => { active = false; clearInterval(timer); };
+  }, [tab, conversationId, messages]);
+
   useEffect(() => {
     if (
       !item ||
@@ -310,6 +530,7 @@ function App() {
       item.rev,
     );
     open(v);
+    if (tab === "我的业务") setBusinessSection("records");
     await refresh();
     notify(title + "请求已处理");
   };
@@ -406,9 +627,12 @@ function App() {
     manual = op || item?.kind === "tickets";
   const state = item?.state;
   const tabs = [
+    "AI 助手",
+    "知识库",
     "我的业务",
+    "Agent 协作",
     "审批与处理",
-    ...(right("catalog") ? ["能力管理"] : []),
+    ...(right("catalog") ? ["接口编排", "组织权限", "中间件", "能力管理", "模型配置"] : []),
     "访问治理",
     ...(right("operate") ? ["运行监控"] : []),
   ];
@@ -467,7 +691,146 @@ function App() {
         />
       )}
       <fieldset disabled={busy} className="stack" aria-busy={busy}>
-        {tab === "我的业务" && (
+        {tab === "AI 助手" && (
+          <section className="assistant-layout">
+            <aside className="conversation-sidebar card">
+              <div className="row"><h2><MessageSquareText />会话</h2><button className="icon" title="新建会话" aria-label="新建会话" onClick={() => task(newConversation)}><Plus /></button></div>
+              <input className="conversation-search" aria-label="搜索会话" value={conversationFilter} onChange={event => setConversationFilter(event.target.value)} placeholder="搜索当前账号的会话" />
+              <div className="conversation-list">
+                {conversations.filter(conversation => conversation.title.toLowerCase().includes(conversationFilter.toLowerCase())).map(conversation => <button key={conversation.conversationId} className={conversation.conversationId === conversationId ? "conversation-link active" : "conversation-link"} onClick={() => task(() => selectConversation(conversation.conversationId))}><strong>{conversation.title}</strong><small>{fmt(conversation.updatedAt)}</small></button>)}
+              </div>
+              {conversationId && <button className="ghost danger" onClick={() => task(removeConversation)}><Trash2 />删除当前会话</button>}
+            </aside>
+            <article className="assistant-console card" data-conversation-id={conversationId}>
+              <div className="assistant-console-head"><div><span className="eyebrow">PERMISSION-AWARE AI</span><h2><Bot />员工 AI 助手</h2><p>只使用当前员工与 Agent 交集权限内的知识、指标和接口。</p></div><div className="assistant-head-actions"><button className="ghost" onClick={() => setContextOpen(true)}><BookOpen />上下文与证据</button><span className={"badge " + (me.model?.usable ? "green" : "amber")}>{me.model?.usable ? `${me.model.defaultModel} · 模型已启用` : "本地规则 · 未启用模型"}</span></div></div>
+              <div className="assistant-messages" aria-live="polite" ref={messagePane}>
+                {!messages.length && <Empty title="直接告诉 AI 你的任务">例如“查询中兴公司上月的订单、出货和毛利”，或“把 C-102 的备注改为每周三对账”。</Empty>}
+                {messages.map(message => <div key={message.id} className={"assistant-message " + message.role}>
+                  <div className="assistant-message-role">{message.role === "user" ? <User /> : <Bot />}<span>{message.role === "user" ? "你" : "AI 助手"}</span><small>{fmt(message.createdAt)}</small></div>
+                  <div className="assistant-bubble"><p>{message.content}</p>
+                    {message.role === "assistant" && <small className="assistant-planner">{message.payload.plannerMode === "model" ? "默认模型规划" : message.payload.plannerMode === "orchestrator" ? "多 Agent 编排" : message.payload.plannerMode === "system" ? "系统状态" : "本地规则规划"}</small>}
+                    {!!message.payload.knowledge?.length && <details className="assistant-knowledge"><summary><BookOpen />权限内知识引用（{message.payload.knowledge.length}）</summary>{message.payload.knowledge.map(document => <div key={document.id}><strong>{document.title}</strong><p>{document.content}</p></div>)}</details>}
+                    {message.payload.runId && <div className="assistant-task"><div className="row"><Status value={message.payload.state || message.payload.run?.state || "QUEUED"} />{message.payload.run && <button className="ghost" onClick={() => open(message.payload.run)}>查看任务证据 <ArrowRight /></button>}</div>{!!message.payload.run?.result?.metrics?.length && <div className="assistant-metrics">{message.payload.run.result.metrics.map((metric: any) => <div key={metric.code}><small>{label(metric.code)}</small><strong>{assistantMetric(metric)}</strong></div>)}</div>}</div>}
+                    {message.payload.orchestrationId && <div className="assistant-task"><div className="row"><Status value={message.payload.state || "COMPLETED"} /><span className="scope-chip">{message.payload.steps?.length || 0} 个步骤</span></div><details><summary>查看编排结果与共享状态</summary><pre>{pretty(message.payload.sharedState || {})}</pre></details></div>}
+                    {message.payload.operationId && <div className="assistant-task"><div className="row"><Status value={message.payload.state || message.payload.operation?.state || "PREVIEWED"} />{message.payload.operation && <button className="ghost" onClick={() => open(message.payload.operation)}>查看预检差异 <ArrowRight /></button>}</div></div>}
+                  </div>
+                </div>)}
+              </div>
+              <form className="assistant-composer" onSubmit={event => { event.preventDefault(); void task(sendChat); }}>
+                <textarea aria-label="向 AI 提问或下发任务" required maxLength={3000} value={chatInput} onChange={event => setChatInput(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && chatInput.trim()) { event.preventDefault(); void task(sendChat); } }} placeholder="询问公司信息，或下发权限范围内的业务任务…" />
+                <div className="assistant-composer-foot">{!messages.length && <div className="assistant-suggestions">{["你能做什么？", "查询中兴公司上月的订单、出货和毛利", "把 C-102 的备注改为每周三对账"].map(text => <button type="button" key={text} onClick={() => setChatInput(text)}>{text}</button>)}</div>}<button className="primary" type="submit" disabled={!chatInput.trim()}><Send />发送</button></div>
+              </form>
+            </article>
+            {contextOpen && <Modal title="AI 运行与引用证据" close={() => setContextOpen(false)}>
+              <div className="assistant-context-modal">
+                <div className="context-summary"><div><small>当前模型</small><strong>{me.model?.usable ? me.model.defaultModel : "本地规则规划器"}</strong></div><div><small>会话消息</small><strong>{messages.length}</strong></div><div><small>知识引用</small><strong>{contextDocuments.length}</strong></div></div>
+                <section><h3>权限与运行边界</h3><p>当前部门：{departmentLabel(me.department)}。仅可调用当前员工与 Agent 交集权限内的知识、指标和接口，写操作只生成预检。</p><div className="context-capabilities">{caps.map(capability => <span className="scope-chip" key={capability.code}>{capability.name}</span>)}</div></section>
+                <section><h3>知识引用</h3>{contextDocuments.length ? contextDocuments.map(document => <details key={document.id}><summary>{document.title}</summary><p>{document.content}</p></details>) : <Empty title="当前会话暂无知识引用" />}</section>
+                <section><h3>近期上下文</h3><div className="context-message-list">{messages.slice(-6).map(message => <div key={message.id}><strong>{message.role === "user" ? "你" : "AI 助手"}</strong><p>{message.content}</p>{message.payload.run && <button className="ghost" onClick={() => { setContextOpen(false); open(message.payload.run); }}>查看任务证据</button>}{message.payload.operation && <button className="ghost" onClick={() => { setContextOpen(false); open(message.payload.operation); }}>查看预检差异</button>}</div>)}</div></section>
+              </div>
+            </Modal>}
+          </section>
+        )}
+        {tab === "模型配置" && modelConfig && (
+          <div className="model-providers-page">
+            <div className="model-provider-toolbar">
+              <div><span className="eyebrow">MODEL PROVIDERS</span><p>集中管理模型服务、密钥、连接状态和默认路由。</p></div>
+              <button className="primary" onClick={newModelProvider}><Plus />新增供应商</button>
+            </div>
+            <div className="model-security-note"><ShieldCheck /><span>API Key 在服务端加密保存，页面只显示配置状态，不返回明文。员工会话自动使用默认供应商。</span></div>
+            {!modelProviders.length && <Empty title="尚未登记模型供应商">新增远程 API 或本地 Ollama，首个供应商会自动成为默认项。</Empty>}
+            <section className="model-provider-grid" aria-label="模型供应商列表">
+              {modelProviders.map(provider => <article key={provider.id} className="model-provider-card" data-provider-id={provider.id}>
+                <div className="model-provider-head">
+                  <span className="model-provider-icon"><BrainCircuit /></span>
+                  <div><strong>{provider.name}</strong><small>{provider.providerType === "ollama" ? "本地 Ollama" : "OpenAI 兼容 API"} · {provider.id}</small></div>
+                  <div className="provider-badges">{provider.isDefault && <span className="badge blue">默认供应商</span>}<span className={"badge " + (provider.enabled ? "green" : "grey")}>{provider.enabled ? "已启用" : "已停用"}</span></div>
+                </div>
+                <dl className="model-provider-details">
+                  <div><dt>API 地址</dt><dd title={provider.baseUrl}>{provider.baseUrl}</dd></div>
+                  <div><dt>默认模型</dt><dd>{provider.defaultModel}</dd></div>
+                  <div><dt>允许模型</dt><dd>{provider.allowedModels.length ? provider.allowedModels.join("、") : provider.defaultModel}</dd></div>
+                  <div><dt>连接状态</dt><dd><span className={"badge " + (provider.healthStatus === "ready" ? "green" : provider.healthStatus === "error" ? "red" : "grey")}>{provider.healthStatus === "ready" ? "连接正常" : provider.healthStatus === "error" ? "连接失败" : "尚未测试"}</span></dd></div>
+                </dl>
+                <div className="model-provider-actions">
+                  <button onClick={() => { setModelTestProvider(provider); void task(() => testModelProvider(provider.id)); }}><Activity />测试连接</button>
+                  <button onClick={() => { setModelConfig({ ...provider, source: "database", canManage: true, usable: false, apiKey: "", clearApiKey: false }); setModelEditorOpen(true); }}>编辑</button>
+                </div>
+              </article>)}
+            </section>
+            {modelEditorOpen && <Modal title={modelConfig.id ? "编辑模型供应商" : "新增模型供应商"} close={() => setModelEditorOpen(false)}>
+              <form className="model-editor-form" onSubmit={event => { event.preventDefault(); void task(saveModelConfig); }}>
+                <div className="model-form-grid">
+                  <label>供应商名称
+                    <input aria-label="供应商名称" required maxLength={100} value={modelConfig.name} onChange={event => setModelConfig({ ...modelConfig, name: event.target.value })} placeholder="生产 DeepSeek / 本地 Ollama" />
+                  </label>
+                  <label>供应商类型
+                    <select aria-label="模型接入方式" value={modelConfig.providerType} onChange={event => setModelConfig({ ...modelConfig, providerType: event.target.value as ModelConfig["providerType"] })}>
+                      <option value="openai-compatible">OpenAI 兼容 API</option>
+                      <option value="ollama">本地大模型 · Ollama</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="qwen">通义千问 · Qwen</option>
+                      <option value="doubao">豆包 · Doubao</option>
+                      <option value="azure-openai">Azure OpenAI</option>
+                      <option value="custom">自定义 OpenAI 兼容服务</option>
+                    </select>
+                  </label>
+                </div>
+                <label>API Base URL
+                  <input aria-label="模型服务地址" required maxLength={1000} value={modelConfig.baseUrl} onChange={event => setModelConfig({ ...modelConfig, baseUrl: event.target.value })} placeholder={modelConfig.providerType === "ollama" ? "http://127.0.0.1:11434/v1" : "https://api.example.com/v1"} />
+                  <small>OpenAI 兼容端点，支持根地址、/v1 或完整 /chat/completions；本地 HTTP 仅允许回环地址。</small>
+                </label>
+                <div className="model-discovery-inline"><div><strong>从供应商获取模型目录</strong><small>{modelConfig.availableModels.length ? `已获取 ${modelConfig.availableModels.length} 个模型，可在下方选择或手动输入` : "填写地址和密钥后获取，无需先保存供应商"}</small></div><button type="button" onClick={() => task(discoverModelProvider)}><Activity />获取模型列表</button></div>
+                <div className="model-form-grid">
+                  <label>API Key
+                    <input aria-label="模型 API Key" type="password" autoComplete="new-password" maxLength={4096} value={modelConfig.apiKey || ""} onChange={event => setModelConfig({ ...modelConfig, apiKey: event.target.value, clearApiKey: false })} placeholder={modelConfig.apiKeyConfigured ? "已保存，留空保持不变" : modelConfig.providerType === "ollama" ? "本地模型可留空" : "输入供应商 API Key"} />
+                    <small>只用于服务端调用，加密保存，不回显。</small>
+                  </label>
+                  <label>默认模型
+                    <div className="model-combobox">
+                      <input aria-label="默认模型名称" required maxLength={190} value={modelConfig.defaultModel} onFocus={() => { setModelListQuery(""); setModelListOpen(true); }} onChange={event => { setModelConfig({ ...modelConfig, defaultModel: event.target.value }); setModelListQuery(event.target.value); setModelListOpen(true); }} onBlur={() => setTimeout(() => setModelListOpen(false), 150)} placeholder={modelConfig.providerType === "ollama" ? "deepseek-r1:14b" : "gpt-4o-mini"} />
+                      <button type="button" aria-label="展开模型列表" onClick={() => { setModelListQuery(""); setModelListOpen(!modelListOpen); }}><ChevronDown /></button>
+                      {modelListOpen && <div className="model-combobox-menu" role="listbox">
+                        {modelConfig.availableModels.filter(model => model.toLowerCase().includes(modelListQuery.toLowerCase())).map(model => <button type="button" role="option" aria-selected={model === modelConfig.defaultModel} key={model} onMouseDown={event => event.preventDefault()} onClick={() => { setModelConfig({ ...modelConfig, defaultModel: model }); setModelListOpen(false); }}>{model}</button>)}
+                        {!modelConfig.availableModels.filter(model => model.toLowerCase().includes(modelListQuery.toLowerCase())).length && <span>无匹配模型，可继续手动输入</span>}
+                      </div>}
+                    </div>
+                    <small>点击箭头查看全部模型，输入时用于筛选，也支持自定义模型 ID。</small>
+                  </label>
+                </div>
+                <label>允许模型（逗号分隔）
+                  <input aria-label="允许模型列表" value={modelConfig.allowedModels.join(", ")} onChange={event => setModelConfig({ ...modelConfig, allowedModels: event.target.value.split(",").map(item => item.trim()).filter(Boolean) })} placeholder="留空则使用默认模型" />
+                  <small>限制此供应商可被 Agent 使用的模型范围。</small>
+                </label>
+                <div className="model-form-options">
+                  <label className="check"><input type="checkbox" checked={modelConfig.enabled} onChange={event => setModelConfig({ ...modelConfig, enabled: event.target.checked })} />启用默认模型</label>
+                  <label className="check"><input type="checkbox" disabled={modelConfig.isDefault} checked={modelConfig.isDefault} onChange={event => setModelConfig({ ...modelConfig, isDefault: event.target.checked })} />设为默认供应商</label>
+                  <label className="check"><input type="checkbox" disabled={!modelConfig.apiKeyConfigured} checked={!!modelConfig.clearApiKey} onChange={event => setModelConfig({ ...modelConfig, clearApiKey: event.target.checked, apiKey: "" })} />清除已保存密钥</label>
+                </div>
+                {modelConfig.source === "environment" && <p className="model-form-notice">当前值来自环境变量，保存后会建立独立的供应商配置。</p>}
+                <div className="model-editor-actions">
+                  <div>{modelConfig.id && !modelConfig.isDefault && <button type="button" className="danger" onClick={() => task(() => deleteModelProvider(modelConfig))}><Trash2 />删除供应商</button>}</div>
+                  <div className="actions end"><button type="button" onClick={() => setModelEditorOpen(false)}>取消</button><button className="primary" type="submit"><Save />{modelConfig.id ? "保存修改" : "创建供应商"}</button></div>
+                </div>
+              </form>
+            </Modal>}
+            {modelTestProvider && <Modal title={`${modelTestProvider.name} · 连接测试`} close={() => setModelTestProvider(undefined)}>
+              <div className="model-test-result">
+                {busy ? <div className="model-test-banner"><LoaderCircle className="spin" /><strong>正在验证模型连接</strong><small>正在获取模型目录并验证默认模型，最长约 6 秒</small></div> : <div className={"model-test-banner " + (modelTestProvider.healthStatus === "ready" ? "success" : "failure")}>
+                  {modelTestProvider.healthStatus === "ready" ? <Check /> : <TriangleAlert />}
+                  <strong>{modelTestProvider.healthStatus === "ready" ? "连接正常" : "连接失败"}</strong>
+                  <small>{modelTestProvider.healthStatus === "ready" ? "模型目录已获取，默认模型可用" : modelTestProvider.healthError || "请检查配置后重试"}</small>
+                </div>}
+                <section><h3>配置模型</h3><div className="model-chip-list">{(modelTestProvider.availableModels.length ? modelTestProvider.availableModels : modelTestProvider.allowedModels.length ? modelTestProvider.allowedModels : [modelTestProvider.defaultModel]).map(model => <span key={model}>{model}</span>)}</div></section>
+                <details className="model-test-details"><summary>查看供应商配置（已脱敏）</summary><dl><div><dt>类型</dt><dd>{modelTestProvider.providerType}</dd></div><div><dt>地址</dt><dd>{modelTestProvider.baseUrl}</dd></div><div><dt>凭据</dt><dd>{modelTestProvider.apiKeyConfigured ? "已配置" : "未配置"}</dd></div></dl></details>
+                <div className="actions end"><button onClick={() => task(() => testModelProvider(modelTestProvider.id))}><Activity />重新测试</button><button className="primary" onClick={() => setModelTestProvider(undefined)}>完成</button></div>
+              </div>
+            </Modal>}
+          </div>
+        )}
+        {["接口编排", "知识库", "Agent 协作", "组织权限", "中间件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} />}
+        {tab === "我的业务" && <div className="agent-subtabs" role="tablist" aria-label="我的业务工作区"><button role="tab" aria-selected={businessSection === "launch"} className={businessSection === "launch" ? "active" : ""} onClick={() => { setBusinessSection("launch"); open(); }}>发起业务</button><button role="tab" aria-selected={businessSection === "records"} className={businessSection === "records" ? "active" : ""} onClick={() => setBusinessSection("records")}>最近任务 <span>{records.length}</span></button></div>}
+        {tab === "我的业务" && businessSection === "launch" && (
           <div className="columns">
             <article className="composer">
               <div className="row">
@@ -713,6 +1076,7 @@ function App() {
                   onClick={() =>
                     task(async () => {
                       open(await request<Item>("runs", { planId: item.id }));
+                      setBusinessSection("records");
                       await refresh();
                     })
                   }
@@ -853,7 +1217,7 @@ function App() {
             )}
           </article>
         )}
-        {["我的业务", "审批与处理"].includes(tab) && (
+        {(tab === "审批与处理" || (tab === "我的业务" && businessSection === "records")) && (
           <HistoryList
             key={tab}
             records={records}
@@ -888,10 +1252,10 @@ function App() {
                     <Status value={d.status} />
                   </div>
                   <small className="mono">
-                    {d.code} · v{d.version}
+                    版本 {d.version} · <span title={d.code}>能力编码</span>
                   </small>
                   <div className="row">
-                    <small>创建人 · {d.author}</small>
+                    <small>创建人 · {actorLabel(d.author)}</small>
                     <div className="actions">
                       <button
                         onClick={() => {
@@ -921,8 +1285,8 @@ function App() {
                                   if (
                                     await ask(
                                       label(v) + "能力",
-                                      d.code +
-                                        " · v" +
+                                      String(d.spec.name || d.code) +
+                                        " · 版本 " +
                                         d.version +
                                         (v === "suspend"
                                           ? "。停用后，用户将无法发起新查询。"
@@ -1044,7 +1408,7 @@ function App() {
                         setReport("");
                       }}
                     >
-                      <option value="">当前身份 · {me.name}</option>
+                      <option value="">当前身份 · {actorLabel(me.name)}（{me.name}）</option>
                       {bindings.map((v) => (
                         <option
                           key={v.id}
@@ -1053,7 +1417,7 @@ function App() {
                             !v.active || Date.parse(v.valid_until) <= Date.now()
                           }
                         >
-                          {v.subject} · {v.client} · {v.agent || "工作台"} ·{" "}
+                          {actorLabel(v.subject)}（{v.subject}） · {v.client === "console" ? "企业工作台" : v.client} · {v.agent || "默认代理"} ·{" "}
                           {fmt(v.valid_until)}
                         </option>
                       ))}
@@ -1061,11 +1425,11 @@ function App() {
                   </label>
                 )}
                 <label>
-                  能力编码
+                  权限能力
                   <input
                     list="capcodes"
                     required
-                    placeholder="选择或输入能力编码"
+                    placeholder="选择业务能力或输入权限编码"
                     value={scope}
                     onChange={(e) => {
                       setScope(e.target.value);

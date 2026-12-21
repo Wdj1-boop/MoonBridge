@@ -24,8 +24,15 @@ import {
   TriangleAlert,
   CheckCircle2,
   ChevronDown,
+  MessageSquareText,
+  BrainCircuit,
+  BookOpen,
+  Bot,
+  Network,
+  Database,
 } from "lucide-react";
 import { Brand, Bridge } from "./Brand";
+import { departmentLabel } from "./model";
 
 export function ErrorText({ children }: { children: ReactNode }) {
   return (
@@ -291,18 +298,39 @@ export function Empty({
   );
 }
 const icons: Record<string, typeof Shield> = {
+  "AI 助手": MessageSquareText,
   我的业务: LayoutDashboard,
   审批与处理: ClipboardCheck,
   运行监控: ChartNoAxesCombined,
   访问治理: Shield,
   能力管理: Boxes,
+  模型配置: BrainCircuit,
+  接口编排: Network,
+  知识库: BookOpen,
+  "Agent 协作": Bot,
+  组织权限: Building2,
+  中间件: Database,
 };
+const navGroups = [
+  { title: "工作空间", items: ["AI 助手", "我的业务", "知识库", "Agent 协作"] },
+  { title: "接入与集成", items: ["接口编排", "中间件"] },
+  { title: "模型与能力", items: ["模型配置", "能力管理"] },
+  { title: "组织与权限", items: ["组织权限", "访问治理"] },
+  { title: "运行与审计", items: ["审批与处理", "运行监控"] },
+];
 const summaries: Record<string, string> = {
+  "AI 助手": "通过自然语言查询知识并执行权限内任务。",
   我的业务: "选择业务能力，核对条件后发起查询或变更。",
   审批与处理: "核对变更差异、处理审批和需要人工确认的任务。",
   运行监控: "查看任务状态、事件投递和写入开关。",
   访问治理: "核验人员、客户端和代理共同拥有的权限。",
   能力管理: "查看业务定义，管理草稿、审核和发布。",
+  模型配置: "配置员工 AI 助手统一使用的远程或本地默认模型。",
+  接口编排: "按服务和模块登记接口契约，执行权限内调用与任务编排。",
+  知识库: "导入文档、切分向量化并检索权限内知识。",
+  "Agent 协作": "注册 Agent，自动规划任务并共享执行状态。",
+  组织权限: "配置可继承角色、显式拒绝和部门人员授权。",
+  中间件: "配置向量模型、数据库、缓存、对象存储和消息组件。",
 };
 type FrameProps = {
   name: string;
@@ -337,15 +365,15 @@ export function Frame({
         <Building2 />
         <div>
           <small>当前部门</small>
-          <b>{department}</b>
+          <b title={department}>{departmentLabel(department)}</b>
         </div>
       </div>
       <nav aria-label="主导航">
-        {["业务工作区", "配置与治理"].map((title, i) => (
-          <div key={title}>
-            <div className="navLabel">{title}</div>
+        {navGroups.map(group => (
+          <div key={group.title}>
+            <div className="navLabel">{group.title}</div>
             {tabs
-              .filter((_, k) => (i ? k >= 2 : k < 2))
+              .filter(t => group.items.includes(t))
               .map((t) => {
                 const Icon = icons[t];
                 return (

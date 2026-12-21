@@ -16,6 +16,23 @@ const host = "127.0.0.1",
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw Error("Invalid PORT");
 const origin = "http://" + host + ":" + port;
+const modelEnv = Object.fromEntries(
+  ["MB_MODEL_ENABLED", "MB_MODEL_URL", "MB_MODEL_NAME", "MB_MODEL_TOKEN"].map(
+    (key) => [key, env[key] || ""],
+  ),
+);
+const modelEnabled = modelEnv.MB_MODEL_ENABLED === "true";
+if (modelEnabled) {
+  const url = new URL(modelEnv.MB_MODEL_URL);
+  const loopback = ["127.0.0.1", "localhost", "::1"].includes(url.hostname);
+  if (
+    !modelEnv.MB_MODEL_NAME.trim() ||
+    (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+  )
+    throw Error(
+      "Native model requires a name and an HTTPS chat/completions URL (HTTP is loopback-only)",
+    );
+}
 const exe = win ? ".exe" : "";
 const pgBin = env.MB_LOCAL_PG_BIN || path.join(root, "pg", "bin");
 const data = path.join(root, "db");
@@ -117,6 +134,15 @@ async function provision() {
       "002_catalog",
       "003_runtime",
       "004_steps",
+      "005_assistant",
+      "006_model_config",
+      "007_model_providers",
+      "008_enterprise",
+      "009_enterprise_grants",
+      "010_hybrid_chunks",
+      "011_model_provider_types",
+      "012_model_provider_check_cleanup",
+      "013_model_provider_scalar_values",
     ])
       await db.query(
         fs
@@ -135,9 +161,11 @@ async function provision() {
       "crm.customer_note_update",
       "procurement.supplier_month",
     ];
+    const model = ["model"];
     const roles = {
       admin: [
         ...sales,
+        ...model,
         "approve",
         "operate",
         "resolve",
@@ -145,17 +173,18 @@ async function provision() {
         "publish",
         "audit",
       ],
-      sales,
-      finance: [...sales, "approve", "publish", "audit"],
+      sales: [...sales, ...model],
+      finance: [...sales, ...model, "approve", "publish", "audit"],
     };
     for (const [name, scopes] of Object.entries(roles)) {
       const token = derive("user:" + name);
+      const delegated = [...scopes, "org.manage"];
       tokens["MB_LOCAL_" + name.toUpperCase()] = token;
       await db.query(
-        "insert into bridge.bindings as b(subject,department,client,token_hash,person_scopes,client_scopes,agent_scopes,valid_until) values($1,'sales-east','console',sha256(convert_to($2,'UTF8')),$3,$3,$3,'infinity') " +
+        "insert into bridge.bindings as b(subject,department,client,token_hash,person_scopes,client_scopes,agent_scopes,valid_until) values($1,'sales-east','console',sha256(convert_to($2,'UTF8')),$3,$4,$4,'infinity') " +
           "on conflict(subject,client,agent) do update set token_hash=excluded.token_hash,person_scopes=excluded.person_scopes,client_scopes=excluded.client_scopes,agent_scopes=excluded.agent_scopes " +
-          "where b.token_hash is distinct from excluded.token_hash or b.person_scopes is distinct from excluded.person_scopes",
-        [name, token, scopes],
+          "where b.token_hash is distinct from excluded.token_hash or b.person_scopes is distinct from excluded.person_scopes or b.client_scopes is distinct from excluded.client_scopes or b.agent_scopes is distinct from excluded.agent_scopes",
+        [name, token, scopes, delegated],
       );
     }
     await db.query(
@@ -167,6 +196,43 @@ async function provision() {
         "grant usage on schema sandbox to mb_local_runtime; grant select on all tables in schema sandbox to mb_local_runtime; " +
         "grant update on sandbox.customer to mb_local_runtime; grant insert on sandbox.receipts to mb_local_runtime;",
     );
+    const knowledge = [
+      { id: "demo-customer-guide", scope: "sales.customer_month", title: "客户经营查询口径", content: "中兴公司演示客户编号 C-102。订单按 placedAt 统计，出货单按 shippedAt 统计，毛利按已过账日期 postedAt 统计；月份使用 Asia/Shanghai 时区。" },
+      { id: "demo-note-policy", scope: "crm.customer_note_update", title: "客户备注变更规则", content: "客户备注修改属于 R2 高风险写操作。AI 只能生成预检，必须由有权限的独立审批人复核后才能提交，结果未知时只查证不重复写入。" },
+      { id: "demo-supplier-guide", scope: "procurement.supplier_month", title: "供应商采购查询口径", content: "演示供应商编号 V-102，采购数量按采购订单统计，只允许查询当前员工与 Agent 交集权限内的数据。" },
+      { id: "demo-finance-private", scope: "sales.customer_month", department: "finance-only", title: "财务隔离文档", content: "该文档用于验证部门隔离，不属于 sales-east 员工可见知识。" },
+    ];
+    for (const doc of knowledge) await db.query("insert into bridge.knowledge_documents(id,department,scope,title,content) values($1,$2,$3,$4,$5) on conflict(id) do update set department=excluded.department,scope=excluded.scope,title=excluded.title,content=excluded.content", [doc.id, doc.department || "sales-east", doc.scope, doc.title, doc.content]);
+    await db.query("update bridge.conversations c set deleted=true,updated=now() where c.title='员工 AI 助手' and not c.deleted and not exists(select 1 from bridge.assistant_messages m where m.conversation=c.id)");
+
+    const orgRoles = [
+      { id: "role-employee", parentId: null, name: "企业业务员", level: 10, scopes: sales, denied: [] },
+      { id: "role-manager", parentId: "role-employee", name: "部门负责人", level: 50, scopes: ["org.manage"], denied: [] },
+      { id: "role-admin", parentId: "role-manager", name: "系统管理员", level: 100, scopes: ["approve", "operate", "resolve", "catalog", "publish", "audit", "model"], denied: [] },
+    ];
+    for (const role of orgRoles) await db.query("insert into bridge.org_roles(id,parent_id,name,level,scopes,denied) values($1,$2,$3,$4,$5,$6) on conflict(id) do nothing", [role.id, role.parentId, role.name, role.level, role.scopes, role.denied]);
+    const agents = [
+      { id: "agent-coordinator", name: "任务编排器", role: "coordinator", scopes: sales },
+      { id: "agent-executor", name: "业务接口执行 Agent", role: "executor", scopes: sales },
+      { id: "agent-summarizer", name: "结果汇总 Agent", role: "summarizer", scopes: sales },
+    ];
+    for (const agent of agents) await db.query("insert into bridge.agent_registry(id,name,role,scopes) values($1,$2,$3,$4) on conflict(id) do nothing", [agent.id, agent.name, agent.role, agent.scopes]);
+    await db.query("insert into bridge.service_catalog(id,name,base_url) values('demo-erp','本地 ERP 沙箱','http://127.0.0.1:3210') on conflict(id) do nothing");
+    const objectSchema = (subject) => ({ type: "object", properties: { [subject]: { type: "string" }, month: { type: "string" } }, required: [subject, "month"], additionalProperties: false });
+    const interfaces = [
+      { id: "demo.customer.resolve", module: "客户", name: "客户信息定位", description: "根据客户编号定位客户信息", path: "/resolve", schema: { type: "object", properties: { customerId: { type: "string" } }, required: ["customerId"], additionalProperties: false } },
+      { id: "demo.sales.orders", module: "销售", name: "客户订单查询", description: "查询客户订单和出货订单数据", path: "/orders", schema: objectSchema("customerId") },
+      { id: "demo.sales.shipments", module: "销售", name: "客户出货查询", description: "查询客户出货单和发货数据", path: "/shipments", schema: objectSchema("customerId") },
+      { id: "demo.finance.postings", module: "财务", name: "客户毛利查询", description: "查询客户利润、毛利和财务入账数据", path: "/postings", schema: objectSchema("customerId") },
+      { id: "demo.procurement.purchases", module: "采购", name: "供应商采购查询", description: "查询供应商采购订单", path: "/purchases", scope: "procurement.supplier_month", schema: objectSchema("supplierId") },
+    ];
+    for (const item of interfaces) await db.query("insert into bridge.interface_catalog(id,service_id,module,name,description,method,path,scope,request_schema) values($1,'demo-erp',$2,$3,$4,'POST',$5,$6,$7) on conflict(id) do nothing", [item.id, item.module, item.name, item.description, item.path, item.scope || "sales.customer_month", JSON.stringify(item.schema)]);
+    const demoDocumentId = "00000000-0000-4000-8000-000000000001";
+    const demoContent = "客户订单按 placedAt 统计，出货单按 shippedAt 统计，毛利和利润按已过账日期 postedAt 统计。查询必须使用员工所属部门和权限范围内的数据。";
+    const demoVector = ["订单", "出货", "利润", "客户", "供应商", "权限", "模型", "备注", "采购", "财务", "合同", "库存", "员工", "部门", "任务", "知识"].map(keyword => demoContent.includes(keyword) ? 1000 : 0);
+    await db.query("insert into bridge.rag_documents(id,department,scope,title,file_name,split_method,embedding_model) values($1,'sales-east','sales.customer_month','客户经营统计口径','customer-guide.md','semantic','local-keywords-v1') on conflict(id) do nothing", [demoDocumentId]);
+    await db.query("insert into bridge.rag_chunks(document_id,seq,content,embedding) values($1,0,$2,$3) on conflict(document_id,seq) do nothing", [demoDocumentId, demoContent, JSON.stringify(demoVector)]);
+
     const { rows } = YAML.parse(
       fs.readFileSync("docs/design/erp-pilot.yaml", "utf8"),
     );
@@ -209,8 +275,11 @@ async function main() {
   const existing = await health();
   if (existing?.localDemo && existing?.service === "MoonBridge Native") {
     if (process.argv.includes("--smoke")) {
-      const { smoke } = await import("./local-smoke.mjs");
+      const { smoke, modelSmoke } = await import("./local-smoke.mjs");
+      const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
       await smoke(origin);
+      await modelSmoke(origin);
+      await enterpriseSmoke(origin);
     }
     console.log("MoonBridge Native already running at " + origin);
     return;
@@ -270,6 +339,11 @@ async function main() {
     MB_ORIGIN: origin,
     MB_ERP_ID: "local",
     MB_WRITE_CONTRACT: "verified",
+    MB_MODEL_ENABLED: modelEnabled ? "true" : "false",
+    MB_MODEL_URL: modelEnabled ? modelEnv.MB_MODEL_URL : "",
+    MB_MODEL_NAME: modelEnabled ? modelEnv.MB_MODEL_NAME : "",
+    MB_MODEL_TOKEN: modelEnabled ? modelEnv.MB_MODEL_TOKEN : "",
+    MB_MODEL_CONFIG_KEY: secret("model-config-key"),
   };
   const launch = (name, extra = {}) => {
     const child = spawn(
@@ -310,8 +384,11 @@ async function main() {
           " | local demo: admin / Demo@12345 | Ctrl+C to stop",
       );
       if (process.argv.includes("--smoke")) {
-        const { smoke } = await import("./local-smoke.mjs");
+        const { smoke, modelSmoke } = await import("./local-smoke.mjs");
+        const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
         await smoke(origin);
+        await modelSmoke(origin);
+        await enterpriseSmoke(origin);
         stop();
       }
       return;

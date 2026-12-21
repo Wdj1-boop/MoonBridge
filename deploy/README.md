@@ -90,7 +90,7 @@ COMMIT;
 | MB_ERP_ID、MB_ERP_URL | 固定环境实例标识及 HTTPS 服务根路径。API 和 Worker 使用相同 ID。更换目标必须更换 ID，旧目标未决单查清前不要切换 |
 | MB_ERP_READ_TOKEN、MB_ERP_WRITE_TOKEN、MB_ERP_LOOKUP_TOKEN | Worker 独占，至少 24 字符的独立凭证。按读取预检、条件写、只读流水分开。API 不配置 ERP 令牌 |
 | MB_WRITE_CONTRACT | 默认 manual。仅当 ERP 通过 [契约测试](ERP.md) 后设 verified。数据库 writes 初始为 false，需运维人员再显式开启 |
-| MB_MODEL_ENABLED、MB_MODEL_URL、MB_MODEL_NAME、MB_MODEL_TOKEN | 默认关闭。仅按需启用 OpenAI 兼容 chat/completions 完整 HTTPS 地址，申请人另需 model 授权并逐次同意。仅允许脱敏文本。输出须在表单确认 |
+| MB_MODEL_ENABLED、MB_MODEL_URL、MB_MODEL_NAME、MB_MODEL_TOKEN、MB_MODEL_CONFIG_KEY | 模型默认关闭。管理员可在「模型配置」维护多个 OpenAI 兼容远程 API 或回环 Ollama，执行启停、连接测试、默认切换和非默认项删除，密钥分别加密存入 PostgreSQL且不回显；生产必须配置至少 32 字符的随机 MB_MODEL_CONFIG_KEY。环境变量仅作为无页面配置时的回退，远程地址必须 HTTPS。模型只接收近期会话、脱敏问题、权限内能力及知识，服务端重新校验计划，写操作仍只能预检 |
 | MB_EVENTS_URL、MB_EVENTS_TOKEN | 可选 HTTPS 事件接收端，需 JSON 回传同一 eventId。关闭时事件仍落库，需监控存储增长。令牌最少 24 字符 |
 
 ## 四、启动

@@ -211,7 +211,66 @@ pub async fn serve() -> Unit {
         if req.meth == Post {
           input = @async.with_timeout(5000, () => body(conn))
         }
-        if req.path == "/api/v1/suggestions" && req.meth == Post {
+        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test"].contains(req.path) && req.meth == Post {
+          check(
+            header(req, "Origin") == "" ||
+            header(req, "Origin") == env("MB_ORIGIN"),
+            403,
+            "ORIGIN_DENIED",
+          )
+          check(
+            header(req, "Content-Type").has_prefix("application/json"),
+            415,
+            "JSON_REQUIRED",
+          )
+          let output = match req.path {
+            "/api/v1/rag/documents" => rag_import(req, input)
+            "/api/v1/rag/search" => rag_search(req, input)
+            "/api/v1/integration/invoke" => invoke_interface(req, input)
+            "/api/v1/middleware/test" => middleware_test(req, input)
+            _ => orchestrate(req, input)
+          }
+          (200, output)
+        } else if req.path == "/api/v1/model-config/test" && req.meth == Post {
+          check(
+            header(req, "Origin") == "" ||
+            header(req, "Origin") == env("MB_ORIGIN"),
+            403,
+            "ORIGIN_DENIED",
+          )
+          check(
+            header(req, "Content-Type").has_prefix("application/json"),
+            415,
+            "JSON_REQUIRED",
+          )
+          (200, test_model_provider(req, input))
+        } else if req.path == "/api/v1/model-config/discover" && req.meth == Post {
+          check(
+            header(req, "Origin") == "" ||
+            header(req, "Origin") == env("MB_ORIGIN"),
+            403,
+            "ORIGIN_DENIED",
+          )
+          check(
+            header(req, "Content-Type").has_prefix("application/json"),
+            415,
+            "JSON_REQUIRED",
+          )
+          (200, discover_model_provider(req, input))
+        } else if req.path == "/api/v1/assistant/plan" && req.meth == Post {
+          check(
+            header(req, "Origin") == "" ||
+            header(req, "Origin") == env("MB_ORIGIN"),
+            403,
+            "ORIGIN_DENIED",
+          )
+          check(
+            header(req, "Content-Type").has_prefix("application/json"),
+            415,
+            "JSON_REQUIRED",
+          )
+          (200, assistant_plan(req, input))
+        } else if req.path == "/api/v1/suggestions" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),

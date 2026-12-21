@@ -1,0 +1,267 @@
+///|
+fn enterprise_admin(a : Json) -> Unit raise {
+  console_only(a)
+  need(a, "catalog")
+}
+
+///|
+fn role_closure(roles : Array[Json], id : String) -> Json raise {
+  let scopes : Array[String] = []
+  let denied : Array[String] = []
+  let mut current = id
+  let mut depth = 0
+  while !current.is_empty() && depth < 12 {
+    let found = roles.filter(role => s(role, "id") == current && s(role, "status") == "active")
+    check(!found.is_empty(), 422, "ROLE_HIERARCHY_BROKEN")
+    let role = found[0]
+    for scope in strings(get(role, "scopes")) {
+      if !scopes.contains(scope) { scopes.push(scope) }
+    }
+    for scope in strings(get(role, "denied")) {
+      if !denied.contains(scope) { denied.push(scope) }
+    }
+    current = s(role, "parent_id")
+    depth += 1
+  }
+  check(current.is_empty(), 422, "ROLE_HIERARCHY_CYCLE")
+  { "scopes": scopes, "denied": denied }
+}
+
+///|
+fn org_roles(a : Json) -> Json raise {
+  console_only(a)
+  check(allowed(a, "catalog") || allowed(a, "org.manage"), 403, "ORG_SCOPE_DENIED")
+  let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r) order by level,name),'[]') from bridge.org_roles r"))
+  let assignments = if allowed(a, "catalog") {
+    arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by subject,department),'[]') from bridge.org_assignments a"))
+  } else {
+    arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by subject,department),'[]') from bridge.org_assignments a where department=$1::jsonb->>'department'", args={ "department": s(a, "department") }))
+  }
+  { "roles": roles, "assignments": assignments }
+}
+
+///|
+fn save_org_role(a : Json, b : Json) -> Json raise {
+  enterprise_admin(a)
+  exact(b, ["id", "parentId", "name", "level", "scopes", "denied", "status"])
+  ignore(required(b, "name", limit=100))
+  let level = n(b, "level")
+  check(level >= 1 && level <= 100, 422, "INVALID_ROLE_LEVEL")
+  check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_ROLE_STATUS")
+  check(strings(get(b, "scopes")).length() <= 200 && strings(get(b, "denied")).length() <= 200, 422, "ROLE_SCOPE_LIMIT")
+  let id = if s(b, "id").is_empty() { "role-" + uuid() } else { s(b, "id") }
+  if !s(b, "parentId").is_empty() {
+    let parent = db("select to_jsonb(r) from bridge.org_roles r where id=$1::jsonb->>'id'", args={ "id": s(b, "parentId") })
+    check(parent != @json.null && s(parent, "id") != id, 422, "ROLE_PARENT_INVALID")
+  }
+  let input = join(b, { "id": id })
+  ignore(db(
+    "insert into bridge.org_roles(id,parent_id,name,level,scopes,denied,status) select $1::jsonb->>'id',nullif($1::jsonb->>'parentId',''),$1::jsonb->>'name',($1::jsonb->>'level')::int,array(select jsonb_array_elements_text($1::jsonb->'scopes')),array(select jsonb_array_elements_text($1::jsonb->'denied')),$1::jsonb->>'status' on conflict(id) do update set parent_id=excluded.parent_id,name=excluded.name,level=excluded.level,scopes=excluded.scopes,denied=excluded.denied,status=excluded.status,updated=now()",
+    args=input,
+  ))
+  event(s(a, "subject"), id, "org.role.save", details={ "name": s(b, "name"), "level": level })
+  org_roles(a)
+}
+
+///|
+fn delete_org_role(a : Json, b : Json) -> Json raise {
+  enterprise_admin(a)
+  exact(b, ["id"])
+  let id = required(b, "id")
+  check(db("select to_jsonb(not exists(select 1 from bridge.org_assignments where role_id=$1::jsonb->>'id') and not exists(select 1 from bridge.org_roles where parent_id=$1::jsonb->>'id'))", args={ "id": id }) == Json::boolean(true), 409, "ROLE_IN_USE")
+  ignore(db("delete from bridge.org_roles where id=$1::jsonb->>'id'", args={ "id": id }))
+  event(s(a, "subject"), id, "org.role.delete")
+  org_roles(a)
+}
+
+///|
+fn assign_org_role(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["subject", "department", "roleId"])
+  let subject = required(b, "subject")
+  let department = required(b, "department")
+  let roleId = required(b, "roleId")
+  let manager = allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department)
+  check(manager, 403, "ORG_SCOPE_DENIED")
+  let target = actor("subject", subject)
+  check(s(target, "department") == department, 404, "NOT_FOUND")
+  let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+  let closure = role_closure(roles, roleId)
+  if !allowed(a, "catalog") {
+    for scope in strings(get(closure, "scopes")) {
+      check(allowed(a, scope), 403, "ROLE_GRANT_EXCEEDS_MANAGER")
+    }
+  }
+  ignore(db(
+    "insert into bridge.org_assignments(subject,department,role_id,updated_by) values($1::jsonb->>'subject',$1::jsonb->>'department',$1::jsonb->>'roleId',$1::jsonb->>'actor') on conflict(subject,department) do update set role_id=excluded.role_id,updated_by=excluded.updated_by,updated=now()",
+    args=join(b, { "actor": s(a, "subject") }),
+  ))
+  ignore(db(
+    "update bridge.bindings set person_scopes=array(select jsonb_array_elements_text($1::jsonb->'scopes')),denied=array(select jsonb_array_elements_text($1::jsonb->'denied')) where id=($1::jsonb->>'binding')::uuid",
+    args=join(closure, { "binding": s(target, "id") }),
+  ))
+  event(s(a, "subject"), s(target, "id"), "org.assignment.save", details={ "roleId": roleId, "department": department })
+  org_roles(a)
+}
+
+///|
+fn delete_org_assignment(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["subject", "department"])
+  let subject = required(b, "subject")
+  let department = required(b, "department")
+  check(allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department), 403, "ORG_SCOPE_DENIED")
+  let target = actor("subject", subject)
+  check(s(target, "department") == department, 404, "NOT_FOUND")
+  ignore(db("delete from bridge.org_assignments where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'", args=b))
+  ignore(db("update bridge.bindings set person_scopes='{}',denied='{}' where id=($1::jsonb->>'id')::uuid", args={ "id": s(target, "id") }))
+  event(s(a, "subject"), s(target, "id"), "org.assignment.delete")
+  org_roles(a)
+}
+
+///|
+fn public_middleware(row : Json) -> Json {
+  {
+    "id": s(row, "id"), "kind": s(row, "kind"), "provider": s(row, "provider"),
+    "url": s(row, "url"), "model": s(row, "model"), "username": s(row, "username"),
+    "settings": get(row, "settings"), "enabled": flag(row, "enabled"),
+    "secretConfigured": get(row, "secret_encrypted") != @json.null,
+    "health": s(row, "health"), "healthError": s(row, "health_error"), "updated": s(row, "updated"),
+  }
+}
+
+///|
+fn middleware_list(a : Json) -> Json raise {
+  enterprise_admin(a)
+  let rows = arr(db("select coalesce(jsonb_agg(to_jsonb(m) order by kind,id),'[]') from bridge.middleware_configs m"))
+  Json::array(rows.map(public_middleware))
+}
+
+///|
+fn save_middleware(a : Json, b : Json) -> Json raise {
+  enterprise_admin(a)
+  exact(b, ["id", "kind", "provider", "url", "model", "username", "secret", "settings", "enabled"])
+  let kind = required(b, "kind", limit=40)
+  check(kind.length() >= 2 && kind.length() <= 40 && !kind.contains(" ") && !kind.contains("/") && !kind.contains("\\") && !kind.contains("\u0000"), 422, "MIDDLEWARE_KIND_INVALID")
+  ignore(required(b, "provider", limit=60))
+  let url = required(b, "url", limit=1000)
+  check(!url.contains("@") && !url.contains("#") && !url.contains("\u0000"), 422, "MIDDLEWARE_URL_INVALID")
+  if kind == "embedding" {
+    check(valid_model_url(url, "openai-compatible"), 422, "MIDDLEWARE_URL_INVALID")
+  } else if env("MB_MODE") == "production" {
+    check(url.has_prefix("https://") || url.has_prefix("rediss://") || url.has_prefix("amqps://"), 422, "MIDDLEWARE_TLS_REQUIRED")
+  }
+  if kind == "embedding" { ignore(required(b, "model", limit=190)) }
+  check(get(b, "enabled") is True || get(b, "enabled") is False, 422, "INVALID_CONTROL")
+  let id = if s(b, "id").is_empty() { kind + "-" + uuid() } else { s(b, "id") }
+  let old = if s(b, "id").is_empty() { @json.null } else { db("select to_jsonb(m) from bridge.middleware_configs m where id=$1::jsonb->>'id'", args={ "id": id }) }
+  let secret = s(b, "secret")
+  check(secret.length() <= 4096, 422, "MIDDLEWARE_SECRET_LIMIT")
+  if !secret.is_empty() { check(env("MB_MODEL_CONFIG_KEY").length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED") }
+  let args = join(b, { "id": id, "key": env("MB_MODEL_CONFIG_KEY") })
+  if old != @json.null {
+    let encrypted = if !secret.is_empty() { "public.pgp_sym_encrypt($1::jsonb->>'secret',$1::jsonb->>'key')" } else { "secret_encrypted" }
+    ignore(db(
+      "update bridge.middleware_configs set kind=$1::jsonb->>'kind',provider=$1::jsonb->>'provider',url=$1::jsonb->>'url',model=$1::jsonb->>'model',username=$1::jsonb->>'username',secret_encrypted=" + encrypted + ",settings=$1::jsonb->'settings',enabled=($1::jsonb->>'enabled')::boolean,health='configured',health_error='',updated=now() where id=$1::jsonb->>'id'",
+      args~,
+    ))
+  } else {
+    let encrypted = if secret.is_empty() { "null" } else { "public.pgp_sym_encrypt($1::jsonb->>'secret',$1::jsonb->>'key')" }
+    ignore(db(
+      "insert into bridge.middleware_configs(id,kind,provider,url,model,username,secret_encrypted,settings,enabled,health) select $1::jsonb->>'id',$1::jsonb->>'kind',$1::jsonb->>'provider',$1::jsonb->>'url',$1::jsonb->>'model',$1::jsonb->>'username'," + encrypted + ",$1::jsonb->'settings',($1::jsonb->>'enabled')::boolean,'configured'",
+      args~,
+    ))
+  }
+  event(s(a, "subject"), id, "middleware.save", details={ "kind": kind, "provider": s(b, "provider"), "enabled": flag(b, "enabled") })
+  middleware_list(a)
+}
+
+///|
+fn delete_middleware(a : Json, b : Json) -> Json raise {
+  enterprise_admin(a)
+  exact(b, ["id"])
+  let id = required(b, "id")
+  ignore(db("delete from bridge.middleware_configs where id=$1::jsonb->>'id'", args={ "id": id }))
+  event(s(a, "subject"), id, "middleware.delete")
+  middleware_list(a)
+}
+
+///|
+fn embedding_config() -> Json raise {
+  let row = db(
+    "select jsonb_build_object('url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where kind='embedding' and enabled order by updated desc limit 1",
+    args={ "key": env("MB_MODEL_CONFIG_KEY") },
+  )
+  row
+}
+
+///|
+fn tcp_endpoint(url : String, defaultPort : Int32) -> (String, Int32) raise {
+  let scheme = url.split("://").to_array()
+  check(scheme.length() == 2, 422, "MIDDLEWARE_URL_INVALID")
+  let path = scheme[1].split("/").to_array()
+  let hostPort = path[0].split(":").to_array()
+  check(!hostPort[0].is_empty(), 422, "MIDDLEWARE_URL_INVALID")
+  let port = if hostPort.length() > 1 { @string.parse_int(hostPort[1]) } else { defaultPort }
+  (hostPort[0].to_owned(), port)
+}
+
+///|
+async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
+  exact(input, ["id"])
+  let id = required(input, "id")
+  ignore(transaction(() => {
+    let a = authenticate(req)
+    enterprise_admin(a)
+    a
+  }))
+  let config = db(
+    "select jsonb_build_object('kind',kind,'url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where id=$1::jsonb->>'id'",
+    args={ "id": id, "key": env("MB_MODEL_CONFIG_KEY") },
+  )
+  check(config != @json.null, 404, "MIDDLEWARE_NOT_FOUND")
+  let kind = s(config, "kind")
+  let healthy = try {
+    @async.with_timeout(6000, () => {
+      if kind == "redis" || kind == "rabbitmq" {
+        let endpoint = tcp_endpoint(s(config, "url"), if kind == "redis" { 6379 } else { 5672 })
+        let conn = @socket.Tcp::connect_to_host(endpoint.0, port=endpoint.1.to_uint16())
+        conn.close()
+        true
+      } else if kind == "embedding" {
+        let conn = @http.post_stream(embedding_endpoint(s(config, "url")), headers={
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + s(config, "token"),
+        })
+        defer conn.close()
+        conn.write(@utf8.encode(({ "model": s(config, "model"), "input": ["health"] } : Json).stringify()))
+        let response = conn.end_request()
+        check(response.code == 200, 502, "MIDDLEWARE_UNHEALTHY")
+        let body = conn.read_all()
+        let payload = @json.parse(@utf8.decode(body), reject_duplicate_keys=true)
+        !arr(get(payload, "data")).is_empty()
+      } else {
+        let suffix = if kind == "qdrant" { "/collections" } else if kind == "nacos" { "/nacos/v1/console/health/readiness" } else { "/" }
+        let (response, body) = @http.get(s(config, "url") + suffix)
+        ignore(body)
+        if kind == "minio" { response.code < 500 } else { response.code == 200 }
+      }
+    })
+  } catch {
+    _ => false
+  }
+  transaction(() => {
+    let a = authenticate(req)
+    enterprise_admin(a)
+    ignore(db("update bridge.middleware_configs set health=$1::jsonb->>'health',health_error=$1::jsonb->>'error',updated=now() where id=$1::jsonb->>'id'", args={ "id": id, "health": if healthy { "ready" } else { "error" }, "error": if healthy { "" } else { "连接或响应校验失败" } }))
+    event(s(a, "subject"), id, "middleware.test", details={ "healthy": healthy })
+    { "healthy": healthy, "items": middleware_list(a) }
+  })
+}
+
+///|
+fn org_changes(a : Json) -> Json raise {
+  console_only(a)
+  check(allowed(a, "catalog") || allowed(a, "org.manage"), 403, "ORG_SCOPE_DENIED")
+  db("select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select seq,at,actor,ref,action,details from bridge.events where action like 'org.%' order by seq desc limit 50)x")
+}

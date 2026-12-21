@@ -48,6 +48,17 @@ fn accessible(a : Json, r : Json) -> Unit raise {
 ///|
 fn read_route(a : Json, path : Array[String]) -> Json raise {
   match path {
+    ["org", "roles"] => org_roles(a)
+    ["org", "changes"] => org_changes(a)
+    ["middleware"] => middleware_list(a)
+    ["rag", "documents"] => rag_documents(a)
+    ["agents"] => agent_list(a)
+    ["integration", "catalog"] => integration_catalog(a)
+    ["orchestrations"] => orchestration_runs(a)
+    ["conversations"] => list_conversations(a)
+    ["conversations", id, "messages"] => conversation_messages(a, id)
+    ["model-config"] => model_provider_list(a)
+    ["model-status"] => model_config_view(a, false)
     ["me"] => {
       let rights = [
         "audit", "approve", "catalog", "publish", "resolve", "operate",
@@ -58,6 +69,7 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
         "department": s(a, "department"),
         "rights": rights.filter(x => allowed(a, x)),
         "capabilities": catalog(a),
+        "model": model_config_view(a, false),
         "writes": flag(settings(), "writes") &&
         env("MB_WRITE_CONTRACT") == "verified",
       }
@@ -140,6 +152,26 @@ fn command(
   etag : String,
 ) -> Json raise {
   match path {
+    ["rag", "documents", "delete"] => delete_rag_document(a, b)
+    ["org", "roles", "save"] => save_org_role(a, b)
+    ["org", "roles", "delete"] => delete_org_role(a, b)
+    ["org", "assignments", "save"] => assign_org_role(a, b)
+    ["org", "assignments", "delete"] => delete_org_assignment(a, b)
+    ["middleware", "save"] => save_middleware(a, b)
+    ["middleware", "delete"] => delete_middleware(a, b)
+    ["agents", "save"] => save_agent(a, b)
+    ["agents", "delete"] => delete_agent(a, b)
+    ["integration", "services", "save"] => save_service(a, b)
+    ["integration", "services", "delete"] => delete_service(a, b)
+    ["integration", "interfaces", "save"] => save_interface(a, b)
+    ["integration", "interfaces", "delete"] => delete_interface(a, b)
+    ["conversations"] => create_conversation(a, b)
+    ["conversations", id, "messages"] => chat(a, id, b)
+    ["conversations", id, "delete"] => delete_conversation(a, id)
+    ["assistant", "chat"] => chat(a, "", b)
+    ["model-config"] => save_model_config(a, b)
+    ["model-config", "default"] => default_model_provider(a, b)
+    ["model-config", "delete"] => delete_model_provider(a, b)
     ["plans"] => compile_plan(a, b)
     ["runs"] => run_plan(a, b)
     ["operations"] => preview(a, b)

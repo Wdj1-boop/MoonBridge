@@ -4,7 +4,21 @@
 
 ## Run the Native console
 
-Run `npm start` or `.\start.ps1` in the repository root. Open [MoonBridge Native](http://127.0.0.1:3210/). Local demo accounts `admin`, `sales` and `finance` share the password `Demo@12345`. Preview and confirm a customer query for C-102 in November 2026.
+Run `npm start` or `.\start.ps1` in the repository root. Open [MoonBridge Native](http://127.0.0.1:3210/). Local demo accounts `admin`, `sales` and `finance` share the password `Demo@12345`.
+
+The default **AI assistant** resumes the latest conversation, or creates one only when none exists. Follow-up questions and page reloads keep the same conversation and recent context; only the explicit **New conversation** button starts another. Employees can ask “Show Zhongxing's orders, shipments and gross profit for last month” without selecting a model, knowledge base or business capability. The server derives the effective user/Agent permissions, selects only authorized published capabilities and department-scoped knowledge, executes read-only plans, and returns live metrics with evidence. R2 writes only create a preview for independent approval; the AI never commits them. Conversations can be deleted while task evidence remains available for audit. The previous **My Business** page remains available as a manual fallback.
+
+The demo includes customer order/shipment/gross-profit queries, supplier procurement queries and customer-note previews, plus five Native enterprise workspaces:
+
+- **Interface orchestration**: register service/module/interface GET and POST contracts, JSON Schema, bearer credentials, and department response mappings. The backend validates every argument, write contracts return previews only, and every external HTTP step leaves evidence. When a fixed capability cannot handle a question, the current AI conversation falls back to generic interface orchestration and writes shared state back to the same conversation.
+- **Knowledge & RAG**: import TXT, Markdown, HTML, JSON, CSV, PDF, and DOCX; use hybrid chunking with structural boundaries, bounded chunk sizes, and overlapping context (legacy fixed and semantic modes remain compatible); call bge-m3 or another OpenAI-compatible embedding provider, with an explicitly labeled local keyword-vector fallback and vector-plus-keyword reranking.
+- **Multi-Agent collaboration**: register coordinator, executor, and summarizer Agents, generate ordered permission-bounded steps, and persist shared state, per-step I/O, and failures.
+- **Organization & RBAC**: role inheritance, explicit denies, department-scoped delegation, and Binding refresh. Client and Agent delegations remain hard upper bounds.
+- **Middleware**: configure Embedding, Qdrant, Redis, MinIO, RabbitMQ, and Nacos with encrypted secrets, enable/disable lifecycle state, parameter validation, HTTP health checks, or TCP connection checks.
+
+Other systems still require a registered interface and a verified connector contract; Native is not an unrestricted arbitrary-URL executor. Administrators can open **Model configuration** to register multiple OpenAI-compatible remote APIs or local Ollama providers, edit credentials, enable or disable providers, test connections, switch the unique default, and delete non-default providers. Employees continue to use the backend-selected default without seeing a model selector. Base URLs may be the service root, `/v1`, or a full `/chat/completions` endpoint. Each provider's API key is encrypted in PostgreSQL and never returned to the browser. `MB_MODEL_CONFIG_KEY` protects stored credentials in production; the local supervisor generates a machine-local key. Environment variables `MB_MODEL_ENABLED`, `MB_MODEL_URL`, `MB_MODEL_NAME` and `MB_MODEL_TOKEN` remain a fallback when no administrator configuration exists.
+
+The model receives the question, recent conversation text, authorized capability metadata and permission-scoped knowledge—never ERP credentials or raw business rows. It can answer knowledge questions and plan subsequent tool calls. Messages identify whether the default model or the bounded local planner was used. If the model is disabled or fails, the local planner is used and every plan is validated again by the server.
 
 The MoonBit Native API serves React locally. A separate Native worker processes jobs in PostgreSQL. The local ERP uses synthetic records. Production uses enterprise authentication. See the [setup and deployment guide](deploy/README.md), [acceptance evidence](deploy/ACCEPTANCE.md) and [ERP contract](deploy/ERP.md).
 

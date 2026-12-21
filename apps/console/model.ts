@@ -6,12 +6,42 @@ export type Cap = {
   metrics: string[];
   version: number;
 };
+export type ModelProvider = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  providerType: "openai-compatible" | "ollama" | "deepseek" | "qwen" | "doubao" | "azure-openai" | "custom";
+  baseUrl: string;
+  defaultModel: string;
+  allowedModels: string[];
+  availableModels: string[];
+  apiKeyConfigured: boolean;
+  status: "active" | "disabled";
+  isDefault: boolean;
+  healthStatus: "unknown" | "ready" | "error";
+  healthError: string;
+  healthAt: string;
+  updatedAt: string;
+  source?: "database" | "environment" | "none";
+};
+export type ModelConfig = ModelProvider & {
+  source: "database" | "environment" | "none";
+  canManage: boolean;
+  usable: boolean;
+  providers?: ModelProvider[];
+  healthy?: boolean;
+  savedProviderId?: string;
+  testedProviderId?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+};
 export type Actor = {
   name: string;
   department: string;
   capabilities: Cap[];
   rights: string[];
   writes: boolean;
+  model: ModelConfig;
 };
 export type Metric = {
   code: string;
@@ -97,6 +127,14 @@ const titles: Record<string, string> = {
   READY: "可执行",
   PENDING_APPROVAL: "待审批",
   PREVIEWED: "预检完成",
+  PREVIEW_REQUIRED: "需要预检",
+  ORCHESTRATE_REQUIRED: "待编排",
+  ANSWERED: "已回答",
+  active: "启用",
+  disabled: "停用",
+  ready: "可检索",
+  unknown: "未测试",
+  configured: "配置有效",
   COMPLETED: "已完成",
   APPROVED: "待提交",
   REJECTED: "已驳回",
@@ -121,6 +159,7 @@ const titles: Record<string, string> = {
   INVALID_LOGIN: "账号或密码有误，请重新输入",
   WRITE_PAUSED: "写入已暂停",
   KEY_CONFLICT: "请求与已有操作冲突",
+  CONFLICT: "操作冲突，请刷新后重试",
 };
 export const label = (k: string) => titles[k] || k;
 export const fmt = (x: string) =>
@@ -129,3 +168,38 @@ export const fmt = (x: string) =>
     : !Number.isFinite(Date.parse(x))
       ? "—"
       : new Date(x).toLocaleString("zh-CN", { hour12: false });
+export type ConversationSummary = {
+  conversationId: string;
+  title: string;
+  updatedAt: string;
+};
+export type AssistantMessage = {
+  id: number;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt: string;
+  payload: {
+    state?: string;
+    plannerMode?: string;
+    runId?: string;
+    operationId?: string;
+    orchestrationId?: string;
+    steps?: { id: number; interface_id: string; agent_id: string; state: string }[];
+    sharedState?: Record<string, unknown>;
+    run?: Item;
+    operation?: Item;
+    knowledge?: { id: string; title: string; content: string; scope: string }[];
+  };
+};
+
+export const departmentLabel = (id: string) => ({
+  "sales-east": "华东销售部",
+  "finance-only": "财务隔离部门",
+} as Record<string, string>)[id] || id;
+
+export const actorLabel = (id: string) => ({
+  bootstrap: "系统预置",
+  admin: "系统管理员",
+  sales: "业务员",
+  finance: "审批员",
+} as Record<string, string>)[id] || id;

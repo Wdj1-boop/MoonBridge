@@ -27,7 +27,8 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
   let mut mode = "rules"
   let mut draft = @json.null
   let mut reason = ""
-  let permitted = env("MB_MODEL_ENABLED") == "true" &&
+  let modelConfig = try { model_runtime_config() } catch { _ => @json.null }
+  let permitted = flag(modelConfig, "enabled") &&
     flag(input, "allowModel") &&
     allowed(a, "model")
   if permitted {
@@ -41,8 +42,8 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
       @json.to_json(codes).stringify()
     }
     draft = try {
-      let res = post(env("MB_MODEL_URL"), env("MB_MODEL_TOKEN"), {
-        "model": env("MB_MODEL_NAME"),
+      let res = post_model(modelConfig, {
+        "model": s(modelConfig, "defaultModel"),
         "temperature": 0,
         "messages": [
           { "role": "system", "content": instructions },
@@ -125,4 +126,456 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
     "issue": reason,
     "confirmationRequired": true,
   }
+}
+
+///|
+fn conversation_row(a : Json, id : String) -> Json raise {
+  console_only(a)
+  let row = db(
+    "select to_jsonb(c) from bridge.conversations c where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and not deleted",
+    args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") },
+  )
+  check(row != @json.null, 404, "NOT_FOUND")
+  row
+}
+
+///|
+fn create_conversation(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["title"])
+  let title = if s(b, "title").trim().is_empty() { "员工 AI 助手" } else { s(b, "title").trim().to_owned() }
+  let row = db(
+    "insert into bridge.conversations(binding,department,title) select (x->>'binding')::uuid,x->>'department',x->>'title' from (select $1::jsonb x)t returning jsonb_build_object('conversationId',id,'title',title)",
+    args={ "binding": s(a, "id"), "department": s(a, "department"), "title": title },
+  )
+  row
+}
+
+///|
+fn append_assistant_message(
+  conversation : String,
+  role : String,
+  content : String,
+  payload : Json,
+) -> Json raise {
+  db(
+    "insert into bridge.assistant_messages(conversation,role,content,payload) select (x->>'conversation')::uuid,x->>'role',x->>'content',x->'payload' from (select $1::jsonb x)t returning to_jsonb(id)",
+    args={ "conversation": conversation, "role": role, "content": content, "payload": payload },
+  )
+}
+
+///|
+fn metric_name(code : String) -> String {
+  match code {
+    "order_count" => "订单"
+    "shipment_count" => "出货单"
+    "posted_gross_profit" => "毛利"
+    "purchase_count" => "采购订单"
+    _ => code
+  }
+}
+
+///|
+fn run_answer(run : Json) -> String {
+  let result = get(run, "result")
+  let parts : Array[String] = []
+  for metric in arr(get(result, "metrics")) {
+    let amounts = get(metric, "amounts")
+    if amounts != @json.null && !obj(amounts).is_empty() {
+      for currency, amount in obj(amounts) {
+        parts.push(metric_name(s(metric, "code")) + "：" + str(amount) + " " + currency)
+      }
+    } else {
+      parts.push(metric_name(s(metric, "code")) + "：" + get(metric, "value").stringify() + s(metric, "unit"))
+    }
+  }
+  if parts.is_empty() {
+    "任务已完成，结果和证据已生成，请查看任务详情。"
+  } else {
+    "已查询到实时结果：" + parts.join("；") + "。数据来自本次授权接口调用，可展开下方证据核对。"
+  }
+}
+
+///|
+fn refresh_assistant_messages(a : Json, conversation : String) -> Unit raise {
+  ignore(conversation_row(a, conversation))
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(m) order by id),'[]') from bridge.assistant_messages m where conversation=($1::jsonb->>'conversation')::uuid",
+    args={ "conversation": conversation },
+  ))
+  for message in rows {
+    let payload = get(message, "payload")
+    let runId = s(payload, "runId")
+    if runId != "" {
+      let run = try {
+        let current = row(runId)
+        accessible(a, current)
+        current
+      } catch {
+        _ => @json.null
+      }
+      if run == @json.null {
+        ignore(db(
+          "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
+          args={ "id": n(message, "id"), "content": "历史任务结果已因权限变化隐藏，您可以在当前权限范围内继续提问。", "payload": { "plannerMode": s(payload, "plannerMode"), "state": "POLICY_CHANGED", "knowledge": [] } },
+        ))
+      } else {
+        let state = s(run, "state")
+        if ["COMPLETED", "SUCCEEDED", "PARTIAL", "FAILED", "MANUAL_REQUIRED"].contains(state) && s(payload, "state") != state {
+          let next = join(payload, { "state": state, "run": run })
+          let content = if ["COMPLETED", "SUCCEEDED"].contains(state) { run_answer(run) } else { "任务当前状态为 " + state + "，请查看执行证据，不要重复提交。" }
+          ignore(db(
+            "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
+            args={ "id": n(message, "id"), "content": content, "payload": next },
+          ))
+        }
+      }
+    }
+    let operationId = s(payload, "operationId")
+    if operationId != "" {
+      let operation = try {
+        let current = row(operationId)
+        accessible(a, current)
+        current
+      } catch {
+        _ => @json.null
+      }
+      if operation == @json.null {
+        ignore(db(
+          "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
+          args={ "id": n(message, "id"), "content": "历史预检已因权限变化隐藏，AI 未直接提交任何写入。", "payload": { "plannerMode": s(payload, "plannerMode"), "state": "POLICY_CHANGED", "knowledge": [] } },
+        ))
+      } else {
+        let state = s(operation, "state")
+        if s(payload, "state") != state {
+          ignore(db(
+            "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
+            args={ "id": n(message, "id"), "content": "预检状态已更新为 " + state + "。AI 未直接提交写入，请按审批流程继续。", "payload": join(payload, { "state": state, "operation": operation }) },
+          ))
+        }
+      }
+    }
+  }
+}
+
+///|
+fn conversation_messages(a : Json, conversation : String) -> Json raise {
+  refresh_assistant_messages(a, conversation)
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'role',role,'content',content,'payload',payload,'createdAt',created) order by id),'[]') from bridge.assistant_messages where conversation=($1::jsonb->>'conversation')::uuid",
+    args={ "conversation": conversation },
+  ))
+  Json::array(rows.map(message => {
+    let payload = get(message, "payload")
+    let knowledge = arr(get(payload, "knowledge")).filter(document => allowed(a, s(document, "scope")))
+    join(message, { "payload": join(payload, { "knowledge": knowledge }) })
+  }))
+}
+
+///|
+fn list_conversations(a : Json) -> Json raise {
+  console_only(a)
+  db(
+    "select coalesce(jsonb_agg(jsonb_build_object('conversationId',id,'title',title,'updatedAt',updated) order by updated desc),'[]') from bridge.conversations where binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and not deleted",
+    args={ "binding": s(a, "id"), "department": s(a, "department") },
+  )
+}
+
+///|
+fn knowledge_matches(a : Json, question : String, scope : String) -> Array[Json] raise {
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(k) order by updated desc),'[]') from bridge.knowledge_documents k where department=$1::jsonb->>'department' and active",
+    args={ "department": s(a, "department") },
+  ))
+  let output : Array[Json] = []
+  for document in rows {
+    let relevant = (scope == "" || s(document, "scope") == scope) && allowed(a, s(document, "scope"))
+    let keyword = if question.contains("毛利") || question.contains("利润") { "毛利" } else if question.contains("订单") { "订单" } else if question.contains("出货") || question.contains("发货") { "出货" } else if question.contains("采购") || question.contains("供应商") { "采购" } else if question.contains("备注") || question.contains("修改") { "备注" } else if question.contains("库存") { "库存" } else { "" }
+    let text = s(document, "title") + s(document, "content")
+    if relevant && ((!keyword.is_empty() && text.contains(keyword)) || question.contains("帮助") || question.contains("你能做什么")) {
+      if output.length() < 3 {
+        output.push(select_fields(document, ["id", "title", "content", "scope"]))
+      }
+    }
+  }
+  let ragRows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,d.title,d.scope from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready')x",
+    args={ "department": s(a, "department") },
+  ))
+  for row in ragRows {
+    if output.length() >= 3 { break }
+    if !allowed(a, s(row, "scope")) || (!scope.is_empty() && s(row, "scope") != scope) { continue }
+    let haystack = s(row, "title") + s(row, "content")
+    let relevant = embedding_keywords.iter().any(keyword => question.contains(keyword) && haystack.contains(keyword))
+    if relevant || question.contains("帮助") || question.contains("你能做什么") {
+      output.push({
+        "id": s(row, "document_id") + "#" + n(row, "seq").to_string(),
+        "title": s(row, "title") + " · 知识块 " + n(row, "seq").to_string(),
+        "content": s(row, "content"),
+        "scope": s(row, "scope"),
+      })
+    }
+  }
+  output
+}
+
+///|
+fn find_target(message : String, capability : Json) -> String {
+  let normalized = message.replace(old="，",new=" ").replace(old="。",new=" ").replace(old="：",new=" ").replace(old=":",new=" ").replace(old="、",new=" ")
+  for raw in normalized.split(" ").to_array() {
+    let token = raw.trim().replace(old="?",new="").replace(old="？",new="")
+    if token.contains("-") && token.length() >= 3 && token.length() <= 128 {
+      return token.to_owned()
+    }
+  }
+  if local_demo() && message.contains("中兴") {
+    if s(capability, "subject") == "supplierId" { "V-102" } else { "C-102" }
+  } else {
+    ""
+  }
+}
+
+///|
+fn local_chat_plan(message : String, capabilities : Array[Json]) -> Json raise {
+  let write = ["修改备注", "更新备注", "备注改", "改为", "改成"].iter().any(keyword => message.contains(keyword))
+  let supplier = message.contains("供应商") || message.contains("采购")
+  let candidates = capabilities.filter(capability => {
+    if write {
+      s(capability, "risk") == "R2"
+    } else {
+      s(capability, "risk") == "R1" && ((supplier && s(capability, "subject") == "supplierId") || (!supplier && s(capability, "subject") == "customerId"))
+    }
+  })
+  if candidates.is_empty() {
+    return { "action": "unsupported", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": true }
+  }
+  let capability = candidates[0]
+  let target = find_target(message, capability)
+  let month = if message.contains("上月") || message.contains("上个月") {
+    str(db("select to_jsonb(to_char((now() at time zone 'Asia/Shanghai')-interval '1 month','YYYY-MM'))"))
+  } else if message.contains("本月") {
+    str(db("select to_jsonb(to_char(now() at time zone 'Asia/Shanghai','YYYY-MM'))"))
+  } else {
+    let found = normalized_month(message)
+    found
+  }
+  let metrics : Array[String] = []
+  for code in strings(get(capability, "metrics")) {
+    if (code == "order_count" && message.contains("订单")) ||
+      (code == "shipment_count" && (message.contains("出货") || message.contains("发货"))) ||
+      (code == "posted_gross_profit" && (message.contains("毛利") || message.contains("利润"))) ||
+      (code == "purchase_count" && message.contains("采购")) ||
+      ["经营", "核对", "汇总", "情况"].iter().any(keyword => message.contains(keyword)) {
+      metrics.push(code)
+    }
+  }
+  let note = if write {
+    let parts = message.replace(old="改成",new="改为").split("改为").to_array()
+    if parts.length() > 1 { parts[1].trim().to_owned() } else { "" }
+  } else {
+    ""
+  }
+  if !write && metrics.is_empty() {
+    return { "action": "unsupported", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": true }
+  }
+  { "action": if write { "preview" } else { "query" }, "capability": s(capability, "code"), "target": target, "month": month, "metrics": metrics, "note": note, "unsupported": false }
+}
+
+///|
+fn normalized_month(message : String) -> String {
+  for raw in message.replace(old="年",new="-").replace(old="月",new="").replace(old="/",new="-").split(" ").to_array() {
+    let token = raw.trim().replace(old="，",new="").replace(old="。",new="")
+    if valid_month(token.to_owned()) {
+      return token.to_owned()
+    }
+  }
+  ""
+}
+
+///|
+fn valid_chat_plan(plan : Json, capabilities : Array[Json]) -> Bool {
+  let action = s(plan, "action")
+  if action == "help" {
+    return true
+  }
+  if action == "answer" {
+    return s(plan, "capability").is_empty() && !s(plan, "note").trim().is_empty()
+  }
+  let candidates = capabilities.filter(capability => s(capability, "code") == s(plan, "capability"))
+  if candidates.is_empty() {
+    return false
+  }
+  let capability = candidates[0]
+  if action == "preview" {
+    return s(capability, "risk") == "R2" && !s(plan, "target").is_empty() && !s(plan, "note").trim().is_empty()
+  }
+  if action != "query" || !valid_month(s(plan, "month")) || strings(get(plan, "metrics")).is_empty() {
+    return false
+  }
+  let allowedMetrics = strings(get(capability, "metrics"))
+  !strings(get(plan, "metrics")).iter().any(code => !allowedMetrics.contains(code)) && !s(plan, "target").is_empty()
+}
+
+///|
+async fn model_chat_plan(a : Json, message : String, capabilities : Array[Json], history : Array[Json]) -> Json {
+  if !allowed(a, "model") {
+    return @json.null
+  }
+  let config = try { model_runtime_config() } catch { _ => @json.null }
+  if !flag(config, "enabled") {
+    return @json.null
+  }
+  let knowledge = try { knowledge_matches(a, message, "") } catch { _ => [] }
+  let promptInput : Json = {
+    "question": message,
+    "history": history,
+    "capabilities": capabilities,
+    "knowledge": knowledge,
+  }
+  try {
+    let response = post_model(config, {
+      "model": s(config, "defaultModel"),
+      "temperature": 0,
+      "max_tokens": 1200,
+      "messages": [
+        {
+          "role": "system",
+          "content": "你是企业员工 AI 助手，只能使用输入中的会话历史、权限内能力和知识。只输出 JSON 对象，字段严格为 action(query/preview/answer/unsupported), capability, target, month, metrics, note, unsupported。query 用于实时业务查询，preview 用于写操作预检；answer 用于无需调用接口的回答，并把基于知识或能力目录的中文回答放在 note，不得编造企业数据；unsupported 表示权限或能力不足。query 的 month 必须为 YYYY-MM，metrics 只能来自所选能力。preview 的 note 是要写入的备注。其余文本字段默认空字符串，metrics 默认空数组，unsupported 默认 false。",
+        },
+        { "role": "user", "content": promptInput.stringify() },
+      ],
+    })
+    let choices = arr(get(response, "choices"))
+    check(!choices.is_empty(), 502, "MODEL_RESPONSE")
+    let plan = @json.parse(s(get(choices[0], "message"), "content"), reject_duplicate_keys=true)
+    exact(plan, ["action", "capability", "target", "month", "metrics", "note", "unsupported"])
+    if flag(plan, "unsupported") || valid_chat_plan(plan, capabilities) { plan } else { @json.null }
+  } catch {
+    _ => @json.null
+  }
+}
+
+///|
+fn chat(a : Json, conversationId : String, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["message", "plan", "conversationId"])
+  let message = required(b, "message", limit=3000)
+  let requested = if conversationId.trim().is_empty() { s(b, "conversationId") } else { conversationId }
+  let conversation = if requested.trim().is_empty() {
+    s(create_conversation(a, { "title": "员工 AI 助手" }), "conversationId")
+  } else {
+    requested
+  }
+  ignore(conversation_row(a, conversation))
+  ignore(append_assistant_message(conversation, "user", message, {}))
+  let capabilities = arr(catalog(a))
+  let help = ["你能做什么", "你会什么", "帮助", "公司信息", "你能查什么", "如何使用"].iter().any(keyword => message.contains(keyword))
+  let modelQuestion = ["大模型是什么", "模型是什么", "使用什么模型", "用的什么模型", "后台模型", "当前模型"].iter().any(keyword => message.contains(keyword))
+  let modelStatus = if modelQuestion { model_config_view(a, false) } else { @json.null }
+  let modelPlan = get(b, "plan")
+  let plannerMode = if help || modelQuestion { "system" } else if modelPlan != @json.null { "model" } else { "rules" }
+  let plan : Json = if modelQuestion {
+    { "action": "model_status", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": false }
+  } else if help {
+    { "action": "help", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": false }
+  } else if modelPlan != @json.null {
+    modelPlan
+  } else {
+    local_chat_plan(message, capabilities)
+  }
+  let scope = s(plan, "capability")
+  let knowledge = knowledge_matches(a, message, scope)
+  let action = s(plan, "action")
+  let answer = if action == "model_status" {
+    if flag(modelStatus, "enabled") && allowed(a, "model") {
+      "当前默认使用管理员配置的" + (if s(modelStatus, "providerType") == "ollama" { "本地 Ollama" } else { "远程 API" }) + "模型：" + s(modelStatus, "defaultModel") + "。它用于理解问题和生成任务计划，知识与接口访问仍严格受您的权限限制。"
+    } else if flag(modelStatus, "enabled") {
+      "管理员已配置模型，但当前账号没有模型调用权限，请联系部门负责人或系统管理员授权。"
+    } else {
+      "当前尚未启用大模型，正在使用本地规则规划器。请联系系统管理员在“模型配置”中配置远程 API 或本地 Ollama 模型。"
+    }
+  } else if action == "help" {
+    "我可以根据您的权限回答企业业务问题并执行任务。当前可使用 " + capabilities.map(capability => s(capability, "name")).join("、") + "。您可以直接说“查询中兴公司上月的订单、出货和毛利”，或“把 C-102 的备注改为每周三对账”。"
+  } else if action == "answer" && valid_chat_plan(plan, capabilities) {
+    s(plan, "note")
+  } else if action == "preview" && valid_chat_plan(plan, capabilities) {
+    "已按您的要求生成写操作预检，AI 没有直接修改数据。请由独立审批人复核后继续。"
+  } else if action == "query" && valid_chat_plan(plan, capabilities) {
+    "已根据您的问题启动实时查询，我会继续汇总接口结果和证据。"
+  } else if capabilities.is_empty() {
+    "当前账号没有可调用的业务接口，请联系部门负责人或系统管理员配置。"
+  } else if !knowledge.is_empty() {
+    "当前未调用大模型，以下仅为权限内知识检索结果：" + knowledge.map(document => "【" + s(document, "title") + "】" + s(document, "content")).join("；")
+  } else {
+    "请补充完整的业务对象和查询条件，例如客户编号、统计月份以及订单、出货或毛利指标。需要自由对话时，请联系系统管理员配置默认模型。"
+  }
+  let payload : Json = { "plannerMode": plannerMode, "knowledge": knowledge, "state": "QUEUED" }
+  let resultPayload : Json = if action == "preview" && valid_chat_plan(plan, capabilities) {
+    let operation = preview(a, { "capability": scope, "input": { "customerId": s(plan, "target"), "note": s(plan, "note") } })
+    join(payload, { "operationId": s(operation, "id"), "operation": operation, "state": s(operation, "state") })
+  } else if action == "query" && valid_chat_plan(plan, capabilities) {
+    let capability = capabilities.filter(item => s(item, "code") == scope)[0]
+    let input : Json = { "month": s(plan, "month"), "metrics": get(plan, "metrics") }
+    let subject = s(capability, "subject")
+    let target = s(plan, "target")
+    let fullInput = join(input, match subject {
+      "supplierId" => { "supplierId": target }
+      _ => { "customerId": target }
+    })
+    let compiled = compile_plan(a, { "capability": scope, "input": fullInput })
+    let run = run_plan(a, { "planId": s(compiled, "id") })
+    join(payload, { "runId": s(run, "id"), "run": run, "state": s(run, "state") })
+  } else {
+    let genericInterfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i)),'[]') from bridge.interface_catalog i where status='active'"))
+    let orchestrate = action == "unsupported" && knowledge.is_empty() && genericInterfaces.iter().any(row => allowed(a, s(row, "scope")) && s(row, "action") == "read")
+    join(payload, { "state": if orchestrate { "ORCHESTRATE_REQUIRED" } else if ["model_status", "help", "answer"].contains(action) { "ANSWERED" } else { "NEEDS_INPUT" } })
+  }
+  if s(resultPayload, "state") != "ORCHESTRATE_REQUIRED" {
+    ignore(append_assistant_message(conversation, "assistant", answer, resultPayload))
+  }
+  ignore(db(
+    "update bridge.conversations set title=case when title='员工 AI 助手' then $1::jsonb->>'title' else title end,updated=now() where id=($1::jsonb->>'id')::uuid",
+    args={ "id": conversation, "title": if message.length() > 60 { message[:60].to_owned() } else { message } },
+  ))
+  {
+    "conversationId": conversation,
+    "answer": answer,
+    "runId": s(resultPayload, "runId"),
+    "operationId": s(resultPayload, "operationId"),
+    "state": s(resultPayload, "state"),
+    "plannerMode": plannerMode,
+    "messages": conversation_messages(a, conversation),
+  }
+}
+
+///|
+fn delete_conversation(a : Json, conversation : String) -> Json raise {
+  ignore(conversation_row(a, conversation))
+  ignore(db(
+    "update bridge.conversations set deleted=true,updated=now() where id=($1::jsonb->>'id')::uuid",
+    args={ "id": conversation },
+  ))
+  { "deleted": true, "conversationId": conversation }
+}
+
+///|
+async fn assistant_plan(req : @http.RequestHeader, input : Json) -> Json {
+  let a = transaction(() => authenticate(req))
+  console_only(a)
+  exact(input, ["message", "conversationId"])
+  let message = required(input, "message", limit=3000)
+  if ["你能做什么", "你会什么", "帮助", "公司信息", "你能查什么", "如何使用", "大模型是什么", "模型是什么", "使用什么模型", "用的什么模型", "后台模型", "当前模型"].iter().any(keyword => message.contains(keyword)) {
+    return @json.null
+  }
+  let conversation = s(input, "conversationId")
+  let history : Array[Json] = if conversation.is_empty() {
+    []
+  } else {
+    ignore(conversation_row(a, conversation))
+    arr(db(
+      "select coalesce(jsonb_agg(jsonb_build_object('role',role,'content',content) order by id),'[]') from (select id,role,content from bridge.assistant_messages where conversation=($1::jsonb->>'conversation')::uuid order by id desc limit 12)h",
+      args={ "conversation": conversation },
+    ))
+  }
+  model_chat_plan(a, message, arr(catalog(a)), history)
 }

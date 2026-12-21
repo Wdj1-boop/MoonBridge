@@ -38,6 +38,7 @@ services:
       MB_MODEL_URL: ${MB_MODEL_URL:-}
       MB_MODEL_NAME: ${MB_MODEL_NAME:-}
       MB_MODEL_TOKEN: ${MB_MODEL_TOKEN:-}
+      MB_MODEL_CONFIG_KEY: ${MB_MODEL_CONFIG_KEY:-}
     healthcheck:
       test: ["CMD","curl","-fsS","http://127.0.0.1:8321/ready"]
       interval: 10s

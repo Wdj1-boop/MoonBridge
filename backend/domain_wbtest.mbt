@@ -102,3 +102,97 @@ test "empty financial set differentiated from zero" {
   assert_true(flag(aggregate(m, [], "2026-11"), "empty"))
   assert_eq(s(get(aggregate(m, [r], "2026-11"), "amounts"), "USD"), "0.00")
 }
+
+///|
+test "assistant formats live metrics without JSON quotes" {
+  let run : Json = {
+    "result": {
+      "metrics": [
+        { "code": "order_count", "value": 2, "unit": "笔" },
+        { "code": "posted_gross_profit", "amounts": { "CNY": "650.00" } },
+      ],
+    },
+  }
+  let answer = run_answer(run)
+  assert_true(answer.contains("订单：2笔"))
+  assert_true(answer.contains("毛利：650.00 CNY"))
+  assert_false(answer.contains("\"650.00\""))
+}
+
+///|
+test "assistant plan is bounded to the advertised capability" {
+  let capabilities : Array[Json] = [
+    {
+      "code": "sales.customer_month",
+      "risk": "R1",
+      "subject": "customerId",
+      "metrics": ["order_count"],
+    },
+  ]
+  let plan : Json = {
+    "action": "query",
+    "capability": "sales.customer_month",
+    "target": "C-102",
+    "month": "2026-11",
+    "metrics": ["order_count"],
+    "note": "",
+    "unsupported": false,
+  }
+  assert_true(valid_chat_plan(plan, capabilities))
+  assert_false(valid_chat_plan(join(plan, { "capability": "finance.private" }), capabilities))
+  assert_false(valid_chat_plan(join(plan, { "metrics": ["posted_gross_profit"] }), capabilities))
+  assert_false(valid_chat_plan(join(plan, { "action": "preview" }), capabilities))
+}
+
+///|
+test "model config follows main base URL conventions" {
+  assert_eq(model_endpoint({ "baseUrl": "https://api.example.com/v1" }), "https://api.example.com/v1/chat/completions")
+  assert_eq(model_endpoint({ "baseUrl": "http://127.0.0.1:11434" }), "http://127.0.0.1:11434/v1/chat/completions")
+  assert_eq(model_endpoint({ "baseUrl": "https://api.example.com/v1/chat/completions" }), "https://api.example.com/v1/chat/completions")
+  assert_true(valid_model_url("http://127.0.0.1:11434/v1", "ollama"))
+  assert_true(valid_model_url("https://api.example.com/v1", "openai-compatible"))
+  assert_false(valid_model_url("http://192.168.1.8/v1", "openai-compatible"))
+}
+
+///|
+test "model answer plans do not require a business capability" {
+  let plan : Json = {
+    "action": "answer",
+    "capability": "",
+    "target": "",
+    "month": "",
+    "metrics": [],
+    "note": "根据权限内知识回答",
+    "unsupported": false,
+  }
+  assert_true(valid_chat_plan(plan, []))
+  assert_false(valid_chat_plan(join(plan, { "note": "" }), []))
+  assert_false(valid_chat_plan(join(plan, { "capability": "finance.private" }), []))
+}
+
+
+///|
+test "hybrid chunks respect structure length and overlap" {
+  let mut text = "# 客户经营规则\n"
+  for i in 0..<120 {
+    text = text + "第" + i.to_string() + "段订单、出货与毛利说明。\n"
+  }
+  let chunks = split_chunks(text, "hybrid")
+  assert_true(chunks.length() > 1)
+  assert_true(chunks[0].contains("客户经营规则"))
+  for chunk in chunks {
+    assert_true(chunk.length() <= 901)
+  }
+  let overlap = overlap_suffix(chunks[0], 50)
+  assert_true(chunks[1].contains(overlap))
+}
+
+
+///|
+test "retrieval relevance is a readable bounded percentage" {
+  let left = keyword_embedding("订单毛利")
+  let right = keyword_embedding("订单")
+  let score = similarity_score(left, right, true)
+  assert_true(score >= 0 && score <= 100)
+  assert_true(similarity_score(left, right, false) < score)
+}
