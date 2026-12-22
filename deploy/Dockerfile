@@ -31,3 +31,15 @@ ARG NGINX_IMAGE=nginx:stable-alpine
 FROM ${NGINX_IMAGE} AS web
 COPY --from=webbuild /ui/dist/ /usr/share/nginx/html/
 COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
+
+ARG REMOTE_NODE_IMAGE=node:24-bookworm-slim
+FROM ${REMOTE_NODE_IMAGE} AS remote-worker
+RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY apps/remote-worker/ ./apps/remote-worker/
+ENV MB_REMOTE_WORKER_PORT=3211 MB_REMOTE_ALLOW_LOCAL=0
+USER node
+EXPOSE 3211
+CMD ["node","apps/remote-worker/index.mjs"]

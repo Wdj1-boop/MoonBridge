@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <types><xsd:schema><xsd:element name="customerId" type="xsd:string"/><xsd:element name="month" type="xsd:string"/><xsd:element name="department" type="xsd:string"/></xsd:schema></types>
+  <portType name="T100Service"><operation name="queryCustomerOrders"/></portType>
+  <binding name="T100Binding" type="T100Service"><operation name="queryCustomerOrders"/></binding>
+</definitions>

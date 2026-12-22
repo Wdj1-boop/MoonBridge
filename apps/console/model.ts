@@ -35,6 +35,11 @@ export type ModelConfig = ModelProvider & {
   apiKey?: string;
   clearApiKey?: boolean;
 };
+export type DepartmentIdentity = {
+  id: string;
+  name: string;
+  role?: string;
+};
 export type Actor = {
   name: string;
   department: string;
@@ -42,7 +47,7 @@ export type Actor = {
   rights: string[];
   writes: boolean;
   setupRequired?: boolean;
-  departments?: { id: string; name: string }[];
+  departments?: DepartmentIdentity[];
   model: ModelConfig;
 };
 export type Metric = {
@@ -159,6 +164,36 @@ const titles: Record<string, string> = {
   REVISION_CHANGED: "版本已变化，请刷新后重新核对",
   INVALID_IDENTITY: "请重新登录",
   INVALID_LOGIN: "账号或密码有误，请重新输入",
+  MODEL_REQUIRED: "请先由管理员启用默认大模型",
+  INTERFACE_ADAPTER_REQUIRED: "该 T100 接口需要 Genero SOAP 适配器和已验证地址，当前未执行调用",
+  INTERFACE_HTTP_STATUS: "上游接口返回异常状态，请管理员核对地址、协议和授权",
+  IMPORT_MODEL_INVALID: "大模型未返回有效的扫描文档，请调整文档后重试",
+  IMPORT_SCHEMA_VERSION: "扫描文档版本不受支持，请下载最新规则",
+  IMPORT_INTERFACE_LIMIT: "扫描文档必须包含 1 至 100 个接口",
+  IMPORT_INTERFACE_DUPLICATE: "扫描文档包含重复接口，请检查后重试",
+  IMPORT_SCOPE_INVALID: "接口权限 scope 格式不正确",
+  IMPORT_ROLE_INVALID: "角色模板仅支持业务人员或部门负责人",
+  IMPORT_STEP_LIMIT: "每个编排应用最多允许 8 个步骤",
+  IMPORT_STEP_INVALID: "编排步骤引用了无效接口或参数结构",
+  IMPORT_ALREADY_APPLIED: "该文档已发布，请重新导入后再修改",
+  IDENTITY_CHANGED: "当前身份已变化，请重新解析文档",
+  BODY_LIMIT: "请求内容过大，请拆分文档或减少附件",
+  DOCUMENT_CONTENT_NOT_FOUND: "未找到可预览的文档内容",
+  REMOTE_WORKER_CONFIGURATION: "远程扫描 Worker 尚未正确配置",
+  REMOTE_WORKER_FAILED: "远程扫描 Worker 执行失败，请检查日志后重试",
+  REMOTE_SOURCE_NOT_FOUND: "远程项目配置不存在或不在当前部门",
+  REMOTE_SOURCE_DISABLED: "远程项目配置已停用",
+  REMOTE_SOURCE_TYPE_INVALID: "远程项目来源类型不受支持",
+  REMOTE_PATH_INVALID: "项目目录包含不安全路径",
+  REMOTE_REPOSITORY_INVALID: "Git SSH 仓库地址格式不正确",
+  REMOTE_HOST_INVALID: "SSH 主机地址格式不正确",
+  REMOTE_PORT_INVALID: "SSH 端口必须在 1 至 65535 之间",
+  SSH_PRIVATE_KEY_AND_HOST_REQUIRED: "远程扫描必须配置 SSH 私钥和 known_hosts",
+  LOCAL_SOURCE_DISABLED: "本地目录扫描仅在本地演示环境开放",
+  REMOTE_PROJECT_EMPTY: "项目中没有找到可分析的接口或配置文件",
+  REMOTE_SCAN_NOT_FOUND: "扫描任务不存在或不在当前部门",
+  REMOTE_SCAN_CANCELLED: "扫描任务已取消",
+  REMOTE_SCAN_STATE_CHANGED: "扫描任务状态已变化，请刷新后重试",
   WRITE_PAUSED: "写入已暂停",
   KEY_CONFLICT: "请求与已有操作冲突",
   CONFLICT: "操作冲突，请刷新后重试",
@@ -175,12 +210,24 @@ export type ConversationSummary = {
   title: string;
   updatedAt: string;
 };
+export type ChatAttachment = {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  kind: "image" | "document";
+  content?: string;
+  dataUrl?: string;
+  previewUrl?: string;
+  truncated?: boolean;
+};
 export type AssistantMessage = {
   id: number;
   role: "user" | "assistant" | "system";
   content: string;
   createdAt: string;
   payload: {
+    attachments?: ChatAttachment[];
     state?: string;
     plannerMode?: string;
     runId?: string;

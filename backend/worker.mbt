@@ -41,7 +41,7 @@ fn claim() -> Json raise {
   }
   let leased = db(
     (
-      #|update bridge.resources r set fence=fence+1,attempts=attempts+1,lease=now()+interval '75 seconds'
+      #|update bridge.resources r set fence=fence+1,attempts=attempts+1,lease=now()+case when capability='remote.scan' then interval '300 seconds' else interval '75 seconds' end
       #|where id=($1::jsonb->>'id')::uuid returning to_jsonb(r)
     ),
     args={ "id": s(candidate, "id") },
@@ -182,7 +182,7 @@ async fn tick() -> Unit {
   }
   let id = s(job, "id")
   log_event(s(job, "state"), id)
-  let timeout = if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan"].contains(s(job, "capability")) { 60000 } else { 30000 }
+  let timeout = if s(job, "capability") == "remote.scan" { 240000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan"].contains(s(job, "capability")) { 60000 } else { 30000 }
   let answer : Json = @async.with_timeout(timeout, () => {
     match s(job, "kind") {
       "runs" => execute_query(job)

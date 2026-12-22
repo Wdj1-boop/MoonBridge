@@ -23,7 +23,7 @@ fn local_login(input : Json) -> Json raise {
     401,
     "INVALID_LOGIN",
   )
-  { "token": token }
+  { "token": token, "department": "sales-east" }
 }
 
 ///|
@@ -62,7 +62,7 @@ async fn local_page(
     "Content-Length": content.length().to_string(),
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   })
   conn.write(content) catch { _ => () }
   conn.end_response() catch { _ => () }

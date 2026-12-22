@@ -273,6 +273,9 @@ async fn execute_query(r : Json) -> Json {
     log_event("orchestration.plan.done", s(r, "id"))
     return result
   }
+  if s(spec, "type") == "remote-scan" {
+    return execute_remote_scan_job(r)
+  }
   let root = call_erp("resolve", r, {
     "subject": s(spec, "subject"),
     "month": s(input, "month"),
@@ -439,5 +442,54 @@ async fn post_model(config : Json, body : Json) -> Json {
       buf.write_bytesview(part)
     }
     @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+  })
+}
+
+
+///|
+async fn post_model_stream(
+  config : Json,
+  body : Json,
+  on_delta : async (String) -> Unit,
+) -> String {
+  let provider = s(config, "providerType")
+  let token = s(config, "apiKey")
+  let url = model_endpoint(config)
+  check(
+    supported_model_provider(provider) &&
+    valid_model_url(url, provider) &&
+    (provider == "ollama" || token.length() >= 24),
+    503,
+    "MODEL_CONFIGURATION",
+  )
+  @async.with_timeout(120000, () => {
+    let conn = if token.is_empty() {
+      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream" })
+    } else {
+      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + token })
+    }
+    defer conn.close()
+    conn.write(@utf8.encode(join(body, { "stream": true }).stringify()))
+    let res = conn.end_request()
+    check(res.code == 200, 502, "MODEL_UPSTREAM_STATUS")
+    let mut answer = ""
+    while conn.text.read_line() is Some(line) {
+      let trimmed = line.trim().to_owned()
+      if !trimmed.has_prefix("data:") { continue }
+      let payload = trimmed[5:].trim().to_owned()
+      if payload.is_empty() { continue }
+      if payload == "[DONE]" { break }
+      let event = @json.parse(payload, reject_duplicate_keys=true)
+      let choices = arr(get(event, "choices"))
+      if choices.is_empty() { continue }
+      let delta = get(choices[0], "delta")
+      let message = get(choices[0], "message")
+      let content = if !s(delta, "content").is_empty() { s(delta, "content") } else { s(message, "content") }
+      if !content.is_empty() {
+        answer = answer + content
+        on_delta(content)
+      }
+    }
+    answer
   })
 }

@@ -167,6 +167,24 @@ async function provision() {
           "where b.token_hash is distinct from excluded.token_hash or b.person_scopes is distinct from excluded.person_scopes or b.client_scopes is distinct from excluded.client_scopes or b.agent_scopes is distinct from excluded.agent_scopes",
         [name, token, scopes, delegated],
       );
+      if (name === "admin") {
+        const financeIdentity = ["sales.customer_month", "model", "approve", "audit"];
+        await db.query(
+          "insert into bridge.bindings as b(subject,department,client,token_hash,person_scopes,client_scopes,agent_scopes,valid_until) values($1,'finance-only','console',sha256(convert_to($2,'UTF8')),$3,$4,$4,'infinity') " +
+            "on conflict(subject,department,client,agent) do update set token_hash=excluded.token_hash,person_scopes=excluded.person_scopes,client_scopes=excluded.client_scopes,agent_scopes=excluded.agent_scopes " +
+            "where b.token_hash is distinct from excluded.token_hash or b.person_scopes is distinct from excluded.person_scopes or b.client_scopes is distinct from excluded.client_scopes or b.agent_scopes is distinct from excluded.agent_scopes",
+          [name, token, financeIdentity, delegated],
+        );
+      }
+    }
+    // Rehydrate application grants after restoring the built-in demo scopes.
+    // Publishing grants client/agent scopes department-wide and person scopes to
+    // the original publisher; replay the same rule instead of widening everyone.
+    const publishedApplications = await db.query(
+      "select a.permission_scopes,a.department,i.binding from bridge.orchestration_apps a join bridge.integration_imports i on i.id=a.source_import where a.status='active'",
+    );
+    for (const application of publishedApplications.rows) {
+      await db.query("select bridge.expand_application_scopes($1,$2,$3)", [JSON.stringify(application.permission_scopes), application.department, application.binding]);
     }
     await db.query(
       "create schema if not exists sandbox; " +
@@ -254,11 +272,28 @@ async function health() {
     return null;
   }
 }
+async function remoteHealth() {
+  try {
+    return await (await fetch("http://127.0.0.1:3211/health", { signal: AbortSignal.timeout(1200) })).json();
+  } catch {
+    return null;
+  }
+}
 async function main() {
   if (env.MB_MODE === "production")
     throw Error("Local demo disabled in production. Use deploy/README.md");
   const existing = await health();
   if (existing?.localDemo && existing?.service === "MoonBridge Native" && existing?.version === "1.0.0") {
+    if ((await remoteHealth())?.service !== "MoonBridge Remote Worker") {
+      const child = spawn(process.execPath, ["apps/remote-worker/index.mjs"], {
+        windowsHide: true,
+        stdio: "inherit",
+        env: { ...env, MB_REMOTE_WORKER_TOKEN: secret("remote-worker-token"), MB_REMOTE_WORKER_PORT: "3211", MB_REMOTE_ALLOW_LOCAL: "1" },
+      });
+      children.push(child);
+      for (let i = 0; i < 40 && (await remoteHealth())?.service !== "MoonBridge Remote Worker"; i++) await wait(100);
+      if ((await remoteHealth())?.service !== "MoonBridge Remote Worker") throw Error("Remote worker readiness timeout");
+    }
     if (process.argv.includes("--smoke")) {
       const { smoke, modelSmoke } = await import("./local-smoke.mjs");
       const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
@@ -341,11 +376,19 @@ async function main() {
     MB_MODEL_NAME: modelEnabled ? modelEnv.MB_MODEL_NAME : "",
     MB_MODEL_TOKEN: modelEnabled ? modelEnv.MB_MODEL_TOKEN : "",
     MB_MODEL_CONFIG_KEY: secret("model-config-key"),
+    MB_REMOTE_WORKER_TOKEN: secret("remote-worker-token"),
+    MB_REMOTE_WORKER_URL: "http://127.0.0.1:3211",
+    MB_REMOTE_WORKER_PORT: "3211",
+    MB_REMOTE_ALLOW_LOCAL: "1",
+    T100_ALLOW_DEMO: "1",
+    T100_ADAPTER_PORT: "3212",
+    T100_PUBLIC_URL: "http://127.0.0.1:3212",
+    T100_ADAPTER_TOKEN: "demo-t100-adapter-token-123456",
   };
   const launch = (name, extra = {}) => {
     const child = spawn(
-      path.resolve("_build/native/release/build/apps", name, name + exe),
-      [],
+      ["remote-worker", "t100-adapter"].includes(name) ? process.execPath : path.resolve("_build/native/release/build/apps", name, name + exe),
+      name === "remote-worker" ? ["apps/remote-worker/index.mjs"] : name === "t100-adapter" ? ["examples/t100-adapter/index.mjs"] : [],
       { windowsHide: true, stdio: "inherit", env: { ...shared, ...extra } },
     );
     children.push(child);
@@ -364,6 +407,8 @@ async function main() {
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  launch("remote-worker");
+  launch("t100-adapter");
   launch("api", {
     ...tokens,
     MB_LOCAL_PASSWORD: "Demo@12345",

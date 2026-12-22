@@ -53,9 +53,17 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
     ["middleware"] => middleware_list(a)
     ["setup"] => setup_status(a)
     ["rag", "documents"] => rag_documents(a)
+    ["rag", "documents", id, "content"] => rag_document_content(a, id)
     ["rag", "uploads", id] => rag_upload_view(a, id)
     ["agents"] => agent_list(a)
     ["integration", "catalog"] => integration_catalog(a)
+    ["integration", "scan-rules"] => scan_rules(a)
+    ["integration", "remote-sources"] => remote_source_list(a)
+    ["integration", "remote-scans"] => remote_scan_list(a)
+    ["integration", "remote-results"] => remote_result_list(a)
+    ["integration", "remote-results", id] => remote_result_view(a, id)
+    ["integration", "remote-scans", id] => remote_scan_view(a, id)
+    ["orchestration", "apps"] => orchestration_app_list(a)
     ["orchestrations"] => orchestration_runs(a)
     ["conversations"] => list_conversations(a)
     ["conversations", id, "messages"] => conversation_messages(a, id)
@@ -65,11 +73,20 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
       let rights = [
         "audit", "approve", "catalog", "publish", "resolve", "operate",
       ]
+      let departments = db(
+        "select coalesce(jsonb_agg(jsonb_build_object('id',department,'name',department,'role',role_name) order by department),'[]') from (" +
+        "select b.department,coalesce(r.name,case when 'catalog'=any(b.person_scopes) then '系统管理员' when 'approve'=any(b.person_scopes) then '复核审批员' else '企业业务员' end) role_name " +
+        "from bridge.bindings b left join bridge.org_assignments oa on oa.subject=b.subject and oa.department=b.department " +
+        "left join bridge.org_roles r on r.id=oa.role_id and r.status='active' " +
+        "where b.subject=$1::jsonb->>'subject' and b.client='console' and b.agent='' and b.active and b.valid_until>now()" +
+        ") identities",
+        args={ "subject": s(a, "subject") },
+      )
       {
         "name": s(a, "subject"),
         "client": s(a, "client"),
         "department": s(a, "department"),
-        "departments": db("select coalesce(jsonb_agg(jsonb_build_object('id',department,'name',department) order by department),'[]') from bridge.bindings where subject=$1::jsonb->>'subject' and client='console' and agent='' and active and valid_until>now()", args={ "subject": s(a, "subject") }),
+        "departments": departments,
         "rights": rights.filter(x => allowed(a, x)),
         "capabilities": catalog(a),
         "model": model_config_view(a, false),
@@ -174,6 +191,13 @@ fn command(
     ["integration", "interfaces", "save"] => save_interface(a, b)
     ["integration", "interfaces", "advance"] => advance_interface(a, b)
     ["integration", "interfaces", "delete"] => delete_interface(a, b)
+    ["integration", "document-import", "apply"] => apply_integration_import(a, b)
+    ["integration", "remote-sources", "save"] => save_remote_source(a, b)
+    ["integration", "remote-sources", "delete"] => delete_remote_source(a, b)
+    ["integration", "remote-scans"] => start_remote_scan(a, b)
+    ["integration", "remote-scans", "cancel"] => cancel_remote_scan(a, b)
+    ["integration", "remote-results", "status"] => remote_result_status(a, b)
+    ["orchestration", "apps", "delete"] => delete_orchestration_app(a, b)
     ["conversations"] => create_conversation(a, b)
     ["conversations", id, "messages"] => chat(a, id, b)
     ["conversations", id, "delete"] => delete_conversation(a, id)
@@ -291,10 +315,14 @@ fn once(
         public_resource(current),
       )
     }
+    if res is Array(_) { return res }
     check(n(res, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED")
     return res
   }
-  let out = join(handler(), { "authEpoch": n(a, "epoch") })
+  let out = match handler() {
+    Array(_) as rows => rows
+    result => join(result, { "authEpoch": n(a, "epoch") })
+  }
   ignore(
     db(
       "insert into bridge.requests(binding,route,key,digest,response) select (x->>'actor')::uuid,x->>'route',x->>'key',x->>'digest',x->'response' from (select $1::jsonb x)t",

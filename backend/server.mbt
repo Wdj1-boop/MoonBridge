@@ -39,7 +39,11 @@ fn authenticate(
       401,
       "LOGIN_REQUIRED",
     )
-    let principal = actor("token", auth[7:].to_owned())
+    let principal = actor(
+      "token",
+      auth[7:].to_owned(),
+      department=header(req, "X-MoonBridge-Department"),
+    )
     check(
       env("MB_MODE") == "test" || s(principal, "client") != "console",
       401,
@@ -144,6 +148,7 @@ async fn dispatch(
     201
   } else if path == "/api/v1/operations" ||
     path == "/api/v1/runs" ||
+    path == "/api/v1/integration/remote-scans" ||
     (path.has_prefix("/api/v1/rag/uploads/") && path.has_suffix("/complete")) ||
     path.has_suffix("/commit") ||
     path.has_suffix("/compensations") ||
@@ -157,10 +162,10 @@ async fn dispatch(
 }
 
 ///|
-async fn body(conn : @http.ServerConnection) -> Json {
+async fn body(conn : @http.ServerConnection, limit~ : Int32 = 65536) -> Json {
   let buf = @buffer.Buffer()
   while conn.read() is Some(chunk) {
-    check(buf.length() + chunk.length() <= 65536, 413, "BODY_LIMIT")
+    check(buf.length() + chunk.length() <= limit, 413, "BODY_LIMIT")
     buf.write_bytesview(chunk)
   }
   match @kernel.parse_json_bytes_strict(buf.to_bytes()) {
@@ -212,9 +217,16 @@ pub async fn serve() -> Unit {
           }
         }
         if req.meth == Post {
-          input = @async.with_timeout(5000, () => body(conn))
+          let largeBody = ["/api/v1/rag/documents", "/api/v1/integration/document-import"].contains(req.path)
+          input = @async.with_timeout(if largeBody { 20000 } else { 5000 }, () => body(conn, limit=if largeBody { 4194304 } else { 65536 }))
         }
-        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test"].contains(req.path) && req.meth == Post {
+        if req.path == "/api/v1/assistant/chat-stream" && req.meth == Post {
+          check(header(req, "Origin") == "" || header(req, "Origin") == env("MB_ORIGIN"), 403, "ORIGIN_DENIED")
+          check(header(req, "Content-Type").has_prefix("application/json"), 415, "JSON_REQUIRED")
+          assistant_chat_stream(req, conn, input)
+          return
+        }
+        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test", "/api/v1/integration/document-import", "/api/v1/integration/remote-sources/test"].contains(req.path) && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -231,9 +243,11 @@ pub async fn serve() -> Unit {
             "/api/v1/rag/search" => rag_search(req, input)
             "/api/v1/integration/invoke" => invoke_interface(req, input)
             "/api/v1/middleware/test" => middleware_test(req, input)
+            "/api/v1/integration/document-import" => integration_document_import(req, input)
+            "/api/v1/integration/remote-sources/test" => test_remote_source(req, input)
             _ => queue_orchestration(req, input)
           }
-          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan"].contains(req.path) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
+          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans"].contains(req.path) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
         } else if req.path == "/api/v1/model-config/test" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||

@@ -11,13 +11,14 @@ export async function smoke(origin) {
       headers: { "Content-Type": "application/json", Origin: from },
       body: JSON.stringify({ username, password }),
     });
-  const api = (path, token, body) =>
+  const api = (path, token, body, department = "sales-east") =>
     fetch(origin + "/api/v1/" + path, {
       method: body ? "POST" : "GET",
       headers: {
         "Content-Type": "application/json",
         Origin: origin,
         Authorization: "Bearer " + token,
+        "X-MoonBridge-Department": department,
         ...(body ? { "Idempotency-Key": randomUUID() } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -34,6 +35,14 @@ export async function smoke(origin) {
   assert.equal(salesResponse.status, 200);
   const adminToken = (await adminResponse.json()).token;
   const salesToken = (await salesResponse.json()).token;
+  const adminMe = await (await api("me", adminToken)).json();
+  assert.equal(adminMe.department, "sales-east");
+  assert.ok(adminMe.departments.some(identity => identity.id === "finance-only"));
+  const financeMe = await (await api("me", adminToken, undefined, "finance-only")).json();
+  assert.equal(financeMe.name, "admin");
+  assert.equal(financeMe.department, "finance-only");
+  assert.equal(financeMe.rights.includes("catalog"), false);
+  assert.equal((await api("me", adminToken, undefined, "not-assigned")).status, 401);
   const isolated = await api("conversations", adminToken, {
     title: "权限隔离验证",
   });
@@ -43,6 +52,16 @@ export async function smoke(origin) {
     (await api(`conversations/${isolatedId}/messages`, salesToken)).status,
     404,
   );
+  assert.equal(
+    (await api(`conversations/${isolatedId}/messages`, adminToken, undefined, "finance-only")).status,
+    404,
+  );
+  const financeConversation = await api("conversations", adminToken, { title: "财务身份会话" }, "finance-only");
+  assert.equal(financeConversation.status, 200);
+  const financeConversationId = (await financeConversation.json()).conversationId;
+  const salesIdentityConversations = await (await api("conversations", adminToken)).json();
+  assert.equal(salesIdentityConversations.some(item => item.conversationId === financeConversationId), false);
+  assert.equal((await api(`conversations/${financeConversationId}/delete`, adminToken, {}, "finance-only")).status, 200);
   assert.equal(
     (await api(`conversations/${isolatedId}/delete`, adminToken, {})).status,
     200,
@@ -76,7 +95,7 @@ export async function smoke(origin) {
     const send = async (text) => {
       await page.locator("fieldset.stack:enabled").waitFor();
       const count = await page.locator(".assistant-message.assistant").count();
-      const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat");
+      const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat-stream");
       const currentId = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       await page.getByLabel("向 AI 提问或下发任务").fill(text);
       const planning = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/plan");
@@ -84,7 +103,9 @@ export async function smoke(origin) {
       const planningBody = await (await planning).json();
       const chatResponse = await response;
       assert.equal(chatResponse.status(), 200);
-      assert.equal((await chatResponse.json()).conversationId, currentId);
+      const streamEvents = (await chatResponse.text()).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+      assert.equal(streamEvents.find(event => event.type === "done")?.conversationId, currentId);
+      assert.ok(streamEvents.some(event => event.type === "delta"));
       await page
         .locator(".assistant-message.assistant")
         .nth(count)
@@ -127,6 +148,8 @@ export async function smoke(origin) {
       await signIn("业务员");
       await page.getByRole("heading", { name: "员工 AI 助手" }).waitFor();
       await page.locator(".conversation-link.active").waitFor();
+      assert.equal(await page.locator(".conversation-delete").count(), await page.locator(".conversation-item").count());
+      assert.equal(await page.getByRole("button", { name: "删除当前会话", exact: true }).count(), 0);
       assert.equal(
         await page
           .getByRole("navigation")
@@ -168,7 +191,7 @@ export async function smoke(origin) {
       await page
         .locator(".assistant-message.assistant")
         .last()
-        .filter({ hasText: "AI 没有直接修改数据" })
+        .filter({ hasText: /AI (没有直接修改数据|未直接提交写入)/ })
         .waitFor();
       await click("查看预检差异");
       await page.locator(".detail").filter({ hasText: "业务变更" }).waitFor();
@@ -177,7 +200,6 @@ export async function smoke(origin) {
       await click("关闭");
 
       await newConversation();
-      await click("删除当前会话");
       const deleted = page.waitForResponse(
         (r) => new URL(r.url()).pathname.endsWith("/delete"),
       );
@@ -186,10 +208,17 @@ export async function smoke(origin) {
           r.request().method() === "POST" &&
           new URL(r.url()).pathname === "/api/v1/conversations",
       );
+      await page.locator(".conversation-item").filter({ has: page.locator(".conversation-link.active") }).getByRole("button", { name: /^删除会话 / }).click();
       await click("确认删除会话");
       assert.equal((await deleted).status(), 200);
       assert.equal((await replacement).status(), 200);
       await page.getByText("直接告诉 AI 你的任务", { exact: true }).waitFor();
+      const retainedConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
+      const nonCurrentDelete = page.waitForResponse(r => new URL(r.url()).pathname.endsWith("/delete"));
+      await page.locator(".conversation-item").filter({ hasNot: page.locator(".conversation-link.active") }).first().getByRole("button", { name: /^删除会话 / }).click();
+      await click("确认删除会话");
+      assert.equal((await nonCurrentDelete).status(), 200);
+      assert.equal(await page.locator(".assistant-console").getAttribute("data-conversation-id"), retainedConversation);
 
       for (const width of [390, 320]) {
         await page.setViewportSize({ width, height: 850 });
@@ -203,6 +232,22 @@ export async function smoke(origin) {
       await page.setViewportSize({ width: 1440, height: 1000 });
       await click("退出登录");
       await signIn("管理员");
+      const adminHomeConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
+      await page.getByRole("button", { name: /^当前身份：系统管理员/ }).click();
+      assert.equal(await page.getByRole("menuitemradio").count(), 2);
+      await page.getByRole("menuitemradio", { name: /财务隔离部门/ }).click();
+      await page.getByRole("button", { name: /^当前身份：系统管理员，复核审批员，财务隔离部门/ }).waitFor();
+      await page.locator("fieldset.stack:enabled").waitFor();
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("moonbridge.native.department")), "finance-only");
+      assert.equal(await page.getByRole("navigation").getByRole("button", { name: "能力管理", exact: true }).count(), 0);
+      const financeIdentityConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
+      assert.notEqual(financeIdentityConversation, adminHomeConversation);
+      await page.getByRole("button", { name: /^当前身份：系统管理员/ }).click();
+      await page.getByRole("menuitemradio", { name: /华东销售部/ }).click();
+      await page.getByRole("button", { name: /^当前身份：系统管理员，系统管理员，华东销售部/ }).waitFor();
+      await page.locator("fieldset.stack:enabled").waitFor();
+      assert.equal(await page.locator(".assistant-console").getAttribute("data-conversation-id"), adminHomeConversation);
+      await page.getByRole("navigation").getByRole("button", { name: "能力管理", exact: true }).waitFor();
       await page.reload();
       await click("我的业务");
       await click("预览查询条件");
@@ -249,7 +294,7 @@ export async function smoke(origin) {
       await page.getByLabel("密码", { exact: true }).waitFor();
       assert.deepEqual(errors, []);
       console.log(
-        "Native AI conversation, employee permissions, 2 / 1 / 650.00 CNY, preview-only writes, session deletion, legacy workflow and responsive layout passed",
+        "Native AI conversation, employee permissions, multi-identity switching and conversation isolation, 2 / 1 / 650.00 CNY, preview-only writes, session deletion, legacy workflow and responsive layout passed",
       );
     } catch (error) {
       console.error((await page.locator("body").innerText()).slice(0, 2500));
@@ -282,9 +327,27 @@ export async function modelSmoke(origin) {
         return;
       }
       const input = JSON.parse(content);
+      if (input.document && input.rules) {
+        const sourceDocument = JSON.parse(input.document);
+        const generated = sourceDocument.projectScan ? {
+          schemaVersion: "moonbridge.service-import/v1",
+          service: sourceDocument.service,
+          interfaces: sourceDocument.openApiInterfaces.map(row => {
+            const { evidence, ...contract } = row;
+            return contract;
+          }),
+          accessPolicy: sourceDocument.openApiInterfaces.map(row => ({ interfaceId: row.id, roles: ["employee", "manager"] })),
+          orchestration: { name: "远程项目自主经营汇总", description: "由远程项目扫描生成", steps: sourceDocument.openApiInterfaces.slice(0, 1).map(row => ({ interfaceId: row.id, inputTemplate: { customerId: "C-102", month: "2026-11" } })) },
+        } : sourceDocument;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(generated) } }] }));
+        return;
+      }
       modelRequests.push({ input, payload, authorization: req.headers.authorization });
       let plan;
-      if (input.question.includes("客户备注规则")) {
+      if (input.attachments?.some(item => item.content?.includes("专项利润"))) {
+        plan = { action: "answer", capability: "", target: "", month: "", metrics: [], note: "模型回答：附件中的专项利润为 888.00 CNY。", unsupported: false };
+      } else if (input.question.includes("客户备注规则")) {
         plan = { action: "answer", capability: "", target: "", month: "", metrics: [], note: "模型回答：客户备注修改只能先生成预检，之后必须由独立审批人复核。", unsupported: false };
       } else if (input.question.includes("那毛利")) {
         plan = { action: "query", capability: "sales.customer_month", target: "C-102", month: "2026-11", metrics: ["posted_gross_profit"], note: "", unsupported: false };
@@ -314,33 +377,75 @@ export async function modelSmoke(origin) {
       "Content-Type": "application/json",
       Origin: origin,
       Authorization: "Bearer " + token,
+      "X-MoonBridge-Department": "sales-east",
       ...(body ? { "Idempotency-Key": randomUUID() } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
   const adminToken = (await (await login("admin", "Demo@12345")).json()).token;
   const salesToken = (await (await login("sales", "Demo@12345")).json()).token;
+  const initialModelConfig = await (await api("model-config", adminToken)).json();
+  const originalDefault = (initialModelConfig.providers || []).find(item => item.isDefault);
+  const originalProviderCount = (initialModelConfig.providers || []).length;
+  const smokeProviderIds = new Set();
   const cleanup = async () => {
-    const current = await (await api("model-config", adminToken)).json();
-    for (const provider of (current.providers || []).filter(item => !item.isDefault)) {
+    let current = await (await api("model-config", adminToken)).json();
+    if (originalDefault && current.id !== originalDefault.id) {
+      const restored = originalDefault.enabled ? await api("model-config/default", adminToken, { id: originalDefault.id }) : await api("model-config", adminToken, {
+        id: originalDefault.id,
+        name: originalDefault.name,
+        enabled: originalDefault.enabled,
+        isDefault: true,
+        providerType: originalDefault.providerType,
+        baseUrl: originalDefault.baseUrl,
+        defaultModel: originalDefault.defaultModel,
+        allowedModels: originalDefault.allowedModels || [],
+        availableModels: originalDefault.availableModels || [],
+        apiKey: "",
+        clearApiKey: false,
+      });
+      assert.equal(restored.status, 200);
+    } else if (!originalDefault && smokeProviderIds.has(current.id)) {
+      const response = await api("model-config", adminToken, {
+        id: "", name: "本地默认模型", enabled: false, isDefault: true,
+        providerType: "ollama", baseUrl: "http://127.0.0.1:11434/v1", defaultModel: "deepseek-r1:14b",
+        allowedModels: [], availableModels: [], apiKey: "", clearApiKey: false,
+      });
+      assert.equal(response.status, 200);
+    }
+    current = await (await api("model-config", adminToken)).json();
+    for (const provider of (current.providers || []).filter(item => smokeProviderIds.has(item.id) && !item.isDefault)) {
       const removed = await api("model-config/delete", adminToken, { id: provider.id });
       assert.equal(removed.status, 200);
     }
-    const remaining = current.providers?.find(item => item.isDefault) || current.providers?.[0];
-    const response = await api("model-config", adminToken, {
-      id: remaining?.id || "",
-      name: "本地默认模型",
-      enabled: false,
-      isDefault: true,
-      providerType: "ollama",
-      baseUrl: "http://127.0.0.1:11434/v1",
-      defaultModel: "deepseek-r1:14b",
-      allowedModels: [],
-      apiKey: "",
-      clearApiKey: true,
-    });
-    assert.equal(response.status, 200);
-  };;
+    const preserved = await (await api("model-config", adminToken)).json();
+    for (const provider of originalDefault ? (initialModelConfig.providers || []) : []) {
+      assert.ok((preserved.providers || []).some(item => item.id === provider.id), "user model provider must survive smoke tests");
+    }
+  };
+  let importedServiceId = "";
+  const cleanupImport = async () => {
+    try {
+      const catalog = await (await api("integration/catalog", adminToken)).json();
+      const service = catalog.services.find(item => item.id === importedServiceId || item.name === "扫描验收 ERP");
+      if (!service) return;
+      importedServiceId = service.id;
+      const apps = await (await api("orchestration/apps", adminToken)).json();
+      for (const app of apps.filter(item => item.serviceId === importedServiceId)) await api("orchestration/apps/delete", adminToken, { id: app.id });
+      for (const row of catalog.interfaces.filter(item => item.service_id === importedServiceId)) await api("integration/interfaces/delete", adminToken, { id: row.id });
+      const agents = await (await api("agents", adminToken)).json();
+      for (const agent of agents.filter(item => item.id.startsWith(importedServiceId + "."))) await api("agents/delete", adminToken, { id: agent.id });
+      await api("integration/services/delete", adminToken, { id: importedServiceId });
+      await api("org/roles/delete", adminToken, { id: importedServiceId + ".manager" });
+      await api("org/roles/delete", adminToken, { id: importedServiceId + ".employee" });
+    } catch { /* Preserve the original test result during best-effort cleanup. */ }
+  };
+  const cleanupRemote = async () => {
+    try {
+      const rows = await (await api("integration/remote-sources", adminToken)).json();
+      for (const row of rows.filter(item => ["本地远程扫描演示", "T100 演示适配器"].includes(item.name))) await api("integration/remote-sources/delete", adminToken, { id: row.id });
+    } catch { /* Best-effort cleanup. */ }
+  };
   const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
   const browser = await chromium.launch({ executablePath: fs.existsSync(chrome) ? chrome : undefined, headless: true });
   try {
@@ -360,7 +465,7 @@ export async function modelSmoke(origin) {
     const send = async (text) => {
       await page.locator("fieldset.stack:enabled").waitFor();
       const count = await page.locator(".assistant-message.assistant").count();
-      const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat");
+      const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat-stream");
       const currentId = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       await page.getByLabel("向 AI 提问或下发任务").fill(text);
       const planning = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/plan");
@@ -368,7 +473,9 @@ export async function modelSmoke(origin) {
       const planningBody = await (await planning).json();
       const chatResponse = await response;
       assert.equal(chatResponse.status(), 200);
-      assert.equal((await chatResponse.json()).conversationId, currentId);
+      const streamEvents = (await chatResponse.text()).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+      assert.equal(streamEvents.find(event => event.type === "done")?.conversationId, currentId);
+      assert.ok(streamEvents.some(event => event.type === "delta"));
       await page.locator(".assistant-message.assistant").nth(count).waitFor({ timeout: 45000 });
       return planningBody;
     };
@@ -377,19 +484,21 @@ export async function modelSmoke(origin) {
       await signIn("管理员");
       await click("模型配置");
       await page.waitForFunction(() => document.querySelector(".model-provider-card") || document.body.innerText.includes("尚未登记模型供应商"));
-      const firstInstall = await page.locator(".model-provider-card").count() === 0;
-      if (firstInstall) await click("新增供应商");
-      else await page.locator(".model-provider-card").first().getByRole("button", { name: "编辑", exact: true }).click();
+      // Never edit a user-owned provider. The smoke suite creates and later removes
+      // only its own providers, then restores the original default route.
+      await click("新增供应商");
       await page.getByLabel("供应商名称").waitFor();
-      if (firstInstall) await page.getByLabel("供应商名称").fill("本地默认模型");
+      await page.getByLabel("供应商名称").fill("Smoke 测试默认模型");
       await page.getByLabel("模型接入方式").selectOption("openai-compatible");
       await page.getByLabel("默认模型名称").fill(modelName);
       await page.getByLabel("模型服务地址").fill(baseUrl);
       await page.getByLabel("模型 API Key").fill(secret);
       await page.getByLabel("启用默认模型", { exact: true }).check();
+      await page.getByLabel("设为默认供应商", { exact: true }).check();
       const saved = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/model-config");
-      await click(firstInstall ? "创建供应商" : "保存修改");
+      await click("创建供应商");
       assert.equal((await saved).status(), 200);
+      smokeProviderIds.add((await (await saved).json()).savedProviderId);
       await page.getByText(/模型供应商已保存/).waitFor();
       assert.equal((await page.locator("body").innerText()).includes(secret), false);
       const publicConfig = await (await api("model-config", adminToken)).json();
@@ -428,7 +537,8 @@ export async function modelSmoke(origin) {
       await page.locator(".assistant-message.assistant").last().getByText("650.00 CNY", { exact: true }).waitFor({ timeout: 45000 });
       const after = await (await api("conversations", salesToken)).json();
       assert.equal(after.length, before.length);
-      assert.equal(modelRequests.length, 3);
+      assert.equal(modelRequests.filter(request => !request.payload.stream).length, 3);
+      assert.equal(modelRequests.filter(request => request.payload.stream).length, 1);
       assert.equal(modelRequests[0].authorization, `Bearer ${secret}`);
       assert.equal(modelRequests[0].input.knowledge.some(item => item.document_id && Number.isInteger(item.seq) && item.content.includes("备注")), true);
       assert.ok(modelRequests.at(-1).input.history.length >= 4);
@@ -441,9 +551,136 @@ export async function modelSmoke(origin) {
       const reloaded = await (await api("conversations", salesToken)).json();
       assert.equal(reloaded.length, before.length);
 
+      const documentName = "profit-note.txt";
+      await page.getByLabel("添加会话附件").setInputFiles({ name: documentName, mimeType: "text/plain", buffer: Buffer.from("附件测试：中兴公司的专项利润为 888.00 CNY。该数值只用于附件工作流验收。") });
+      await page.getByRole("button", { name: `预览文件 ${documentName}`, exact: true }).click();
+      await page.getByRole("dialog").getByText(/专项利润为 888.00 CNY/).waitFor();
+      await click("关闭弹窗");
+      const attachmentResponse = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/assistant/chat-stream");
+      await send("请根据附件说明专项利润");
+      assert.equal((await attachmentResponse).status(), 200);
+      await page.locator(".assistant-message.assistant").last().getByText(/专项利润为 888.00 CNY/).waitFor();
+      assert.equal(modelRequests.some(request => request.input.attachments?.[0]?.content.includes("888.00 CNY")), true);
+      await page.getByRole("button", { name: `预览文件 ${documentName}`, exact: true }).waitFor();
+      const imageName = "pixel.png";
+      await page.getByLabel("添加会话附件").setInputFiles({ name: imageName, mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
+      await page.getByRole("button", { name: `预览图片 ${imageName}`, exact: true }).click();
+      await page.getByRole("dialog").locator(".attachment-image-stage img").waitFor();
+      await click("关闭弹窗");
+      await page.locator(".assistant-input-shell").getByRole("button", { name: `移除附件 ${imageName}`, exact: true }).click();
+      assert.equal(await page.locator(".assistant-input-shell .attachment-item").count(), 0);
+
       const firstProviderId = publicConfig.id;
+      smokeProviderIds.add(firstProviderId);
       await click("退出登录");
       await signIn("管理员");
+      assert.equal((await api("integration/scan-rules", salesToken)).status, 403);
+      await click("接口编排");
+      await click("远程项目扫描");
+      await click("配置项目");
+      await page.getByLabel("配置名称").fill("本地远程扫描演示");
+      await page.getByLabel("连接方式").selectOption("local");
+      await page.getByLabel("项目内扫描目录").fill("examples/demo-project");
+      await page.getByLabel("业务服务 Base URL").fill(baseUrl);
+      await click("保存配置");
+      await page.locator(".remote-source-list article").filter({ hasText: "本地远程扫描演示" }).first().waitFor();
+      await page.locator(".remote-config-actions").getByRole("button", { name: "测试连接", exact: true }).click();
+      await page.getByText(/连接成功：识别 .* 个文件/).waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll("button")].find(button => button.textContent?.includes("开始扫描项目"))?.disabled === false);
+      const remoteStarted = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/integration/remote-scans");
+      await click("开始扫描项目");
+      assert.equal((await remoteStarted).status(), 202);
+      await page.getByRole("tab", { name: /执行记录/ }).click();
+      await page.locator(".remote-job.review").filter({ hasText: "本地远程扫描演示" }).first().waitFor({ timeout: 45000 });
+      await page.locator(".remote-job.review").filter({ hasText: "本地远程扫描演示" }).first().click();
+      await page.locator(".remote-job-detail-content").waitFor();
+      assert.match(await page.locator(".remote-job-detail-content").innerText(), /扫描草稿摘要/);
+      await page.locator(".remote-job.review").filter({ hasText: "本地远程扫描演示" }).first().getByRole("button", { name: /审核并调整权限/ }).click();
+      await page.getByText("待管理员发布", { exact: true }).waitFor();
+      assert.equal(await page.locator(".scan-interface-card").count(), 2);
+      await page.getByText("客户利润查询", { exact: true }).waitFor();
+      const remoteScopes = await page.locator(".scan-interface-card input[aria-label^='接口权限']").evaluateAll(inputs => inputs.map(input => input.value));
+      assert.equal(remoteScopes.every(scope => typeof scope === "string" && scope.length > 0 && !scope.startsWith("-") && !scope.includes("\uFFFD")), true, JSON.stringify(remoteScopes));
+      await click("重新选择文档");
+      await click("关闭弹窗");
+      const remoteSources = await (await api("integration/remote-sources", adminToken)).json();
+      const remoteSourceId = remoteSources.find(row => row.name === "本地远程扫描演示").id;
+      const secondRemoteStart = await api("integration/remote-scans", adminToken, { sourceId: remoteSourceId, repoRef: "main" });
+      assert.equal(secondRemoteStart.status, 202);
+      let uniqueResults = [];
+      for (let attempt = 0; attempt < 40; attempt++) {
+        uniqueResults = (await (await api("integration/remote-results", adminToken)).json()).filter(row => row.sourceId === remoteSourceId);
+        if (uniqueResults.length === 1 && uniqueResults[0].latestStatus === "review") break;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      assert.equal(uniqueResults.length, 1);
+      const remoteJobs = (await (await api("integration/remote-scans", adminToken)).json()).filter(row => row.sourceId === remoteSourceId);
+      assert.equal(remoteJobs.length >= 2, true);
+      const t100Source = { id: "", name: "T100 演示适配器", description: "传统 ERP 只读接入", sourceType: "t100_adapter", host: "", port: 3212, username: "", repository: "http://127.0.0.1:3212", rootPath: "default", repoRef: "main", baseUrl: "http://127.0.0.1:3212", authType: "none", knownHosts: "", privateKey: "", includeRules: [], excludeRules: [], enabled: true };
+      const savedT100 = await api("integration/remote-sources/save", adminToken, t100Source);
+      assert.equal(savedT100.status, 200);
+      const t100Id = (await savedT100.json()).find(row => row.name === t100Source.name).id;
+      const t100Start = await api("integration/remote-scans", adminToken, { sourceId: t100Id, repoRef: "main" });
+      assert.equal(t100Start.status, 202);
+      const t100JobId = (await t100Start.json()).jobId;
+      let t100View;
+      for (let attempt = 0; attempt < 60; attempt++) {
+        t100View = await (await api(`integration/remote-scans/${t100JobId}`, adminToken)).json();
+        if (t100View.job?.status === "review") break;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      assert.equal(t100View.job.status, "review");
+      assert.equal(t100View.job.draft.interfaces.some(row => row.name === "T100 客户利润查询"), true);
+      assert.equal(t100View.job.draft.interfaces.every(row => row.scope.startsWith("t100.")), true);
+      const downloadEvent = page.waitForEvent("download");
+      await click("规则下载");
+      const rulesDownload = await downloadEvent;
+      assert.equal(rulesDownload.suggestedFilename(), "moonbridge-service-scan-rules.md");
+      assert.equal(fs.readFileSync(await rulesDownload.path(), "utf8").includes("moonbridge.service-import/v1"), true);
+      const schema = (scope) => ({ type: "object", properties: { customerId: { type: "string" }, month: { type: "string" } }, required: ["customerId", "month"], additionalProperties: false });
+      const scanDocument = {
+        schemaVersion: "moonbridge.service-import/v1",
+        service: { name: "扫描验收 ERP", baseUrl, authType: "none", description: "外部项目扫描验收服务" },
+        interfaces: [
+          { id: "scan.customer", module: "客户", capability: "客户经营", name: "客户扫描查询", description: "查询客户资料", method: "POST", path: "/external/orders", action: "read", scope: "scan.customer.read", requestSchema: schema(), responseMapping: { departmentField: "department" } },
+          { id: "scan.finance", module: "财务", capability: "财务结算", name: "利润扫描查询", description: "查询财务利润", method: "POST", path: "/external/postings", action: "read", scope: "scan.finance.read", requestSchema: schema(), responseMapping: { departmentField: "department" } },
+        ],
+        accessPolicy: [{ interfaceId: "scan.customer", roles: ["employee", "manager"] }, { interfaceId: "scan.finance", roles: ["manager"] }],
+        orchestration: { name: "客户经营自主汇总", description: "按服务编排客户经营信息", steps: [{ interfaceId: "scan.customer", inputTemplate: { customerId: "C-102", month: "2026-11" } }] },
+      };
+      await click("导入扫描文档");
+      await page.getByLabel("扫描文档").setInputFiles({ name: "scan.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(scanDocument)) });
+      const parsedResponse = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/integration/document-import");
+      await click("调用大模型解析");
+      assert.equal((await parsedResponse).status(), 200);
+      await page.getByText("待管理员发布", { exact: true }).waitFor();
+      assert.equal(await page.locator(".scan-interface-card").count(), 2);
+      await page.locator(".scan-interface-card").filter({ hasText: "客户扫描查询" }).getByText("技术标识（高级）", { exact: true }).click();
+      await page.getByLabel("接口权限 客户扫描查询").fill("scan.customer.read.adjusted");
+      await page.getByRole("tab", { name: /Agent 与编排/ }).click();
+      assert.equal(await page.locator(".scan-agent-grid article").count(), 3);
+      await page.screenshot({ path: "docs/screenshots/native-scan-import.png", fullPage: true });
+      const appliedResponse = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/integration/document-import/apply");
+      await click("确认发布应用");
+      const applied = await appliedResponse;
+      assert.equal(applied.status(), 200);
+      const appliedBody = await applied.json();
+      importedServiceId = appliedBody.serviceId;
+      await page.getByText("应用已生成并发布", { exact: true }).waitFor();
+      assert.equal((await api("integration/document-import/apply", adminToken, applied.request().postDataJSON())).status, 409);
+      const importedCatalog = await (await api("integration/catalog", adminToken)).json();
+      assert.equal(importedCatalog.interfaces.filter(item => item.service_id === importedServiceId && item.status === "active").length, 2);
+      const importedAgents = (await (await api("agents", adminToken)).json()).filter(item => item.id.startsWith(importedServiceId + "."));
+      assert.equal(importedAgents.length, 3);
+      const importedApps = await (await api("orchestration/apps", adminToken)).json();
+      assert.equal(importedApps.find(item => item.serviceId === importedServiceId).steps.length, 1);
+      const adminPolicy = await (await api("policy/evaluate", adminToken, { scope: "scan.customer.read.adjusted" })).json();
+      const salesPolicy = await (await api("policy/evaluate", salesToken, { scope: "scan.customer.read.adjusted" })).json();
+      assert.equal(adminPolicy.allowed, true);
+      assert.equal(salesPolicy.allowed, false);
+      const importedRoles = await (await api("org/roles", adminToken)).json();
+      assert.equal(importedRoles.roles.find(role => role.id === importedServiceId + ".employee").scopes.includes("scan.customer.read.adjusted"), true);
+      await click("完成");
       await click("模型配置");
       await click("新增供应商");
       await page.getByLabel("供应商名称").fill("备用模型供应商");
@@ -456,6 +693,16 @@ export async function modelSmoke(origin) {
       await click("展开模型列表");
       assert.equal(await page.locator(".model-combobox-menu button").count(), 11);
       await click("展开模型列表");
+      await click("展开允许模型列表");
+      assert.equal(await page.getByRole("listbox", { name: "允许模型选项" }).getByRole("option").count(), 11);
+      await page.getByRole("option", { name: modelName, exact: true }).click();
+      const allowedModelInput = page.getByLabel("筛选或添加允许模型");
+      await allowedModelInput.fill("custom-allowed-model");
+      await allowedModelInput.press("Enter");
+      await page.getByRole("button", { name: "移除允许模型 custom-allowed-model", exact: true }).waitFor();
+      await click("移除允许模型 custom-allowed-model");
+      await page.getByText("已选择 1 个", { exact: true }).waitFor();
+      await click("展开允许模型列表");
       await page.screenshot({ path: "docs/screenshots/native-model-provider-editor.png", fullPage: true });
       await page.setViewportSize({ width: 390, height: 850 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -465,9 +712,12 @@ export async function modelSmoke(origin) {
       const secondResponse = await secondSaved;
       assert.equal(secondResponse.status(), 200);
       const secondId = (await secondResponse.json()).savedProviderId;
+      smokeProviderIds.add(secondId);
       const secondItem = page.locator(`.model-provider-card[data-provider-id="${secondId}"]`);
       await secondItem.waitFor();
-      assert.equal((await (await api("model-config", adminToken)).json()).providers.length, 2);
+      const secondProviders = (await (await api("model-config", adminToken)).json()).providers;
+      assert.equal(secondProviders.length, originalProviderCount + 2);
+      assert.deepEqual(secondProviders.find(provider => provider.id === secondId).allowedModels, [modelName]);
 
       const tested = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/model-config/test");
       await secondItem.getByRole("button", { name: "测试连接" }).click();
@@ -496,24 +746,27 @@ export async function modelSmoke(origin) {
       const deleted = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/model-config/delete");
       await click("确认删除模型供应商");
       assert.equal((await deleted).status(), 200);
-      assert.equal((await (await api("model-config", adminToken)).json()).providers.length, 1);
+      assert.equal((await (await api("model-config", adminToken)).json()).providers.length, originalProviderCount + 1);
       await secondItem.getByRole("button", { name: "编辑", exact: true }).click();
       assert.equal(await page.getByRole("button", { name: "删除供应商", exact: true }).count(), 0);
       await click("取消");
       const directDefault = await api("model-config", adminToken, { id: "", name: "直接默认供应商", enabled: true, isDefault: true, providerType: "openai-compatible", baseUrl, defaultModel: modelName, allowedModels: [], availableModels: [modelName], apiKey: secret, clearApiKey: false });
       assert.equal(directDefault.status, 200);
       const directDefaultId = (await directDefault.json()).savedProviderId;
+      smokeProviderIds.add(directDefaultId);
       assert.equal((await api("model-config/default", adminToken, { id: secondId })).status, 200);
       assert.equal((await api("model-config/delete", adminToken, { id: directDefaultId })).status, 200);
       assert.deepEqual(errors, []);
-      console.log("Admin multi-provider CRUD, connection test, default switch, encrypted credential, real model planning and continuous conversation passed");
+      console.log("Admin multi-provider CRUD, scan rule download, AI document import, service-level Agent generation, permission-bound application publish, real model planning and continuous conversation passed");
     } catch (error) {
       console.error((await page.locator("body").innerText()).slice(0, 3000));
       throw error;
     }
   } finally {
     await browser.close();
+    await cleanupRemote();
+    await cleanupImport();
     await cleanup();
-    await new Promise((resolve) => mock.close(resolve));
+    await new Promise((resolve) => { mock.closeAllConnections?.(); mock.close(resolve); });
   }
 }

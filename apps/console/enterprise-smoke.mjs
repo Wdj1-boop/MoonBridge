@@ -52,7 +52,7 @@ export async function enterpriseSmoke(origin) {
   const api = async (path, token, body) => {
     const response = await fetch(origin + "/api/v1/" + path, {
       method: body ? "POST" : "GET",
-      headers: { "Content-Type": "application/json", Origin: origin, Authorization: "Bearer " + token, ...(body ? { "Idempotency-Key": randomUUID() } : {}) },
+      headers: { "Content-Type": "application/json", Origin: origin, Authorization: "Bearer " + token, "X-MoonBridge-Department": "sales-east", ...(body ? { "Idempotency-Key": randomUUID() } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await response.json();
@@ -230,6 +230,10 @@ export async function enterpriseSmoke(origin) {
     await page.screenshot({ path: "docs/screenshots/native-knowledge-rag.png", fullPage: true });
 
     await page.getByRole("tab", { name: /文档导入与管理/ }).click();
+    await page.getByRole("button", { name: /预览文档/ }).first().click();
+    await page.getByRole("dialog").locator(".document-preview-content").waitFor();
+    assert.ok((await page.getByRole("dialog").locator(".document-preview-content").innerText()).length > 0);
+    await click("关闭弹窗");
     const pdf = await PDFDocument.create();
     const pdfPage = pdf.addPage([400, 300]);
     pdfPage.drawText("Customer order and profit guide", { x: 30, y: 220, size: 16, font: await pdf.embedFont(StandardFonts.Helvetica) });

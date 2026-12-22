@@ -6,6 +6,13 @@ fn local_model_url(url : String) -> Bool {
 }
 
 ///|
+fn internal_service_url(url : String) -> Bool {
+  if url.has_prefix("https://") { return true }
+  if env("MB_MODE") != "test" { return false }
+  local_model_url(url) || url.has_prefix("http://192.168.") || url.has_prefix("http://10.") || url.has_prefix("http://172.")
+}
+
+///|
 fn supported_model_provider(provider : String) -> Bool {
   ["openai-compatible", "ollama"].contains(provider)
 }

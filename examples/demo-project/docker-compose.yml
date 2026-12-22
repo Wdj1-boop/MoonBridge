@@ -1,0 +1,9 @@
+services:
+  demo-erp:
+    image: moonbridge/demo-erp:1.0.0
+    build: .
+    ports:
+      - "3210:3210"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL

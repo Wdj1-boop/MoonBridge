@@ -194,6 +194,33 @@ fn rag_documents(a : Json) -> Json raise {
 }
 
 ///|
+fn rag_document_content(a : Json, id : String) -> Json raise {
+  console_only(a)
+  let row = db("select to_jsonb(d) from bridge.rag_documents d where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") })
+  check(row != @json.null, 404, "NOT_FOUND")
+  need(a, s(row, "scope"))
+  let uploaded = str(db("select to_jsonb(coalesce((select string_agg(c.content,'' order by c.seq) from bridge.rag_upload_chunks c join bridge.rag_uploads u on u.id=c.upload_id where u.document_id=($1::jsonb->>'id')::uuid),''))", args={ "id": id }))
+  let legacy = if uploaded.is_empty() {
+    str(db("select to_jsonb(coalesce((select k.content from bridge.knowledge_documents k where k.id=(select source_ref from bridge.rag_documents where id=($1::jsonb->>'id')::uuid)),''))", args={ "id": id }))
+  } else { "" }
+  let reconstructed = uploaded.is_empty() && legacy.is_empty()
+  let content = if !uploaded.is_empty() { uploaded } else if !legacy.is_empty() { legacy } else {
+    str(db("select to_jsonb(coalesce((select string_agg(c.content,E'\\n' order by c.seq) from bridge.rag_chunks c where c.document_id=($1::jsonb->>'id')::uuid),''))", args={ "id": id }))
+  }
+  check(!content.is_empty(), 404, "DOCUMENT_CONTENT_NOT_FOUND")
+  {
+    "id": id,
+    "title": s(row, "title"),
+    "fileName": s(row, "file_name"),
+    "scope": s(row, "scope"),
+    "status": s(row, "status"),
+    "content": content,
+    "contentSource": if !uploaded.is_empty() { "upload" } else if !legacy.is_empty() { "legacy" } else { "chunks" },
+    "reconstructed": reconstructed,
+  }
+}
+
+///|
 fn content_sha256(content : String) -> String raise {
   str(db("select to_jsonb(encode(sha256(convert_to($1::jsonb->>'content','UTF8')),'hex'))", args={ "content": content }))
 }

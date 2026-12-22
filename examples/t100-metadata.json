@@ -1,0 +1,7 @@
+{
+  "service": { "name": "T100 元数据演示 ERP", "baseUrl": "http://127.0.0.1:3212", "authType": "none", "description": "T100 元数据导出演示" },
+  "operations": [
+    { "id": "queryCustomerOrders", "module": "客户经营", "capability": "客户经营", "name": "T100 元数据订单查询", "description": "由只读元数据导出生成", "method": "POST", "path": "/operations/queryCustomerOrders", "action": "read", "scope": "t100.metadata.orders.read", "requestSchema": { "type": "object", "properties": { "customerId": { "type": "string" }, "month": { "type": "string" } }, "required": ["customerId", "month"], "additionalProperties": false }, "responseMapping": { "departmentField": "department" }, "evidence": { "type": "metadata_export", "confidence": "confirmed" } }
+  ],
+  "evidence": [{ "path": "t100-metadata.json", "type": "metadata_export", "confidence": "confirmed" }]
+}

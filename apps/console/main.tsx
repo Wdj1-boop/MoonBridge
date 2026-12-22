@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Boxes,
@@ -25,6 +25,7 @@ import {
   LockKeyhole,
   MessageSquareText,
   Plus,
+  Paperclip,
   Trash2,
   Bot,
   User,
@@ -51,6 +52,7 @@ import {
   type ModelProvider,
   type ConversationSummary,
   type AssistantMessage,
+  type ChatAttachment,
   label,
   fmt,
   actorLabel,
@@ -58,11 +60,14 @@ import {
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
+import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
 import "./ui.css";
 
 let bearer = "";
 let localDemo = false;
 const sessionKey = "moonbridge.native.local";
+const conversationKey = (owner: string, department: string) =>
+  `moonbridge.native.conversation.${owner}.${department}`;
 async function request<T>(
   path: string,
   body?: unknown,
@@ -80,7 +85,7 @@ async function request<T>(
     method: body ? "POST" : "GET",
     headers,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(path === "model-config/test" ? 15000 : 12000),
+    signal: AbortSignal.timeout(path === "integration/document-import" ? 75000 : path === "model-config/test" ? 15000 : 12000),
   });
   if (!r.headers.get("content-type")?.includes("application/json"))
     throw Error("请通过企业身份入口重新登录");
@@ -141,6 +146,126 @@ const theme = (k: string) =>
           : "grey";
 function Status({ value }: { value: string }) {
   return <span className={"badge " + theme(value)}>{label(value)}</span>;
+}
+async function streamChatRequest(
+  body: unknown,
+  handlers: {
+    onStage: (stage: string, state?: string) => void;
+    onDelta: (content: string) => void;
+    onMessages: (messages: AssistantMessage[]) => void;
+  },
+) {
+  const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/x-ndjson" };
+  if (bearer) headers.Authorization = "Bearer " + bearer;
+  const department = sessionStorage.getItem("moonbridge.native.department");
+  if (department) headers["X-MoonBridge-Department"] = department;
+  headers["Idempotency-Key"] = crypto.randomUUID();
+  const response = await fetch("/api/v1/assistant/chat-stream", { method: "POST", headers, body: JSON.stringify(body) });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw Error(label(data.code || "REQUEST_FAILED"));
+  }
+  if (!response.body) throw Error("当前浏览器不支持流式会话，请使用最新版本浏览器");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", done: any = {};
+  const consume = (line: string) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line);
+    if (event.type === "stage") handlers.onStage(event.stage || "正在处理…", event.state);
+    else if (event.type === "delta") handlers.onDelta(event.content || "");
+    else if (event.type === "messages") handlers.onMessages(event.messages || []);
+    else if (event.type === "done") done = event;
+    else if (event.type === "error") throw Error(label(event.code || "REQUEST_FAILED"));
+  };
+  try {
+    for (;;) {
+      const { value, done: finished } = await reader.read();
+      if (finished) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) consume(line);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) consume(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+  return done;
+}
+
+function ModelMultiSelect({
+  models,
+  selected,
+  defaultModel,
+  onChange,
+}: {
+  models: string[];
+  selected: string[];
+  defaultModel: string;
+  onChange: (models: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  const options = [...new Set([defaultModel, ...models, ...selected].filter(Boolean))];
+  const visible = options.filter(model => model.toLowerCase().includes(query.trim().toLowerCase()));
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  const addCustom = () => {
+    const additions = query.split(/[,，]/).map(item => item.trim()).filter(Boolean);
+    if (!additions.length) return;
+    onChange([...new Set([...selected, ...additions])]);
+    setQuery("");
+  };
+  return (
+    <div className="model-multiselect" ref={root}>
+      <div className="model-multiselect-control">
+        <div className="model-multiselect-values">
+          {selected.map(model => (
+            <span className="model-selected-chip" key={model}>
+              <span title={model}>{model}</span>
+              <button type="button" aria-label={`移除允许模型 ${model}`} onClick={() => onChange(selected.filter(item => item !== model))}><X /></button>
+            </span>
+          ))}
+          <input
+            aria-label="筛选或添加允许模型"
+            maxLength={190}
+            value={query}
+            onFocus={() => setOpen(true)}
+            onChange={event => { setQuery(event.target.value); setOpen(true); }}
+            onKeyDown={event => {
+              if (event.key === "Enter") { event.preventDefault(); addCustom(); }
+              if (event.key === "Escape") setOpen(false);
+            }}
+            placeholder={selected.length ? "继续筛选或添加" : "选择模型，或输入自定义 ID 后回车"}
+          />
+        </div>
+        <button type="button" aria-label="展开允许模型列表" aria-expanded={open} onClick={() => { setQuery(""); setOpen(!open); }}><ChevronDown /></button>
+      </div>
+      {open && (
+        <div className="model-combobox-menu model-multiselect-menu" role="listbox" aria-multiselectable="true" aria-label="允许模型选项">
+          {visible.map(model => {
+            const checked = selected.includes(model);
+            return <button type="button" role="option" aria-selected={checked} key={model} onClick={() => {
+              onChange(checked ? selected.filter(item => item !== model) : [...selected, model]);
+              setQuery("");
+            }}><span>{model}</span>{checked && <Check />}</button>;
+          })}
+          {!visible.length && <span>无匹配模型，可回车添加当前输入</span>}
+          {query.trim() && <button type="button" className="model-add-custom" onClick={addCustom}><Plus />添加“{query.trim()}”</button>}
+          {selected.length > 0 && <div className="model-multiselect-summary"><span>已选择 {selected.length} 个</span><button type="button" onClick={() => onChange([])}>清空</button></div>}
+        </div>
+      )}
+    </div>
+  );
 }
 const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 function App() {
@@ -213,9 +338,13 @@ function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
+  const [chatPhase, setChatPhase] = useState("");
+  const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
+  const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment>();
   const [conversationFilter, setConversationFilter] = useState("");
   const [contextOpen, setContextOpen] = useState(false);
   const messagePane = useRef<HTMLDivElement>(null);
+  const attachmentInput = useRef<HTMLInputElement>(null);
   const right = (r: string) => !!me?.rights.includes(r);
   const contextDocuments = messages.flatMap(message => message.payload.knowledge || []).filter((document, index, all) => all.findIndex(item => item.id === document.id) === index);
   const choose = (c?: Cap) => {
@@ -259,9 +388,10 @@ function App() {
   const refresh = async () => {
     const data = await request<Actor>("me");
     setMe(data);
+    sessionStorage.setItem("moonbridge.native.department", data.department);
     if (data.setupRequired) setTab("接入向导");
     setItems(await request<Item[]>("history"));
-    if (tab === "AI 助手") await ensureConversation(data.name);
+    if (tab === "AI 助手") await ensureConversation(data.name, data.department);
     if (!data.capabilities.some((c) => c.code === code))
       choose(
         (localDemo &&
@@ -272,74 +402,146 @@ function App() {
   const loadConversationList = async () => {
     setConversations(await request<ConversationSummary[]>("conversations"));
   };
-  const ensureConversation = async (owner = me?.name || "") => {
+  const ensureConversation = async (
+    owner = me?.name || "",
+    ownerDepartment = me?.department || "",
+    preserveMessages = false,
+  ) => {
     if (conversationId) {
-      setMessages(await request<AssistantMessage[]>(`conversations/${conversationId}/messages`));
+      if (!preserveMessages) setMessages(await request<AssistantMessage[]>(`conversations/${conversationId}/messages`));
       await loadConversationList();
       return conversationId;
     }
     const list = await request<ConversationSummary[]>("conversations");
     setConversations(list);
-    const storageKey = `moonbridge.native.conversation.${owner}`;
+    const storageKey = conversationKey(owner, ownerDepartment);
     const saved = sessionStorage.getItem(storageKey);
     const existing = list.find(item => item.conversationId === saved) || list[0];
     if (existing) {
       sessionStorage.setItem(storageKey, existing.conversationId);
       setConversationId(existing.conversationId);
-      setMessages(await request<AssistantMessage[]>(`conversations/${existing.conversationId}/messages`));
+      if (!preserveMessages) setMessages(await request<AssistantMessage[]>(`conversations/${existing.conversationId}/messages`));
       return existing.conversationId;
     }
     const created = await request<{ conversationId: string }>("conversations", { title: "员工 AI 助手" });
     sessionStorage.setItem(storageKey, created.conversationId);
     setConversationId(created.conversationId);
-    setMessages([]);
+    if (!preserveMessages) setMessages([]);
     await loadConversationList();
     return created.conversationId;
   };
   const selectConversation = async (id: string) => {
-    sessionStorage.setItem(`moonbridge.native.conversation.${me?.name || ""}`, id);
+    if (!me) return;
+    sessionStorage.setItem(conversationKey(me.name, me.department), id);
     setConversationId(id);
     setMessages(await request<AssistantMessage[]>(`conversations/${id}/messages`));
   };
   const newConversation = async () => {
+    if (!me) return;
     const created = await request<{ conversationId: string }>("conversations", { title: "员工 AI 助手" });
-    sessionStorage.setItem(`moonbridge.native.conversation.${me?.name || ""}`, created.conversationId);
+    sessionStorage.setItem(conversationKey(me.name, me.department), created.conversationId);
     setConversationId(created.conversationId);
     setMessages([]);
     await loadConversationList();
   };
-  const removeConversation = async () => {
-    if (!conversationId || !(await ask("删除会话", "会话将从列表中删除，相关任务证据仍保留用于审计。", true))) return;
-    await request(`conversations/${conversationId}/delete`, {});
-    setConversationId("");
-    setMessages([]);
-    await newConversation();
+  const clearChatAttachments = () => {
+    setChatAttachments(current => {
+      for (const attachment of current) if (attachment.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.previewUrl);
+      return [];
+    });
+  };
+  const removeChatAttachment = (target: ChatAttachment) => {
+    if (target.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(target.previewUrl);
+    setChatAttachments(current => current.filter(attachment => attachment.id !== target.id));
+    if (previewAttachment?.id === target.id) setPreviewAttachment(undefined);
+  };
+  const addChatAttachments = async (files: File[]) => {
+    if (chatAttachments.length + files.length > 3) throw Error("每条消息最多添加 3 个附件");
+    const added: ChatAttachment[] = [];
+    try {
+      for (const file of files) added.push(await readChatAttachment(file));
+      setChatAttachments(current => [...current, ...added]);
+    } catch (error) {
+      for (const attachment of added) if (attachment.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.previewUrl);
+      throw error;
+    }
+  };
+  const removeConversation = async (id: string, title: string) => {
+    if (!id || !(await ask("删除会话", `确认删除“${title}”？会话将从列表中删除，相关任务证据仍保留用于审计。`, true))) return;
+    await request(`conversations/${id}/delete`, {});
+    if (id === conversationId && me) {
+      sessionStorage.removeItem(conversationKey(me.name, me.department));
+      setConversationId("");
+      setMessages([]);
+      await newConversation();
+    } else {
+      await loadConversationList();
+    }
+    notify(id === conversationId ? "会话已删除，已创建新会话" : "会话已删除");
   };
   const sendChat = async () => {
     const message = chatInput.trim();
     if (!message) return;
-    const id = await ensureConversation();
-    const pending = await request<any>("assistant/plan", { message, conversationId: id });
-    const plan = pending?.planningRunId ? (await waitForRun(pending.planningRunId)).result?.plan : pending;
-    const result = await request<{ conversationId: string; state?: string; messages: AssistantMessage[] }>("assistant/chat", { conversationId: id, message, ...(plan ? { plan } : {}) });
-    setConversationId(result.conversationId);
-    if (result.state === "ORCHESTRATE_REQUIRED") {
-      const queued = await request<any>("assistant/orchestrate", { conversationId: id, goal: message });
-      if (queued.planningRunId) {
-        const planned = await waitForRun(queued.planningRunId);
-        if (planned.result?.orchestrationId) {
-          setMessages(await waitForOrchestration(planned.result.orchestrationId, id));
-        } else if (planned.result?.messages) {
-          setMessages(planned.result.messages);
-        }
-      } else {
-        setMessages(queued.messages);
-      }
-    } else {
-      setMessages(result.messages);
-    }
+    const attachments = wireChatAttachments(chatAttachments);
+    if (new Blob([JSON.stringify(attachments)]).size > 42000) throw Error("附件解析内容过多，请减少附件或缩短文档后重试");
+    const optimisticUserId = -Date.now(), optimisticAssistantId = optimisticUserId - 1;
+    const optimisticAttachments = chatAttachments;
+    setMessages(current => [...current,
+      { id: optimisticUserId, role: "user", content: message, createdAt: new Date().toISOString(), payload: { attachments: optimisticAttachments, state: "SENDING" } },
+      { id: optimisticAssistantId, role: "assistant", content: "", createdAt: new Date().toISOString(), payload: { state: "PLANNING" } },
+    ]);
     setChatInput("");
-    await loadConversationList();
+    clearChatAttachments();
+    setChatPhase("正在提交问题…");
+    let id = conversationId;
+    try {
+      id = await ensureConversation(me?.name || "", me?.department || "", true);
+      setConversationId(id);
+      setChatPhase("正在理解问题并生成任务计划…");
+      const pending = await request<any>("assistant/plan", { message, conversationId: id, attachments });
+      const plan = pending?.planningRunId ? (await waitForRun(pending.planningRunId)).result?.plan : pending;
+      const result = await streamChatRequest(
+        { conversationId: id, message, attachments, ...(plan ? { plan } : {}) },
+        {
+          onStage: (stage, state) => {
+            setChatPhase(stage);
+            setMessages(current => current.map(item => item.id === optimisticAssistantId ? { ...item, payload: { ...item.payload, state: state || "STREAMING" } } : item));
+          },
+          onDelta: content => {
+            setChatPhase("");
+            setMessages(current => current.map(item => item.id === optimisticAssistantId ? { ...item, content: item.content + content, payload: { ...item.payload, state: "STREAMING" } } : item));
+          },
+          onMessages: next => setMessages(next),
+        },
+      );
+      setConversationId(result.conversationId || id);
+      if (result.state === "ORCHESTRATE_REQUIRED") {
+        setChatPhase("正在规划并执行权限内业务任务…");
+        const queued = await request<any>("assistant/orchestrate", { conversationId: id, goal: message });
+        if (queued.planningRunId) {
+          const planned = await waitForRun(queued.planningRunId);
+          if (planned.result?.orchestrationId) {
+            setMessages(await waitForOrchestration(planned.result.orchestrationId, id));
+          } else if (planned.result?.messages) {
+            setMessages(planned.result.messages);
+          }
+        } else {
+          setMessages(queued.messages);
+        }
+      }
+    } catch (error) {
+      if (id) {
+        const formal = await request<AssistantMessage[]>(`conversations/${id}/messages`).catch(() => undefined);
+        if (formal) setMessages(formal);
+        else setMessages(current => current.filter(item => item.id !== optimisticUserId && item.id !== optimisticAssistantId));
+      } else {
+        setMessages(current => current.filter(item => item.id !== optimisticUserId && item.id !== optimisticAssistantId));
+      }
+      throw error;
+    } finally {
+      setChatPhase("");
+      await loadConversationList();
+    }
   };
   const applyModelConfig = (data: ModelConfig, preferredId = "") => {
     const list = data.providers || [];
@@ -475,10 +677,14 @@ function App() {
       await refresh();
     }).finally(() => setConnecting(false));
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pane = messagePane.current;
-    if (pane) pane.scrollTo({ top: pane.scrollHeight, behavior: "smooth" });
-  }, [conversationId, messages.length, messages.at(-1)?.payload.state]);
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [conversationId, messages.length, messages.at(-1)?.content, messages.at(-1)?.payload.state]);
+  useEffect(() => {
+    setPreviewAttachment(undefined);
+    clearChatAttachments();
+  }, [conversationId]);
 
   useEffect(() => {
     if (tab !== "AI 助手" || !conversationId) return;
@@ -641,11 +847,13 @@ function App() {
         onLogin={(username, password) =>
           void task(async () => {
             bearer = "";
-            const result = await request<{ token: string }>("local-login", {
+            sessionStorage.removeItem("moonbridge.native.department");
+            const result = await request<{ token: string; department: string }>("local-login", {
               username,
               password,
             });
             bearer = result.token;
+            sessionStorage.setItem("moonbridge.native.department", result.department);
             await refresh();
             sessionStorage.setItem(sessionKey, bearer);
           })
@@ -688,7 +896,11 @@ function App() {
       name={me.name}
       department={me.department}
       departments={me.departments}
-      onDepartmentChange={next => { sessionStorage.setItem("moonbridge.native.department", next); location.reload(); }}
+      onDepartmentChange={next => {
+        if (next === me.department || !me.departments?.some(identity => identity.id === next)) return;
+        sessionStorage.setItem("moonbridge.native.department", next);
+        location.reload();
+      }}
       writes={me.writes}
       demo={localDemo}
       busy={busy}
@@ -735,17 +947,19 @@ function App() {
               <div className="row"><h2><MessageSquareText />会话</h2><button className="icon" title="新建会话" aria-label="新建会话" onClick={() => task(newConversation)}><Plus /></button></div>
               <input className="conversation-search" aria-label="搜索会话" value={conversationFilter} onChange={event => setConversationFilter(event.target.value)} placeholder="搜索当前账号的会话" />
               <div className="conversation-list">
-                {conversations.filter(conversation => conversation.title.toLowerCase().includes(conversationFilter.toLowerCase())).map(conversation => <button key={conversation.conversationId} className={conversation.conversationId === conversationId ? "conversation-link active" : "conversation-link"} onClick={() => task(() => selectConversation(conversation.conversationId))}><strong>{conversation.title}</strong><small>{fmt(conversation.updatedAt)}</small></button>)}
+                {conversations.filter(conversation => conversation.title.toLowerCase().includes(conversationFilter.toLowerCase())).map(conversation => <div className="conversation-item" key={conversation.conversationId}>
+                  <button className={conversation.conversationId === conversationId ? "conversation-link active" : "conversation-link"} onClick={() => task(() => selectConversation(conversation.conversationId))}><strong>{conversation.title}</strong><small>{fmt(conversation.updatedAt)}</small></button>
+                  <button className="conversation-delete" title={`删除会话 ${conversation.title}`} aria-label={`删除会话 ${conversation.title}`} onClick={() => task(() => removeConversation(conversation.conversationId, conversation.title))}><Trash2 /></button>
+                </div>)}
               </div>
-              {conversationId && <button className="ghost danger" onClick={() => task(removeConversation)}><Trash2 />删除当前会话</button>}
             </aside>
             <article className="assistant-console card" data-conversation-id={conversationId}>
               <div className="assistant-console-head"><div><span className="eyebrow">PERMISSION-AWARE AI</span><h2><Bot />员工 AI 助手</h2><p>只使用当前员工与 Agent 交集权限内的知识、指标和接口。</p></div><div className="assistant-head-actions"><button className="ghost" onClick={() => setContextOpen(true)}><BookOpen />上下文与证据</button><span className={"badge " + (me.model?.usable ? "green" : "amber")}>{me.model?.usable ? `${me.model.defaultModel} · 模型已启用` : "本地规则 · 未启用模型"}</span></div></div>
               <div className="assistant-messages" aria-live="polite" ref={messagePane}>
                 {!messages.length && <Empty title="直接告诉 AI 你的任务">例如“查询中兴公司上月的订单、出货和毛利”，或“把 C-102 的备注改为每周三对账”。</Empty>}
-                {messages.map(message => <div key={message.id} className={"assistant-message " + message.role}>
+                {messages.map(message => <div key={message.id} className={"assistant-message " + message.role + (message.id < 0 && message.role === "assistant" ? " streaming" : "")}>
                   <div className="assistant-message-role">{message.role === "user" ? <User /> : <Bot />}<span>{message.role === "user" ? "你" : "AI 助手"}</span><small>{fmt(message.createdAt)}</small></div>
-                  <div className="assistant-bubble"><p>{message.content}</p>
+                  <div className="assistant-bubble"><AttachmentList attachments={message.payload.attachments || []} onPreview={setPreviewAttachment} /><p>{message.id < 0 && message.role === "assistant" && !message.content ? (chatPhase || "正在思考…") : message.content}</p>
                     {message.role === "assistant" && <small className="assistant-planner">{message.payload.plannerMode === "model" ? "默认模型规划" : message.payload.plannerMode === "orchestrator" ? "多 Agent 编排" : message.payload.plannerMode === "system" ? "系统状态" : "本地规则规划"}</small>}
                     {!!message.payload.knowledge?.length && <details className="assistant-knowledge"><summary><BookOpen />权限内知识引用（{message.payload.knowledge.length}）</summary>{message.payload.knowledge.map(document => <div key={document.id}><strong>{document.title}</strong><p>{document.content}</p></div>)}</details>}
                     {message.payload.runId && <div className="assistant-task"><div className="row"><Status value={message.payload.state || message.payload.run?.state || "QUEUED"} />{message.payload.run && <button className="ghost" onClick={() => open(message.payload.run)}>查看任务证据 <ArrowRight /></button>}</div>{!!message.payload.run?.result?.metrics?.length && <div className="assistant-metrics">{message.payload.run.result.metrics.map((metric: any) => <div key={metric.code}><small>{label(metric.code)}</small><strong>{assistantMetric(metric)}</strong></div>)}</div>}</div>}
@@ -755,10 +969,14 @@ function App() {
                 </div>)}
               </div>
               <form className="assistant-composer" onSubmit={event => { event.preventDefault(); void task(sendChat); }}>
-                <textarea aria-label="向 AI 提问或下发任务" required maxLength={3000} value={chatInput} onChange={event => setChatInput(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && chatInput.trim()) { event.preventDefault(); void task(sendChat); } }} placeholder="询问公司信息，或下发权限范围内的业务任务…" />
-                <div className="assistant-composer-foot">{!messages.length && <div className="assistant-suggestions">{["你能做什么？", "查询中兴公司上月的订单、出货和毛利", "把 C-102 的备注改为每周三对账"].map(text => <button type="button" key={text} onClick={() => setChatInput(text)}>{text}</button>)}</div>}<button className="primary" type="submit" disabled={!chatInput.trim()}><Send />发送</button></div>
+                <div className="assistant-input-shell">
+                  <AttachmentList attachments={chatAttachments} onPreview={setPreviewAttachment} onRemove={removeChatAttachment} />
+                  <textarea aria-label="向 AI 提问或下发任务" required maxLength={3000} value={chatInput} onChange={event => setChatInput(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && chatInput.trim()) { event.preventDefault(); void task(sendChat); } }} placeholder="询问公司信息，或下发权限范围内的业务任务…" />
+                  <div className="assistant-composer-foot"><div className="assistant-composer-tools"><input ref={attachmentInput} hidden type="file" multiple aria-label="添加会话附件" accept=".png,.jpg,.jpeg,.webp,.txt,.md,.markdown,.html,.htm,.json,.csv,.log,.pdf,.docx" onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ""; void task(() => addChatAttachments(files)); }} /><button type="button" className="ghost attachment-add" disabled={chatAttachments.length >= 3} onClick={() => attachmentInput.current?.click()}><Paperclip />添加文件</button>{!messages.length && <div className="assistant-suggestions">{["你能做什么？", "查询中兴公司上月的订单、出货和毛利", "把 C-102 的备注改为每周三对账"].map(text => <button type="button" key={text} onClick={() => setChatInput(text)}>{text}</button>)}</div>}</div><button className="primary assistant-send" type="submit" disabled={!chatInput.trim()}><Send />发送</button></div>
+                </div>
               </form>
             </article>
+            {previewAttachment && <AttachmentPreview attachment={previewAttachment} close={() => setPreviewAttachment(undefined)} />}
             {contextOpen && <Modal title="AI 运行与引用证据" close={() => setContextOpen(false)}>
               <div className="assistant-context-modal">
                 <div className="context-summary"><div><small>当前模型</small><strong>{me.model?.usable ? me.model.defaultModel : "本地规则规划器"}</strong></div><div><small>会话消息</small><strong>{messages.length}</strong></div><div><small>知识引用</small><strong>{contextDocuments.length}</strong></div></div>
@@ -831,9 +1049,9 @@ function App() {
                     <small>点击箭头查看全部模型，输入时用于筛选，也支持自定义模型 ID。</small>
                   </label>
                 </div>
-                <label>允许模型（逗号分隔）
-                  <input aria-label="允许模型列表" value={modelConfig.allowedModels.join(", ")} onChange={event => setModelConfig({ ...modelConfig, allowedModels: event.target.value.split(",").map(item => item.trim()).filter(Boolean) })} placeholder="留空则使用默认模型" />
-                  <small>限制此供应商可被 Agent 使用的模型范围。</small>
+                <label>允许模型
+                  <ModelMultiSelect models={modelConfig.availableModels} selected={modelConfig.allowedModels} defaultModel={modelConfig.defaultModel} onChange={allowedModels => setModelConfig({ ...modelConfig, allowedModels })} />
+                  <small>可下拉多选，也可输入自定义 ID 后回车；不选择时仅使用默认模型。</small>
                 </label>
                 <div className="model-form-options">
                   <label className="check"><input type="checkbox" checked={modelConfig.enabled} onChange={event => setModelConfig({ ...modelConfig, enabled: event.target.checked })} />启用默认模型</label>

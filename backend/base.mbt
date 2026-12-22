@@ -179,7 +179,7 @@ fn log_event(action : String, id : String) -> Unit {
 ///|
 fn actor(key : String, value : String, department~ : String = "") -> Json raise {
   let cond = match key {
-    "token" => "token_hash=sha256(convert_to($1::jsonb->>'value','UTF8'))"
+    "token" => "token_hash=sha256(convert_to($1::jsonb->>'value','UTF8')) and ($1::jsonb->>'department'='' or department=$1::jsonb->>'department') and not exists(select 1 from bridge.bindings other where other.token_hash=b.token_hash and (other.subject<>b.subject or other.client<>b.client or other.agent<>b.agent))"
     "subject" => "subject=$1::jsonb->>'value' and client='console' and agent='' and ($1::jsonb->>'department'='' or department=$1::jsonb->>'department')"
     _ => "id::text=$1::jsonb->>'value'"
   }

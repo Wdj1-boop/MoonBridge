@@ -32,7 +32,7 @@ import {
   Database,
 } from "lucide-react";
 import { Brand, Bridge } from "./Brand";
-import { departmentLabel } from "./model";
+import { actorLabel, departmentLabel, type DepartmentIdentity } from "./model";
 
 export function ErrorText({ children }: { children: ReactNode }) {
   return (
@@ -335,7 +335,7 @@ const summaries: Record<string, string> = {
 type FrameProps = {
   name: string;
   department: string;
-  departments?: { id: string; name: string }[];
+  departments?: DepartmentIdentity[];
   onDepartmentChange?: (department: string) => void;
   writes: boolean;
   demo: boolean;
@@ -347,6 +347,113 @@ type FrameProps = {
   logout: () => void;
   children: ReactNode;
 };
+function IdentityMenu({
+  name,
+  department,
+  departments,
+  onDepartmentChange,
+  demo,
+  logout,
+}: Pick<
+  FrameProps,
+  "name" | "department" | "departments" | "onDepartmentChange" | "demo" | "logout"
+>) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const fallbackRole = demo
+    ? roles.find((item) => item.id === name)?.role || "企业账号"
+    : "企业账号";
+  const identities = departments?.length
+    ? departments
+    : [{ id: department, name: departmentLabel(department), role: fallbackRole }];
+  const current = identities.find((item) => item.id === department);
+  const currentRole = current?.role || fallbackRole;
+  useEffect(() => {
+    if (!open) return;
+    const pointer = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", pointer);
+    document.addEventListener("keydown", keyboard);
+    return () => {
+      document.removeEventListener("pointerdown", pointer);
+      document.removeEventListener("keydown", keyboard);
+    };
+  }, [open]);
+  return (
+    <div className="identity-menu" ref={root}>
+      <button
+        type="button"
+        className="identity-trigger"
+        aria-label={`当前身份：${actorLabel(name)}，${currentRole}，${departmentLabel(department)}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="identity-avatar">{actorLabel(name)[0]}</span>
+        <span className="identity-trigger-copy">
+          <strong>{actorLabel(name)}</strong>
+          <small>{departmentLabel(department)} · {currentRole}</small>
+        </span>
+        <ChevronDown className={open ? "open" : ""} />
+      </button>
+      {open && (
+        <div className="identity-popover" role="menu" aria-label="账号与身份">
+          <div className="identity-profile">
+            <span className="identity-avatar">{actorLabel(name)[0]}</span>
+            <div>
+              <strong>{actorLabel(name)}</strong>
+              <small>@{name} · 已验证账号</small>
+            </div>
+          </div>
+          <div className="identity-section-label">
+            <span>切换我的身份</span>
+            <small>{identities.length} 个可用</small>
+          </div>
+          <div className="identity-options">
+            {identities.map((identity) => {
+              const active = identity.id === department;
+              return (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  className={active ? "active" : ""}
+                  key={identity.id}
+                  onClick={() => {
+                    setOpen(false);
+                    if (!active) onDepartmentChange?.(identity.id);
+                  }}
+                >
+                  <span className="identity-option-icon"><Building2 /></span>
+                  <span>
+                    <strong>{departmentLabel(identity.id)}</strong>
+                    <small>{identity.role || fallbackRole}</small>
+                  </span>
+                  {active ? <CheckCircle2 className="identity-check" /> : <ChevronRight />}
+                </button>
+              );
+            })}
+          </div>
+          <p className="identity-security-note">
+            <ShieldCheck /> 权限、菜单与会话将随身份安全切换
+          </p>
+          {demo && (
+            <>
+              <div className="identity-divider" />
+              <button type="button" role="menuitem" className="identity-logout" onClick={logout}>
+                <LogOut /> 退出登录
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 export function Frame({
   name,
   department,
@@ -363,13 +470,15 @@ export function Frame({
   children,
 }: FrameProps) {
   const [menu, setMenu] = useState(false);
+  const currentRole = departments.find((item) => item.id === department)?.role ||
+    (demo ? roles.find((item) => item.id === name)?.role : "企业账号");
   const nav = (
     <>
       <div className="tenant">
         <Building2 />
         <div>
           <small>当前部门</small>
-          {departments.length > 1 && onDepartmentChange ? <select aria-label="当前部门" value={department} onChange={event => onDepartmentChange(event.target.value)}>{departments.map(item => <option key={item.id} value={item.id}>{departmentLabel(item.id)}</option>)}</select> : <b title={department}>{departmentLabel(department)}</b>}
+          <b title={department}>{departmentLabel(department)}</b>
         </div>
       </div>
       <nav aria-label="主导航">
@@ -409,7 +518,7 @@ export function Frame({
         <div>
           <strong>{name}</strong>
           <small>
-            {demo ? roles.find((r) => r.id === name)?.role : "企业账号"}
+            {currentRole}
           </small>
         </div>
         {demo && (
@@ -464,6 +573,14 @@ export function Frame({
             >
               <RefreshCw className={busy ? "spin" : ""} />
             </button>
+            <IdentityMenu
+              name={name}
+              department={department}
+              departments={departments}
+              onDepartmentChange={onDepartmentChange}
+              demo={demo}
+              logout={logout}
+            />
           </div>
           {busy && (
             <div role="progressbar" aria-label="加载中" className="progress" />

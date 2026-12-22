@@ -18,7 +18,7 @@ fn save_service(a : Json, b : Json) -> Json raise {
   exact(b, ["id", "name", "baseUrl", "authType", "credential", "status"])
   ignore(required(b, "name", limit=100))
   let url = required(b, "baseUrl", limit=1000)
-  check((url.has_prefix("https://") || (env("MB_MODE") == "test" && local_model_url(url))) && !url.contains("@") && !url.contains("#") && !url.contains("?"), 422, "SERVICE_URL_INVALID")
+  check(internal_service_url(url) && !url.contains("@") && !url.contains("#") && !url.contains("?"), 422, "SERVICE_URL_INVALID")
   check(["none", "bearer"].contains(s(b, "authType")), 422, "SERVICE_AUTH_INVALID")
   check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_STATUS")
   let id = if s(b, "id").is_empty() { "service-" + uuid() } else { s(b, "id") }
@@ -332,6 +332,9 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
     check(!source.is_empty(), 404, "SOURCE_UNAVAILABLE")
     return local_erp("read", { "source": source, "target": target, "department": s(a, "department") })
   }
+  if s(get(row, "response_mapping"), "transport") == "genero-soap" {
+    check(false, 422, "INTERFACE_ADAPTER_REQUIRED")
+  }
   let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
   let token = s(row, "credential")
@@ -393,14 +396,16 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
   let interfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i) order by id),'[]') from bridge.interface_catalog i where status='active'"))
   let agents = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a where status='active'"))
   let allowedInterfaces = interfaces.filter(row => allowed(a, s(row, "scope")))
+  let applications = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.orchestration_apps a where department=$1::jsonb->>'department' and status='active'", args={ "department": s(a, "department") }))
+  let allowedApplications = applications.filter(app => strings(get(app, "permission_scopes")).filter(scope => !allowed(a, scope)).is_empty())
   let config = try { model_runtime_config() } catch { _ => @json.null }
   if flag(config, "enabled") && allowed(a, "model") {
     try {
       let response = post_model(config, {
         "model": s(config, "defaultModel"), "temperature": 0, "max_tokens": 1800,
         "messages": [
-          { "role": "system", "content": "你是权限受限的多Agent任务编排器。只输出JSON对象{steps:[{interfaceId,agentId,input}]}，最多8步。只能使用输入中的接口和Agent，input必须满足requestSchema。只读任务选择read接口；write只能生成预检步骤，不得声称已执行。不得输出额外文本。" },
-          { "role": "user", "content": ({ "goal": goal, "interfaces": allowedInterfaces, "agents": agents } : Json).stringify() },
+          { "role": "system", "content": "你是权限受限的多Agent任务编排器。只输出JSON对象{steps:[{interfaceId,agentId,input}]}，最多8步。只能使用输入中的接口和Agent，input必须满足requestSchema。可优先参考applications中的服务级步骤，但仍需按当前目标生成合法参数。只读任务选择read接口；write只能生成预检步骤，不得声称已执行。不得输出额外文本。" },
+          { "role": "user", "content": ({ "goal": goal, "interfaces": allowedInterfaces, "agents": agents, "applications": allowedApplications } : Json).stringify() },
         ],
       })
       let plan = @json.parse(s(get(arr(get(response, "choices"))[0], "message"), "content"), reject_duplicate_keys=true)
@@ -551,6 +556,15 @@ async fn execute_orchestration_plan_job(r : Json) -> Json {
 }
 
 ///|
+fn orchestration_error_text(reason : String) -> String {
+  match reason {
+    "INTERFACE_ADAPTER_REQUIRED" => "该 T100 接口需要 Genero SOAP 适配器和已验证的服务地址，当前未执行调用。请管理员完成适配器配置后再试"
+    "INTERFACE_HTTP_STATUS" => "上游接口返回了异常 HTTP 状态，请管理员核对接口地址、协议和授权配置"
+    "RESPONSE_SCOPE_MISMATCH" => "接口返回数据未通过部门隔离校验，已停止展示"
+    _ => reason
+  }
+}
+
 async fn execute_orchestration(r : Json) -> Json {
   let runId = s(get(get(r, "data"), "input"), "orchestrationId")
   let run = db("select to_jsonb(o) from bridge.orchestration_runs o where id=($1::jsonb->>'id')::uuid", args={ "id": runId })
@@ -602,7 +616,7 @@ async fn execute_orchestration(r : Json) -> Json {
   let answer = if failed.is_empty() {
     "已完成 " + completed.to_string() + " 个只读步骤" + (if previews > 0 { "，其中 " + previews.to_string() + " 个写操作仅生成预检，未执行" } else { "" }) + "。"
   } else {
-    "已完成 " + completed.to_string() + " 个步骤，后续步骤因 " + failed + " 停止，已完成结果已保留。"
+    "已完成 " + completed.to_string() + " 个步骤，后续步骤已停止：" + orchestration_error_text(failed) + "。已完成结果已保留。"
   }
   ignore(transaction(() => {
     ignore(db("update bridge.orchestration_runs set state=$1::jsonb->>'state',shared_state=$1::jsonb->'shared',answer=$1::jsonb->>'answer',updated=now() where id=($1::jsonb->>'run')::uuid", args={ "state": state, "shared": Json::object(shared), "answer": answer, "run": runId }))

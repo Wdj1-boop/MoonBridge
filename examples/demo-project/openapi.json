@@ -1,0 +1,50 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "远程演示 ERP", "version": "1.0.0" },
+  "paths": {
+    "/orders/query": {
+      "post": {
+        "operationId": "queryCustomerOrders",
+        "tags": ["客户经营"],
+        "summary": "客户订单查询",
+        "description": "按客户和月份查询有效订单",
+        "x-moonbridge-action": "read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "customerId": { "type": "string" }, "month": { "type": "string" } },
+                "required": ["customerId", "month"],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/finance/profit/query": {
+      "post": {
+        "operationId": "queryCustomerProfit",
+        "tags": ["财务结算"],
+        "summary": "客户利润查询",
+        "description": "查询客户已入账利润和毛利",
+        "x-moonbridge-action": "read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "customerId": { "type": "string" }, "month": { "type": "string" } },
+                "required": ["customerId", "month"],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

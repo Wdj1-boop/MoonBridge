@@ -41,6 +41,11 @@ services:
       MB_MODEL_NAME: ${MB_MODEL_NAME:-}
       MB_MODEL_TOKEN: ${MB_MODEL_TOKEN:-}
       MB_MODEL_CONFIG_KEY: ${MB_MODEL_CONFIG_KEY:-}
+      MB_REMOTE_WORKER_URL: http://remote-worker:3211
+      MB_REMOTE_WORKER_TOKEN: ${MB_REMOTE_WORKER_TOKEN:?set remote worker token}
+    depends_on:
+      remote-worker:
+        condition: service_healthy
     healthcheck:
       test: ["CMD","curl","-fsS","http://127.0.0.1:8321/ready"]
       interval: 10s
@@ -62,6 +67,31 @@ services:
       MB_MODEL_NAME: ${MB_MODEL_NAME:-}
       MB_MODEL_TOKEN: ${MB_MODEL_TOKEN:-}
       MB_MODEL_CONFIG_KEY: ${MB_MODEL_CONFIG_KEY:-}
+      MB_REMOTE_WORKER_URL: http://remote-worker:3211
+      MB_REMOTE_WORKER_TOKEN: ${MB_REMOTE_WORKER_TOKEN:?set remote worker token}
+    depends_on:
+      remote-worker:
+        condition: service_healthy
+  remote-worker:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: remote-worker
+      args:
+        REMOTE_NODE_IMAGE: ${REMOTE_NODE_IMAGE:-node:24-bookworm-slim}
+    command: ["node","apps/remote-worker/index.mjs"]
+    environment:
+      MB_REMOTE_WORKER_PORT: 3211
+      MB_REMOTE_WORKER_TOKEN: ${MB_REMOTE_WORKER_TOKEN:?set remote worker token}
+      MB_REMOTE_ALLOW_LOCAL: "0"
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3211/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
   oidc:
     image: ${OAUTH2_PROXY_IMAGE:-quay.io/oauth2-proxy/oauth2-proxy:v7.14.2}
     restart: unless-stopped
