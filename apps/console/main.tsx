@@ -37,7 +37,9 @@ import {
   SignIn,
   Frame,
   Empty,
+  LoadingPanel,
   Modal,
+  navigateTabs,
   Toast,
   Confirm,
   Raw,
@@ -54,6 +56,7 @@ import {
   type AssistantMessage,
   type ChatAttachment,
   label,
+  errorMessage,
   fmt,
   actorLabel,
   departmentLabel,
@@ -62,12 +65,23 @@ import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
 import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
 import "./ui.css";
+import "./refinements.css";
 
 let bearer = "";
 let localDemo = false;
 const sessionKey = "moonbridge.native.local";
 const conversationKey = (owner: string, department: string) =>
   `moonbridge.native.conversation.${owner}.${department}`;
+const pageNames = ["AI 助手", "知识库", "业务办理", "任务编排", "审批与异常", "接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务", "授权诊断", "运行监控"];
+const tabFromLocation = () => {
+  const requested = new URL(location.href).searchParams.get("tab") || "AI 助手";
+  return pageNames.includes(requested) ? requested : "AI 助手";
+};
+const canOpenTab = (tab: string, actor: Actor) => {
+  if (["接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务"].includes(tab)) return actor.rights.includes("catalog");
+  if (tab === "运行监控") return actor.rights.includes("operate");
+  return pageNames.includes(tab);
+};
 async function request<T>(
   path: string,
   body?: unknown,
@@ -92,7 +106,10 @@ async function request<T>(
   const x = await r.json();
   if (!r.ok) {
     console.warn("MoonBridge request error", x.code, x.traceId);
-    throw Error(label(x.code));
+    const error = new Error(label(x.code || "REQUEST_FAILED")) as Error & { traceId?: string; code?: string };
+    error.traceId = x.traceId;
+    error.code = x.code;
+    throw error;
   }
   return x;
 }
@@ -271,7 +288,7 @@ const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 function App() {
   const [connecting, setConnecting] = useState(true);
   const [me, setMe] = useState<Actor>(),
-    [tab, setTab] = useState("AI 助手"),
+    [tab, setTab] = useState(tabFromLocation),
     [businessSection, setBusinessSection] = useState<"launch" | "records">("launch"),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
@@ -287,6 +304,7 @@ function App() {
     [question, setQuestion] = useState(""),
     [remote, setRemote] = useState(false),
     [defs, setDefs] = useState<Definition[]>([]),
+    [defsLoading, setDefsLoading] = useState(true),
     [modelConfig, setModelConfig] = useState<ModelConfig>(),
     [modelProviders, setModelProviders] = useState<ModelProvider[]>([]),
     [modelEditorOpen, setModelEditorOpen] = useState(false),
@@ -297,6 +315,9 @@ function App() {
     [newCode, setNewCode] = useState(""),
     [report, setReport] = useState(""),
     [scope, setScope] = useState("");
+  const [definitionFilter, setDefinitionFilter] = useState("");
+  const [definitionStatus, setDefinitionStatus] = useState("");
+  const [definitionPage, setDefinitionPage] = useState(1);
   const [success, notify] = useState(""),
     [confirming, confirmWith] = useState<Confirmation>();
   const ask = (title: string, message: string, danger = false) =>
@@ -344,6 +365,7 @@ function App() {
   const [conversationFilter, setConversationFilter] = useState("");
   const [contextOpen, setContextOpen] = useState(false);
   const messagePane = useRef<HTMLDivElement>(null);
+  const pendingPage = useRef<string | undefined>(undefined);
   const attachmentInput = useRef<HTMLInputElement>(null);
   const right = (r: string) => !!me?.rights.includes(r);
   const contextDocuments = messages.flatMap(message => message.payload.knowledge || []).filter((document, index, all) => all.findIndex(item => item.id === document.id) === index);
@@ -363,7 +385,7 @@ function App() {
     setEvidence("");
     setReason("");
   };
-  const task = async (f: () => Promise<void>) => {
+  const task = async (f: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
     notify("");
@@ -377,27 +399,26 @@ function App() {
           : e instanceof TypeError ||
               (e instanceof DOMException && e.name === "TimeoutError")
             ? "请求失败或超时，请检查网络并刷新任务，避免重复提交"
-            : e instanceof Error
-              ? e.message
-              : "请求异常，请刷新任务记录核对结果",
+            : errorMessage(e),
       );
     } finally {
       setBusy(false);
     }
   };
-  const refresh = async () => {
+  const refresh = async (nextTab = tab) => {
     const data = await request<Actor>("me");
     setMe(data);
     sessionStorage.setItem("moonbridge.native.department", data.department);
     if (data.setupRequired) setTab("接入向导");
     setItems(await request<Item[]>("history"));
-    if (tab === "AI 助手") await ensureConversation(data.name, data.department);
+    if (nextTab === "AI 助手") await ensureConversation(data.name, data.department);
     if (!data.capabilities.some((c) => c.code === code))
       choose(
         (localDemo &&
           data.capabilities.find((c) => c.code === "sales.customer_month")) ||
           data.capabilities[0],
       );
+    return data;
   };
   const loadConversationList = async () => {
     setConversations(await request<ConversationSummary[]>("conversations"));
@@ -645,16 +666,28 @@ function App() {
     if (metric.amounts) return Object.entries(metric.amounts).map(([currency, value]) => `${value} ${currency}`).join(" / ");
     return `${metric.value ?? "—"}${metric.unit || ""}`;
   };
-  const load = async (t: string) => {
+  const load = async (t: string, pushHistory = false) => {
     setTab(t);
+    if (pushHistory && t !== tab) {
+      const url = new URL(location.href);
+      url.searchParams.set("tab", t);
+      window.history.pushState({ tab: t }, "", url);
+    }
     if (t === tab) notify("");
     open();
     setReport("");
-    await refresh();
-    if (t === "AI 助手") await ensureConversation();
-    if (t === "能力管理") setDefs(await request<Definition[]>("definitions"));
-    if (t === "模型配置") await loadModelProviders();
-    if (t === "访问治理" && right("audit"))
+    const actor = await refresh(t);
+    if (!canOpenTab(t, actor)) {
+      setTab("AI 助手");
+      await ensureConversation(actor.name, actor.department);
+      return;
+    }
+    if (t === "能力契约") {
+      try { setDefs(await request<Definition[]>("definitions")); }
+      finally { setDefsLoading(false); }
+    }
+    if (t === "模型服务") await loadModelProviders();
+    if (t === "授权诊断" && actor.rights.includes("audit"))
       setBindings(await request("bindings"));
     if (t === "运行监控") setReport(pretty(await request("metrics")));
   };
@@ -674,9 +707,37 @@ function App() {
         bearer = sessionStorage.getItem(sessionKey) || "";
         if (!bearer) return;
       }
-      await refresh();
+      await load(tab);
     }).finally(() => setConnecting(false));
   }, []);
+  useEffect(() => {
+    if (!me) return;
+    const url = new URL(location.href);
+    if (tab === "AI 助手") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", tab);
+    window.history.replaceState({ tab }, "", url);
+  }, [tab, me]);
+  useEffect(() => {
+    if (!me) return;
+    const restore = () => {
+      const next = tabFromLocation();
+      if (next === tab) return;
+      if (busy) {
+        pendingPage.current = next;
+        setTab(next);
+      } else {
+        void task(() => load(next));
+      }
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [tab, busy, me?.name]);
+  useEffect(() => {
+    if (busy || !pendingPage.current) return;
+    const next = pendingPage.current;
+    pendingPage.current = undefined;
+    void task(() => load(next));
+  }, [busy]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -771,7 +832,7 @@ function App() {
       item.rev,
     );
     open(v);
-    if (tab === "我的业务") setBusinessSection("records");
+    if (tab === "业务办理") setBusinessSection("records");
     await refresh();
     notify(title + "请求已处理");
   };
@@ -854,13 +915,13 @@ function App() {
             });
             bearer = result.token;
             sessionStorage.setItem("moonbridge.native.department", result.department);
-            await refresh();
+            await load(tab);
             sessionStorage.setItem(sessionKey, bearer);
           })
         }
         onToken={(key) => {
           bearer = key;
-          void task(refresh);
+          void task(() => load(tab));
         }}
       />
     );
@@ -872,19 +933,26 @@ function App() {
   const tabs = [
     "AI 助手",
     "知识库",
-    "我的业务",
-    "Agent 协作",
-    "审批与处理",
-    ...(right("catalog") ? ["接入向导", "接口编排", "组织权限", "中间件", "能力管理", "模型配置"] : []),
-    "访问治理",
+    "业务办理",
+    "任务编排",
+    "审批与异常",
+    ...(right("catalog") ? ["接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务"] : []),
+    "授权诊断",
     ...(right("operate") ? ["运行监控"] : []),
   ];
   const records = items.filter((i) =>
-    tab === "审批与处理"
+    tab === "审批与异常"
       ? ["operations", "tickets"].includes(i.kind)
       : i.owner_name === me.name,
   );
 
+  const filteredDefs = defs.filter(definition => {
+    const matchesText = !definitionFilter.trim() || `${definition.spec.name || ""} ${definition.code}`.toLowerCase().includes(definitionFilter.trim().toLowerCase());
+    return matchesText && (!definitionStatus || definition.status === definitionStatus);
+  });
+  const definitionPageCount = Math.max(1, Math.ceil(filteredDefs.length / 10));
+  const currentDefinitionPage = Math.min(definitionPage, definitionPageCount);
+  const visibleDefs = filteredDefs.slice((currentDefinitionPage - 1) * 10, currentDefinitionPage * 10);
   const pending = items.filter(
     (v) =>
       v.state === "PENDING_APPROVAL" &&
@@ -909,7 +977,7 @@ function App() {
       pending={pending}
       go={(t) =>
         void task(async () => {
-          await load(t);
+          await load(t, t !== tab);
           if (t === tab) notify("已刷新当前页面");
         })
       }
@@ -917,6 +985,7 @@ function App() {
         sessionStorage.removeItem(sessionKey);
         sessionStorage.removeItem("moonbridge.native.department");
         bearer = "";
+        window.history.replaceState({}, "", location.pathname);
         location.reload();
       }}
     >
@@ -929,7 +998,7 @@ function App() {
           }}
         />
       )}
-      {(msg || success) && (
+      {((!modelEditorOpen && msg) || success) && (
         <Toast
           key={msg || success}
           text={msg || success}
@@ -954,7 +1023,7 @@ function App() {
               </div>
             </aside>
             <article className="assistant-console card" data-conversation-id={conversationId}>
-              <div className="assistant-console-head"><div><span className="eyebrow">PERMISSION-AWARE AI</span><h2><Bot />员工 AI 助手</h2><p>只使用当前员工与 Agent 交集权限内的知识、指标和接口。</p></div><div className="assistant-head-actions"><button className="ghost" onClick={() => setContextOpen(true)}><BookOpen />上下文与证据</button><span className={"badge " + (me.model?.usable ? "green" : "amber")}>{me.model?.usable ? `${me.model.defaultModel} · 模型已启用` : "本地规则 · 未启用模型"}</span></div></div>
+              <div className="assistant-console-head"><div><span className="eyebrow">权限内 AI 助手</span><h2><Bot />员工 AI 助手</h2><p>只使用当前员工与 Agent 交集权限内的知识、指标和接口。</p></div><div className="assistant-head-actions"><button className="ghost" onClick={() => setContextOpen(true)}><BookOpen />上下文与证据</button><span className={"badge " + (me.model?.usable ? "green" : "amber")}>{me.model?.usable ? `${me.model.defaultModel} · 模型已启用` : "本地规则 · 未启用模型"}</span></div></div>
               <div className="assistant-messages" aria-live="polite" ref={messagePane}>
                 {!messages.length && <Empty title="直接告诉 AI 你的任务">例如“查询中兴公司上月的订单、出货和毛利”，或“把 C-102 的备注改为每周三对账”。</Empty>}
                 {messages.map(message => <div key={message.id} className={"assistant-message " + message.role + (message.id < 0 && message.role === "assistant" ? " streaming" : "")}>
@@ -987,13 +1056,13 @@ function App() {
             </Modal>}
           </section>
         )}
-        {tab === "模型配置" && modelConfig && (
+        {tab === "模型服务" && modelConfig && (
           <div className="model-providers-page">
             <div className="model-provider-toolbar">
-              <div><span className="eyebrow">MODEL PROVIDERS</span><p>集中管理模型服务、密钥、连接状态和默认路由。</p></div>
+              <div><span className="eyebrow">模型服务</span><p>集中管理模型服务、密钥、连接状态和默认路由。</p></div>
               <button className="primary" onClick={newModelProvider}><Plus />新增供应商</button>
             </div>
-            <div className="model-security-note"><ShieldCheck /><span>API Key 在服务端加密保存，页面只显示配置状态，不返回明文。员工会话自动使用默认供应商。</span></div>
+            <div className="model-security-note"><ShieldCheck /><span>API 密钥在服务端加密保存，页面只显示配置状态，不返回明文。员工会话自动使用默认供应商。</span></div>
             {!modelProviders.length && <Empty title="尚未登记模型供应商">新增远程 API 或本地 Ollama，首个供应商会自动成为默认项。</Empty>}
             <section className="model-provider-grid" aria-label="模型供应商列表">
               {modelProviders.map(provider => <article key={provider.id} className="model-provider-card" data-provider-id={provider.id}>
@@ -1016,6 +1085,7 @@ function App() {
             </section>
             {modelEditorOpen && <Modal title={modelConfig.id ? "编辑模型供应商" : "新增模型供应商"} close={() => setModelEditorOpen(false)}>
               <form className="model-editor-form" onSubmit={event => { event.preventDefault(); void task(saveModelConfig); }}>
+                {msg && <p role="alert" className="enterprise-error">{msg}</p>}
                 <div className="model-form-grid">
                   <label>供应商名称
                     <input aria-label="供应商名称" required maxLength={100} value={modelConfig.name} onChange={event => setModelConfig({ ...modelConfig, name: event.target.value })} placeholder="生产 DeepSeek / 本地 Ollama" />
@@ -1027,14 +1097,14 @@ function App() {
                     </select>
                   </label>
                 </div>
-                <label>API Base URL
-                  <input aria-label="模型服务地址" required maxLength={1000} value={modelConfig.baseUrl} onChange={event => setModelConfig({ ...modelConfig, baseUrl: event.target.value })} placeholder={modelConfig.providerType === "ollama" ? "http://127.0.0.1:11434/v1" : "https://api.example.com/v1"} />
+                <label>模型服务地址（Base URL）
+                  <input aria-label="模型服务地址" type="url" required maxLength={1000} value={modelConfig.baseUrl} onChange={event => setModelConfig({ ...modelConfig, baseUrl: event.target.value })} placeholder={modelConfig.providerType === "ollama" ? "http://127.0.0.1:11434/v1" : "https://api.example.com/v1"} />
                   <small>OpenAI 兼容端点，支持根地址、/v1 或完整 /chat/completions；本地 HTTP 仅允许回环地址。</small>
                 </label>
                 <div className="model-discovery-inline"><div><strong>从供应商获取模型目录</strong><small>{modelConfig.availableModels.length ? `已获取 ${modelConfig.availableModels.length} 个模型，可在下方选择或手动输入` : "填写地址和密钥后获取，无需先保存供应商"}</small></div><button type="button" onClick={() => task(discoverModelProvider)}><Activity />获取模型列表</button></div>
                 <div className="model-form-grid">
-                  <label>API Key
-                    <input aria-label="模型 API Key" type="password" autoComplete="new-password" maxLength={4096} value={modelConfig.apiKey || ""} onChange={event => setModelConfig({ ...modelConfig, apiKey: event.target.value, clearApiKey: false })} placeholder={modelConfig.apiKeyConfigured ? "已保存，留空保持不变" : modelConfig.providerType === "ollama" ? "本地模型可留空" : "输入供应商 API Key"} />
+                  <label>API 密钥（API Key）
+                    <input aria-label="模型 API 密钥" type="password" autoComplete="new-password" maxLength={4096} value={modelConfig.apiKey || ""} onChange={event => setModelConfig({ ...modelConfig, apiKey: event.target.value, clearApiKey: false })} placeholder={modelConfig.apiKeyConfigured ? "已保存，留空保持不变" : modelConfig.providerType === "ollama" ? "本地模型可留空" : "输入供应商 API Key"} />
                     <small>只用于服务端调用，加密保存，不回显。</small>
                   </label>
                   <label>默认模型
@@ -1054,14 +1124,14 @@ function App() {
                   <small>可下拉多选，也可输入自定义 ID 后回车；不选择时仅使用默认模型。</small>
                 </label>
                 <div className="model-form-options">
-                  <label className="check"><input type="checkbox" checked={modelConfig.enabled} onChange={event => setModelConfig({ ...modelConfig, enabled: event.target.checked })} />启用默认模型</label>
+                  <label className="check"><input type="checkbox" checked={modelConfig.enabled} onChange={event => setModelConfig({ ...modelConfig, enabled: event.target.checked })} />启用此供应商</label>
                   <label className="check"><input type="checkbox" disabled={modelConfig.isDefault} checked={modelConfig.isDefault} onChange={event => setModelConfig({ ...modelConfig, isDefault: event.target.checked })} />设为默认供应商</label>
                   <label className="check"><input type="checkbox" disabled={!modelConfig.apiKeyConfigured} checked={!!modelConfig.clearApiKey} onChange={event => setModelConfig({ ...modelConfig, clearApiKey: event.target.checked, apiKey: "" })} />清除已保存密钥</label>
                 </div>
                 {modelConfig.source === "environment" && <p className="model-form-notice">当前值来自环境变量，保存后会建立独立的供应商配置。</p>}
                 <div className="model-editor-actions">
                   <div>{modelConfig.id && !modelConfig.isDefault && <button type="button" className="danger" onClick={() => task(() => deleteModelProvider(modelConfig))}><Trash2 />删除供应商</button>}</div>
-                  <div className="actions end"><button type="button" onClick={() => setModelEditorOpen(false)}>取消</button><button className="primary" type="submit"><Save />{modelConfig.id ? "保存修改" : "创建供应商"}</button></div>
+                  <div className="actions end"><button type="button" onClick={() => setModelEditorOpen(false)}>取消</button><button className="primary" type="submit" disabled={busy}><Save />{busy ? "保存中…" : modelConfig.id ? "保存修改" : "创建供应商"}</button></div>
                 </div>
               </form>
             </Modal>}
@@ -1079,9 +1149,9 @@ function App() {
             </Modal>}
           </div>
         )}
-        {["接入向导", "接口编排", "知识库", "Agent 协作", "组织权限", "中间件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} />}
-        {tab === "我的业务" && <div className="agent-subtabs" role="tablist" aria-label="我的业务工作区"><button role="tab" aria-selected={businessSection === "launch"} className={businessSection === "launch" ? "active" : ""} onClick={() => { setBusinessSection("launch"); open(); }}>发起业务</button><button role="tab" aria-selected={businessSection === "records"} className={businessSection === "records" ? "active" : ""} onClick={() => setBusinessSection("records")}>最近任务 <span>{records.length}</span></button></div>}
-        {tab === "我的业务" && businessSection === "launch" && (
+        {["接入向导", "服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} navigate={target => void task(() => load(target, true))} />}
+        {tab === "业务办理" && <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="业务办理工作区"><button role="tab" tabIndex={businessSection === "launch" ? 0 : -1} aria-selected={businessSection === "launch"} className={businessSection === "launch" ? "active" : ""} onClick={() => { setBusinessSection("launch"); open(); }}>发起业务</button><button role="tab" tabIndex={businessSection === "records" ? 0 : -1} aria-selected={businessSection === "records"} className={businessSection === "records" ? "active" : ""} onClick={() => setBusinessSection("records")}>最近任务 <span>{records.length}</span></button></div>}
+        {tab === "业务办理" && businessSection === "launch" && (
           <div className="columns">
             <article className="composer">
               <div className="row">
@@ -1468,17 +1538,17 @@ function App() {
             )}
           </article>
         )}
-        {(tab === "审批与处理" || (tab === "我的业务" && businessSection === "records")) && (
+        {(tab === "审批与异常" || (tab === "业务办理" && businessSection === "records")) && (
           <HistoryList
             key={tab}
             records={records}
             caps={caps}
-            approval={tab === "审批与处理"}
+            approval={tab === "审批与异常"}
             active={item?.id}
             open={open}
           />
         )}
-        {tab === "能力管理" && (
+        {tab === "能力契约" && (
           <div className="columns catalog">
             <article>
               <div className="row">
@@ -1486,12 +1556,17 @@ function App() {
                   <Boxes />
                   定义与发布
                 </h2>
-                <small>{defs.length} 个版本</small>
+                <small>{filteredDefs.length} / {defs.length} 个版本</small>
               </div>
-              {!defs.length && (
-                <Empty title="暂无业务定义">使用编辑器创建第一份草稿</Empty>
+              <div className="definition-filters">
+                <label>搜索定义<input value={definitionFilter} onChange={event => { setDefinitionFilter(event.target.value); setDefinitionPage(1); }} placeholder="输入名称或能力编码" /></label>
+                <label>发布状态<select aria-label="发布状态" value={definitionStatus} onChange={event => { setDefinitionStatus(event.target.value); setDefinitionPage(1); }}><option value="">全部状态</option>{["DRAFT", "VALIDATED", "REVIEWED", "PUBLISHED", "SUSPENDED"].map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>
+              </div>
+              {defsLoading && <LoadingPanel text="正在加载能力定义…" />}
+              {!defsLoading && !filteredDefs.length && (
+                <Empty title={defs.length ? "没有匹配的定义" : "暂无业务定义"}>{defs.length ? "调整搜索内容或发布状态后重试。" : "使用编辑器创建第一份草稿"}</Empty>
               )}
-              {defs.map((d) => (
+              {visibleDefs.map((d) => (
                 <section
                   key={d.code + d.version}
                   className={
@@ -1564,6 +1639,7 @@ function App() {
                   </div>
                 </section>
               ))}
+              {!defsLoading && filteredDefs.length > 0 && <div className="run-pagination" aria-label="能力定义分页"><button disabled={currentDefinitionPage <= 1} onClick={() => setDefinitionPage(currentDefinitionPage - 1)}><ChevronLeft />上一页</button><span>{currentDefinitionPage} / {definitionPageCount}</span><button disabled={currentDefinitionPage >= definitionPageCount} onClick={() => setDefinitionPage(currentDefinitionPage + 1)}>下一页<ChevronRight /></button></div>}
             </article>
             <article>
               <h2>
@@ -1628,7 +1704,7 @@ function App() {
             </article>
           </div>
         )}
-        {tab === "访问治理" && (
+        {tab === "授权诊断" && (
           <div className="columns policy">
             <article>
               <h2>
@@ -1876,7 +1952,7 @@ function HistoryList({
       <div className="row">
         <h2>
           {approval ? <ClipboardList /> : <History />}
-          {approval ? "审批与处理记录" : "最近任务"}
+          {approval ? "审批与异常记录" : "最近任务"}
           <small>{rows.length}</small>
         </h2>
         <div className="tools">

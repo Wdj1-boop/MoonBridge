@@ -1,0 +1,104 @@
+:root {
+  --muted: #a8bad0;
+  --soft: #d0dce9;
+}
+
+body { font-size: 15px; }
+small { font-size: 12px; }
+.navLabel { font-size: 11px; letter-spacing: .08em; }
+.enterprise-page-actions { gap: 16px; margin-bottom: 0; }
+.entity-actions { flex-wrap: wrap; gap: 8px; }
+.enterprise-card { padding: 18px; }
+.provider-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.model-provider-details { gap: 10px; }
+.feedback-region { display: grid; gap: 8px; }
+.feedback-region:empty { display: none; }
+.feedback-loading { color: var(--blue); font-size: 13px; }
+.enterprise-notice {
+  padding: 10px 12px;
+  color: var(--mint);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--mint) 28%, transparent);
+  border-radius: 9px;
+}
+.form-error { margin: 4px 0 12px; }
+.assistant-console-head p,
+.assistant-message-role,
+.assistant-knowledge,
+.assistant-metrics small,
+.assistant-suggestions button,
+.conversation-link small { font-size: 12px; }
+.assistant-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.run-history-item small,
+.step-item summary small,
+.run-pagination span { font-size: 11px; }
+
+
+#work { position: relative; }
+.definition-filters { display: grid; grid-template-columns: minmax(0, 1fr) 170px; gap: 12px; margin: 16px 0; }
+.definition-filters label { font-size: 12px; }
+.loading-panel { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: 180px; padding: 24px; color: var(--muted); background: var(--input); border: 1px solid var(--line); border-radius: 11px; }
+.loading-panel-lines { display: grid; gap: 10px; width: min(320px, 70vw); }
+.loading-panel-lines span { display: block; height: 12px; background: var(--raised); border-radius: 6px; animation: loading-pulse 1.4s ease-in-out infinite alternate; }
+.loading-panel-lines span:nth-child(2) { width: 82%; }
+.loading-panel-lines span:nth-child(3) { width: 58%; }
+.setup-step-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.setup-step-footer > span { color: var(--muted); font-size: 12px; }
+.setup-step-footer button { flex: none; }
+.step-technical { padding: 10px 12px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.empty small { display: grid; justify-items: center; gap: 10px; line-height: 1.7; }
+@keyframes loading-pulse { from { opacity: .45; } to { opacity: 1; } }
+
+@media (min-width: 1200px) {
+  #work:has(.enterprise-page-actions) .pageTitle { padding-right: min(46%, 520px); }
+  .enterprise-page-actions { position: absolute; top: 28px; right: clamp(22px, 3vw, 55px); z-index: 2; justify-content: flex-end; max-width: 52%; }
+}
+
+@media (max-width: 1000px) {
+  .assistant-layout > aside.conversation-sidebar { display: block; }
+  .enterprise-page-actions { justify-content: flex-start; }
+}
+
+@media (max-width: 680px) {
+  input,
+  textarea,
+  select { font-size: 16px; }
+  .definition-filters { grid-template-columns: 1fr; }
+  .setup-step-footer { align-items: flex-start; flex-direction: column; }
+  dialog .modalContent { scroll-padding-bottom: 88px; }
+  .model-editor-actions,
+  .enterprise-form > .actions.end { position: sticky; bottom: 0; z-index: 3; margin-bottom: 0; padding: 12px 0; background: var(--surface); border-top: 1px solid var(--line); }
+  #work button,
+  .bar button,
+  dialog button { min-height: 44px; }
+  #work button.icon,
+  .bar button.icon,
+  dialog button.icon {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+  .conversation-item { grid-template-columns: minmax(0, 1fr) 44px; }
+  .conversation-delete { min-width: 44px; }
+  .document-preview-button { width: 44px; height: 44px; }
+  .assistant-console-head { flex-direction: column; gap: 12px; }
+  .assistant-head-actions { justify-content: flex-start; }
+  .conversation-sidebar { max-height: 260px; }
+  .conversation-list { grid-template-columns: 1fr; }
+  .enterprise-page-actions { align-items: stretch; }
+  .entity-actions { width: 100%; justify-content: flex-start; }
+  .model-provider-head { flex-direction: column; align-items: flex-start; }
+  .model-editor-actions,
+  .actions.end { flex-wrap: wrap; }
+  .modalContent { padding: 18px; }
+  .model-form-grid,
+  .form-grid,
+  .form-grid.three { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  input,
+  textarea,
+  select { transition: none; }
+}

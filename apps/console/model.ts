@@ -132,6 +132,11 @@ const titles: Record<string, string> = {
   posted_gross_profit: "已入账毛利",
   purchase_count: "采购单",
   READY: "可执行",
+  OPEN: "待上传",
+  PENDING: "待处理",
+  PROCESSING: "处理中",
+  REVOKED: "已撤销",
+  CONSUMED: "已使用",
   PENDING_APPROVAL: "待审批",
   PREVIEWED: "预检完成",
   PREVIEW_REQUIRED: "需要预检",
@@ -139,7 +144,15 @@ const titles: Record<string, string> = {
   ANSWERED: "已回答",
   active: "启用",
   disabled: "停用",
+  draft: "草稿",
+  validated: "已校验",
+  reviewed: "已复核",
   ready: "可检索",
+  processing: "处理中",
+  pending: "待处理",
+  failed: "失败",
+  revoked: "已撤销",
+  error: "连接失败",
   unknown: "未测试",
   configured: "配置有效",
   COMPLETED: "已完成",
@@ -197,8 +210,42 @@ const titles: Record<string, string> = {
   WRITE_PAUSED: "写入已暂停",
   KEY_CONFLICT: "请求与已有操作冲突",
   CONFLICT: "操作冲突，请刷新后重试",
+  REQUEST_FAILED: "请求未完成，请稍后重试",
+  SERVICE_URL_INVALID: "服务地址无效，请输入合法的 HTTPS 地址，本地演示可使用回环 HTTP 地址",
+  SERVICE_AUTH_INVALID: "服务认证方式不受支持",
+  SERVICE_IN_USE: "该服务仍包含接口，请先移除相关接口",
+  CREDENTIAL_REQUIRED: "请输入至少 24 个字符的访问凭证",
+  CREDENTIAL_LIMIT: "访问凭证长度超出限制",
+  INTERFACE_PATH_INVALID: "接口路径无效，请以 / 开头并避免查询参数和不安全路径",
+  CONTRACT_INVALID: "接口契约格式不正确，请检查请求 Schema 和响应映射",
+  REQUEST_OBJECT_REQUIRED: "请求 Schema 的顶层类型必须是 object",
+  INVALID_STATUS: "当前状态不受支持，请刷新后重试",
+  INVALID_MODEL_URL: "模型服务地址无效，请检查协议、主机和路径",
+  INVALID_MODEL_PROVIDER: "模型供应商类型不受支持",
+  INVALID_MODEL_LIST: "模型列表包含空值或超长模型名称",
+  INVALID_MODEL_TOKEN: "模型 API 密钥格式不正确",
+  MODEL_TOKEN_REQUIRED: "请输入至少 24 个字符的模型 API 密钥",
+  MODEL_PROVIDER_NOT_FOUND: "模型供应商不存在或已被删除",
+  MODEL_PROVIDER_UNAVAILABLE: "该模型供应商未启用，无法设为默认",
+  MIDDLEWARE_URL_INVALID: "组件连接地址无效，请检查协议和主机",
+  MIDDLEWARE_TLS_REQUIRED: "远程组件连接必须使用 TLS 加密",
+  MIDDLEWARE_KIND_INVALID: "组件类型不受支持",
+  MIDDLEWARE_SECRET_LIMIT: "组件密钥长度超出限制",
+  ROLE_IN_USE: "该角色仍被成员或其他角色引用，无法删除",
+  ROLE_PARENT_INVALID: "上级角色无效，请重新选择",
+  ROLE_HIERARCHY_BROKEN: "角色继承关系不完整，请检查上级角色",
+  ROLE_HIERARCHY_CYCLE: "角色继承关系存在循环，请重新设置上级角色",
+  UNEXPECTED_FIELDS: "请求包含不支持的字段，请刷新表单后重试",
 };
 export const label = (k: string) => titles[k] || k;
+export const errorMessage = (reason: unknown) => {
+  if (reason instanceof SyntaxError) return "JSON 格式有误，请检查字段引号、逗号和括号";
+  if (reason instanceof TypeError) return "请求失败或超时，请检查网络后重试";
+  const raw = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "操作失败，请检查后重试";
+  const message = label(raw || "操作失败，请检查后重试");
+  const traceId = reason && typeof reason === "object" && "traceId" in reason ? String(reason.traceId || "") : "";
+  return traceId ? `${message}（追踪编号 ${traceId}）` : message;
+};
 export const fmt = (x: string) =>
   x === "infinity"
     ? "长期有效"

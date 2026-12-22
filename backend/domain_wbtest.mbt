@@ -272,3 +272,11 @@ test "unsupported model protocols remain disabled" {
   assert_false(valid_model_url("https://api.deepseek.com/v1", "deepseek"))
   assert_true(supported_model_provider("openai-compatible"))
 }
+
+///|
+test "local page paths preserve frontend routes and ignore query strings" {
+  assert_eq(local_request_path("/"), "/")
+  assert_eq(local_request_path("/?tab=services"), "/")
+  assert_eq(local_request_path("/index.html?tab=services"), "/index.html")
+  assert_eq(local_request_path("/assets/index.js?v=1"), "/assets/index.js")
+}

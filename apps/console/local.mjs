@@ -11,11 +11,24 @@ import { applyMigrations, backfillLegacyKnowledge } from "./migrations.mjs";
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
 const { env } = process;
 const win = process.platform === "win32";
-const root = path.join(win ? env.LOCALAPPDATA : env.HOME, "MoonBridge-dev");
-const host = "127.0.0.1", port = 3210;
+const isolated = env.MB_LOCAL_ISOLATED === "1";
+const skipBuild = isolated && env.MB_LOCAL_SKIP_BUILD === "1";
+const root = isolated && env.MB_LOCAL_ROOT ? path.resolve(env.MB_LOCAL_ROOT) : path.join(win ? env.LOCALAPPDATA : env.HOME, "MoonBridge-dev");
+const buildRoot = isolated && !skipBuild ? path.join(root, "build") : path.resolve("_build");
+const buildOptions = isolated && !skipBuild ? ["--target-dir", buildRoot] : [];
+const dist = isolated && !skipBuild ? path.join(root, "console-dist") : path.resolve("apps/console/dist");
+const host = "127.0.0.1";
+const port = Number(isolated && env.MB_LOCAL_PORT ? env.MB_LOCAL_PORT : 3210);
+const pgPort = Number(isolated && env.MB_LOCAL_PG_PORT ? env.MB_LOCAL_PG_PORT : 55439);
+const remotePort = Number(isolated && env.MB_LOCAL_REMOTE_PORT ? env.MB_LOCAL_REMOTE_PORT : 3211);
+const t100Port = Number(isolated && env.MB_LOCAL_T100_PORT ? env.MB_LOCAL_T100_PORT : 3212);
+if ([port, pgPort, remotePort, t100Port].some(value => !Number.isInteger(value) || value < 1 || value > 65535)) throw Error("Invalid local port configuration");
 if (env.PORT && Number(env.PORT) !== port)
-  throw Error("Native local demo uses fixed port 3210");
+  throw Error(isolated ? "PORT must match the isolated test port" : "Native local demo uses fixed port 3210");
 const origin = "http://" + host + ":" + port;
+const remoteOrigin = "http://" + host + ":" + remotePort;
+const t100Origin = "http://" + host + ":" + t100Port;
+env.SMOKE_T100_ORIGIN = t100Origin;
 const modelEnv = Object.fromEntries(
   ["MB_MODEL_ENABLED", "MB_MODEL_URL", "MB_MODEL_NAME", "MB_MODEL_TOKEN"].map(
     (key) => [key, env[key] || ""],
@@ -93,14 +106,14 @@ async function provision() {
       "-l",
       path.join(root, "db.log"),
       "-o",
-      "-h 127.0.0.1 -p 55439",
+      "-h 127.0.0.1 -p " + pgPort,
       "-w",
       "start",
     ]);
   const connect = async (database) => {
     const c = new pg.Client({
       host,
-      port: 55439,
+      port: pgPort,
       database,
       user: "mbtest",
       password,
@@ -205,7 +218,7 @@ async function provision() {
     await db.query("update bridge.conversations c set deleted=true,updated=now() where c.title='员工 AI 助手' and not c.deleted and not exists(select 1 from bridge.assistant_messages m where m.conversation=c.id)");
 
     const orgRoles = [
-      { id: "role-employee", parentId: null, name: "企业业务员", level: 10, scopes: sales, denied: [] },
+      { id: "role-employee", parentId: null, name: "企业业务员", level: 10, scopes: [...sales, ...model], denied: [] },
       { id: "role-manager", parentId: "role-employee", name: "部门负责人", level: 50, scopes: ["org.manage"], denied: [] },
       { id: "role-admin", parentId: "role-manager", name: "系统管理员", level: 100, scopes: ["approve", "operate", "resolve", "catalog", "publish", "audit", "model"], denied: [] },
     ];
@@ -216,7 +229,7 @@ async function provision() {
       { id: "agent-summarizer", name: "结果汇总 Agent", role: "summarizer", scopes: sales },
     ];
     for (const agent of agents) await db.query("insert into bridge.agent_registry(id,name,role,scopes) values($1,$2,$3,$4) on conflict(id) do nothing", [agent.id, agent.name, agent.role, agent.scopes]);
-    await db.query("insert into bridge.service_catalog(id,name,base_url) values('demo-erp','本地 ERP 沙箱','http://127.0.0.1:3210') on conflict(id) do nothing");
+    await db.query("insert into bridge.service_catalog(id,name,base_url) values('demo-erp','本地 ERP 沙箱',$1) on conflict(id) do nothing", [origin]);
     const objectSchema = (subject) => ({ type: "object", properties: { [subject]: { type: "string" }, month: { type: "string" } }, required: [subject, "month"], additionalProperties: false });
     const interfaces = [
       { id: "demo.customer.resolve", module: "客户", name: "客户信息定位", description: "根据客户编号定位客户信息", path: "/resolve", schema: { type: "object", properties: { customerId: { type: "string" } }, required: ["customerId"], additionalProperties: false } },
@@ -274,7 +287,7 @@ async function health() {
 }
 async function remoteHealth() {
   try {
-    return await (await fetch("http://127.0.0.1:3211/health", { signal: AbortSignal.timeout(1200) })).json();
+    return await (await fetch(remoteOrigin + "/health", { signal: AbortSignal.timeout(1200) })).json();
   } catch {
     return null;
   }
@@ -283,12 +296,12 @@ async function main() {
   if (env.MB_MODE === "production")
     throw Error("Local demo disabled in production. Use deploy/README.md");
   const existing = await health();
-  if (existing?.localDemo && existing?.service === "MoonBridge Native" && existing?.version === "1.0.0") {
+  if (!isolated && existing?.localDemo && existing?.service === "MoonBridge Native" && existing?.version === "1.0.0") {
     if ((await remoteHealth())?.service !== "MoonBridge Remote Worker") {
       const child = spawn(process.execPath, ["apps/remote-worker/index.mjs"], {
         windowsHide: true,
         stdio: "inherit",
-        env: { ...env, MB_REMOTE_WORKER_TOKEN: secret("remote-worker-token"), MB_REMOTE_WORKER_PORT: "3211", MB_REMOTE_ALLOW_LOCAL: "1" },
+        env: { ...env, MB_REMOTE_WORKER_TOKEN: secret("remote-worker-token"), MB_REMOTE_WORKER_PORT: String(remotePort), MB_REMOTE_ALLOW_LOCAL: "1" },
       });
       children.push(child);
       for (let i = 0; i < 40 && (await remoteHealth())?.service !== "MoonBridge Remote Worker"; i++) await wait(100);
@@ -304,13 +317,13 @@ async function main() {
     console.log("MoonBridge Native already running at " + origin);
     return;
   }
-  if (existing?.localDemo) throw Error("Port 3210 serves an incompatible MoonBridge Native version; stop that identified instance first");
+  if (existing?.localDemo) throw Error("Port " + port + " serves an incompatible MoonBridge Native version; stop that identified instance first");
   await new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.once("error", () =>
       reject(
         Error(
-          "Port 3210 is occupied by another service. Identify and stop that service before starting MoonBridge Native.",
+          "Port " + port + " is occupied by another service. Identify and stop that service before starting MoonBridge Native.",
         ),
       ),
     );
@@ -323,16 +336,17 @@ async function main() {
   if (env.MOON_HOME)
     env.PATH = path.join(env.MOON_HOME, "bin") + path.delimiter + env.PATH;
   const moon = env.MOON || "moon";
-  if (process.argv.includes("--test")) {
-    run(moon, ["check", "--target", "native", "--deny-warn"]);
-    run(moon, ["test", "--target", "native", "kernel", "backend"]);
-    run(moon, ["test", "--target", "wasm", "kernel"]);
+  if (process.argv.includes("--test") && !skipBuild) {
+    run(moon, ["check", "--target", "native", "--deny-warn", ...buildOptions]);
+    run(moon, ["test", "--target", "native", ...buildOptions, "kernel", "backend"]);
+    run(moon, ["test", "--target", "wasm", ...buildOptions, "kernel"]);
   }
-  run(moon, [
+  if (!skipBuild) run(moon, [
     "build",
     "--target",
     "native",
     "--release",
+    ...buildOptions,
     "apps/api",
     "apps/worker",
   ]);
@@ -350,8 +364,8 @@ async function main() {
     npm("ci", "--include=dev", "--no-audit", "--no-fund");
     fs.writeFileSync(lockState, lockDigest);
   }
-  npm("run", "build");
-  const index = fs.readFileSync("apps/console/dist/index.html", "utf8");
+  if (!skipBuild) npm("run", "build", "--", "--outDir", dist, "--emptyOutDir");
+  const index = fs.readFileSync(path.join(dist, "index.html"), "utf8");
   const js = index.match(/src="(\/assets\/[\w-]+\.js)"/)?.[1],
     css = index.match(/href="(\/assets\/[\w-]+\.css)"/)?.[1];
   if (!js || !css) throw Error("Missing console build assets");
@@ -359,7 +373,7 @@ async function main() {
   const shared = {
     ...env,
     PGHOST: host,
-    PGPORT: "55439",
+    PGPORT: String(pgPort),
     PGDATABASE: database,
     PGUSER: login,
     PGPASSWORD: dbPassword,
@@ -367,6 +381,7 @@ async function main() {
     MB_MODE: "test",
     MB_BUILD_VERSION: "1.0.0",
     MB_LOCAL_DEMO: "1",
+    MB_LOCAL_DIST: dist,
     MB_LISTEN: host + ":" + port,
     MB_ORIGIN: origin,
     MB_ERP_ID: "local",
@@ -377,17 +392,17 @@ async function main() {
     MB_MODEL_TOKEN: modelEnabled ? modelEnv.MB_MODEL_TOKEN : "",
     MB_MODEL_CONFIG_KEY: secret("model-config-key"),
     MB_REMOTE_WORKER_TOKEN: secret("remote-worker-token"),
-    MB_REMOTE_WORKER_URL: "http://127.0.0.1:3211",
-    MB_REMOTE_WORKER_PORT: "3211",
+    MB_REMOTE_WORKER_URL: remoteOrigin,
+    MB_REMOTE_WORKER_PORT: String(remotePort),
     MB_REMOTE_ALLOW_LOCAL: "1",
     T100_ALLOW_DEMO: "1",
-    T100_ADAPTER_PORT: "3212",
-    T100_PUBLIC_URL: "http://127.0.0.1:3212",
+    T100_ADAPTER_PORT: String(t100Port),
+    T100_PUBLIC_URL: t100Origin,
     T100_ADAPTER_TOKEN: "demo-t100-adapter-token-123456",
   };
   const launch = (name, extra = {}) => {
     const child = spawn(
-      ["remote-worker", "t100-adapter"].includes(name) ? process.execPath : path.resolve("_build/native/release/build/apps", name, name + exe),
+      ["remote-worker", "t100-adapter"].includes(name) ? process.execPath : path.join(buildRoot, "native/release/build/apps", name, name + exe),
       name === "remote-worker" ? ["apps/remote-worker/index.mjs"] : name === "t100-adapter" ? ["examples/t100-adapter/index.mjs"] : [],
       { windowsHide: true, stdio: "inherit", env: { ...shared, ...extra } },
     );

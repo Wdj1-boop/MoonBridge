@@ -153,7 +153,7 @@ export async function smoke(origin) {
       assert.equal(
         await page
           .getByRole("navigation")
-          .getByRole("button", { name: "能力管理", exact: true })
+          .getByRole("button", { name: "能力契约", exact: true })
           .count(),
         0,
       );
@@ -239,7 +239,7 @@ export async function smoke(origin) {
       await page.getByRole("button", { name: /^当前身份：系统管理员，复核审批员，财务隔离部门/ }).waitFor();
       await page.locator("fieldset.stack:enabled").waitFor();
       assert.equal(await page.evaluate(() => sessionStorage.getItem("moonbridge.native.department")), "finance-only");
-      assert.equal(await page.getByRole("navigation").getByRole("button", { name: "能力管理", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).count(), 0);
       const financeIdentityConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       assert.notEqual(financeIdentityConversation, adminHomeConversation);
       await page.getByRole("button", { name: /^当前身份：系统管理员/ }).click();
@@ -247,9 +247,9 @@ export async function smoke(origin) {
       await page.getByRole("button", { name: /^当前身份：系统管理员，系统管理员，华东销售部/ }).waitFor();
       await page.locator("fieldset.stack:enabled").waitFor();
       assert.equal(await page.locator(".assistant-console").getAttribute("data-conversation-id"), adminHomeConversation);
-      await page.getByRole("navigation").getByRole("button", { name: "能力管理", exact: true }).waitFor();
+      await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).waitFor();
       await page.reload();
-      await click("我的业务");
+      await click("业务办理");
       await click("预览查询条件");
       await click("确认查询");
       await page.getByText("650.00 CNY", { exact: true }).waitFor();
@@ -274,11 +274,11 @@ export async function smoke(origin) {
           await checkWidth();
         };
         await checkWidth();
-        await navigate("审批与处理");
-        await navigate("能力管理");
+        await navigate("审批与异常");
+        await navigate("能力契约");
         await page.getByRole("button", { name: "查看定义" }).first().click();
         assert.ok(await page.getByLabel("JSON 定义").inputValue());
-        await navigate("访问治理");
+        await navigate("授权诊断");
         await click("客户月度经营核对");
         await click("检查权限交集");
         await page.getByText("允许访问", { exact: true }).waitFor();
@@ -287,7 +287,7 @@ export async function smoke(origin) {
         await page.getByRole("dialog").waitFor();
         await page.keyboard.press("Escape");
         await page.getByRole("dialog").waitFor({ state: "hidden" });
-        await navigate("我的业务");
+        await navigate("业务办理");
       }
       await click("展开导航");
       await click("退出登录");
@@ -297,6 +297,7 @@ export async function smoke(origin) {
         "Native AI conversation, employee permissions, multi-identity switching and conversation isolation, 2 / 1 / 650.00 CNY, preview-only writes, session deletion, legacy workflow and responsive layout passed",
       );
     } catch (error) {
+      console.error("Failed page URL", page.url());
       console.error((await page.locator("body").innerText()).slice(0, 2500));
       throw error;
     }
@@ -482,7 +483,7 @@ export async function modelSmoke(origin) {
     try {
       await page.goto(origin);
       await signIn("管理员");
-      await click("模型配置");
+      await click("模型服务");
       await page.waitForFunction(() => document.querySelector(".model-provider-card") || document.body.innerText.includes("尚未登记模型供应商"));
       // Never edit a user-owned provider. The smoke suite creates and later removes
       // only its own providers, then restores the original default route.
@@ -492,8 +493,8 @@ export async function modelSmoke(origin) {
       await page.getByLabel("模型接入方式").selectOption("openai-compatible");
       await page.getByLabel("默认模型名称").fill(modelName);
       await page.getByLabel("模型服务地址").fill(baseUrl);
-      await page.getByLabel("模型 API Key").fill(secret);
-      await page.getByLabel("启用默认模型", { exact: true }).check();
+      await page.getByLabel("模型 API 密钥").fill(secret);
+      await page.getByLabel("启用此供应商", { exact: true }).check();
       await page.getByLabel("设为默认供应商", { exact: true }).check();
       const saved = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/model-config");
       await click("创建供应商");
@@ -513,6 +514,8 @@ export async function modelSmoke(origin) {
       await page.setViewportSize({ width: 1440, height: 1000 });
       await click("退出登录");
       await signIn("业务员");
+      const salesModelStatus = await (await api("model-status", salesToken)).json();
+      assert.equal(salesModelStatus.usable, true, JSON.stringify(salesModelStatus));
       await page.getByText(`${modelName} · 模型已启用`, { exact: true }).waitFor();
 
       await send("你的后台使用的大模型是什么");
@@ -575,7 +578,7 @@ export async function modelSmoke(origin) {
       await click("退出登录");
       await signIn("管理员");
       assert.equal((await api("integration/scan-rules", salesToken)).status, 403);
-      await click("接口编排");
+      await click("服务与接口");
       await click("远程项目扫描");
       await click("配置项目");
       await page.getByLabel("配置名称").fill("本地远程扫描演示");
@@ -616,7 +619,8 @@ export async function modelSmoke(origin) {
       assert.equal(uniqueResults.length, 1);
       const remoteJobs = (await (await api("integration/remote-scans", adminToken)).json()).filter(row => row.sourceId === remoteSourceId);
       assert.equal(remoteJobs.length >= 2, true);
-      const t100Source = { id: "", name: "T100 演示适配器", description: "传统 ERP 只读接入", sourceType: "t100_adapter", host: "", port: 3212, username: "", repository: "http://127.0.0.1:3212", rootPath: "default", repoRef: "main", baseUrl: "http://127.0.0.1:3212", authType: "none", knownHosts: "", privateKey: "", includeRules: [], excludeRules: [], enabled: true };
+      const t100Origin = process.env.SMOKE_T100_ORIGIN || "http://127.0.0.1:3212";
+      const t100Source = { id: "", name: "T100 演示适配器", description: "传统 ERP 只读接入", sourceType: "t100_adapter", host: "", port: Number(new URL(t100Origin).port), username: "", repository: t100Origin, rootPath: "default", repoRef: "main", baseUrl: t100Origin, authType: "none", knownHosts: "", privateKey: "", includeRules: [], excludeRules: [], enabled: true };
       const savedT100 = await api("integration/remote-sources/save", adminToken, t100Source);
       assert.equal(savedT100.status, 200);
       const t100Id = (await savedT100.json()).find(row => row.name === t100Source.name).id;
@@ -681,13 +685,13 @@ export async function modelSmoke(origin) {
       const importedRoles = await (await api("org/roles", adminToken)).json();
       assert.equal(importedRoles.roles.find(role => role.id === importedServiceId + ".employee").scopes.includes("scan.customer.read.adjusted"), true);
       await click("完成");
-      await click("模型配置");
+      await click("模型服务");
       await click("新增供应商");
       await page.getByLabel("供应商名称").fill("备用模型供应商");
       await page.getByLabel("模型接入方式").selectOption("openai-compatible");
       await page.getByLabel("默认模型名称").fill(modelName);
       await page.getByLabel("模型服务地址").fill(baseUrl);
-      await page.getByLabel("模型 API Key").fill(secret);
+      await page.getByLabel("模型 API 密钥").fill(secret);
       await click("获取模型列表");
       await page.getByText(/已获取 11 个模型，可在下方选择或手动输入/).waitFor();
       await click("展开模型列表");

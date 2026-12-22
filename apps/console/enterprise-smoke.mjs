@@ -184,13 +184,13 @@ export async function enterpriseSmoke(origin) {
 
     assert.equal((await api("org/roles/save", adminToken, { id: "role-smoke-child", parentId: "role-employee", name: "验收子角色", level: 20, scopes: ["model"], denied: [], status: "active" })).status, 200);
     assert.equal((await api("org/assignments/save", adminToken, { subject: "sales", department: "sales-east", roleId: "role-smoke-child" })).status, 200);
-    assert.equal((await api("org/roles/save", adminToken, { id: "role-smoke-child", parentId: "role-employee", name: "验收子角色", level: 20, scopes: [], denied: [], status: "active" })).status, 200);
+    assert.equal((await api("org/roles/save", adminToken, { id: "role-smoke-child", parentId: "role-employee", name: "验收子角色", level: 20, scopes: [], denied: ["model"], status: "active" })).status, 200);
     assert.equal((await api("policy/evaluate", salesToken, { scope: "model" })).data.allowed, false);
     assert.equal((await api("org/roles/save", adminToken, { id: "role-smoke-child", parentId: "role-employee", name: "验收子角色", level: 20, scopes: ["model"], denied: [], status: "active" })).status, 200);
     assert.equal((await api("policy/evaluate", salesToken, { scope: "model" })).data.allowed, true);
-    assert.equal((await api("org/roles/save", adminToken, { id: "role-employee", parentId: "", name: "企业业务员", level: 10, scopes: ["sales.customer_month", "crm.customer_note_update", "procurement.supplier_month"], denied: ["sales.customer_month#posted_gross_profit"], status: "active" })).status, 200);
+    assert.equal((await api("org/roles/save", adminToken, { id: "role-employee", parentId: "", name: "企业业务员", level: 10, scopes: ["sales.customer_month", "crm.customer_note_update", "procurement.supplier_month", "model"], denied: ["sales.customer_month#posted_gross_profit"], status: "active" })).status, 200);
     assert.ok(!(await api("me", salesToken)).data.capabilities.find(item => item.code === "sales.customer_month").metrics.includes("posted_gross_profit"));
-    assert.equal((await api("org/roles/save", adminToken, { id: "role-employee", parentId: "", name: "企业业务员", level: 10, scopes: ["sales.customer_month", "crm.customer_note_update", "procurement.supplier_month"], denied: [], status: "active" })).status, 200);
+    assert.equal((await api("org/roles/save", adminToken, { id: "role-employee", parentId: "", name: "企业业务员", level: 10, scopes: ["sales.customer_month", "crm.customer_note_update", "procurement.supplier_month", "model"], denied: [], status: "active" })).status, 200);
     assert.equal((await api("org/assignments/save", adminToken, { subject: "sales", department: "sales-east", roleId: "role-manager" })).status, 200);
     assert.equal((await api("org/roles", salesToken)).status, 200);
     assert.equal((await api("org/assignments/save", salesToken, { subject: "finance", department: "sales-east", roleId: "role-admin" })).status, 403);
@@ -208,7 +208,7 @@ export async function enterpriseSmoke(origin) {
     await page.getByRole("button", { name: "登录工作台", exact: true }).click();
     await page.getByText("Native · 本地演示").waitFor();
     const click = name => page.getByRole("button", { name, exact: true }).click();
-    await click("接口编排");
+    await click("服务与接口");
     await page.getByText("本地 ERP 沙箱", { exact: true }).waitFor();
     await page.locator(".service-directory-card").filter({ hasText: "本地 ERP 沙箱" }).getByRole("button", { name: "查看模块", exact: true }).click();
     await page.locator(".service-module-card").filter({ hasText: "销售" }).getByRole("button", { name: "查看接口", exact: true }).click();
@@ -253,10 +253,10 @@ export async function enterpriseSmoke(origin) {
     await click("切分、向量化并写入");
     await page.getByText("DOCX 采购规则", { exact: true }).first().waitFor();
 
-    await click("Agent 协作");
+    await click("任务编排");
     await page.getByRole("tab", { name: "下发任务", exact: true }).click();
     await click("自动规划并执行");
-    await page.locator(".run-detail").getByText("已完成", { exact: true }).waitFor({ timeout: 30000 });
+    await page.locator(".run-detail-head").getByText("已完成", { exact: true }).waitFor({ timeout: 30000 });
     await page.screenshot({ path: "docs/screenshots/native-agent-orchestration.png", fullPage: true });
     assert.ok(await page.locator(".run-history-item").count() <= 5);
     const nextPage = page.getByRole("button", { name: "下一页", exact: true });
@@ -271,7 +271,7 @@ export async function enterpriseSmoke(origin) {
     await page.getByRole("tab", { name: /Agent 管理/ }).click();
     await page.getByText("客户月度经营核对", { exact: true }).first().waitFor();
     await page.getByRole("tab", { name: "任务记录", exact: true }).click();
-    await click("组织权限");
+    await click("组织与授权");
     await page.locator(".enterprise-card strong").getByText("企业业务员", { exact: true }).waitFor();
     await page.getByText("组织授权管理", { exact: true }).waitFor();
     await page.getByText("审批处理", { exact: true }).waitFor();
@@ -281,11 +281,41 @@ export async function enterpriseSmoke(origin) {
     await page.getByText("保存角色", { exact: true }).first().waitFor();
     await page.getByRole("tab", { name: /角色管理/ }).click();
     await page.screenshot({ path: "docs/screenshots/native-organization-permissions.png", fullPage: true });
-    await click("中间件");
+    await click("基础组件");
     await page.getByText(/向量模型 · openai-compatible/).waitFor();
     await page.getByRole("button", { name: "测试连接", exact: true }).click();
     await page.getByText("连接正常", { exact: true }).waitFor();
-    for (const tab of ["接口编排", "知识库", "Agent 协作", "组织权限", "中间件"]) {
+    await click("服务与接口");
+    await click("新增服务");
+    await page.getByLabel("服务名称", { exact: true }).fill("无效地址验收");
+    await page.getByLabel("服务 Base URL", { exact: true }).fill("ftp://invalid.example");
+    await click("保存服务");
+    const invalidUrlError = page.getByRole("dialog", { name: "新增服务" }).getByRole("alert").filter({ hasText: "服务地址无效" });
+    await invalidUrlError.waitFor();
+    assert.equal((await invalidUrlError.innerText()).includes("SERVICE_URL_INVALID"), false);
+    await click("取消");
+    await click("接入向导");
+    await page.getByRole("button", { name: "查看配置", exact: true }).first().click();
+    await page.getByRole("heading", { name: "组织与授权", exact: true, level: 1 }).waitFor();
+    await page.goBack();
+    await page.getByRole("heading", { name: "接入向导", exact: true, level: 1 }).waitFor();
+    await page.locator("fieldset.stack:enabled").waitFor();
+    await page.reload();
+    await page.getByRole("heading", { name: "接入向导", exact: true, level: 1 }).waitFor();
+    await click("任务编排");
+    await page.getByRole("tab", { name: "任务记录", exact: true }).click();
+    await page.locator(".step-item").first().waitFor();
+    const stepStates = await page.locator(".step-item .badge").allTextContents();
+    assert.ok(stepStates.includes("已完成"));
+    assert.equal(stepStates.includes("已写入"), false);
+    await click("业务办理");
+    await page.locator("fieldset.stack:enabled").waitFor();
+    const launchTab = page.getByRole("tab", { name: "发起业务", exact: true });
+    await launchTab.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.includes("最近任务"));
+    assert.equal(await page.getByRole("tab", { name: /最近任务/ }).getAttribute("aria-selected"), "true");
+    for (const tab of ["服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"]) {
       await page.setViewportSize({ width: 390, height: 850 });
       await click("展开导航");
       await click(tab);

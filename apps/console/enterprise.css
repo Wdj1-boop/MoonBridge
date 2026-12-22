@@ -1,7 +1,5 @@
 .enterprise-page { display: grid; gap: 18px; }
-.enterprise-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.enterprise-toolbar h2 { margin: 4px 0; font-size: 21px; }
-.enterprise-toolbar p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.enterprise-page-actions { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 40px; }
 .enterprise-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 390px), 1fr)); gap: 15px; }
 .enterprise-card, .debug-panel, .upload-panel, .search-panel, .task-launcher, .assignment-panel, .run-card { min-width: 0; padding: 17px; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; }
 .enterprise-card > p { color: var(--soft); line-height: 1.75; white-space: pre-wrap; }
@@ -41,7 +39,7 @@
 .step-list summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
 dialog:has(.enterprise-form) { width: min(780px, 94vw); max-height: 92dvh; }
 @media (max-width: 760px) {
-  .enterprise-toolbar { flex-direction: column; }
+  .enterprise-page-actions { align-items: stretch; }
   .form-grid, .form-grid.three { grid-template-columns: 1fr; }
   .compact-row { grid-template-columns: 1fr; align-items: start; }
   .task-launcher { grid-template-columns: 1fr; }
@@ -389,10 +387,8 @@ dialog:has(.debug-modal) { width: min(780px, 94vw); max-height: 92dvh; }
 .service-directory-card .entity-actions .primary { display: inline-flex; align-items: center; gap: 4px; }
 .service-directory-card .entity-actions .primary svg { width: 14px; }
 
-.enterprise-toolbar-copy { display: grid; gap: 5px; max-width: 760px; }
-.enterprise-toolbar-actions { display: flex; flex: none; align-items: center; justify-content: flex-end; }
-.enterprise-toolbar-actions > .entity-actions { justify-content: flex-end; }
+.enterprise-page-actions > .entity-actions { justify-content: flex-end; }
 @media (max-width: 760px) {
-  .enterprise-toolbar-actions,
-  .enterprise-toolbar-actions > .entity-actions { width: 100%; justify-content: flex-start; }
+  .enterprise-page-actions,
+  .enterprise-page-actions > .entity-actions { width: 100%; justify-content: flex-start; }
 }

@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState, type ReactNode } from "react";
+import { useRef, useEffect, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   ArrowRight,
   ShieldCheck,
@@ -30,9 +30,21 @@ import {
   Bot,
   Network,
   Database,
+  ListChecks,
 } from "lucide-react";
 import { Brand, Bridge } from "./Brand";
 import { actorLabel, departmentLabel, type DepartmentIdentity } from "./model";
+
+export function navigateTabs(event: ReactKeyboardEvent<HTMLElement>) {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || !(event.target instanceof HTMLButtonElement)) return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')).filter(tab => !tab.disabled);
+  const current = tabs.indexOf(event.target);
+  if (current < 0 || !tabs.length) return;
+  event.preventDefault();
+  const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+  tabs[index].focus();
+  tabs[index].click();
+}
 
 export function ErrorText({ children }: { children: ReactNode }) {
   return (
@@ -213,17 +225,23 @@ export function Modal({
   close,
   children,
   side = false,
+  closeLabel = "关闭弹窗",
 }: {
   title: string;
   close: () => void;
   children: ReactNode;
   side?: boolean;
+  closeLabel?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current!;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     d.showModal();
-    return () => d.close();
+    return () => {
+      d.close();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
   }, []);
   return (
     <dialog
@@ -241,7 +259,7 @@ export function Modal({
       <div className="modalContent">
         <div className="row">
           <h2>{title}</h2>
-          <button className="icon ghost" aria-label="关闭弹窗" onClick={close}>
+          <button className="icon ghost" aria-label={closeLabel} onClick={close}>
             <X />
           </button>
         </div>
@@ -282,6 +300,13 @@ export function Confirm({
   );
 }
 
+export function LoadingPanel({ text = "正在加载…" }: { text?: string }) {
+  return <div className="loading-panel" role="status">
+    <div className="loading-panel-lines" aria-hidden="true"><span /><span /><span /></div>
+    <small>{text}</small>
+  </div>;
+}
+
 export function Empty({
   title,
   children,
@@ -299,38 +324,40 @@ export function Empty({
 }
 const icons: Record<string, typeof Shield> = {
   "AI 助手": MessageSquareText,
-  我的业务: LayoutDashboard,
-  审批与处理: ClipboardCheck,
+  接入向导: ListChecks,
+  业务办理: LayoutDashboard,
+  审批与异常: ClipboardCheck,
   运行监控: ChartNoAxesCombined,
-  访问治理: Shield,
-  能力管理: Boxes,
-  模型配置: BrainCircuit,
-  接口编排: Network,
+  授权诊断: Shield,
+  能力契约: Boxes,
+  模型服务: BrainCircuit,
+  服务与接口: Network,
   知识库: BookOpen,
-  "Agent 协作": Bot,
-  组织权限: Building2,
-  中间件: Database,
+  "任务编排": Bot,
+  组织与授权: Building2,
+  基础组件: Database,
 };
 const navGroups = [
-  { title: "工作空间", items: ["AI 助手", "我的业务", "知识库", "Agent 协作"] },
-  { title: "接入与集成", items: ["接口编排", "中间件"] },
-  { title: "模型与能力", items: ["模型配置", "能力管理"] },
-  { title: "组织与权限", items: ["组织权限", "访问治理"] },
-  { title: "运行与审计", items: ["审批与处理", "运行监控"] },
+  { title: "工作空间", items: ["AI 助手", "业务办理", "知识库", "任务编排"] },
+  { title: "接入与集成", items: ["接入向导", "服务与接口", "基础组件"] },
+  { title: "模型与能力", items: ["模型服务", "能力契约"] },
+  { title: "组织与权限", items: ["组织与授权", "授权诊断"] },
+  { title: "运行与审计", items: ["审批与异常", "运行监控"] },
 ];
 const summaries: Record<string, string> = {
   "AI 助手": "通过自然语言查询知识并执行权限内任务。",
-  我的业务: "选择业务能力，核对条件后发起查询或变更。",
-  审批与处理: "核对变更差异、处理审批和需要人工确认的任务。",
+  接入向导: "按依赖顺序完成身份、组织、系统连接与执行验证。",
+  业务办理: "选择业务能力，核对条件后发起查询或变更。",
+  审批与异常: "核对变更差异、处理审批和需要人工确认的任务。",
   运行监控: "查看任务状态、事件投递和写入开关。",
-  访问治理: "核验人员、客户端和代理共同拥有的权限。",
-  能力管理: "查看业务定义，管理草稿、审核和发布。",
-  模型配置: "配置员工 AI 助手统一使用的远程或本地默认模型。",
-  接口编排: "按服务和模块登记接口契约，执行权限内调用与任务编排。",
+  授权诊断: "核验人员、客户端和代理共同拥有的权限。",
+  能力契约: "查看业务定义，管理草稿、审核和发布。",
+  模型服务: "配置员工 AI 助手统一使用的远程或本地默认模型。",
+  服务与接口: "按服务和模块登记接口契约，执行权限内调用与任务编排。",
   知识库: "导入文档、切分向量化并检索权限内知识。",
-  "Agent 协作": "注册 Agent，自动规划任务并共享执行状态。",
-  组织权限: "配置可继承角色、显式拒绝和部门人员授权。",
-  中间件: "配置向量模型、数据库、缓存、对象存储和消息组件。",
+  "任务编排": "注册 Agent，自动规划任务并共享执行状态。",
+  组织与授权: "配置可继承角色、显式拒绝和部门人员授权。",
+  基础组件: "配置向量模型、数据库、缓存、对象存储和消息组件。",
 };
 type FrameProps = {
   name: string;
@@ -504,7 +531,7 @@ export function Frame({
                   >
                     <Icon />
                     {t}
-                    {t === "审批与处理" && pending > 0 && (
+                    {t === "审批与异常" && pending > 0 && (
                       <span>{pending}</span>
                     )}
                   </button>
@@ -541,7 +568,7 @@ export function Frame({
         {nav}
       </aside>
       {menu && (
-        <Modal title="工作台导航" side close={() => setMenu(false)}>
+        <Modal title="工作台导航" side close={() => setMenu(false)} closeLabel="关闭导航">
           {nav}
         </Modal>
       )}

@@ -11,7 +11,7 @@
     "start": "node apps/console/local.mjs",
     "dev": "node apps/console/local.mjs",
     "start:legacy": "node apps/web/server.mjs",
-    "test:local": "node apps/console/local.mjs --test --smoke",
+    "test:local": "node apps/console/isolated-local-test.mjs",
     "test": "node --test --test-concurrency=1 apps/web/tests/*.test.mjs",
     "test:console": "node --test --test-concurrency=1 apps/console/migrations.test.mjs",
     "test:migrations": "node apps/console/migration-verify.mjs",

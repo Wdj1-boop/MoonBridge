@@ -27,6 +27,11 @@ fn local_login(input : Json) -> Json raise {
 }
 
 ///|
+fn local_request_path(path : String) -> String {
+  path.split("?").to_array()[0].to_owned()
+}
+
+///|
 async fn local_page(
   req : @http.RequestHeader,
   conn : @http.ServerConnection,
@@ -34,29 +39,30 @@ async fn local_page(
   if !local_demo() || req.meth != Get {
     return false
   }
-  let (file, mime) = if req.path == "/" || req.path == "/index.html" {
+  let path = local_request_path(req.path)
+  let (file, mime) = if path == "/" || path == "/index.html" {
     ("/index.html", "text/html")
-  } else if req.path == env("MB_LOCAL_JS") {
+  } else if path == env("MB_LOCAL_JS") {
     (env("MB_LOCAL_JS"), "text/javascript")
-  } else if req.path == env("MB_LOCAL_CSS") {
+  } else if path == env("MB_LOCAL_CSS") {
     (env("MB_LOCAL_CSS"), "text/css")
-  } else if req.path.has_prefix("/assets/") && !req.path.contains("..") {
-    let mime = if req.path.has_suffix(".css") {
+  } else if path.has_prefix("/assets/") && !path.contains("..") {
+    let mime = if path.has_suffix(".css") {
       "text/css"
-    } else if req.path.has_suffix(".js") || req.path.has_suffix(".mjs") {
+    } else if path.has_suffix(".js") || path.has_suffix(".mjs") {
       "text/javascript"
-    } else if req.path.has_suffix(".woff2") {
+    } else if path.has_suffix(".woff2") {
       "font/woff2"
-    } else if req.path.has_suffix(".svg") {
+    } else if path.has_suffix(".svg") {
       "image/svg+xml"
     } else {
       "application/octet-stream"
     }
-    (req.path, mime)
+    (path, mime)
   } else {
     return false
   }
-  let content = @fs.read_binary("apps/console/dist" + file)
+  let content = @fs.read_binary(env("MB_LOCAL_DIST", fallback="apps/console/dist") + file)
   conn.send_response(200, "OK", extra_headers={
     "Content-Type": mime + "; charset=utf-8",
     "Content-Length": content.length().to_string(),

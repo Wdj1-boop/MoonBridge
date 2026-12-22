@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Bot, CheckCircle2, Download, FileJson, ListChecks, LoaderCircle, Network, ShieldCheck, Upload } from "lucide-react";
-import { Modal } from "./elements";
+import { Modal, navigateTabs } from "./elements";
 import { documentText } from "./documents";
 import { RemoteScan } from "./RemoteScan";
 
@@ -79,7 +79,7 @@ export function ScanImport({ api, onApplied }: { api: Api; onApplied: () => Prom
           <section className="scan-service-summary"><div><span className="eyebrow">PARSED SERVICE</span><h3>审核服务与访问边界</h3><p>{draft.interfaces.length} 个接口已按服务归并为 3 个 Agent，没有逐接口创建 Agent。</p></div><span className="badge amber">待管理员发布</span></section>
           {draft.analysisWarning && <p className="remote-scan-notice" role="status">{draft.analysisWarning}</p>}
           <div className="form-grid"><label>服务名称<input value={draft.service.name} onChange={event => setDraft({ ...draft, service: { ...draft.service, name: event.target.value } })} /></label><label>服务 Base URL<input value={draft.service.baseUrl} onChange={event => setDraft({ ...draft, service: { ...draft.service, baseUrl: event.target.value } })} /></label></div>
-          <div className="agent-subtabs" role="tablist" aria-label="导入预览"><button role="tab" className={tab === "interfaces" ? "active" : ""} aria-selected={tab === "interfaces"} onClick={() => setTab("interfaces")}><ShieldCheck />接口与用户权限 <span>{draft.interfaces.length}</span></button><button role="tab" className={tab === "agents" ? "active" : ""} aria-selected={tab === "agents"} onClick={() => setTab("agents")}><Bot />Agent 与编排 <span>{draft.application.steps.length}</span></button></div>
+          <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="导入预览"><button role="tab" tabIndex={tab === "interfaces" ? 0 : -1} className={tab === "interfaces" ? "active" : ""} aria-selected={tab === "interfaces"} onClick={() => setTab("interfaces")}><ShieldCheck />接口与用户权限 <span>{draft.interfaces.length}</span></button><button role="tab" tabIndex={tab === "agents" ? 0 : -1} className={tab === "agents" ? "active" : ""} aria-selected={tab === "agents"} onClick={() => setTab("agents")}><Bot />Agent 与编排 <span>{draft.application.steps.length}</span></button></div>
           {tab === "interfaces" && <div className="scan-interface-list">{draft.interfaces.map((row: any, index: number) => <article key={row.id} className="scan-interface-card">
             <div className="scan-interface-head"><div><strong>{row.name}</strong><small>{row.module} · {row.capability} · {row.method} {row.path}</small></div><span className={"badge " + (row.action === "read" ? "blue" : "amber")}>{row.action === "read" ? "只读" : "写预检"}</span></div>
             <p className="scan-interface-description">{row.description || "暂无用说明，请管理员补充后再发布。"}</p>

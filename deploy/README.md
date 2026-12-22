@@ -8,11 +8,11 @@
 
 使用下节列出的 Windows 编译环境，安装 PostgreSQL 17 服务端工具。启动器默认从 `%LOCALAPPDATA%\MoonBridge-dev\moon\bin` 或 PATH 查找 moon，默认从 `%LOCALAPPDATA%\MoonBridge-dev\pg\bin` 查找 PostgreSQL。若另行安装，可将 `MB_LOCAL_PG_BIN` 设为含 initdb.exe、pg_ctl.exe 和 libpq.dll 的目录。无需配置生产 PG 连接或 ERP 密钥。
 
-在仓库根目录执行 `npm start`、`npm run dev`、`.\start.ps1` 或 `.\start-web.ps1`。首次启动将安装控制台依赖、编译、初始化仅监听 127.0.0.1 的独立数据库实例（55439）、执行迁移并启动 API 和 Worker。打开 [本地工作台](http://127.0.0.1:3210/)，如需换端口请在启动前设置 `PORT`。重复启动会复用运行中的服务。前台运行时按 Ctrl+C 关闭 API 和 Worker，数据库保留在后台。仅在没有其他测试使用该实例时，通过对应的 pg_ctl 执行 `pg_ctl -D "$env:LOCALAPPDATA\MoonBridge-dev\db" stop -m fast`。请保护本机目录中的 dbpass 和 local-key。
+在仓库根目录执行 `npm start`、`npm run dev`、`.\start.ps1` 或 `.\start-web.ps1`。首次启动将安装控制台依赖、编译、初始化仅监听 127.0.0.1 的独立数据库实例（55439）、执行迁移并启动 API 和 Worker。打开 [本地工作台](http://127.0.0.1:3210/)。日常新版固定使用 `3210`，动态端口只用于隔离验收。重复启动会复用运行中的服务。前台运行时按 Ctrl+C 关闭 API 和 Worker，数据库保留在后台。仅在没有其他测试使用该实例时，通过对应的 pg_ctl 执行 `pg_ctl -D "$env:LOCALAPPDATA\MoonBridge-dev\db" stop -m fast`。请保护本机目录中的 dbpass 和 local-key。
 
 - `admin` 管理、`sales` 业务、`finance` 审批。仅本机演示密码为 `Demo@12345`，只适用于独立的 moonbridge_local 数据库。演示登录须同时启用测试模式、本地开关和回环地址。不要转发演示端口。
 - 客户 C-102 在 2026-11 有 2 笔有效订单、1 笔出货、650.00 元已入账毛利。供应商 V-102 同月有 1 笔采购。演示数据来自合成样例。首次运行仅开放查询，管理员可在运行监控中开放模拟写入。发起人不得审批自己的变更。
-- `npm run test:local` 检查登录、错误密码、角色填入、跨域拦截、刷新、查询、证据入口及退出，并在 1440、1024、768、390、320 像素宽度验证五个页面、权限求值和取消确认弹窗。测试会留下演示查询记录，不会确认切换写入开关。使用本机 Chrome 或设置 CHROME_PATH。未启动时还将执行 MoonBit 单元测试。
+- `npm run test:local` 使用独立临时目录、动态端口和一次性 PostgreSQL 实例执行 MoonBit 检查及完整浏览器验收，覆盖登录、权限、模型、查询、会话、扫描和响应式布局。日常 `3210` 服务及其数据库保持运行且不被测试修改，结束后自动停止临时数据库并清理临时文件。使用本机 Chrome 或设置 CHROME_PATH。
 - 旧版保留在 `npm run start:legacy` 或 `.\start.ps1 -Mode legacy`，默认端口同为 3210，需先停止新版再启动旧版。旧版数据与新版互不迁移。
 
 ## 一、构建与验证
