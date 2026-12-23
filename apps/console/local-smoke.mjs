@@ -162,6 +162,13 @@ export async function smoke(origin) {
           .count(),
         0,
       );
+      assert.equal(await page.locator(".skip-link").getAttribute("href"), "#work");
+      assert.equal(await page.getByRole("button", { name: "刷新数据", exact: true }).count(), 1);
+      await page.getByLabel("搜索会话").fill("no-match-conversation-xyz");
+      await page.locator(".conversation-empty").waitFor();
+      await page.getByRole("button", { name: "清空搜索", exact: true }).click();
+      assert.equal(await page.getByLabel("搜索会话").inputValue(), "");
+      await page.locator(".conversation-link.active").waitFor();
       await click("上下文与证据");
       const contextDialog = page.getByRole("dialog", { name: "AI 运行与引用证据" });
       await contextDialog.waitFor();
@@ -205,7 +212,7 @@ export async function smoke(origin) {
       await click("查看任务证据");
       await click("查看证据");
       await page.getByRole("link", { name: "导出证据" }).waitFor();
-      await click("关闭");
+      await click("关闭详情");
       await click("上下文与证据");
       await page.getByRole("dialog").getByRole("heading", { name: "知识引用", exact: true }).waitFor();
       await click("关闭弹窗");
@@ -226,7 +233,7 @@ export async function smoke(origin) {
       await page.locator(".detail").filter({ hasText: "业务变更" }).waitFor();
       await click("查看证据");
       await page.getByRole("link", { name: "导出证据" }).waitFor();
-      await click("关闭");
+      await click("关闭详情");
 
       await newConversation();
       const deleted = page.waitForResponse(
@@ -366,7 +373,20 @@ export async function smoke(origin) {
       assert.equal(new URL(page.url()).searchParams.get("id"), detailRecordId);
       await click("查看证据");
       await page.getByRole("link", { name: "导出证据" }).waitFor();
-      await click("关闭");
+      await click("关闭详情");
+      const recordsTable = page.getByRole("table", { name: "最近任务列表" });
+      await recordsTable.waitFor();
+      assert.equal(await recordsTable.locator("thead th").count(), 6);
+      assert.ok((await recordsTable.locator("tbody tr").count()) >= 1);
+      const firstRecordButton = recordsTable.getByRole("button", { name: /^查看任务详情：/ }).first();
+      const firstRecordTarget = ((await firstRecordButton.getAttribute("aria-label")) || "").replace("查看任务详情：", "");
+      await firstRecordButton.click();
+      await page.locator(".detail").waitFor();
+      assert.ok(firstRecordTarget.length > 0);
+      assert.ok((await page.locator(".detail h2").innerText()).includes(firstRecordTarget));
+      assert.equal(await page.locator(".detail .detail-copy").count(), 1);
+      assert.ok(((await page.locator(".detail .detail-technical p").first().textContent()) || "").length >= 8);
+      await click("关闭详情");
       await page.getByLabel("搜索任务").fill("no-match-for-moonbridge-ui-test");
       await page.waitForFunction(() => new URL(location.href).searchParams.get("taskq") === "no-match-for-moonbridge-ui-test");
       await click("清除筛选");

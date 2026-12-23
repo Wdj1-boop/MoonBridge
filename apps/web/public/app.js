@@ -73,7 +73,16 @@ async function api(path, options = {}) {
 }
 function toast(title, message = '', type = 'success', timeout) {
   const ttl = type === 'error' ? 0 : timeout === undefined ? 5000 : timeout;
+  const region = $('#toast-region');
+  const signature = `${type}|${title}|${message}`;
+  Array.from(region.children).forEach(existing => { if (existing.dataset.signature === signature) existing.remove(); });
+  while (region.children.length >= 2) {
+    const disposable = Array.from(region.children).find(child => !child.classList.contains('error'));
+    if (!disposable) break;
+    disposable.remove();
+  }
   const node = document.createElement('div'); node.className = `toast ${type}`;
+  node.dataset.signature = signature;
   node.setAttribute('role', type === 'error' ? 'alert' : 'status');
   node.innerHTML = `${icon(type === 'error' ? 'warning' : type === 'success' ? 'check' : 'info')}<div><strong>${esc(title)}</strong><span>${esc(message)}</span></div><button class="icon-btn" aria-label="关闭通知">${icon('x')}</button>`;
   let timer = null, remaining = ttl, startedAt = 0;
@@ -84,7 +93,7 @@ function toast(title, message = '', type = 'success', timeout) {
   node.querySelector('button').onclick = close;
   node.addEventListener('mouseenter', pause); node.addEventListener('mouseleave', resume);
   node.addEventListener('focusin', pause); node.addEventListener('focusout', resume);
-  $('#toast-region').append(node);
+  region.append(node);
   arm();
 }
 function showLogin() {
@@ -184,7 +193,7 @@ function requestCloseModal() {
   closeModal();
 }
 function pageHead(eyebrow, title, description, actions = '') { return `<div class="page-head"><div><span class="mini-label">${esc(eyebrow)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="page-actions">${actions}</div></div>`; }
-function loading() { return `<div class="loading-state"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`; }
+function loading() { return `<div class="loading-state" role="status" aria-label="正在加载页面内容"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`; }
 function empty(title, description, iconName = 'database') { return `<div class="empty-state">${icon(iconName)}<h3>${esc(title)}</h3><p>${esc(description)}</p></div>`; }
 function badge(value, label = null) {
   const map = { active: 'success', ready: 'success', succeeded: 'success', completed: 'success', ALLOW: 'allow', allow: 'allow', DENY: 'deny', deny: 'deny', denied: 'deny', failed: 'failed', disabled: 'danger', deleted: 'danger', degraded: 'warning', APPROVED: 'success', SUCCEEDED: 'success', APPROVAL_PENDING: 'warning', COMMITTING: 'running', MANUAL_REQUIRED: 'danger', REJECTED: 'danger', EXPIRED: 'warning', NOT_EXECUTED: 'neutral', UNKNOWN: 'unknown', unknown: 'unknown', running: 'running', queued: 'neutral', completed_with_denials: 'warning', cancelling: 'warning' };
@@ -262,7 +271,7 @@ async function renderRoute() {
   if (!preserveContent) clearRouteWarning();
   $$('.nav-item').forEach(item => { const active = item.dataset.route === state.route || (state.route === 'iam' && item.dataset.route === 'organization'); item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
   $('#breadcrumb-current').textContent = routeNames[state.route];
-  if (preserveContent) main.setAttribute('aria-busy', 'true'); else main.innerHTML = loading();
+  if (preserveContent) main.setAttribute('aria-busy', 'true'); else { main.innerHTML = loading(); main.setAttribute('aria-busy', 'true'); }
   try {
     state.setupProgress = await api('/api/setup/progress'); applySetupNavigation();
     const renderers = { overview: renderOverview, business: renderBusiness, knowledge: renderKnowledge, chat: renderChat, integration: renderIntegration, operations: renderOperations, serviceAuth: renderServiceAuth, tools: renderTools, baseData: renderBaseData, models: renderModelProviders, permissions: renderPermissions, iam: renderIam, organization: renderOrganization, agents: renderAgents, interfaces: renderInterfaces, middleware: renderMiddleware, audit: renderAudit, guide: renderGuide };

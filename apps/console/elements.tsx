@@ -768,6 +768,9 @@ export function Frame({
   );
   return (
     <div className="layout">
+      <a className="skip-link" href="#work">
+        跳转到主内容
+      </a>
       <aside>
         <Brand />
         {nav}
@@ -797,12 +800,13 @@ export function Frame({
               {writes ? "写入已开放" : "只读模式"}
             </span>
             <button
-              className="icon ghost"
-              title="刷新"
-              aria-label="刷新"
+              className="ghost refresh-data"
+              title="刷新数据"
+              aria-label="刷新数据"
               onClick={() => go(tab)}
             >
               <RefreshCw className={busy ? "spin" : ""} />
+              <span className="refresh-text">刷新数据</span>
             </button>
             <IdentityMenu
               name={name}
@@ -818,7 +822,7 @@ export function Frame({
             <div role="progressbar" aria-label="加载中" className="progress" />
           )}
         </header>
-        <main id="work">
+        <main id="work" tabIndex={-1}>
           <div className="pageTitle">
             <h1>{tab}</h1>
             <p>{summaries[tab]}</p>

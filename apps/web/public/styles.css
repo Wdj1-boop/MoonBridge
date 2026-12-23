@@ -130,3 +130,35 @@
 @media (max-width:900px){.sidebar{padding:12px 12px 10px}.sidebar-head{padding-bottom:8px}.tenant-card{margin-bottom:8px;padding:8px 10px}.setup-progress-card{margin-bottom:6px;padding:8px 10px}.main-nav{gap:1px}.nav-group{padding-bottom:2px}.nav-group+.nav-group{margin-top:2px;padding-top:3px}.nav-section{margin:4px 10px 1px}.sidebar-bottom{display:none}}
 
 @media (pointer:coarse){.nav-item,.btn{min-height:44px}}
+
+
+/* P2-07 touch targets: keep row actions comfortably hittable */
+.org-node-actions { gap: 8px; }
+.org-node-actions button { width: 32px; height: 32px; }
+.cell-actions { gap: 8px; }
+.cell-actions .icon-btn { width: 36px; height: 36px; }
+.chat-session-delete { width: 36px; height: 36px; top: 4px; right: 4px; }
+.toast .icon-btn { width: 32px; height: 32px; }
+.toast-region { pointer-events: none; }
+.toast { pointer-events: auto; }
+@media (pointer: coarse) {
+  .org-node-actions { gap: 10px; opacity: 1; }
+  .org-node-actions button { width: 44px; height: 44px; }
+  .cell-actions { gap: 10px; }
+  .cell-actions .icon-btn { width: 44px; height: 44px; }
+  .chat-session-delete { width: 44px; height: 44px; top: 2px; right: 2px; }
+  .toast-region .toast .icon-btn { width: 44px; height: 44px; }
+}
+
+/* P2-08 legible type scale and WCAG AA contrast (measured >= 6.8:1) */
+.nav-section { color: #8f9db2; font-size: 11px; }
+.sidebar-meta { color: #8f9db2; font-size: 11px; }
+.login-footer { color: #93a2b8; font-size: 11px; }
+.model-tag small { font-size: 11px; opacity: 1; }
+.flow-node small { font-size: 11px; }
+.toast strong { font-size: 13px; }
+.toast span { font-size: 12px; }
+.org-inline-editor small,
+.org-inline-editor label { font-size: 11px; }
+.pager,
+.pagination { font-size: 12px; }

@@ -58,6 +58,19 @@ try {
   await page.locator('[data-action="org-toggle"][data-id="dept-root"]').click();
   await page.locator('.org-tree-node[data-id="dept-sales"]').click();
   assert.ok((await page.locator('.org-identity h2').textContent()).includes('客户运营部'));
+  const touchMetrics = await page.evaluate(() => {
+    const action = document.querySelector('.org-node-actions button');
+    const navLabel = document.querySelector('.nav-section');
+    const meta = document.querySelector('.sidebar-meta');
+    return {
+      actionWidth: action ? action.getBoundingClientRect().width : 0,
+      navFont: navLabel ? parseFloat(getComputedStyle(navLabel).fontSize) : 0,
+      metaFont: meta ? parseFloat(getComputedStyle(meta).fontSize) : 0,
+    };
+  });
+  assert.ok(touchMetrics.actionWidth >= 32, `Organization tree action should be at least 32px, got ${touchMetrics.actionWidth}`);
+  assert.ok(touchMetrics.navFont >= 11, `Sidebar section label should be at least 11px, got ${touchMetrics.navFont}`);
+  assert.ok(touchMetrics.metaFont >= 11, `Sidebar meta should be at least 11px, got ${touchMetrics.metaFont}`);
   await page.locator('.org-workspace-tabs [data-action="org-tab"][data-tab="permissions"]').click(); await page.waitForFunction(() => document.querySelector('.org-workspace-content')?.textContent.includes('角色接口与数据权限'));
   await page.locator('.org-workspace-tabs [data-action="org-tab"][data-tab="approvals"]').click(); await page.waitForFunction(() => document.querySelector('.org-workspace-content')?.textContent.includes('所有变更都已处理'));
   await page.locator('[data-action="org-effective-open"]').click(); await page.waitForFunction(() => document.querySelector('#modal[open]')?.textContent.includes('角色来源'));

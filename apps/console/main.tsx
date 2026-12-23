@@ -1234,10 +1234,26 @@ function App() {
               <div className="row"><h2><MessageSquareText />会话</h2><button className="icon" title="新建会话" aria-label="新建会话" onClick={() => task(newConversation, "new-conversation")}><Plus /></button></div>
               <input className="conversation-search" aria-label="搜索会话" value={conversationFilter} onChange={event => setConversationFilter(event.target.value)} placeholder="搜索当前账号的会话" />
               <div className="conversation-list">
-                {conversations.filter(conversation => conversation.title.toLowerCase().includes(conversationFilter.toLowerCase())).map(conversation => <div className="conversation-item" key={conversation.conversationId}>
-                  <button className={conversation.conversationId === conversationId ? "conversation-link active" : "conversation-link"} onClick={() => task(() => selectConversation(conversation.conversationId), "select-conversation")}><strong>{conversation.title}</strong><small>{fmt(conversation.updatedAt)}</small></button>
-                  <button className="conversation-delete" title={`删除会话 ${conversation.title}`} aria-label={`删除会话 ${conversation.title}`} onClick={() => task(() => removeConversation(conversation.conversationId, conversation.title), "delete-conversation")}><Trash2 /></button>
-                </div>)}
+                {(() => {
+                  const query = conversationFilter.trim();
+                  const visible = conversations.filter(conversation => conversation.title.toLowerCase().includes(query.toLowerCase()));
+                  if (!visible.length) {
+                    return (
+                      <div className="conversation-empty" role="status">
+                        <p>{query ? `未找到包含“${query}”的会话` : "暂无会话，点击右上角“新建会话”开始"}</p>
+                        {query && (
+                          <button type="button" className="ghost" onClick={() => setConversationFilter("")}>
+                            清空搜索
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+                  return visible.map(conversation => <div className="conversation-item" key={conversation.conversationId}>
+                    <button className={conversation.conversationId === conversationId ? "conversation-link active" : "conversation-link"} onClick={() => task(() => selectConversation(conversation.conversationId), "select-conversation")}><strong>{conversation.title}</strong><small>{fmt(conversation.updatedAt)}</small></button>
+                    <button className="conversation-delete" title={`删除会话 ${conversation.title}`} aria-label={`删除会话 ${conversation.title}`} onClick={() => task(() => removeConversation(conversation.conversationId, conversation.title), "delete-conversation")}><Trash2 /></button>
+                  </div>);
+                })()}
               </div>
             </aside>
             <article className="assistant-console card" data-conversation-id={conversationId}>
@@ -1522,15 +1538,38 @@ function App() {
               <Status value={item.state} />
               <button
                 className="icon ghost"
-                aria-label="关闭"
+                title="关闭详情"
+                aria-label="关闭详情"
                 onClick={() => open()}
               >
                 <X />
               </button>
             </div>
-            <small className="mono">
-              {item.id} · {item.owner_name} · v{item.version}
-            </small>
+            <div className="detail-identity">
+              <small className="mono" title={item.id}>
+                编号 {(item.id || "").slice(0, 8)} · {item.owner_name} · v{item.version}
+              </small>
+              <button
+                type="button"
+                className="ghost detail-copy"
+                aria-label="复制任务编号"
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(item.id)
+                    .then(() => notify("任务编号已复制"))
+                    .catch(() => notify("复制失败，请展开技术详情手动选择编号"))
+                }
+              >
+                复制编号
+              </button>
+            </div>
+            <details className="detail-technical">
+              <summary>技术详情</summary>
+              <p className="mono">{item.id}</p>
+              <p>
+                发起人 {item.owner_name} · 版本 v{item.version}
+              </p>
+            </details>
             {["RUNNING", "QUEUED", "COMMITTING"].includes(item.state) && (
               <div className="pending" role="status">
                 <LoaderCircle className="spin" />
@@ -2270,31 +2309,47 @@ function HistoryList({
         />
       ) : rows.length ? (
         <>
-          <div className="record headings">
-            <span>业务对象</span>
-            <span>任务类型</span>
-            <span>发起人</span>
-            <span>创建时间</span>
-            <span>状态</span>
-          </div>
-          {rows.slice(index * 8, index * 8 + 8).map((v) => (
-            <button
-              key={v.id}
-              className="record"
-              aria-pressed={active === v.id}
-              onClick={() => open(v)}
-            >
-              <span>
-                <b>{v.target}</b>
-                <small>{name(v)}</small>
-              </span>
-              <span>{label(v.kind)}</span>
-              <span>{v.owner_name}</span>
-              <span>{fmt(v.created)}</span>
-              <Status value={v.state} />
-              <ChevronRight />
-            </button>
-          ))}
+          <table className="records-table" aria-label={approval ? "审批与异常记录列表" : "最近任务列表"}>
+            <thead>
+              <tr>
+                <th scope="col">业务对象</th>
+                <th scope="col">任务类型</th>
+                <th scope="col">发起人</th>
+                <th scope="col">创建时间</th>
+                <th scope="col">状态</th>
+                <th scope="col">
+                  <span className="visually-hidden">操作</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(index * 8, index * 8 + 8).map((v) => (
+                <tr key={v.id} className={active === v.id ? "record selected" : "record"}>
+                  <th scope="row">
+                    <b>{v.target}</b>
+                    <small>{name(v)}</small>
+                  </th>
+                  <td>{label(v.kind)}</td>
+                  <td>{v.owner_name}</td>
+                  <td className="record-time">{fmt(v.created)}</td>
+                  <td>
+                    <Status value={v.state} />
+                  </td>
+                  <td className="record-actions">
+                    <button
+                      type="button"
+                      className="record-open"
+                      aria-label={`查看任务详情：${v.target}`}
+                      onClick={() => open(v)}
+                    >
+                      查看详情
+                      <ChevronRight />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
           {maxPage > 0 && (
             <div className="actions end pages">
               <small>

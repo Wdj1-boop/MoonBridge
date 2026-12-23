@@ -100,3 +100,46 @@ small { font-size: 12px; }
   textarea,
   select { transition: none; }
 }
+
+
+/* P2-08 minimum legible type scale (override 9-10px labels from enterprise.css) */
+.entity-meta,
+.scope-chip,
+.remote-section-head > span,
+.remote-source-select small,
+.remote-source-meta,
+.remote-source-hint,
+.remote-scan-target span,
+.remote-job-head small,
+.remote-job-stats,
+.remote-job > p,
+.remote-security-note p,
+.remote-scan-tabs span,
+.remote-filter-bar label,
+.remote-result-row.header,
+.remote-result-service small,
+.remote-result-execution small,
+.remote-detail-line small,
+.remote-detail-interface-list .remote-detail-line small,
+.remote-detail-interface-list .remote-detail-line code,
+.remote-config-facts dt,
+.document-preview-meta small,
+.chunk-policy small,
+.permission-help,
+.agent-subtabs button > span,
+.run-history-item small,
+.run-summary small,
+.step-item summary small,
+.scan-permission-name > span,
+.scan-permission-name > small,
+.scope-technical label small,
+.scan-permission-grid legend,
+.scan-agent-grid small { font-size: 11px; }
+.remote-job-actions button,
+.remote-row-actions button,
+.remote-pagination button,
+.remote-config-actions button,
+.run-pagination button { font-size: 11px; }
+.remote-result-row code { font-size: 12px; }
+.result-block, .run-card pre { font-size: 12px; }
+.scan-contract pre, .step-item pre, .shared-state pre { font-size: 12px; }
