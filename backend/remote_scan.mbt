@@ -8,6 +8,21 @@ fn remote_service_key(source : Json) -> String {
 }
 
 ///|
+/// Git refs are passed to `git clone --branch=` as one argument; reject flag-likes,
+/// control characters and malformed ref syntax before they reach the worker.
+fn remote_ref_valid(value : String) -> Bool {
+  value.is_empty() ||
+  (value.length() <= 255 &&
+  control_free(value) &&
+  !value.contains(" ") &&
+  !value.contains("..") &&
+  !value.has_prefix("-") &&
+  !value.has_prefix("/") &&
+  !value.has_suffix("/") &&
+  !value.contains("//"))
+}
+
+///|
 fn remote_public_error(reason : String, secret~ : String = "") -> String {
   let redacted = if secret.is_empty() { reason } else { reason.replace(old=secret, new="***") }
   let lower = redacted.to_lower()
@@ -56,10 +71,11 @@ fn save_remote_source(a : Json, input : Json) -> Json raise {
   let baseUrl = required(input, "baseUrl", limit=1000)
   check(internal_service_url(baseUrl) && !baseUrl.contains("@") && !baseUrl.contains("#") && !baseUrl.contains("?"), 422, "SERVICE_URL_INVALID")
   check(["none", "bearer"].contains(s(input, "authType")), 422, "SERVICE_AUTH_INVALID")
+  check(remote_ref_valid(s(input, "repoRef")), 422, "REMOTE_REF_INVALID")
   check(n(input, "port") >= 1 && n(input, "port") <= 65535, 422, "REMOTE_PORT_INVALID")
   if sourceType == "git_ssh" {
     let repository = required(input, "repository", limit=1000)
-    check((repository.has_prefix("git@") || repository.has_prefix("ssh://")) && !repository.contains(" "), 422, "REMOTE_REPOSITORY_INVALID")
+    check((repository.has_prefix("git@") || repository.has_prefix("ssh://")) && !repository.contains(" ") && control_free(repository), 422, "REMOTE_REPOSITORY_INVALID")
   }
   if ["t100_adapter", "t100_webservice"].contains(sourceType) {
     let endpoint = required(input, "repository", limit=1000)
@@ -204,6 +220,7 @@ fn start_remote_scan(a : Json, input : Json) -> Json raise {
   }
   let jobId = uuid()
   let repoRef = if s(input, "repoRef").is_empty() { s(source, "repo_ref") } else { s(input, "repoRef") }
+  check(remote_ref_valid(repoRef), 422, "REMOTE_REF_INVALID")
   ignore(db(
     "insert into bridge.remote_scan_jobs(id,source_id,binding,department,status,stage,service_key,options) select ($1::jsonb->>'id')::uuid,($1::jsonb->>'source')::uuid,($1::jsonb->>'binding')::uuid,$1::jsonb->>'department','queued','等待扫描 Worker',$1::jsonb->>'serviceKey',jsonb_build_object('repoRef',$1::jsonb->>'repoRef')",
     args={ "id": jobId, "source": sourceId, "binding": s(a, "id"), "department": s(a, "department"), "repoRef": repoRef, "serviceKey": serviceKey },

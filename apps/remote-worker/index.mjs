@@ -72,6 +72,14 @@ function sshFiles(directory, source) {
   return { key, hosts };
 }
 
+export function gitCloneArgs(source, destination) {
+  const repository = String(source.repository || "");
+  if (!repository || CONTROL_CHARS.test(repository)) throw Error("REMOTE_REPOSITORY_INVALID");
+  const ref = String(source.repoRef || "");
+  if (ref.length > 255 || CONTROL_CHARS.test(ref) || /\s/.test(ref) || ref.startsWith("-") || ref.includes("..")) throw Error("REMOTE_REF_INVALID");
+  return ["clone", "--depth", "1", "--single-branch", "--filter=blob:none", ...(ref ? [`--branch=${ref}`] : []), "--", repository, destination];
+}
+
 async function acquire(source, directory) {
   const destination = path.join(directory, "snapshot");
   if (source.sourceType === "local") {
@@ -81,11 +89,17 @@ async function acquire(source, directory) {
   }
   const credentials = sshFiles(directory, source);
   const passwordAuth = !!credentials.password;
-  const options = `BatchMode=${passwordAuth ? "no" : "yes"} StrictHostKeyChecking=yes UserKnownHostsFile=${credentials.hosts} ${passwordAuth ? "PreferredAuthentications=password PubkeyAuthentication=no" : "IdentitiesOnly=yes"} ConnectTimeout=10`;
+  if (source.sourceType === "git_ssh" && passwordAuth) throw Error("GIT_SSH_KEY_REQUIRED");
+  const optionList = [
+    `BatchMode=${passwordAuth ? "no" : "yes"}`,
+    "StrictHostKeyChecking=yes",
+    `UserKnownHostsFile=${credentials.hosts}`,
+    ...(passwordAuth ? ["PreferredAuthentications=password", "PubkeyAuthentication=no"] : ["IdentitiesOnly=yes"]),
+    "ConnectTimeout=10",
+  ];
   if (source.sourceType === "git_ssh") {
-    const sshCommand = `ssh -i ${credentials.key} -o ${options.split(" ").join(" -o ")}`;
-    const args = ["clone", "--depth", "1", "--single-branch", "--filter=blob:none", "--", source.repository, destination];
-    if (source.repoRef) args.splice(2, 0, "--branch", source.repoRef);
+    const sshCommand = ["ssh", "-i", shellQuote(credentials.key), ...optionList.flatMap(value => ["-o", shellQuote(value)])].join(" ");
+    const args = gitCloneArgs(source, destination);
     await run("git", args, { env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: sshCommand }, timeout: 90000 });
     const commitSha = (await run("git", ["-C", destination, "rev-parse", "HEAD"])).trim();
     return { root: destination, commitSha };
@@ -93,7 +107,7 @@ async function acquire(source, directory) {
   if (source.sourceType === "sftp") {
     fs.mkdirSync(destination);
     const environment = passwordAuth ? { ...process.env, MB_SSH_PASSWORD: credentials.password, SSH_ASKPASS: credentials.askpass, SSH_ASKPASS_REQUIRE: "force", DISPLAY: "moonbridge" } : process.env;
-    const optionArgs = options.split(" ").flatMap(value => value.includes("=") ? ["-o", value] : []);
+    const optionArgs = optionList.flatMap(value => ["-o", value]);
     // Never recursively download an ERP installation. Discover a bounded candidate
     // list remotely, then fetch only small text files needed for static analysis.
     const command = remoteFindCommand(source.rootPath);

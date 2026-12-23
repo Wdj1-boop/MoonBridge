@@ -315,3 +315,19 @@ test "remote scan errors redact secrets and map driver failures" {
     "T100_CONNECTION_PARAMETER_INVALID:password",
   )
 }
+
+///|
+test "remote ref validation accepts plain refs and rejects unsafe values" {
+  assert_true(remote_ref_valid(""))
+  assert_true(remote_ref_valid("main"))
+  assert_true(remote_ref_valid("release/2026.12"))
+  assert_true(remote_ref_valid("refs/tags/v1.0.0"))
+  assert_false(remote_ref_valid("-main"))
+  assert_false(remote_ref_valid("main branch"))
+  assert_false(remote_ref_valid("main\nnext"))
+  assert_false(remote_ref_valid("a..b"))
+  assert_false(remote_ref_valid("/main"))
+  assert_false(remote_ref_valid("main/"))
+  assert_false(remote_ref_valid("a//b"))
+  assert_false(remote_ref_valid("a".repeat(256)))
+}
