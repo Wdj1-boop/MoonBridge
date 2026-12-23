@@ -9,6 +9,25 @@ fn local_demo() -> Bool {
 }
 
 ///|
+/// Local demo identities are provisioned in this department. Local login reports it and
+/// requests that omit the department header must resolve to the same identity.
+fn local_demo_department() -> String {
+  "sales-east"
+}
+
+///|
+/// Ordering preference for identities that resolve to several bindings. An explicit
+/// department header always wins; in local demo mode a request without one prefers the
+/// department local login reports, so `/api/v1/local-login` and `/api/v1/me` agree.
+fn identity_department_preference(department : String, demo : Bool) -> String {
+  if department == "" && demo {
+    local_demo_department()
+  } else {
+    ""
+  }
+}
+
+///|
 fn local_login(input : Json) -> Json raise {
   exact(input, ["username", "password"])
   let token = match s(input, "username") {
@@ -23,7 +42,7 @@ fn local_login(input : Json) -> Json raise {
     401,
     "INVALID_LOGIN",
   )
-  { "token": token, "department": "sales-east" }
+  { "token": token, "department": local_demo_department() }
 }
 
 ///|

@@ -285,3 +285,13 @@ test "local page paths preserve frontend routes and ignore query strings" {
   assert_eq(local_request_path("/index.html?tab=services"), "/index.html")
   assert_eq(local_request_path("/assets/index.js?v=1"), "/assets/index.js")
 }
+
+///|
+test "local login department matches the default identity preference" {
+  // The demo console posts the login department explicitly; a direct API client that
+  // omits the department header must resolve to the same identity.
+  assert_eq(local_demo_department(), "sales-east")
+  assert_eq(identity_department_preference("", true), local_demo_department())
+  assert_eq(identity_department_preference("finance-only", true), "")
+  assert_eq(identity_department_preference("", false), "")
+}

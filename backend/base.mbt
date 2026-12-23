@@ -218,11 +218,15 @@ fn actor(key : String, value : String, department~ : String = "") -> Json raise 
     "subject" => "subject=$1::jsonb->>'value' and client='console' and agent='' and ($1::jsonb->>'department'='' or department=$1::jsonb->>'department')"
     _ => "id::text=$1::jsonb->>'value'"
   }
+  // Without an explicit department header a multi-department identity must not fall back
+  // to the alphabetically first binding: in local demo mode prefer the department that
+  // local login reports, otherwise keep the deterministic department order.
+  let preferred = identity_department_preference(department, local_demo())
   let a = db(
     "select to_jsonb(b)-'token_hash' from bridge.bindings b where active and valid_until>clock_timestamp() and " +
     cond +
-    " order by department limit 1 for share",
-    args={ "value": value, "department": department },
+    " order by case when department=$1::jsonb->>'preferred' then 0 else 1 end, department limit 1 for share",
+    args={ "value": value, "department": department, "preferred": preferred },
   )
   check(a != @json.null, 401, "INVALID_IDENTITY")
   a
