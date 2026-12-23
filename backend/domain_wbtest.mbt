@@ -295,3 +295,23 @@ test "local login department matches the default identity preference" {
   assert_eq(identity_department_preference("finance-only", true), "")
   assert_eq(identity_department_preference("", false), "")
 }
+
+///|
+test "remote scan errors redact secrets and map driver failures" {
+  assert_eq(
+    remote_public_error("ORA-12154: connect failed for secret-value", secret="secret-value"),
+    "T100_METADATA_CONNECTION_FAILED",
+  )
+  assert_eq(
+    remote_public_error("connect ERPUSER/secret-value@db failed", secret="secret-value"),
+    "T100_METADATA_CONNECTION_FAILED",
+  )
+  assert_eq(
+    remote_public_error("worker failed with secret-value", secret="secret-value"),
+    "worker failed with ***",
+  )
+  assert_eq(
+    remote_public_error("T100_CONNECTION_PARAMETER_INVALID:password"),
+    "T100_CONNECTION_PARAMETER_INVALID:password",
+  )
+}

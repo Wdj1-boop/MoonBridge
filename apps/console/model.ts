@@ -194,6 +194,24 @@ const titles: Record<string, string> = {
   DOCUMENT_CONTENT_NOT_FOUND: "未找到可预览的文档内容",
   REMOTE_WORKER_CONFIGURATION: "远程扫描 Worker 尚未正确配置",
   REMOTE_WORKER_FAILED: "远程扫描 Worker 执行失败，请检查日志后重试",
+  REMOTE_WORKER_TIMEOUT: "远程扫描 Worker 响应超时，请稍后重试",
+  REMOTE_WORKER_UNAVAILABLE: "远程扫描 Worker 暂不可用，请稍后重试",
+  REMOTE_TOOL_UNAVAILABLE: "远程扫描主机缺少所需命令或工具",
+  REMOTE_COMMAND_TIMEOUT: "远程扫描命令执行超时",
+  REMOTE_COMMAND_FAILED: "远程扫描命令执行失败，请检查连接和项目内容",
+  REMOTE_SNAPSHOT_INCOMPLETE: "项目快照不完整，请重新扫描",
+  REMOTE_USERNAME_INVALID: "SSH 用户名格式不正确",
+  T100_SQLPLUS_DISABLED: "当前容器未启用 SQL*Plus 连接方式，请改用 T100 适配器或 WebService",
+  T100_SCHEMA_INVALID: "T100 连接模式仅支持大写字母、数字和下划线",
+  T100_CONNECTION_PARAMETER_INVALID: "T100 连接参数格式不正确，请检查用户名、密码、主机和端口",
+  T100_CONNECTION_FAILED: "无法连接 T100 元数据服务，请检查地址和网络",
+  T100_CONNECTION_TIMEOUT: "T100 元数据服务连接超时",
+  T100_METADATA_LIMIT: "T100 元数据内容超过大小限制",
+  T100_METADATA_INVALID: "T100 元数据格式不正确",
+  T100_METADATA_QUERY_FAILED: "T100 元数据查询失败，请检查账号权限",
+  T100_METADATA_CONNECTION_FAILED: "T100 元数据连接失败，请检查连接参数",
+  T100_HTTPS_REQUIRED: "生产环境必须使用 HTTPS 访问 T100 服务",
+  T100_URL_INVALID: "T100 服务地址无效，请使用 HTTP 或 HTTPS 地址",
   REMOTE_SOURCE_NOT_FOUND: "远程项目配置不存在或不在当前部门",
   REMOTE_SOURCE_DISABLED: "远程项目配置已停用",
   REMOTE_SOURCE_TYPE_INVALID: "远程项目来源类型不受支持",
@@ -257,8 +275,12 @@ const titles: Record<string, string> = {
   REQUEST_TIMEOUT: "请求超时，请稍后重试",
 };
 export const label = (k: string) => titles[k] || k;
-export const errorLabel = (k: string) =>
-  titles[k] || (/^[A-Z][A-Z0-9_]*$/.test(k) ? "操作未成功，请稍后重试或联系管理员" : k);
+export const errorLabel = (k: string) => {
+  const code = k.split(":")[0];
+  if (titles[k]) return titles[k];
+  if (titles[code]) return titles[code];
+  return /^[A-Z][A-Z0-9_]*$/.test(code) ? "操作未成功，请稍后重试或联系管理员" : k;
+};
 export type ErrorInfo = { message: string; detail: string };
 export const errorDetail = (reason: unknown) => {
   if (!reason || typeof reason !== "object") return "";

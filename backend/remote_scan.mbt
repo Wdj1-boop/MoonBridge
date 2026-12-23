@@ -134,23 +134,29 @@ async fn remote_worker(path : String, input : Json) -> Json {
   let token = env("MB_REMOTE_WORKER_TOKEN")
   let internal = base.has_prefix("http://remote-worker:") || base.has_prefix("http://127.0.0.1:") || base.has_prefix("http://localhost:")
   check(token.length() >= 32 && (base.has_prefix("https://") || internal || (env("MB_MODE") == "test" && local_model_url(base))), 503, "REMOTE_WORKER_CONFIGURATION")
-  @async.with_timeout(240000, () => {
-    let conn = @http.post_stream(base + path, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token })
-    defer conn.close()
-    conn.write(@utf8.encode(input.stringify()))
-    let response = conn.end_request()
-    let buffer = @buffer.Buffer()
-    while conn.read() is Some(chunk) {
-      check(buffer.length() + chunk.length() <= 4194304, 502, "REMOTE_WORKER_RESPONSE_LIMIT")
-      buffer.write_bytesview(chunk)
-    }
-    let payload = @json.parse(@utf8.decode(buffer.to_bytes()), reject_duplicate_keys=true)
-    if response.code != 200 {
-      let reason = s(payload, "error")
-      check(false, 422, if reason.is_empty() { "REMOTE_WORKER_FAILED" } else { reason })
-    }
-    payload
-  })
+  try {
+    @async.with_timeout(240000, () => {
+      let conn = @http.post_stream(base + path, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token })
+      defer conn.close()
+      conn.write(@utf8.encode(input.stringify()))
+      let response = conn.end_request()
+      let buffer = @buffer.Buffer()
+      while conn.read() is Some(chunk) {
+        check(buffer.length() + chunk.length() <= 4194304, 502, "REMOTE_WORKER_RESPONSE_LIMIT")
+        buffer.write_bytesview(chunk)
+      }
+      let payload = @json.parse(@utf8.decode(buffer.to_bytes()), reject_duplicate_keys=true)
+      if response.code != 200 {
+        let reason = s(payload, "error")
+        check(false, 422, if reason.is_empty() { "REMOTE_WORKER_FAILED" } else { reason })
+      }
+      payload
+    })
+  } catch {
+    Reject(code, reason) => raise Reject(code, reason)
+    @async.TimeoutError => raise Reject(504, "REMOTE_WORKER_TIMEOUT")
+    _ => raise Reject(503, "REMOTE_WORKER_UNAVAILABLE")
+  }
 }
 
 ///|

@@ -50,3 +50,13 @@ test('SSO login entry is documented and wired through build configuration', () =
     assert.ok(read(path).includes('VITE_SSO_LOGIN_URL'), `${path} should document or pass VITE_SSO_LOGIN_URL`);
   }
 });
+
+test('legacy chat composer has accessible name and worker error codes are localized', () => {
+  const app = read('apps/web/public/app.js');
+  assert.ok(app.includes('<textarea name="content" required aria-label="会话消息内容"'));
+  const model = read('apps/console/model.ts');
+  for (const code of ['REMOTE_WORKER_TIMEOUT', 'REMOTE_WORKER_UNAVAILABLE', 'T100_METADATA_LIMIT', 'T100_URL_INVALID', 'T100_CONNECTION_PARAMETER_INVALID']) {
+    assert.ok(model.includes(`  ${code}:`), `model.ts should map ${code}`);
+  }
+  assert.ok(model.includes('const code = k.split(":")[0]'));
+});

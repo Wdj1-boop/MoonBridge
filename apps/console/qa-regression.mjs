@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import net from "node:net";
+import { createServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -172,6 +173,43 @@ try {
     process.env.PATH = previousPath;
     delete process.env.MB_T100_SQLPLUS_ENABLED;
     pass("SQLPlus injection, redaction and worker error handling");
+  }
+  // Remote metadata fetches enforce size/URL/connection error semantics.
+  {
+    const server = createServer((request, response) => {
+      response.on("error", () => {});
+      if (request.url === "/big") {
+        response.writeHead(200, { "Content-Type": "application/xml" });
+        const chunk = "x".repeat(64 * 1024);
+        for (let index = 0; index < 70; index++) response.write(chunk);
+        response.end();
+        return;
+      }
+      if (request.url === "/abort") {
+        response.writeHead(200, { "Content-Type": "application/xml" });
+        response.write("<definitions");
+        response.destroy();
+        return;
+      }
+      if (request.url === "/wsdl") {
+        response.writeHead(200, { "Content-Type": "application/xml" });
+        response.end('<definitions><portType><operation name="queryOrders"/></portType></definitions>');
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    });
+    const port = await freePort();
+    await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
+    children.push(server);
+    const base = `http://127.0.0.1:${port}`;
+    const scan = url => scanSource({ sourceType: "t100_webservice", repository: url, name: "qa" });
+    await assert.rejects(scan("file:///tmp/wsdl.xml"), /T100_URL_INVALID/);
+    await assert.rejects(scan(`${base}/big`), /T100_METADATA_LIMIT/);
+    await assert.rejects(scan(`${base}/abort`), /T100_CONNECTION_FAILED/);
+    const scanned = await scan(`${base}/wsdl`);
+    assert.equal(scanned.interfacesFound, 1);
+    pass("remote metadata fetch limits and connection errors");
   }
   // T100 adapter declares its real auth mode and validates the complete input schema.
   {

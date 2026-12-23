@@ -33,14 +33,24 @@ const sqlPlusField = (value, name, allowSpace = false) => {
 };
 const run = (command, args, options = {}) => new Promise((resolve, reject) => {
   const child = spawn(command, args, { ...options, shell: false, windowsHide: true });
-  if (options.input !== undefined) child.stdin.end(options.input);
+  let settled = false;
+  let timer = null;
   let output = "";
   const maxOutput = options.maxOutput || 65536;
-  const timer = setTimeout(() => { child.kill(); reject(Error("REMOTE_COMMAND_TIMEOUT")); }, options.timeout || 60000);
+  const finish = (error, value) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    if (error) reject(error);
+    else resolve(value);
+  };
+  timer = setTimeout(() => { child.kill(); finish(Error("REMOTE_COMMAND_TIMEOUT")); }, options.timeout || 60000);
+  child.stdin?.on("error", () => {});
+  if (options.input !== undefined) child.stdin?.end(options.input);
   child.stdout?.on("data", chunk => { if (output.length < maxOutput) output += chunk.toString().slice(0, maxOutput - output.length); });
   child.stderr?.on("data", chunk => { if (output.length < maxOutput) output += chunk.toString().slice(0, maxOutput - output.length); });
-  child.on("error", error => { clearTimeout(timer); reject(Error("REMOTE_TOOL_UNAVAILABLE:" + error.code)); });
-  child.on("close", code => { clearTimeout(timer); code === 0 ? resolve(output) : reject(Error("REMOTE_COMMAND_FAILED:" + redact(output.slice(-1200), options.redact || []))); });
+  child.on("error", error => finish(Error("REMOTE_TOOL_UNAVAILABLE:" + error.code)));
+  child.on("close", code => code === 0 ? finish(null, output) : finish(Error("REMOTE_COMMAND_FAILED:" + redact(output.slice(-1200), options.redact || []))));
 });
 
 function sshFiles(directory, source) {
@@ -325,26 +335,58 @@ function codeEvidence(files) {
 
 function remoteDocumentRequest(url, source, suffix = "") {
   return new Promise((resolve, reject) => {
-    const target = suffix ? new URL(suffix, url.endsWith("/") ? url : url + "/") : new URL(url);
+    let target;
+    try {
+      target = suffix ? new URL(suffix, url.endsWith("/") ? url : url + "/") : new URL(url);
+    } catch {
+      return reject(Error("T100_URL_INVALID"));
+    }
+    if (target.protocol !== "http:" && target.protocol !== "https:") return reject(Error("T100_URL_INVALID"));
     if (target.protocol === "http:" && !["127.0.0.1", "localhost", "::1"].includes(target.hostname) && process.env.MB_MODE === "production") {
       return reject(Error("T100_HTTPS_REQUIRED"));
     }
+    if (source.privateKey && CONTROL_CHARS.test(String(source.privateKey))) return reject(Error("T100_CONNECTION_PARAMETER_INVALID:token"));
     const client = target.protocol === "https:" ? https : http;
-    const request = client.request(target, {
-      method: "GET",
-      headers: { Accept: "application/json,text/xml,application/xml,text/plain", ...(source.privateKey ? { Authorization: `Bearer ${source.privateKey}` } : {}) },
-      ...(target.protocol === "https:" && source.knownHosts ? { ca: source.knownHosts } : {}),
-      timeout: 20000,
-    }, response => {
-      let body = "";
-      response.on("data", chunk => { body += chunk; if (body.length > 4 * 1024 * 1024) request.destroy(Error("T100_METADATA_LIMIT")); });
-      response.on("end", () => {
-        if (response.statusCode < 200 || response.statusCode >= 300) return reject(Error(`T100_HTTP_${response.statusCode}`));
-        resolve(body);
+    let settled = false;
+    let request;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      if (error) {
+        request?.destroy();
+        reject(error);
+      } else {
+        resolve(value);
+      }
+    };
+    try {
+      request = client.request(target, {
+        method: "GET",
+        headers: { Accept: "application/json,text/xml,application/xml,text/plain", ...(source.privateKey ? { Authorization: `Bearer ${source.privateKey}` } : {}) },
+        ...(target.protocol === "https:" && source.knownHosts ? { ca: source.knownHosts } : {}),
+        timeout: 20000,
+      }, response => {
+        let body = "", bytes = 0;
+        response.on("error", error => finish(Error("T100_CONNECTION_FAILED:" + (error?.code || "STREAM"))));
+        response.on("aborted", () => finish(Error("T100_CONNECTION_FAILED:ABORTED")));
+        response.on("close", () => { if (!response.complete) finish(Error("T100_CONNECTION_FAILED:ABORTED")); });
+        response.on("data", chunk => {
+          if (settled) return;
+          bytes += chunk.length;
+          if (bytes > 4 * 1024 * 1024) return finish(Error("T100_METADATA_LIMIT"));
+          body += chunk;
+        });
+        response.on("end", () => {
+          if (settled) return;
+          if (response.statusCode < 200 || response.statusCode >= 300) return finish(Error(`T100_HTTP_${response.statusCode}`));
+          finish(null, body);
+        });
       });
-    });
-    request.on("timeout", () => request.destroy(Error("T100_CONNECTION_TIMEOUT")));
-    request.on("error", error => reject(Error("T100_CONNECTION_FAILED:" + error.code)));
+    } catch (error) {
+      return finish(Error("T100_CONNECTION_FAILED:" + (error?.code || "REQUEST")));
+    }
+    request.on("timeout", () => finish(Error("T100_CONNECTION_TIMEOUT")));
+    request.on("error", error => finish(Error("T100_CONNECTION_FAILED:" + (error?.code || "NETWORK"))));
     request.end();
   });
 }
