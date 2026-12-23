@@ -37,6 +37,23 @@ const modal = $('#modal');
 let modalOpener = null;
 let modalGuardOpener = null;
 
+const friendlyErrorLabels = {
+  ERP_GATEWAY_TIMEOUT: 'ERP 网关请求超时，请稍后重试',
+  ERP_GATEWAY_ERROR: 'ERP 网关返回异常，请稍后重试',
+  INTERNAL_ERROR: '服务内部错误，请稍后重试或联系管理员',
+  INTERNAL: '服务内部错误，请稍后重试或联系管理员',
+  UNAUTHORIZED: '登录状态已失效，请重新登录',
+  FORBIDDEN: '当前身份无此权限或访问已被拒绝',
+  RATE_LIMITED: '请求过于频繁，请稍后重试',
+  SERVICE_UNAVAILABLE: '服务暂时不可用，请稍后重试',
+};
+function friendlyErrorMessage(message, code, status) {
+  if (code && friendlyErrorLabels[code]) return friendlyErrorLabels[code];
+  if (!message) return status >= 500 ? '服务暂时不可用，请稍后重试' : '请求失败，请稍后重试';
+  if (/socket hang up|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|upstream|\b(?:\d{1,3}\.){3}\d{1,3}\b/i.test(message)) return status >= 500 ? '服务暂时不可用，请稍后重试' : '请求失败，请稍后重试';
+  if (/^[A-Z][A-Z0-9_]*$/.test(message)) return friendlyErrorLabels[message] || '操作未成功，请稍后重试或联系管理员';
+  return message;
+}
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -46,18 +63,29 @@ async function api(path, options = {}) {
   const contentType = response.headers.get('content-type') ?? '';
   const payload = contentType.includes('json') ? await response.json() : { ok: response.ok, data: await response.text() };
   if (!response.ok || payload.ok === false) {
-    const error = new Error(payload.error?.message ?? `请求失败 (${response.status})`);
-    error.status = response.status; error.code = payload.error?.code; error.details = payload.error?.details; error.requestId = payload.error?.requestId ?? payload.requestId;
+    const rawMessage = payload.error?.message ?? `请求失败 (${response.status})`;
+    const error = new Error(friendlyErrorMessage(rawMessage, payload.error?.code, response.status));
+    error.status = response.status; error.code = payload.error?.code; error.details = payload.error?.details; error.requestId = payload.error?.requestId ?? payload.requestId; error.rawMessage = rawMessage;
     if (response.status === 401 && !path.startsWith('/api/auth/')) showLogin();
     throw error;
   }
   return payload.data;
 }
-function toast(title, message = '', type = 'success', timeout = 5000) {
+function toast(title, message = '', type = 'success', timeout) {
+  const ttl = type === 'error' ? 0 : timeout === undefined ? 5000 : timeout;
   const node = document.createElement('div'); node.className = `toast ${type}`;
+  node.setAttribute('role', type === 'error' ? 'alert' : 'status');
   node.innerHTML = `${icon(type === 'error' ? 'warning' : type === 'success' ? 'check' : 'info')}<div><strong>${esc(title)}</strong><span>${esc(message)}</span></div><button class="icon-btn" aria-label="关闭通知">${icon('x')}</button>`;
-  node.querySelector('button').onclick = () => node.remove(); $('#toast-region').append(node);
-  if (timeout) setTimeout(() => node.remove(), timeout);
+  let timer = null, remaining = ttl, startedAt = 0;
+  const close = () => { clearTimeout(timer); timer = null; node.remove(); };
+  const arm = () => { if (!ttl) return; startedAt = Date.now(); timer = setTimeout(close, remaining); };
+  const pause = () => { if (!timer) return; clearTimeout(timer); timer = null; remaining = Math.max(0, remaining - (Date.now() - startedAt)); };
+  const resume = () => { if (!ttl || timer || remaining <= 0) return; arm(); };
+  node.querySelector('button').onclick = close;
+  node.addEventListener('mouseenter', pause); node.addEventListener('mouseleave', resume);
+  node.addEventListener('focusin', pause); node.addEventListener('focusout', resume);
+  $('#toast-region').append(node);
+  arm();
 }
 function showLogin() {
   clearTimeout(state.runTimer); state.token = null; state.user = null; localStorage.removeItem('moonbridge_token');
@@ -210,10 +238,28 @@ function setRoute(route) {
   if (route === 'guide' && !state.setupStepId) state.setupStepId = progress?.currentStep ?? 'environment';
   state.route = route; location.hash = route; closeMobileDrawer(false); renderRoute();
 }
+function clearRouteWarning() { $('#route-warning')?.remove(); }
+function routeErrorDetail(error) {
+  const lines = [];
+  if (error?.code) lines.push(`错误编号：${error.code}`);
+  if (error?.requestId) lines.push(`请求编号：${error.requestId}`);
+  if (error?.status) lines.push(`HTTP 状态：${error.status}`);
+  return lines.join('\n');
+}
+function showRouteWarning(message, detail = '') {
+  let node = $('#route-warning');
+  if (!node) {
+    node = document.createElement('div');
+    node.id = 'route-warning'; node.className = 'page-warning-banner'; node.setAttribute('role', 'alert');
+    main.prepend(node);
+  }
+  node.innerHTML = `<div class="route-warning-copy">${icon('warning')}<div><strong>${esc(message)}</strong>${detail ? `<details class="error-details"><summary>技术详情</summary><pre>${esc(detail)}</pre></details>` : ''}</div></div><div class="actions"><button class="btn btn-sm" data-action="refresh-route">${icon('refresh')} 重新加载</button><button class="icon-btn" data-action="dismiss-route-warning" aria-label="关闭提示">${icon('x')}</button></div>`;
+}
 async function renderRoute() {
   const renderId = ++state.renderId; clearTimeout(state.runTimer);
   if (!canRoute(state.route)) { main.innerHTML = empty('无权访问该页面', '当前角色没有此页面的访问权限。', 'shield'); return; }
   const preserveContent = state.renderedRoute === state.route && main.childElementCount > 0; const previousScrollTop = preserveContent ? window.scrollY : 0;
+  if (!preserveContent) clearRouteWarning();
   $$('.nav-item').forEach(item => { const active = item.dataset.route === state.route || (state.route === 'iam' && item.dataset.route === 'organization'); item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
   $('#breadcrumb-current').textContent = routeNames[state.route];
   if (preserveContent) main.setAttribute('aria-busy', 'true'); else main.innerHTML = loading();
@@ -223,11 +269,18 @@ async function renderRoute() {
     await renderers[state.route](renderId);
     if (renderId !== state.renderId) return;
     state.renderedRoute = state.route;
+    clearRouteWarning();
     if (preserveContent) requestAnimationFrame(() => { const maximum = Math.max(0, document.documentElement.scrollHeight - window.innerHeight); window.scrollTo(0, Math.min(previousScrollTop, maximum)); });
   } catch (error) {
     if (renderId !== state.renderId) return;
+    console.warn('MoonBridge route load error', error);
+    const detail = routeErrorDetail(error);
+    if (preserveContent) {
+      showRouteWarning(`刷新失败：${error.message || '请稍后重试'}`, detail);
+      return;
+    }
     state.renderedRoute = state.route;
-    main.innerHTML = `${pageHead('ERROR', '页面加载失败', error.message)}<div class="card">${empty('无法加载当前页面', error.code ? `${error.code} · ${error.message}` : error.message, 'warning')}<div style="padding:0 20px 20px;text-align:center"><button class="btn" data-action="refresh-route">${icon('refresh')} 重新加载</button></div></div>`;
+    main.innerHTML = `${pageHead('ERROR', '页面加载失败', '当前页面暂时无法加载，请稍后重试或联系管理员。')}<div class="card">${empty('无法加载当前页面', error.message || '请稍后重试', 'warning')}<div class="page-error-actions"><button class="btn" data-action="refresh-route">${icon('refresh')} 重新加载</button>${detail ? `<details class="error-details"><summary>技术详情</summary><pre>${esc(detail)}</pre></details>` : ''}</div></div>`;
   } finally {
     if (renderId === state.renderId) main.removeAttribute('aria-busy');
   }
@@ -1255,6 +1308,7 @@ document.addEventListener('click', async event => {
     if (action.startsWith('operation-')) { await handleOperationAction(action, button); return; }
     if (action === 'reset-filters') { const page = button.dataset.page; state.filters[page] = structuredClone(filterDefaults[page]); if (page === 'business') state.query = ''; if (page === 'audit') { state.auditDecision = ''; state.auditPage = 1; } state.listPages[page] = { ...listState(page), page: 1 }; await renderRoute(); return; }
     if (action === 'refresh-route') await renderRoute();
+    else if (action === 'dismiss-route-warning') clearRouteWarning();
     else if (action === 'logout') { try { await api('/api/auth/logout', { method: 'POST' }); } finally { showLogin(); } }
     else if (action === 'close-modal') requestCloseModal();
     else if (action === 'copy-code') { await navigator.clipboard.writeText(button.closest('.code-block').querySelector('pre').textContent); toast('已复制到剪贴板'); }

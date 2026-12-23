@@ -2287,3 +2287,29 @@ dialog.drawer:has(.attachment-preview.document) { inset: 0 0 0 auto; width: min(
   .bar .demoFlag { display: none; }
   .identity-write-state { border-radius: 7px; }
 }
+
+/* P2 error recovery: panel errors, stale warnings and toast diagnostics */
+.empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
+.panel-warning { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; padding: 12px 14px; color: #ffd38a; background: rgba(242, 189, 102, .08); border: 1px solid rgba(242, 189, 102, .35); border-radius: 10px; font-size: 12px; }
+.panel-warning > svg { flex: none; width: 18px; margin-top: 2px; color: #ffd38a; }
+.panel-warning > div { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.panel-warning strong { font-size: 12px; }
+.panel-warning small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.panel-warning button { flex: none; }
+.panel-error[role="alert"] { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; padding: 13px 15px; color: #ffd7d7; background: rgba(234, 106, 121, .09); border: 1px solid rgba(234, 106, 121, .28); border-radius: 10px; font-size: 12px; }
+.panel-error[role="alert"] > svg { flex: none; width: 18px; margin-top: 2px; color: var(--red); }
+.panel-error-copy { display: grid; flex: 1; gap: 4px; min-width: 0; }
+.panel-error-copy strong { font-size: 12px; }
+.panel-error-copy p { margin: 0; line-height: 1.6; }
+.panel-error-copy small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.panel-error[role="alert"] .actions { display: flex; flex: none; flex-wrap: wrap; gap: 6px; }
+.toast { flex-wrap: wrap; align-items: flex-start; }
+.toast-copy { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.toast-copy span { line-height: 1.5; }
+.toast-copy small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.toast button.ghost { flex: none; padding: 4px 8px; font-size: 11px; }
+.toast > button.icon { min-width: 32px; min-height: 32px; }
+@media (max-width: 680px) {
+  .panel-error[role="alert"], .panel-warning { flex-wrap: wrap; }
+  .panel-error[role="alert"] .actions, .panel-warning button { margin-left: 28px; }
+}

@@ -451,15 +451,74 @@ export function LoadingPanel({ text = "正在加载…" }: { text?: string }) {
 export function Empty({
   title,
   children,
+  actions,
 }: {
   title: string;
   children?: ReactNode;
+  actions?: ReactNode;
 }) {
   return (
     <div className="empty">
       <Inbox />
       <b>{title}</b>
       {children && <small>{children}</small>}
+      {actions && <div className="empty-actions">{actions}</div>}
+    </div>
+  );
+}
+export function PanelError({
+  title = "加载失败",
+  message,
+  detail,
+  onRetry,
+}: {
+  title?: string;
+  message: string;
+  detail?: string;
+  onRetry?: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText([message, detail].filter(Boolean).join("\n"));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // 剪贴板不可用时保留页面上的诊断文本供手动复制
+    }
+  };
+  return (
+    <div className="panel-error" role="alert">
+      <AlertCircle />
+      <div className="panel-error-copy">
+        <strong>{title}</strong>
+        <p>{message}</p>
+        {detail && <small>{detail}</small>}
+      </div>
+      <div className="actions">
+        {onRetry && <button type="button" className="primary" onClick={onRetry}>立即重试</button>}
+        {detail && <button type="button" onClick={() => void copy()}>{copied ? "已复制" : "复制诊断信息"}</button>}
+      </div>
+    </div>
+  );
+}
+export function PanelWarning({
+  message,
+  detail,
+  onRetry,
+}: {
+  message: string;
+  detail?: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="panel-warning" role="status">
+      <TriangleAlert />
+      <div>
+        <strong>{message}</strong>
+        {detail && <small>{detail}</small>}
+      </div>
+      {onRetry && <button type="button" onClick={onRetry}>重新加载</button>}
     </div>
   );
 }
@@ -773,20 +832,43 @@ export function Frame({
 export function Toast({
   text,
   error,
+  detail,
   close,
 }: {
   text: string;
   error: boolean;
+  detail?: string;
   close: () => void;
 }) {
+  const [showDetail, setShowDetail] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText([text, detail].filter(Boolean).join("\n"));
+    } catch {
+      // 剪贴板不可用时用户可展开详情手动复制
+    }
+  };
   return (
     <div
       role={error ? "alert" : "status"}
       className={"toast " + (error ? "bad" : "")}
     >
       {error ? <AlertCircle /> : <CheckCircle2 />}
-      <span>{text}</span>
-      <button className="icon ghost" aria-label="关闭提示" onClick={close}>
+      <div className="toast-copy">
+        <span>{text}</span>
+        {error && detail && showDetail && <small>{detail}</small>}
+      </div>
+      {error && detail && (
+        <button type="button" className="ghost" onClick={() => setShowDetail(v => !v)}>
+          {showDetail ? "收起" : "详情"}
+        </button>
+      )}
+      {error && detail && (
+        <button type="button" className="ghost" onClick={() => void copy()}>
+          复制诊断
+        </button>
+      )}
+      <button type="button" className="icon ghost" aria-label="关闭提示" onClick={close}>
         <X />
       </button>
     </div>

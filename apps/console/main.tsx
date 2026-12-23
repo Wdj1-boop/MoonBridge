@@ -43,6 +43,8 @@ import {
   Toast,
   Confirm,
   Raw,
+  PanelError,
+  PanelWarning,
   openFormHasUnsavedChanges,
   trackUnsavedEdits,
   type Confirmation,
@@ -57,8 +59,12 @@ import {
   type ConversationSummary,
   type AssistantMessage,
   type ChatAttachment,
+  type ErrorInfo,
   label,
+  errorLabel,
   errorMessage,
+  errorDetail,
+  errorInfo,
   fmt,
   actorLabel,
   departmentLabel,
@@ -84,13 +90,26 @@ const canOpenTab = (tab: string, actor: Actor) => {
   if (tab === "运行监控") return actor.rights.includes("operate");
   return pageNames.includes(tab);
 };
-type ApiFailure = Error & { code?: string; traceId?: string };
-const apiFailure = (code: string, traceId = "") => {
-  const error = new Error(label(code || "REQUEST_FAILED")) as ApiFailure;
+type ApiFailure = Error & { code?: string; traceId?: string; status?: number };
+const statusFailureMessage = (status: number) =>
+  status === 401
+    ? "登录状态已失效，请重新登录"
+    : status === 403
+      ? "当前身份无此权限或访问已被拒绝"
+      : status === 429
+        ? "请求过于频繁，请稍后重试"
+        : status === 502 || status === 503 || status === 504
+          ? "服务暂时不可用或网关超时，请稍后重试"
+          : `服务响应异常（HTTP ${status}），请稍后重试`;
+const apiFailure = (code: string, traceId = "", status = 0, message?: string) => {
+  const error = new Error(message || errorLabel(code || "REQUEST_FAILED")) as ApiFailure;
   error.code = code;
   error.traceId = traceId;
+  if (status) error.status = status;
   return error;
 };
+const statusFailure = (status: number) =>
+  apiFailure(`HTTP_${status}`, "", status, statusFailureMessage(status));
 async function request<T>(
   path: string,
   body?: unknown,
@@ -110,12 +129,17 @@ async function request<T>(
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(path === "integration/document-import" ? 75000 : path === "model-config/test" ? 15000 : 12000),
   });
-  if (!r.headers.get("content-type")?.includes("application/json"))
-    throw Error("请通过企业身份入口重新登录");
-  const x = await r.json();
+  const contentType = r.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) throw statusFailure(r.status);
+  let x: any;
+  try {
+    x = await r.json();
+  } catch {
+    throw statusFailure(r.status);
+  }
   if (!r.ok) {
     console.warn("MoonBridge request error", x.code, x.traceId);
-    throw apiFailure(x.code || "REQUEST_FAILED", x.traceId);
+    throw apiFailure(x.code || "REQUEST_FAILED", x.traceId || "", r.status);
   }
   return x;
 }
@@ -185,8 +209,9 @@ async function streamChatRequest(
   headers["Idempotency-Key"] = crypto.randomUUID();
   const response = await fetch("/api/v1/assistant/chat-stream", { method: "POST", headers, body: JSON.stringify(body) });
   if (!response.ok) {
+    if (!(response.headers.get("content-type") || "").includes("application/json")) throw statusFailure(response.status);
     const data = await response.json().catch(() => ({}));
-    throw apiFailure(data.code || "REQUEST_FAILED", data.traceId || "");
+    throw apiFailure(data.code || "REQUEST_FAILED", data.traceId || "", response.status);
   }
   if (!response.body) throw Error("当前浏览器不支持流式会话，请使用最新版本浏览器");
   const reader = response.body.getReader();
@@ -296,7 +321,6 @@ function App() {
   const [me, setMe] = useState<Actor>(),
     [tab, setTab] = useState(tabFromLocation),
     [businessSection, setBusinessSection] = useState<"launch" | "records">("launch"),
-    [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
   const pendingCount = useRef(0);
   const pendingRef = useRef<Set<string>>(new Set());
@@ -316,6 +340,8 @@ function App() {
     [remote, setRemote] = useState(false),
     [defs, setDefs] = useState<Definition[]>([]),
     [defsLoading, setDefsLoading] = useState(true),
+    [defsError, setDefsError] = useState<ErrorInfo>(),
+    [historyError, setHistoryError] = useState<ErrorInfo>(),
     [modelConfig, setModelConfig] = useState<ModelConfig>(),
     [modelProviders, setModelProviders] = useState<ModelProvider[]>([]),
     [modelEditorOpen, setModelEditorOpen] = useState(false),
@@ -325,12 +351,19 @@ function App() {
     [spec, setSpec] = useState(""),
     [newCode, setNewCode] = useState(""),
     [report, setReport] = useState(""),
+    [reportError, setReportError] = useState<ErrorInfo>(),
     [scope, setScope] = useState("");
   const [definitionFilter, setDefinitionFilter] = useState("");
   const [definitionStatus, setDefinitionStatus] = useState("");
   const [definitionPage, setDefinitionPage] = useState(1);
   const [success, notify] = useState(""),
     [confirming, confirmWith] = useState<Confirmation>();
+  const [msg, setMsgState] = useState(""),
+    [msgDetail, setMsgDetail] = useState("");
+  const setMsg = (text: string, detail = "") => {
+    setMsgState(text);
+    setMsgDetail(detail);
+  };
   const ask = (title: string, message: string, danger = false) =>
     new Promise<boolean>((resolve) =>
       confirmWith({ title, message, danger, resolve }),
@@ -409,14 +442,13 @@ function App() {
     try {
       await f();
     } catch (e) {
-      setMsg(
-        e instanceof SyntaxError
-          ? "请检查 JSON 格式，包括字段引号和逗号"
-          : e instanceof TypeError ||
-              (e instanceof DOMException && e.name === "TimeoutError")
-            ? "请求失败或超时，请检查网络并刷新任务，避免重复提交"
-            : errorMessage(e),
-      );
+      if (e instanceof SyntaxError) setMsg("请检查 JSON 格式，包括字段引号和逗号");
+      else if (e instanceof TypeError || (e instanceof DOMException && e.name === "TimeoutError"))
+        setMsg("请求失败或超时，请检查网络并刷新任务，避免重复提交");
+      else {
+        const info = errorInfo(e);
+        setMsg(info.message, info.detail);
+      }
     } finally {
       pendingCount.current = Math.max(0, pendingCount.current - 1);
       if (pendingCount.current === 0) setBusy(false);
@@ -432,9 +464,15 @@ function App() {
     setMe(data);
     sessionStorage.setItem("moonbridge.native.department", data.department);
     if (data.setupRequired) setTab("接入向导");
-    const nextItems = await request<Item[]>("history");
-    if (!alive()) return data;
-    setItems(nextItems);
+    try {
+      const nextItems = await request<Item[]>("history");
+      if (!alive()) return data;
+      setItems(nextItems);
+      setHistoryError(undefined);
+    } catch (e) {
+      if (!alive()) return data;
+      setHistoryError(errorInfo(e));
+    }
     if (nextTab === "AI 助手" && alive()) await ensureConversation(data.name, data.department);
     if (alive() && !data.capabilities.some((c) => c.code === code))
       choose(
@@ -587,13 +625,7 @@ function App() {
       }
       setChatInput(current => (current.trim() ? current : message));
       setChatAttachments(current => (current.length ? current : optimisticAttachments));
-      const detail = [
-        error instanceof Error ? error.message : String(error),
-        (error as ApiFailure)?.code,
-        (error as ApiFailure)?.traceId ? `追踪编号 ${(error as ApiFailure).traceId}` : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      const detail = errorDetail(error);
       setChatFailure({ text: errorMessage(error), detail });
       return;
     } finally {
@@ -633,6 +665,7 @@ function App() {
     applyModelConfig(await request<ModelConfig>("model-config"));
   };
   const newModelProvider = () => {
+    setMsg("");
     setModelEditorOpen(true);
     setModelConfig({
       id: "",
@@ -683,7 +716,6 @@ function App() {
     const tested = result.providers?.find(provider => provider.id === id);
     setModelTestProvider(tested);
     if (result.healthy) notify("模型目录已获取，默认模型可用");
-    else setMsg(tested?.healthError || "模型连接或模型目录验证失败");
   };
   const discoverModelProvider = async () => {
     if (!modelConfig) return;
@@ -695,7 +727,7 @@ function App() {
     });
     setModelConfig({ ...modelConfig, availableModels: result.models });
     if (result.healthy) notify(`已获取 ${result.models.length} 个可用模型，可选择或手动输入`);
-    else setMsg(result.error);
+    else setMsg(errorMessage(result.error || "获取模型目录失败，请检查配置后重试"));
   };
   const defaultModelProvider = async (id: string) => {
     const result = await request<ModelConfig>("model-config/default", { id });
@@ -704,6 +736,7 @@ function App() {
     notify("默认模型供应商已切换");
   };
   const deleteModelProvider = async (provider: ModelProvider) => {
+    setMsg("");
     setModelEditorOpen(false);
     if (!(await ask("删除模型供应商", `确认删除“${provider.name}”？默认供应商不能直接删除。`, true))) return;
     const result = await request<ModelConfig>("model-config/delete", { id: provider.id });
@@ -726,7 +759,6 @@ function App() {
     }
     if (t === tab) notify("");
     open();
-    setReport("");
     const actor = await refresh(t, () => seq === loadSeq.current);
     if (seq !== loadSeq.current) return;
     if (!canOpenTab(t, actor)) {
@@ -736,10 +768,14 @@ function App() {
     }
     if (t === "能力契约") {
       setDefsLoading(true);
+      setDefsError(undefined);
       try {
         const nextDefs = await request<Definition[]>("definitions");
         if (seq !== loadSeq.current) return;
         setDefs(nextDefs);
+      } catch (e) {
+        if (seq !== loadSeq.current) return;
+        setDefsError(errorInfo(e));
       } finally {
         if (seq === loadSeq.current) setDefsLoading(false);
       }
@@ -755,9 +791,15 @@ function App() {
       setBindings(nextBindings);
     }
     if (t === "运行监控") {
-      const nextReport = await request("metrics");
-      if (seq !== loadSeq.current) return;
-      setReport(pretty(nextReport));
+      setReportError(undefined);
+      try {
+        const nextReport = await request("metrics");
+        if (seq !== loadSeq.current) return;
+        setReport(pretty(nextReport));
+      } catch (e) {
+        if (seq !== loadSeq.current) return;
+        setReportError(errorInfo(e));
+      }
     }
   };
   useEffect(() => trackUnsavedEdits(), []);
@@ -1064,11 +1106,12 @@ function App() {
           }}
         />
       )}
-      {((!modelEditorOpen && msg) || success) && (
+      {((!modelEditorOpen && !modelTestProvider && msg) || success) && (
         <Toast
-          key={msg || success}
+          key={(msg || success) + msgDetail}
           text={msg || success}
           error={!!msg}
+          detail={msg ? msgDetail : undefined}
           close={() => {
             setMsg("");
             notify("");
@@ -1156,12 +1199,12 @@ function App() {
                   <div><dt>连接状态</dt><dd><span className={"badge " + (provider.healthStatus === "ready" ? "green" : provider.healthStatus === "error" ? "red" : "grey")}>{provider.healthStatus === "ready" ? "连接正常" : provider.healthStatus === "error" ? "连接失败" : "尚未测试"}</span></dd></div>
                 </dl>
                 <div className="model-provider-actions">
-                  <button onClick={() => { setModelTestProvider(provider); void task(() => testModelProvider(provider.id), "test-model"); }}><Activity />测试连接</button>
-                  <button onClick={() => { setModelConfig({ ...provider, source: "database", canManage: true, usable: false, apiKey: "", clearApiKey: false }); setModelEditorOpen(true); }}>编辑</button>
+                  <button onClick={() => { setMsg(""); setModelTestProvider(provider); void task(() => testModelProvider(provider.id), "test-model"); }}><Activity />测试连接</button>
+                  <button onClick={() => { setMsg(""); setModelConfig({ ...provider, source: "database", canManage: true, usable: false, apiKey: "", clearApiKey: false }); setModelEditorOpen(true); }}>编辑</button>
                 </div>
               </article>)}
             </section>
-            {modelEditorOpen && <Modal title={modelConfig.id ? "编辑模型供应商" : "新增模型供应商"} close={() => setModelEditorOpen(false)}>
+            {modelEditorOpen && <Modal title={modelConfig.id ? "编辑模型供应商" : "新增模型供应商"} close={() => { setModelEditorOpen(false); setMsg(""); }}>
               <form className="model-editor-form" onSubmit={event => { event.preventDefault(); void task(saveModelConfig, "save-model"); }}>
                 {msg && <p role="alert" className="enterprise-error">{msg}</p>}
                 <div className="model-form-grid">
@@ -1209,20 +1252,21 @@ function App() {
                 {modelConfig.source === "environment" && <p className="model-form-notice">当前值来自环境变量，保存后会建立独立的供应商配置。</p>}
                 <div className="model-editor-actions">
                   <div>{modelConfig.id && !modelConfig.isDefault && <button type="button" className="danger" onClick={() => task(() => deleteModelProvider(modelConfig), "delete-model")}><Trash2 />删除供应商</button>}</div>
-                  <div className="actions end"><button type="button" onClick={() => setModelEditorOpen(false)}>取消</button><button className="primary" type="submit" disabled={isPending("save-model")}><Save />{isPending("save-model") ? "保存中…" : modelConfig.id ? "保存修改" : "创建供应商"}</button></div>
+                  <div className="actions end"><button type="button" onClick={() => { setModelEditorOpen(false); setMsg(""); }}>取消</button><button className="primary" type="submit" disabled={isPending("save-model")}><Save />{isPending("save-model") ? "保存中…" : modelConfig.id ? "保存修改" : "创建供应商"}</button></div>
                 </div>
               </form>
             </Modal>}
-            {modelTestProvider && <Modal title={`${modelTestProvider.name} · 连接测试`} close={() => setModelTestProvider(undefined)}>
+            {modelTestProvider && <Modal title={`${modelTestProvider.name} · 连接测试`} close={() => { setModelTestProvider(undefined); setMsg(""); }}>
               <div className="model-test-result">
+                {msg && <p role="alert" className="enterprise-error">{msg}</p>}
                 {isPending("test-model") ? <div className="model-test-banner"><LoaderCircle className="spin" /><strong>正在验证模型连接</strong><small>正在获取模型目录并验证默认模型，最长约 6 秒</small></div> : <div className={"model-test-banner " + (modelTestProvider.healthStatus === "ready" ? "success" : "failure")}>
                   {modelTestProvider.healthStatus === "ready" ? <Check /> : <TriangleAlert />}
                   <strong>{modelTestProvider.healthStatus === "ready" ? "连接正常" : "连接失败"}</strong>
-                  <small>{modelTestProvider.healthStatus === "ready" ? "模型目录已获取，默认模型可用" : modelTestProvider.healthError || "请检查配置后重试"}</small>
+                  <small>{modelTestProvider.healthStatus === "ready" ? "模型目录已获取，默认模型可用" : errorMessage(modelTestProvider.healthError || "请检查配置后重试")}</small>
                 </div>}
                 <section><h3>配置模型</h3><div className="model-chip-list">{(modelTestProvider.availableModels.length ? modelTestProvider.availableModels : modelTestProvider.allowedModels.length ? modelTestProvider.allowedModels : [modelTestProvider.defaultModel]).map(model => <span key={model}>{model}</span>)}</div></section>
                 <details className="model-test-details"><summary>查看供应商配置（已脱敏）</summary><dl><div><dt>类型</dt><dd>{modelTestProvider.providerType}</dd></div><div><dt>地址</dt><dd>{modelTestProvider.baseUrl}</dd></div><div><dt>凭据</dt><dd>{modelTestProvider.apiKeyConfigured ? "已配置" : "未配置"}</dd></div></dl></details>
-                <div className="actions end"><button onClick={() => task(() => testModelProvider(modelTestProvider.id), "test-model")}><Activity />重新测试</button><button className="primary" onClick={() => setModelTestProvider(undefined)}>完成</button></div>
+                <div className="actions end"><button onClick={() => task(() => testModelProvider(modelTestProvider.id), "test-model")}><Activity />重新测试</button><button className="primary" onClick={() => { setModelTestProvider(undefined); setMsg(""); }}>完成</button></div>
               </div>
             </Modal>}
           </div>
@@ -1627,6 +1671,8 @@ function App() {
             approval={tab === "审批与异常"}
             active={item?.id}
             open={open}
+            error={historyError}
+            onRetry={() => void task(() => load(tab))}
           />
         )}
         {tab === "能力契约" && (
@@ -1643,9 +1689,16 @@ function App() {
                 <label>搜索定义<input value={definitionFilter} onChange={event => { setDefinitionFilter(event.target.value); setDefinitionPage(1); }} placeholder="输入名称或能力编码" /></label>
                 <label>发布状态<select aria-label="发布状态" value={definitionStatus} onChange={event => { setDefinitionStatus(event.target.value); setDefinitionPage(1); }}><option value="">全部状态</option>{["DRAFT", "VALIDATED", "REVIEWED", "PUBLISHED", "SUSPENDED"].map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>
               </div>
-              {defsLoading && <LoadingPanel text="正在加载能力定义…" />}
-              {!defsLoading && !filteredDefs.length && (
-                <Empty title={defs.length ? "没有匹配的定义" : "暂无业务定义"}>{defs.length ? "调整搜索内容或发布状态后重试。" : "使用编辑器创建第一份草稿"}</Empty>
+              {defsError && defs.length > 0 && <PanelWarning message="能力定义刷新失败，当前显示上次加载结果" detail={defsError.detail} onRetry={() => void task(() => load("能力契约"))} />}
+              {defsLoading && !defs.length && <LoadingPanel text="正在加载能力定义…" />}
+              {defsError && !defs.length && <PanelError title="能力定义加载失败" message={defsError.message} detail={defsError.detail} onRetry={() => void task(() => load("能力契约"))} />}
+              {!defsLoading && !defsError && !filteredDefs.length && (
+                <Empty
+                  title={defs.length ? "没有匹配的定义" : "暂无业务定义"}
+                  actions={defs.length ? <button type="button" onClick={() => { setDefinitionFilter(""); setDefinitionStatus(""); setDefinitionPage(1); }}>清除筛选</button> : undefined}
+                >
+                  {defs.length ? "调整搜索内容或发布状态后重试，或清除当前筛选条件。" : "使用编辑器创建第一份草稿"}
+                </Empty>
               )}
               {visibleDefs.map((d) => (
                 <section
@@ -1891,6 +1944,8 @@ function App() {
         )}
         {tab === "运行监控" && (
           <>
+            {reportError && report && <PanelWarning message="运行指标刷新失败，当前显示上次加载结果" detail={reportError.detail} onRetry={() => void task(() => load("运行监控"))} />}
+            {reportError && !report && <PanelError title="运行指标加载失败" message={reportError.message} detail={reportError.detail} onRetry={() => void task(() => load("运行监控"))} />}
             {report && <Monitor value={report} />}
             <article className="row controls">
               <div>
@@ -2006,12 +2061,16 @@ function HistoryList({
   active,
   approval,
   open,
+  error,
+  onRetry,
 }: {
   records: Item[];
   caps: Cap[];
   active?: string;
   approval: boolean;
   open: (v: Item) => void;
+  error?: ErrorInfo;
+  onRetry?: () => void;
 }) {
   const [filter, setFilter] = useState(""),
     [search, setSearch] = useState(""),
@@ -2072,7 +2131,21 @@ function HistoryList({
           </select>
         </div>
       </div>
-      {rows.length ? (
+      {error && records.length > 0 && (
+        <PanelWarning
+          message={(approval ? "审批记录" : "任务记录") + "刷新失败，当前显示上次加载结果"}
+          detail={error.detail}
+          onRetry={onRetry}
+        />
+      )}
+      {error && !records.length ? (
+        <PanelError
+          title={approval ? "审批记录加载失败" : "任务记录加载失败"}
+          message={error.message}
+          detail={error.detail}
+          onRetry={onRetry}
+        />
+      ) : rows.length ? (
         <>
           <div className="record headings">
             <span>业务对象</span>
@@ -2132,22 +2205,26 @@ function HistoryList({
                 ? "暂无审批或人工处理记录"
                 : "还没有任务"
           }
+          actions={
+            records.length ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setFilter("");
+                  setPage(0);
+                }}
+              >
+                清除筛选
+              </button>
+            ) : undefined
+          }
         >
-          {records.length ? (
-            <button
-              onClick={() => {
-                setSearch("");
-                setFilter("");
-                setPage(0);
-              }}
-            >
-              清除筛选
-            </button>
-          ) : approval ? (
-            "新的变更申请和人工办理单会显示在这里。"
-          ) : (
-            "发起查询或变更后，可在这里查看进度和证据。"
-          )}
+          {records.length
+            ? "当前搜索或状态筛选没有匹配结果，可清除筛选后重试。"
+            : approval
+              ? "新的变更申请和人工办理单会显示在这里。"
+              : "发起查询或变更后，可在这里查看进度和证据。"}
         </Empty>
       )}
     </article>

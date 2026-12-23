@@ -236,16 +236,47 @@ const titles: Record<string, string> = {
   ROLE_HIERARCHY_BROKEN: "角色继承关系不完整，请检查上级角色",
   ROLE_HIERARCHY_CYCLE: "角色继承关系存在循环，请重新设置上级角色",
   UNEXPECTED_FIELDS: "请求包含不支持的字段，请刷新表单后重试",
+  INTERNAL: "服务内部错误，请稍后重试或联系管理员",
+  INTERNAL_ERROR: "服务内部错误，请稍后重试或联系管理员",
+  OAUTH_UNAVAILABLE: "企业身份认证服务暂不可用，请稍后重试",
+  AUTH_JWKS_UNAVAILABLE: "企业身份认证服务暂不可用，请稍后重试",
+  AUTH_CHANGED: "登录状态已变化，请重新登录",
+  REMOTE_COMMAND_FAILED: "远程扫描服务执行失败，请稍后重试或联系管理员",
+  MODEL_STREAM_BROKEN: "模型流式响应中断，请重试或联系管理员",
+  HISTORY_BACKEND_DOWN: "任务历史记录服务暂不可用，请稍后重试",
+  MODEL_UNAVAILABLE: "模型服务暂不可用，请稍后重试",
+  MODEL_RESPONSE: "模型返回内容无法解析，请重试",
+  MODEL_CONFIGURATION: "模型服务配置不完整，请联系管理员",
+  MODEL_UPSTREAM_STATUS: "模型服务返回异常状态，请稍后重试",
+  MODEL_UPSTREAM_LIMIT: "模型服务请求过于频繁，请稍后重试",
+  SOURCE_UNAVAILABLE: "业务系统暂不可用，请稍后重试",
+  CONNECTOR_CONFIGURATION: "业务系统连接配置不完整，请联系管理员",
+  UPSTREAM_STATUS: "业务系统返回异常状态，请稍后重试",
+  UPSTREAM_LIMIT: "业务系统请求过于频繁，请稍后重试",
+  METHOD_NOT_ALLOWED: "当前操作方式不受支持",
+  REQUEST_TIMEOUT: "请求超时，请稍后重试",
 };
 export const label = (k: string) => titles[k] || k;
+export const errorLabel = (k: string) =>
+  titles[k] || (/^[A-Z][A-Z0-9_]*$/.test(k) ? "操作未成功，请稍后重试或联系管理员" : k);
+export type ErrorInfo = { message: string; detail: string };
+export const errorDetail = (reason: unknown) => {
+  if (!reason || typeof reason !== "object") return "";
+  const data = reason as Record<string, unknown>;
+  const parts: string[] = [];
+  if (data.code) parts.push(`错误码 ${String(data.code)}`);
+  if (data.traceId) parts.push(`追踪编号 ${String(data.traceId)}`);
+  if (data.requestId && data.requestId !== data.traceId) parts.push(`请求编号 ${String(data.requestId)}`);
+  if (typeof data.status === "number" && data.status > 0) parts.push(`HTTP ${data.status}`);
+  return parts.join(" · ");
+};
 export const errorMessage = (reason: unknown) => {
   if (reason instanceof SyntaxError) return "JSON 格式有误，请检查字段引号、逗号和括号";
   if (reason instanceof TypeError) return "请求失败或超时，请检查网络后重试";
   const raw = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "操作失败，请检查后重试";
-  const message = label(raw || "操作失败，请检查后重试");
-  const traceId = reason && typeof reason === "object" && "traceId" in reason ? String(reason.traceId || "") : "";
-  return traceId ? `${message}（追踪编号 ${traceId}）` : message;
+  return errorLabel(raw || "操作失败，请检查后重试");
 };
+export const errorInfo = (reason: unknown): ErrorInfo => ({ message: errorMessage(reason), detail: errorDetail(reason) });
 export const fmt = (x: string) =>
   x === "infinity"
     ? "长期有效"

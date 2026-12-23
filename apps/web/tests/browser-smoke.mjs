@@ -351,6 +351,22 @@ try {
   await assert(page.evaluate(() => document.activeElement?.id === 'mobile-menu'), 'Focus should return to menu trigger');
   results.push('mobile-drawer-keyboard');
 
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.locator('.nav-item[data-route="overview"]').click();
+  await page.locator('#main-content h1').waitFor();
+  const preservedText = (await page.locator('#main-content').innerText()).slice(0, 80);
+  await page.route('**/api/overview', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'ERP_GATEWAY_TIMEOUT', message: 'socket hang up (upstream 10.0.0.12:8080)' } }) }));
+  await page.locator('.topbar [data-action="refresh-route"]').click();
+  await page.locator('#route-warning').waitFor();
+  const warningText = await page.locator('#route-warning').innerText();
+  await assert(!warningText.includes('10.0.0.12') && !warningText.includes('socket hang up'), `Route warning leaked internal details: ${warningText}`);
+  await assert(warningText.includes('ERP 网关请求超时'), `Route warning did not use friendly message: ${warningText}`);
+  await assert((await page.locator('#main-content').innerText()).includes(preservedText), 'Refresh failure should preserve existing content');
+  await page.unroute('**/api/overview');
+  await page.locator('#route-warning [data-action="refresh-route"]').click();
+  await page.locator('#route-warning').waitFor({ state: 'hidden' });
+  results.push('route-error-friendly-warning');
+
   console.log(JSON.stringify({ ok: errors.length === 0, results, errors }, null, 2));
   if (errors.length) process.exitCode = 1;
 } catch (error) {
