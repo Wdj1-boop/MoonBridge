@@ -2345,3 +2345,10 @@ dialog.drawer:has(nav) nav button { margin: 0; }
   nav > div + div { padding-top: 5px; }
   nav button { min-height: 33px; margin: 1px 0; }
 }
+
+/* P2-05 explicit permission page for unauthorized deep links */
+.access-denied { display: grid; justify-items: center; gap: 10px; padding: 42px 24px; text-align: center; }
+.access-denied > svg { width: 44px; height: 44px; color: var(--amber); }
+.access-denied h2 { margin: 0; font-size: 18px; }
+.access-denied p { max-width: 520px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.access-denied .actions { margin-top: 8px; }

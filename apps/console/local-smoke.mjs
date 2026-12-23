@@ -162,6 +162,14 @@ export async function smoke(origin) {
           .count(),
         0,
       );
+      await click("上下文与证据");
+      const contextDialog = page.getByRole("dialog", { name: "AI 运行与引用证据" });
+      await contextDialog.waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("panel"), "context");
+      await page.goBack();
+      await contextDialog.waitFor({ state: "hidden" });
+      assert.equal(new URL(page.url()).searchParams.get("panel"), null);
+      await page.locator(".assistant-console").waitFor();
 
       const draftText = "我的未发送草稿内容-请勿丢失-001";
       const planPattern = "**/api/v1/assistant/plan";
@@ -256,6 +264,14 @@ export async function smoke(origin) {
         fullPage: true,
       });
       await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.goto(`${origin}/?tab=${encodeURIComponent("模型服务")}`);
+      const deniedPage = page.locator(".access-denied");
+      await deniedPage.waitFor();
+      assert.match(await deniedPage.innerText(), /当前角色无权访问“模型服务”/);
+      assert.equal(new URL(page.url()).searchParams.get("tab"), "模型服务");
+      await deniedPage.getByRole("button", { name: "返回 AI 助手", exact: true }).click();
+      await page.locator(".assistant-console").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       await logout();
       await signIn("管理员");
       const adminHomeConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
@@ -333,11 +349,28 @@ export async function smoke(origin) {
         await page.locator(".detail section strong").allTextContents(),
         ["2 笔", "1 笔", "650.00 CNY"],
       );
+      const detailUrl = new URL(page.url());
+      assert.equal(detailUrl.searchParams.get("tab"), "业务办理");
+      assert.equal(detailUrl.searchParams.get("view"), "records");
+      const detailRecordId = detailUrl.searchParams.get("id");
+      assert.ok(detailRecordId);
+      await page.reload();
+      await page.locator(".detail").waitFor();
+      assert.ok((await page.locator(".detail").innerText()).includes("650.00 CNY"));
+      await page.waitForFunction((id) => new URL(location.href).searchParams.get("id") === id, detailRecordId);
+      await page.goBack();
+      await page.locator(".detail").waitFor({ state: "detached" });
+      assert.equal(new URL(page.url()).searchParams.get("id"), null);
+      await page.goForward();
+      await page.locator(".detail").waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("id"), detailRecordId);
       await click("查看证据");
       await page.getByRole("link", { name: "导出证据" }).waitFor();
       await click("关闭");
       await page.getByLabel("搜索任务").fill("no-match-for-moonbridge-ui-test");
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("taskq") === "no-match-for-moonbridge-ui-test");
       await click("清除筛选");
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("taskq") === null);
       for (const width of [1440, 1024, 768, 390, 320]) {
         await page.setViewportSize({ width, height: 850 });
         const navigate = async (name) => {

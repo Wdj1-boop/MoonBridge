@@ -81,10 +81,57 @@ let localDemo = false;
 const sessionKey = "moonbridge.native.local";
 const conversationKey = (owner: string, department: string) =>
   `moonbridge.native.conversation.${owner}.${department}`;
-const tabFromLocation = () => {
-  const requested = new URL(location.href).searchParams.get("tab") || "AI 助手";
-  return pageNames.includes(requested) ? requested : "AI 助手";
+type ConsoleUrlState = {
+  tab: string;
+  view: string;
+  id: string;
+  panel: string;
+  defq: string;
+  defstatus: string;
+  defpage: number;
+  taskq: string;
+  taskstate: string;
+  taskpage: number;
 };
+const readUrlState = (): ConsoleUrlState => {
+  const params = new URL(location.href).searchParams;
+  const requested = params.get("tab") || "AI 助手";
+  return {
+    tab: pageNames.includes(requested) ? requested : "AI 助手",
+    view: params.get("view") === "records" ? "records" : "",
+    id: params.get("id") || "",
+    panel: params.get("panel") || "",
+    defq: params.get("defq") || "",
+    defstatus: params.get("defstatus") || "",
+    defpage: Math.max(1, Number(params.get("defpage") || 1) || 1),
+    taskq: params.get("taskq") || "",
+    taskstate: params.get("taskstate") || "",
+    taskpage: Math.max(0, Number(params.get("taskpage") || 0) || 0),
+  };
+};
+const writeUrlState = (state: ConsoleUrlState, push = false) => {
+  const url = new URL(location.href);
+  const set = (key: string, value: string) => {
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  };
+  set("tab", state.tab === "AI 助手" ? "" : state.tab);
+  set("view", state.view);
+  set("id", state.id);
+  set("panel", state.panel);
+  set("defq", state.defq);
+  set("defstatus", state.defstatus);
+  set("defpage", state.defpage > 1 ? String(state.defpage) : "");
+  set("taskq", state.taskq);
+  set("taskstate", state.taskstate);
+  set("taskpage", state.taskpage > 0 ? String(state.taskpage) : "");
+  const next = url.pathname + url.search + url.hash;
+  const current = location.pathname + location.search + location.hash;
+  if (next === current) return;
+  if (push) window.history.pushState({ tab: state.tab }, "", url);
+  else window.history.replaceState({ tab: state.tab }, "", url);
+};
+const tabFromLocation = () => readUrlState().tab;
 const canOpenTab = (tab: string, actor: Actor) =>
   pageNames.includes(tab) &&
   (isCatalogTab(tab) ? actor.rights.includes("catalog") : isOperateTab(tab) ? actor.rights.includes("operate") : true);
@@ -318,13 +365,15 @@ function App() {
   const [connecting, setConnecting] = useState(true);
   const [me, setMe] = useState<Actor>(),
     [tab, setTab] = useState(tabFromLocation),
-    [businessSection, setBusinessSection] = useState<"launch" | "records">("launch"),
+    [businessSection, setBusinessSection] = useState<"launch" | "records">(() => readUrlState().view === "records" ? "records" : "launch"),
     [busy, setBusy] = useState(false);
+  const [denied, setDenied] = useState<{ tab: string; requirement: string }>();
   const pendingCount = useRef(0);
   const pendingRef = useRef<Set<string>>(new Set());
   const [pendingKeys, setPendingKeys] = useState<Set<string>>(new Set());
   const isPending = (key: string) => pendingKeys.has(key);
   const loadSeq = useRef(0);
+  const itemsRef = useRef<Item[]>([]);
   const [items, setItems] = useState<Item[]>([]),
     [item, setItem] = useState<Item>(),
     [evidence, setEvidence] = useState("");
@@ -351,9 +400,12 @@ function App() {
     [report, setReport] = useState(""),
     [reportError, setReportError] = useState<ErrorInfo>(),
     [scope, setScope] = useState("");
-  const [definitionFilter, setDefinitionFilter] = useState("");
-  const [definitionStatus, setDefinitionStatus] = useState("");
-  const [definitionPage, setDefinitionPage] = useState(1);
+  const [definitionFilter, setDefinitionFilter] = useState(() => readUrlState().defq);
+  const [definitionStatus, setDefinitionStatus] = useState(() => readUrlState().defstatus);
+  const [definitionPage, setDefinitionPage] = useState(() => readUrlState().defpage);
+  const [historySearch, setHistorySearch] = useState(() => readUrlState().taskq);
+  const [historyFilter, setHistoryFilter] = useState(() => readUrlState().taskstate);
+  const [historyPage, setHistoryPage] = useState(() => readUrlState().taskpage);
   const [success, notify] = useState(""),
     [confirming, confirmWith] = useState<Confirmation>();
   const [msg, setMsgState] = useState(""),
@@ -406,7 +458,7 @@ function App() {
   const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment>();
   const [conversationFilter, setConversationFilter] = useState("");
-  const [contextOpen, setContextOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(() => readUrlState().panel === "context");
   const messagePane = useRef<HTMLDivElement>(null);
   const attachmentInput = useRef<HTMLInputElement>(null);
   const right = (r: string) => !!me?.rights.includes(r);
@@ -422,11 +474,25 @@ function App() {
     setNote("");
     setItem(undefined);
   };
-  const open = (v?: Item) => {
+  const open = (v?: Item, pushRecord = true) => {
     setItem(v);
     setEvidence("");
     setReason("");
+    if (pushRecord && v) {
+      const next = readUrlState();
+      const wasOpen = !!next.id;
+      next.id = v.id;
+      next.panel = "";
+      writeUrlState(next, !wasOpen);
+    }
   };
+  const openContext = () => {
+    setContextOpen(true);
+    const next = readUrlState();
+    next.panel = "context";
+    writeUrlState(next, true);
+  };
+  const closeContext = () => setContextOpen(false);
   const task = async (f: () => Promise<unknown>, key?: string) => {
     if (key && pendingRef.current.has(key)) return;
     if (key) {
@@ -465,6 +531,7 @@ function App() {
     try {
       const nextItems = await request<Item[]>("history");
       if (!alive()) return data;
+      itemsRef.current = nextItems;
       setItems(nextItems);
       setHistoryError(undefined);
     } catch (e) {
@@ -750,19 +817,35 @@ function App() {
   const load = async (t: string, pushHistory = false) => {
     const seq = ++loadSeq.current;
     setTab(t);
+    setDenied(undefined);
+    if (t !== "AI 助手") setContextOpen(false);
     if (pushHistory && t !== tab) {
-      const url = new URL(location.href);
-      url.searchParams.set("tab", t);
-      window.history.pushState({ tab: t }, "", url);
+      const next = readUrlState();
+      next.tab = t;
+      next.id = "";
+      next.panel = "";
+      next.view = "";
+      writeUrlState(next, true);
     }
     if (t === tab) notify("");
+    const pendingId = readUrlState().id;
     open();
     const actor = await refresh(t, () => seq === loadSeq.current);
     if (seq !== loadSeq.current) return;
     if (!canOpenTab(t, actor)) {
-      setTab("AI 助手");
-      await ensureConversation(actor.name, actor.department);
+      setDenied({
+        tab: t,
+        requirement: isCatalogTab(t)
+          ? "需要“目录与配置”管理权限（catalog）"
+          : isOperateTab(t)
+            ? "需要“运行与操作”权限（operate）"
+            : "当前角色没有访问该页面的权限",
+      });
       return;
+    }
+    if (pendingId) {
+      const found = itemsRef.current.find(v => v.id === pendingId);
+      if (found) open(found, false);
     }
     if (t === "能力契约") {
       setDefsLoading(true);
@@ -822,21 +905,44 @@ function App() {
   }, []);
   useEffect(() => {
     if (!me) return;
-    const url = new URL(location.href);
-    if (tab === "AI 助手") url.searchParams.delete("tab");
-    else url.searchParams.set("tab", tab);
-    window.history.replaceState({ tab }, "", url);
-  }, [tab, me]);
+    const historyPanelVisible = tab === "审批与异常" || (tab === "业务办理" && businessSection === "records");
+    writeUrlState({
+      tab,
+      view: tab === "业务办理" && businessSection === "records" ? "records" : "",
+      id: item?.id || "",
+      panel: tab === "AI 助手" && contextOpen ? "context" : "",
+      defq: tab === "能力契约" ? definitionFilter.trim() : "",
+      defstatus: tab === "能力契约" ? definitionStatus : "",
+      defpage: tab === "能力契约" ? definitionPage : 1,
+      taskq: historyPanelVisible ? historySearch.trim() : "",
+      taskstate: historyPanelVisible ? historyFilter : "",
+      taskpage: historyPanelVisible ? historyPage : 0,
+    });
+  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage]);
   useEffect(() => {
     if (!me) return;
     const restore = () => {
-      const next = tabFromLocation();
-      if (next === tab) return;
-      void task(() => load(next));
+      const next = readUrlState();
+      setBusinessSection(next.view === "records" ? "records" : "launch");
+      setDefinitionFilter(next.defq);
+      setDefinitionStatus(next.defstatus);
+      setDefinitionPage(next.defpage);
+      setHistorySearch(next.taskq);
+      setHistoryFilter(next.taskstate);
+      setHistoryPage(next.taskpage);
+      setContextOpen(next.panel === "context");
+      if (next.tab !== tab) {
+        void task(() => load(next.tab));
+        return;
+      }
+      if (next.id !== (item?.id || "")) {
+        const found = next.id ? itemsRef.current.find(v => v.id === next.id) : undefined;
+        open(found, false);
+      }
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, me?.name]);
+  }, [tab, me?.name, item?.id]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -878,7 +984,9 @@ function App() {
         const v = await request<Item>(item.kind + "/" + item.id);
         if (live && v.rev !== item.rev) {
           setItem(v);
-          setItems(await request<Item[]>("history"));
+          const fresh = await request<Item[]>("history");
+          itemsRef.current = fresh;
+          setItems(fresh);
         }
       } catch {
         if (live) {
@@ -1107,6 +1215,18 @@ function App() {
           }}
         />
       )}
+      {denied ? (
+        <div className="access-denied card" role="alert">
+          <LockKeyhole />
+          <h2>当前角色无权访问“{denied.tab}”</h2>
+          <p>{denied.requirement}。请联系管理员在“组织与授权”中分配相应角色，或切换身份后重试。</p>
+          <div className="actions">
+            <button type="button" className="primary" onClick={() => void task(() => load("AI 助手", true))}>
+              返回 AI 助手
+            </button>
+          </div>
+        </div>
+      ) : (
       <fieldset className="stack" aria-busy={busy}>
         {tab === "AI 助手" && (
           <section className="assistant-layout">
@@ -1121,7 +1241,7 @@ function App() {
               </div>
             </aside>
             <article className="assistant-console card" data-conversation-id={conversationId}>
-              <div className="assistant-console-head"><div><span className="eyebrow">权限内 AI 助手</span><h2><Bot />员工 AI 助手</h2><p>只使用当前员工与 Agent 交集权限内的知识、指标和接口。</p></div><div className="assistant-head-actions"><button className="ghost" onClick={() => setContextOpen(true)}><BookOpen />上下文与证据</button><span className={"badge " + (me.model?.usable ? "green" : "amber")}>{me.model?.usable ? `${me.model.defaultModel} · 模型已启用` : "本地规则 · 未启用模型"}</span></div></div>
+              <div className="assistant-console-head"><div><span className="eyebrow">权限内 AI 助手</span><h2><Bot />员工 AI 助手</h2><p>只使用当前员工与 Agent 交集权限内的知识、指标和接口。</p></div><div className="assistant-head-actions"><button className="ghost" onClick={openContext}><BookOpen />上下文与证据</button><span className={"badge " + (me.model?.usable ? "green" : "amber")}>{me.model?.usable ? `${me.model.defaultModel} · 模型已启用` : "本地规则 · 未启用模型"}</span></div></div>
               <div className="assistant-messages" aria-live="polite" ref={messagePane}>
                 {!messages.length && <Empty title="直接告诉 AI 你的任务">例如“查询中兴公司上月的订单、出货和毛利”，或“把 C-102 的备注改为每周三对账”。</Empty>}
                 {messages.map(message => <div key={message.id} className={"assistant-message " + message.role + (message.id < 0 && message.role === "assistant" ? " streaming" : "")}>
@@ -1156,12 +1276,12 @@ function App() {
               </form>
             </article>
             {previewAttachment && <AttachmentPreview attachment={previewAttachment} close={() => setPreviewAttachment(undefined)} />}
-            {contextOpen && <Modal title="AI 运行与引用证据" close={() => setContextOpen(false)}>
+            {contextOpen && <Modal title="AI 运行与引用证据" close={closeContext}>
               <div className="assistant-context-modal">
                 <div className="context-summary"><div><small>当前模型</small><strong>{me.model?.usable ? me.model.defaultModel : "本地规则规划器"}</strong></div><div><small>会话消息</small><strong>{messages.length}</strong></div><div><small>知识引用</small><strong>{contextDocuments.length}</strong></div></div>
                 <section><h3>权限与运行边界</h3><p>当前部门：{departmentLabel(me.department)}。仅可调用当前员工与 Agent 交集权限内的知识、指标和接口，写操作只生成预检。</p><div className="context-capabilities">{caps.map(capability => <span className="scope-chip" key={capability.code}>{capability.name}</span>)}</div></section>
                 <section><h3>知识引用</h3>{contextDocuments.length ? contextDocuments.map(document => <details key={document.id}><summary>{document.title}</summary><p>{document.content}</p></details>) : <Empty title="当前会话暂无知识引用" />}</section>
-                <section><h3>近期上下文</h3><div className="context-message-list">{messages.slice(-6).map(message => <div key={message.id}><strong>{message.role === "user" ? "你" : "AI 助手"}</strong><p>{message.content}</p>{message.payload.run && <button className="ghost" onClick={() => { setContextOpen(false); open(message.payload.run); }}>查看任务证据</button>}{message.payload.operation && <button className="ghost" onClick={() => { setContextOpen(false); open(message.payload.operation); }}>查看预检差异</button>}</div>)}</div></section>
+                <section><h3>近期上下文</h3><div className="context-message-list">{messages.slice(-6).map(message => <div key={message.id}><strong>{message.role === "user" ? "你" : "AI 助手"}</strong><p>{message.content}</p>{message.payload.run && <button className="ghost" onClick={() => { closeContext(); open(message.payload.run); }}>查看任务证据</button>}{message.payload.operation && <button className="ghost" onClick={() => { closeContext(); open(message.payload.operation); }}>查看预检差异</button>}</div>)}</div></section>
               </div>
             </Modal>}
           </section>
@@ -1662,6 +1782,12 @@ function App() {
             open={open}
             error={historyError}
             onRetry={() => void task(() => load(tab))}
+            search={historySearch}
+            filter={historyFilter}
+            page={historyPage}
+            onSearch={(value) => { setHistorySearch(value); setHistoryPage(0); }}
+            onFilter={(value) => { setHistoryFilter(value); setHistoryPage(0); }}
+            onPage={setHistoryPage}
           />
         )}
         {tab === "能力契约" && (
@@ -1970,6 +2096,7 @@ function App() {
           </>
         )}
       </fieldset>
+      )}
     </Frame>
   );
 }
@@ -2052,6 +2179,12 @@ function HistoryList({
   open,
   error,
   onRetry,
+  search,
+  filter,
+  page,
+  onSearch,
+  onFilter,
+  onPage,
 }: {
   records: Item[];
   caps: Cap[];
@@ -2060,10 +2193,13 @@ function HistoryList({
   open: (v: Item) => void;
   error?: ErrorInfo;
   onRetry?: () => void;
+  search: string;
+  filter: string;
+  page: number;
+  onSearch: (value: string) => void;
+  onFilter: (value: string) => void;
+  onPage: (value: number) => void;
 }) {
-  const [filter, setFilter] = useState(""),
-    [search, setSearch] = useState(""),
-    [page, setPage] = useState(0);
   const name = (v: Item) =>
     caps.find((c) => c.code === v.capability)?.name || v.capability;
   const rows = records.filter(
@@ -2093,8 +2229,7 @@ function HistoryList({
               type="search"
               value={search}
               onChange={(e) => {
-                setPage(0);
-                setSearch(e.target.value);
+                onSearch(e.target.value);
               }}
             />
           </span>
@@ -2102,8 +2237,7 @@ function HistoryList({
             value={filter}
             aria-label="按状态筛选"
             onChange={(e) => {
-              setPage(0);
-              setFilter(e.target.value);
+              onFilter(e.target.value);
             }}
           >
             <option value="">全部状态</option>
@@ -2170,7 +2304,7 @@ function HistoryList({
                 aria-label="上一页"
                 className="icon"
                 disabled={!index}
-                onClick={() => setPage(index - 1)}
+                onClick={() => onPage(index - 1)}
               >
                 <ChevronLeft />
               </button>
@@ -2178,7 +2312,7 @@ function HistoryList({
                 aria-label="下一页"
                 className="icon"
                 disabled={index === maxPage}
-                onClick={() => setPage(index + 1)}
+                onClick={() => onPage(index + 1)}
               >
                 <ChevronRight />
               </button>
@@ -2199,9 +2333,9 @@ function HistoryList({
               <button
                 type="button"
                 onClick={() => {
-                  setSearch("");
-                  setFilter("");
-                  setPage(0);
+                  onSearch("");
+                  onFilter("");
+                  onPage(0);
                 }}
               >
                 清除筛选
