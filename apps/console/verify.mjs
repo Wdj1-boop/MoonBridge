@@ -198,14 +198,10 @@ const port = Number(process.env.TEST_PORT || 18321),
 let env;
 function launch(name) {
   const profile = process.env.PROFILE || "release";
-  const file =
-    "_build/native/" +
-    profile +
-    "/build/apps/" +
-    name +
-    "/" +
-    name +
-    (process.platform === "win32" ? ".exe" : "");
+  const base = "_build/native/" + profile + "/build/apps/" + name + "/" + name;
+  // Current MoonBit releases may emit .exe on Linux as well. Select the
+  // artifact that actually exists instead of inferring it from the host OS.
+  const file = [base + ".exe", base].find(candidate => fs.existsSync(candidate)) || base + ".exe";
   const p = spawn(file, [], {
     env,
     windowsHide: true,

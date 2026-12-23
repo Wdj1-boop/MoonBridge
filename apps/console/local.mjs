@@ -46,7 +46,10 @@ if (modelEnabled) {
       "Native model requires a name and an HTTPS chat/completions URL (HTTP is loopback-only)",
     );
 }
-const exe = win ? ".exe" : "";
+const nativeExecutable = (name) => {
+  const base = path.join(buildRoot, "native/release/build/apps", name, name);
+  return [base + ".exe", base].find(candidate => fs.existsSync(candidate)) || base + ".exe";
+};
 const pgBin = env.MB_LOCAL_PG_BIN || path.join(root, "pg", "bin");
 const data = path.join(root, "db");
 const database = "moonbridge_local",
@@ -402,7 +405,7 @@ async function main() {
   };
   const launch = (name, extra = {}) => {
     const child = spawn(
-      ["remote-worker", "t100-adapter"].includes(name) ? process.execPath : path.join(buildRoot, "native/release/build/apps", name, name + exe),
+      ["remote-worker", "t100-adapter"].includes(name) ? process.execPath : nativeExecutable(name),
       name === "remote-worker" ? ["apps/remote-worker/index.mjs"] : name === "t100-adapter" ? ["examples/t100-adapter/index.mjs"] : [],
       { windowsHide: true, stdio: "inherit", env: { ...shared, ...extra } },
     );
