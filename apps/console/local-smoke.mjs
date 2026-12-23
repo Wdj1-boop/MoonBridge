@@ -90,7 +90,7 @@ export async function smoke(origin) {
       await page.getByRole("button", { name: new RegExp(role) }).click();
       await page.getByLabel("密码", { exact: true }).fill("Demo@12345");
       await click("登录工作台");
-      await page.getByText("Native · 本地演示").waitFor();
+      await page.getByText("演示环境").waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
     };
     const logout = async () => {
@@ -245,14 +245,14 @@ export async function smoke(origin) {
           new URL(r.url()).pathname === "/api/v1/conversations",
       );
       await page.locator(".conversation-item").filter({ has: page.locator(".conversation-link.active") }).getByRole("button", { name: /^删除会话 / }).click();
-      await click("确认删除会话");
+      await click("删除");
       assert.equal((await deleted).status(), 200);
       assert.equal((await replacement).status(), 200);
       await page.getByText("直接告诉 AI 你的任务", { exact: true }).waitFor();
       const retainedConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       const nonCurrentDelete = page.waitForResponse(r => new URL(r.url()).pathname.endsWith("/delete"));
       await page.locator(".conversation-item").filter({ hasNot: page.locator(".conversation-link.active") }).first().getByRole("button", { name: /^删除会话 / }).click();
-      await click("确认删除会话");
+      await click("删除");
       assert.equal((await nonCurrentDelete).status(), 200);
       assert.equal(await page.locator(".assistant-console").getAttribute("data-conversation-id"), retainedConversation);
 
@@ -588,7 +588,7 @@ export async function modelSmoke(origin) {
       await page.getByRole("button", { name: new RegExp(role) }).click();
       await page.getByLabel("密码", { exact: true }).fill("Demo@12345");
       await click("登录工作台");
-      await page.getByText("Native · 本地演示").waitFor();
+      await page.getByText("演示环境").waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
     };
     const logout = async () => {
@@ -880,7 +880,7 @@ export async function modelSmoke(origin) {
       await firstItem.getByRole("button", { name: "编辑", exact: true }).click();
       await click("删除供应商");
       const deleted = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/model-config/delete");
-      await click("确认删除模型供应商");
+      await click("删除");
       assert.equal((await deleted).status(), 200);
       assert.equal((await (await api("model-config", adminToken)).json()).providers.length, originalProviderCount + 1);
       await secondItem.getByRole("button", { name: "编辑", exact: true }).click();

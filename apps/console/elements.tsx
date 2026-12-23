@@ -72,6 +72,19 @@ export function SignIn({ demo, busy, error, onLogin, onToken }: AuthProps) {
     [user, setUser] = useState("admin"),
     [password, setPassword] = useState("");
   const [key, setKey] = useState("");
+  const submitRef = useRef<HTMLButtonElement>(null);
+  const ssoBase = String(import.meta.env.VITE_SSO_LOGIN_URL || "").trim();
+  const ssoHref = ssoBase
+    ? (() => {
+        try {
+          const url = new URL(ssoBase, location.origin);
+          if (!url.searchParams.has("redirect")) url.searchParams.set("redirect", location.pathname + location.search);
+          return url.toString();
+        } catch {
+          return ssoBase;
+        }
+      })()
+    : "";
   return (
     <main className="signin">
       <section className="vista">
@@ -149,7 +162,7 @@ export function SignIn({ demo, busy, error, onLogin, onToken }: AuthProps) {
                   </span>
                 </div>
                 {error && <ErrorText>{error}</ErrorText>}
-                <button className="primary enter">
+                <button ref={submitRef} type="submit" className="primary enter">
                   {busy ? (
                     <>
                       <LoaderCircle className="spin" />
@@ -168,9 +181,11 @@ export function SignIn({ demo, busy, error, onLogin, onToken }: AuthProps) {
                     <button
                       type="button"
                       key={id}
+                      aria-label={`填入${role}演示账号 ${id}`}
                       onClick={() => {
                         setUser(id);
                         setPassword("Demo@12345");
+                        requestAnimationFrame(() => submitRef.current?.focus());
                       }}
                       aria-pressed={user === id}
                     >
@@ -188,7 +203,12 @@ export function SignIn({ demo, busy, error, onLogin, onToken }: AuthProps) {
           ) : (
             <>
               {error && <ErrorText>{error}</ErrorText>}
-              <button className="primary" onClick={() => location.reload()}>
+              {ssoHref && (
+                <a className="primary enter sso-entry" href={ssoHref}>
+                  前往统一身份认证登录 <ArrowRight />
+                </a>
+              )}
+              <button className={ssoHref ? "" : "primary"} onClick={() => location.reload()}>
                 <RefreshCw />
                 重新连接
               </button>
@@ -414,6 +434,7 @@ export type Confirmation = {
   title: string;
   message: string;
   danger?: boolean;
+  confirmLabel?: string;
   resolve: (decision: boolean) => void;
 };
 export function Confirm({
@@ -423,19 +444,22 @@ export function Confirm({
   data: Confirmation;
   finish: (b: boolean) => void;
 }) {
+  const title = data.title.replace(/^(确认|确定)/, "").trim() || data.title;
+  const primaryLabel = data.confirmLabel || (title.startsWith("删除") ? "删除" : title);
   return (
-    <Modal title={data.title} close={() => finish(false)}>
+    <Modal title={title} close={() => finish(false)}>
       <p className="confirmText">
         <TriangleAlert />
         {data.message}
       </p>
       <div className="actions end">
-        <button onClick={() => finish(false)}>返回</button>
+        <button type="button" onClick={() => finish(false)}>取消</button>
         <button
+          type="button"
           className={data.danger ? "danger" : "primary"}
           onClick={() => finish(true)}
         >
-          确认{data.title}
+          {primaryLabel}
         </button>
       </div>
     </Modal>
@@ -790,12 +814,16 @@ export function Frame({
             >
               <PanelLeft />
             </button>
-            <span>企业工作台</span>
-            <ChevronRight />
-            <b>{tab}</b>
+            {tab === "AI 助手" ? (
+              <b>企业工作台</b>
+            ) : (
+              <button type="button" className="crumb-home" onClick={() => go("AI 助手")}>
+                企业工作台
+              </button>
+            )
           </div>
           <div className="actions">
-            {demo && <small className="demoFlag">Native · 本地演示</small>}
+            {demo && <small className="demoFlag">演示环境</small>}
             <span className={"badge " + (writes ? "amber" : "blue")}>
               {writes ? "写入已开放" : "只读模式"}
             </span>

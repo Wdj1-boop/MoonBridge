@@ -129,7 +129,12 @@ function applySetupNavigation() {
     const step = progress.steps.find(item => item.id === button.dataset.setupStep); if (!step) return;
     button.dataset.stepStatus = step.status;
     const stateNode = button.querySelector('.nav-step-state');
-    if (stateNode) stateNode.textContent = step.complete ? '✓' : step.locked ? '锁' : step.stale ? '!' : '•';
+    if (stateNode) {
+      const status = step.complete ? ['check', '已完成', 'complete'] : step.locked ? ['lock', '未解锁', 'locked'] : step.stale ? ['warning', '需处理', 'stale'] : ['circle', '待开始', 'pending'];
+      stateNode.dataset.status = status[2];
+      stateNode.innerHTML = `${icon(status[0])}<span class="visually-hidden">${status[1]}</span>`;
+      stateNode.setAttribute('aria-label', status[1]);
+    }
     button.title = step.complete ? `${step.title}：已完成，点击可返回修改` : step.reason;
   });
   const integration = $('.nav-item[data-route="integration"]');
@@ -157,7 +162,8 @@ function modalFieldValues() { return $$('#modal-body form input, #modal-body for
 function openModal(title, content, eyebrow = 'MOONBRIDGE CONTROL', wide = false) {
   releaseDocumentPreview();
   if (!modal.open) modalOpener = document.activeElement;
-  modal.classList.toggle('modal-wide', wide); $('#modal-title').textContent = title; $('#modal-eyebrow').textContent = eyebrow; $('#modal-body').innerHTML = content;
+  const eyebrowText = /^[\x20-\x7E]+$/.test(eyebrow) ? '' : eyebrow;
+  modal.classList.toggle('modal-wide', wide); $('#modal-title').textContent = title; $('#modal-eyebrow').textContent = eyebrowText; $('#modal-eyebrow').hidden = !eyebrowText; $('#modal-body').innerHTML = content;
   $('#modal-unsaved-guard')?.remove();
   modalGuardOpener = null;
   if (!modal.open) modal.showModal();
@@ -192,7 +198,7 @@ function requestCloseModal() {
   }
   closeModal();
 }
-function pageHead(eyebrow, title, description, actions = '') { return `<div class="page-head"><div><span class="mini-label">${esc(eyebrow)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="page-actions">${actions}</div></div>`; }
+function pageHead(eyebrow, title, description, actions = '') { const label = /^[\x20-\x7E]+$/.test(eyebrow) ? '' : eyebrow; return `<div class="page-head"><div>${label ? `<span class="mini-label">${esc(label)}</span>` : ''}<h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="page-actions">${actions}</div></div>`; }
 function loading() { return `<div class="loading-state" role="status" aria-label="正在加载页面内容"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`; }
 function empty(title, description, iconName = 'database') { return `<div class="empty-state">${icon(iconName)}<h3>${esc(title)}</h3><p>${esc(description)}</p></div>`; }
 function badge(value, label = null) {
@@ -370,13 +376,13 @@ async function renderOverview(renderId) {
   main.innerHTML = `
     ${pageHead('OPERATIONS OVERVIEW', `欢迎回来，${state.user.displayName}`, '在一个工作台中验证业务接入、权限治理与多 Agent 协作闭环。', `<button class="btn" data-route="business">${icon('database')} 管理业务信息</button><button class="btn btn-primary" data-action="start-template" data-template="inspect">${icon('play')} 运行多 Agent 巡检</button>`)}
     <section class="metrics-grid">
-      <div class="card metric-card"><div class="metric-top"><span class="metric-icon">${icon('database')}</span><span class="metric-trend">PERSISTED</span></div><span class="metric-value">${stats.records}</span><span class="metric-label">业务信息记录</span><div class="metric-foot">SQLite 持久化 · 版本化写入</div></div>
-      <div class="card metric-card"><div class="metric-top"><span class="metric-icon green">${icon('shield')}</span><span class="metric-trend">DEFAULT DENY</span></div><span class="metric-value">${stats.permissions}</span><span class="metric-label">权限策略规则</span><div class="metric-foot">部门、人员与 Agent 独立授权</div></div>
-      <div class="card metric-card"><div class="metric-top"><span class="metric-icon purple">${icon('bot')}</span><span class="metric-trend">${stats.runs} RUNS</span></div><span class="metric-value">${stats.agents}</span><span class="metric-label">已注册 Agent</span><div class="metric-foot">DAG 编排 · 共享状态 · 证据归档</div></div>
-      <div class="card metric-card"><div class="metric-top"><span class="metric-icon amber">${icon('audit')}</span><span class="metric-trend">${stats.allowed} ALLOW</span></div><span class="metric-value">${stats.denied}</span><span class="metric-label">已拦截访问</span><div class="metric-foot">每一次拒绝都有明确原因</div></div>
+      <div class="card metric-card"><div class="metric-top"><span class="metric-icon">${icon('database')}</span><span class="metric-trend" title="PERSISTED">已持久化</span></div><span class="metric-value">${stats.records}</span><span class="metric-label">业务信息记录</span><div class="metric-foot">SQLite 持久化 · 版本化写入</div></div>
+      <div class="card metric-card"><div class="metric-top"><span class="metric-icon green">${icon('shield')}</span><span class="metric-trend" title="DEFAULT DENY">默认拒绝</span></div><span class="metric-value">${stats.permissions}</span><span class="metric-label">权限策略规则</span><div class="metric-foot">部门、人员与 Agent 独立授权</div></div>
+      <div class="card metric-card"><div class="metric-top"><span class="metric-icon purple">${icon('bot')}</span><span class="metric-trend" title="${stats.runs} RUNS">${stats.runs} 次执行</span></div><span class="metric-value">${stats.agents}</span><span class="metric-label">已注册 Agent</span><div class="metric-foot">DAG 编排 · 共享状态 · 证据归档</div></div>
+      <div class="card metric-card"><div class="metric-top"><span class="metric-icon amber">${icon('audit')}</span><span class="metric-trend" title="${stats.allowed} ALLOW">${stats.allowed} 条授权</span></div><span class="metric-value">${stats.denied}</span><span class="metric-label">已拦截访问</span><div class="metric-foot">每一次拒绝都有明确原因</div></div>
     </section>
     <div class="dashboard-grid">
-      <section class="card"><div class="card-head"><div><h2>快速验证实验室</h2><p>不是静态演示：每次点击都会执行真实 API 与权限求值</p></div><span class="badge success">LIVE BACKEND</span></div><div class="card-body"><div class="scenario-grid">
+      <section class="card"><div class="card-head"><div><h2>快速验证实验室</h2><p>不是静态演示：每次点击都会执行真实 API 与权限求值</p></div><span class="badge success" title="LIVE BACKEND">实时后端</span></div><div class="card-body"><div class="scenario-grid">
         <article class="scenario-card"><span class="scenario-icon">${icon('shield')}</span><h3>Agent 越权删除拦截</h3><p>人员本身可删除客户，但业务办理 Agent 没有删除授权。运行后将看到 Gateway 拒绝，且独立 Agent 回读确认原记录仍在。</p><button class="btn btn-sm" data-action="run-scenario" data-scenario="delete-check">开始验证 ${icon('arrow')}</button></article>
         <article class="scenario-card"><span class="scenario-icon blue">${icon('workflow')}</span><h3>多 Agent 业务闭环</h3><p>业务办理 Agent 新增记录，检索 Agent 独立回读，复核 Agent 检查权限，最后由协调 Agent 汇总并归档证据。</p><button class="btn btn-sm" data-action="run-scenario" data-scenario="controlled-create">启动协作 ${icon('arrow')}</button></article>
         <article class="scenario-card"><span class="scenario-icon purple">${icon('building')}</span><h3>跨部门数据隔离</h3><p>以客户运营身份直接读取财务部门记录 CUS-003，验证即使知道记录 ID，也无法越过人员行级数据范围。</p><button class="btn btn-sm" data-action="run-scenario" data-scenario="cross-department">验证隔离 ${icon('arrow')}</button></article>
@@ -779,7 +785,7 @@ async function renderAgents(renderId) {
   if (state.agentView === 'registry') {
     content = visibleAgents.length ? `<section class="agent-registry-grid">${visibleAgents.map(agent => `<article class="card agent-summary-card"><div class="agent-card-head"><span class="agent-avatar">${icon(agent.role === 'coordinator' ? 'workflow' : 'bot')}</span><span><strong>${esc(agent.name)}</strong><small>${esc(baseLabel('agent_role', agent.role, agent.role))} · v${agent.version} · ${esc(agent.config?.execution?.model ?? 'deterministic-dag')}</small></span>${badge(agent.status, baseLabel('enabled_status', agent.status, agent.status))}</div><p>${esc(agent.description)}</p><div class="agent-summary-meta"><span>${icon('building')} ${esc(deptName(agent.departmentId))}</span><span class="mono">${esc(agent.id)}</span></div><div class="agent-summary-actions"><button class="btn btn-sm" data-action="agent-detail" data-id="${esc(agent.id)}">${icon('eye')} 详情</button>${admin ? `<button class="btn btn-sm" data-action="edit-agent" data-id="${esc(agent.id)}">${icon('edit')} 编辑</button><button class="btn btn-sm btn-danger" data-action="delete-agent" data-id="${esc(agent.id)}">${icon('trash')} 删除</button>` : ''}<button class="btn btn-sm btn-primary" data-action="invoke-agent" data-id="${esc(agent.id)}" ${agent.status !== 'active' ? 'disabled title="停用状态不能调用"' : ''}>${icon('play')} 调用</button></div></article>`).join('')}</section>` : `<section class="card">${empty('没有符合筛选条件的 Agent', '请调整角色、部门、状态或关键词。', 'bot')}</section>`;
   } else {
-    content = `<section class="card"><div class="card-head"><div><h2>任务运行记录</h2><p>选择一条任务，在弹窗中查看 DAG、共享状态和证据</p></div><span class="badge info">${runs.total ?? visibleRuns.length} RUNS</span></div>${visibleRuns.length ? `<div class="table-wrap"><table><thead><tr><th>任务 ID</th><th>模板</th><th>发起人</th><th>状态</th><th>创建时间</th><th>DAG</th></tr></thead><tbody>${visibleRuns.map(run => `<tr><td class="mono">${esc(run.id)}</td><td>${esc(run.template)}</td><td>${esc(userName(run.initiatedBy))}</td><td>${badge(run.status, runStatusLabel(run.status))}</td><td class="mono">${date(run.createdAt)}</td><td><button class="icon-btn" data-action="view-run" data-id="${esc(run.id)}" aria-label="查看任务 DAG">${icon('eye')}</button></td></tr>`).join('')}</tbody></table></div>` : empty('还没有 Agent 任务', '点击“新建任务”选择巡检、受控写入或自定义 DAG。', 'bot')}</section>`;
+    content = `<section class="card"><div class="card-head"><div><h2>任务运行记录</h2><p>选择一条任务，在弹窗中查看 DAG、共享状态和证据</p></div><span class="badge info" title="${runs.total ?? visibleRuns.length} RUNS">${runs.total ?? visibleRuns.length} 次执行</span></div>${visibleRuns.length ? `<div class="table-wrap"><table><thead><tr><th>任务 ID</th><th>模板</th><th>发起人</th><th>状态</th><th>创建时间</th><th>DAG</th></tr></thead><tbody>${visibleRuns.map(run => `<tr><td class="mono">${esc(run.id)}</td><td>${esc(run.template)}</td><td>${esc(userName(run.initiatedBy))}</td><td>${badge(run.status, runStatusLabel(run.status))}</td><td class="mono">${date(run.createdAt)}</td><td><button class="icon-btn" data-action="view-run" data-id="${esc(run.id)}" aria-label="查看任务 DAG">${icon('eye')}</button></td></tr>`).join('')}</tbody></table></div>` : empty('还没有 Agent 任务', '点击“新建任务”选择巡检、受控写入或自定义 DAG。', 'bot')}</section>`;
   }
   const agentFilterBar = state.agentView === 'registry'
     ? filterBar('agents', [{ type: 'search', name: 'query', label: '搜索 Agent', placeholder: '搜索名称、ID、角色或职责' }, { name: 'role', label: '全部角色', options: baseOptions('agent_role') }, { name: 'department', label: '全部部门', options: state.bootstrap.departments.map(dept => [dept.id, dept.name]) }, { name: 'status', label: '全部状态', options: baseOptions('enabled_status') }], visibleAgents.length, agents.total ?? visibleAgents.length)

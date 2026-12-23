@@ -206,7 +206,7 @@ export async function enterpriseSmoke(origin) {
     await page.goto(origin);
     await page.getByLabel("密码", { exact: true }).fill("Demo@12345");
     await page.getByRole("button", { name: "登录工作台", exact: true }).click();
-    await page.getByText("Native · 本地演示").waitFor();
+    await page.getByText("演示环境").waitFor();
     const click = name => page.getByRole("button", { name, exact: true }).click();
     await click("服务与接口");
     await page.getByText("本地 ERP 沙箱", { exact: true }).waitFor();

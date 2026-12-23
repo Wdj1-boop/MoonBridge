@@ -2428,3 +2428,8 @@ dialog.drawer:has(nav) nav button { margin: 0; }
   .bar .refresh-text { display: none; }
   .bar .refresh-data { width: 44px; min-width: 44px; padding: 0; justify-content: center; }
 }
+
+/* P3 sign-in and breadcrumb polish */
+.crumb-home { padding: 4px 6px; color: var(--soft); background: transparent; border: 0; border-radius: 6px; font-size: 13px; }
+.crumb-home:hover, .crumb-home:focus-visible { color: var(--mint); }
+.sso-entry { display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; }

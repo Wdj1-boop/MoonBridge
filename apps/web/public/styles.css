@@ -162,3 +162,11 @@
 .org-inline-editor label { font-size: 11px; }
 .pager,
 .pagination { font-size: 12px; }
+
+/* P3-02 setup step SVG state icons and screen-reader text */
+.visually-hidden{position:absolute!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;overflow:hidden!important;clip:rect(0 0 0 0)!important;white-space:nowrap!important;border:0!important}
+.nav-step-state{display:inline-grid;place-items:center;min-width:18px;min-height:18px}
+.nav-step-state svg{display:block;width:14px;height:14px}
+.nav-step-state[data-status="complete"]{color:var(--accent)}
+.nav-step-state[data-status="locked"]{color:var(--amber)}
+.nav-step-state[data-status="stale"]{color:var(--danger)}
