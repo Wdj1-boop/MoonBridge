@@ -58,22 +58,22 @@
     <div class="login-hero">
       <div class="brand brand-large"><span class="brand-mark"><svg><use href="#i-logo"/></svg></span><span>MoonBridge<span class="brand-dot">.</span></span></div>
       <div class="hero-copy">
-        <span class="eyebrow"><span class="pulse-dot"></span> AGENT ACCESS CONTROL</span>
+        <span class="eyebrow"><span class="pulse-dot"></span> 企业业务与 AI 权限治理</span>
         <h1>让每一次 Agent 调用<br>都<span>有据可查。</span></h1>
         <p>把老系统能力转化为受控工具。统一业务接入、部门与人员授权、多 Agent 协作和全链路审计。</p>
       </div>
       <div class="hero-flow" aria-label="访问控制流程示意">
-        <div class="flow-node"><svg><use href="#i-user"/></svg><span>人员身份</span><small>User identity</small></div>
+        <div class="flow-node"><svg><use href="#i-user"/></svg><span>人员身份</span><small>登录身份</small></div>
         <div class="flow-link"><span></span><svg><use href="#i-arrow"/></svg></div>
-        <div class="flow-node active"><svg><use href="#i-shield"/></svg><span>策略网关</span><small>Policy gateway</small></div>
+        <div class="flow-node active"><svg><use href="#i-shield"/></svg><span>策略网关</span><small>策略网关</small></div>
         <div class="flow-link"><span></span><svg><use href="#i-arrow"/></svg></div>
-        <div class="flow-node"><svg><use href="#i-bot"/></svg><span>协作 Agent</span><small>Controlled tools</small></div>
+        <div class="flow-node"><svg><use href="#i-bot"/></svg><span>协作 Agent</span><small>受控工具</small></div>
       </div>
       <div class="hero-proof"><span><svg><use href="#i-check"/></svg> 默认拒绝</span><span><svg><use href="#i-check"/></svg> 双重授权</span><span><svg><use href="#i-check"/></svg> 行级隔离</span></div>
     </div>
     <div class="login-panel">
       <div class="login-card">
-        <div class="login-card-head"><span class="mini-label">WELCOME BACK</span><h2>进入控制台</h2><p>验证真实业务与 Agent 权限闭环</p></div>
+        <div class="login-card-head"><span class="mini-label">企业业务工作台</span><h2>进入控制台</h2><p>验证真实业务与 Agent 权限闭环</p></div>
         <form id="login-form" class="form-stack">
           <label>用户名<input name="username" autocomplete="username" value="admin" required></label>
           <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
@@ -147,7 +147,7 @@
     </div>
   </div>
 
-  <dialog id="modal" class="modal"><div class="modal-head"><div><span class="mini-label" id="modal-eyebrow">MOONBRIDGE</span><h2 id="modal-title"></h2></div><button class="icon-btn" data-action="close-modal" aria-label="关闭对话框"><svg><use href="#i-x"/></svg></button></div><div id="modal-body" class="modal-body"></div></dialog>
+  <dialog id="modal" class="modal"><div class="modal-head"><div><span class="mini-label" id="modal-eyebrow" hidden>操作面板</span><h2 id="modal-title"></h2></div><button class="icon-btn" data-action="close-modal" aria-label="关闭对话框"><svg><use href="#i-x"/></svg></button></div><div id="modal-body" class="modal-body"></div></dialog>
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
   <script type="module" src="/app.js"></script>
 </body>

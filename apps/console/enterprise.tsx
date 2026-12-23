@@ -138,7 +138,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
     {!catalog.services.length && <Empty title="尚未登记服务">先新增服务，再按模块登记接口。</Empty>}
     {debug.interfaceId && <Modal title={`接口契约调试 · ${catalog.interfaces.find((item: any) => item.id === debug.interfaceId)?.name || "未选择"}`} close={() => setDebug({ interfaceId: "", input: "{}" })}>
     <div className="debug-panel debug-modal">
-      <div><span className="eyebrow">CONTRACT INVOCATION</span><h3>接口契约调试</h3></div>
+      <div><span className="eyebrow">契约调用</span><h3>接口契约调试</h3></div>
       <label>选择接口<select value={debug.interfaceId} onChange={e => setDebug({ ...debug, interfaceId: e.target.value })}><option value="">请选择</option>{catalog.interfaces.map((item: any) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select></label>
       <label>请求参数 JSON<textarea className="code-input" rows={7} value={debug.input} onChange={e => setDebug({ ...debug, input: e.target.value })} /></label>
       <div className="entity-actions"><button className="primary" disabled={!debug.interfaceId} onClick={() => run(async () => { const response = await api("integration/invoke", { interfaceId: debug.interfaceId, input: parse(debug.input) }); const completed = response.runId ? await waitForResource(api, "runs/" + response.runId) : response; setResult(pretty(completed)); })}><Play />执行权限校验并调用</button></div>

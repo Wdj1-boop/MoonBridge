@@ -24,6 +24,7 @@ EXPOSE 8321
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8321/ready || exit 1
 CMD ["/app/api"]
 FROM ${NODE_IMAGE} AS webbuild
+ARG VITE_SSO_LOGIN_URL
 WORKDIR /ui
 COPY apps/console/package*.json ./
 RUN npm ci --no-audit

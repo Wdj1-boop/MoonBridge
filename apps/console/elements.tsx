@@ -820,7 +820,7 @@ export function Frame({
               <button type="button" className="crumb-home" onClick={() => go("AI 助手")}>
                 企业工作台
               </button>
-            )
+            )}
           </div>
           <div className="actions">
             {demo && <small className="demoFlag">演示环境</small>}

@@ -43,6 +43,8 @@ npm --prefix apps/console ci
 npm --prefix apps/console run build
 ```
 
+构建控制台时如需在非演示登录页显示企业单点登录入口，可在执行 `npm --prefix apps/console run build` 前设置 `VITE_SSO_LOGIN_URL`（完整登录地址，页面会自动追加当前 `redirect` 回跳参数）。该变量编译进静态产物，修改后需重新构建；Docker/Compose 构建将同名构建参数传给 `web` 阶段。未配置时非演示登录页仅保留“重新连接”入口。
+
 ## 二、数据库准备
 
 1. 使用企业维护的 PostgreSQL，建立独立 UTF-8 数据库。启用加密备份、传输加密与访问控制。禁止业务用户直连。迁移在维护窗口由专用迁移管理员执行。003 需要管理角色权限。在共享集群先检查同名 mb_runtime 角色归属和权限。该角色不应拥有其他库的业务权限。

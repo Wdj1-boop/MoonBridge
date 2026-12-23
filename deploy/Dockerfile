@@ -22,6 +22,7 @@ COPY --from=compiler /out/ /app/
 USER 65532:65532
 CMD ["/app/api"]
 FROM ${NODE_IMAGE} AS webbuild
+ARG VITE_SSO_LOGIN_URL
 WORKDIR /ui
 COPY apps/console/package*.json ./
 RUN npm ci --no-audit

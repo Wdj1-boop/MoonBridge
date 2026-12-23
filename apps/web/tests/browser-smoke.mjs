@@ -28,8 +28,13 @@ const chromePath = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Ap
 const browser = await chromium.launch({ executablePath: fs.existsSync(chromePath) ? chromePath : undefined, headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
 const errors = [];
+let allowExpected503 = false;
 page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
-page.on('console', message => { if (message.type() === 'error' && !message.text().includes('favicon')) errors.push(`console: ${message.text()}`); });
+page.on('console', message => {
+  if (message.type() !== 'error' || message.text().includes('favicon')) return;
+  if (allowExpected503 && message.text().includes('503')) return;
+  errors.push(`console: ${message.text()}`);
+});
 const assert = async (condition, message) => { if (!await condition) throw new Error(message); };
 const results = [];
 async function capture(options) {
@@ -317,7 +322,7 @@ try {
   await assert(page.locator('#user-trigger').getAttribute('aria-expanded').then(value => value === 'false'), 'User dropdown aria-expanded should reset');
   await page.locator('#user-trigger').click();
   await page.locator('#user-dropdown:not([hidden])').waitFor();
-  await page.locator('h1').first().click();
+  await page.locator('#main-content h1').first().click();
   await assert(page.locator('#user-dropdown').isHidden(), 'User dropdown should close on outside click');
   results.push('user-dropdown-keyboard');
 
@@ -364,6 +369,7 @@ try {
   await page.locator('.nav-item[data-route="overview"]').click();
   await page.locator('#main-content h1').waitFor();
   const preservedText = (await page.locator('#main-content').innerText()).slice(0, 80);
+  allowExpected503 = true;
   await page.route('**/api/overview', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'ERP_GATEWAY_TIMEOUT', message: 'socket hang up (upstream 10.0.0.12:8080)' } }) }));
   await page.locator('.topbar [data-action="refresh-route"]').click();
   await page.locator('#route-warning').waitFor();
@@ -372,6 +378,7 @@ try {
   await assert(warningText.includes('ERP 网关请求超时'), `Route warning did not use friendly message: ${warningText}`);
   await assert((await page.locator('#main-content').innerText()).includes(preservedText), 'Refresh failure should preserve existing content');
   await page.unroute('**/api/overview');
+  allowExpected503 = false;
   await page.locator('#route-warning [data-action="refresh-route"]').click();
   await page.locator('#route-warning').waitFor({ state: 'hidden' });
   results.push('route-error-friendly-warning');
