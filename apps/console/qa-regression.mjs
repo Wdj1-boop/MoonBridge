@@ -144,17 +144,34 @@ try {
       assert.equal(error.message.includes("connect ERPUSER"), false);
       return true;
     });
-    process.env.PATH = previousPath;
-    delete process.env.MB_T100_SQLPLUS_ENABLED;
     const token = randomUUID() + randomUUID();
     const worker = createRemoteWorker(token);
     const port = await freePort();
     await new Promise(resolve => worker.listen(port, "127.0.0.1", resolve));
     children.push(worker);
-    const response = await fetch(`http://127.0.0.1:${port}/snapshot`, { method: "PUT", headers: { Authorization: `Bearer ${token}` } });
+    const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    let response = await fetch(`http://127.0.0.1:${port}/snapshot`, { method: "PUT", headers: auth });
     assert.equal(response.status, 405);
+    response = await fetch(`http://127.0.0.1:${port}/snapshot`, { method: "POST", headers: auth, body: "{bad json" });
+    assert.equal(response.status, 422);
+    assert.equal((await response.json()).error, "REMOTE_WORKER_BODY_INVALID");
+    response = await fetch(`http://127.0.0.1:${port}/snapshot`, { method: "POST", headers: auth, body: JSON.stringify({ sourceType: "unsupported", privateKey: source.privateKey }) });
+    assert.equal(response.status, 422);
+    assert.equal((await response.json()).error, "REMOTE_SOURCE_TYPE_INVALID");
+    response = await fetch(`http://127.0.0.1:${port}/test`, { method: "POST", headers: auth, body: JSON.stringify(source) });
+    assert.equal(response.status, 422);
+    const failed = await response.json();
+    assert.equal(failed.error.includes(source.privateKey), false);
+    assert.equal(failed.error.includes("connect ERPUSER"), false);
+    response = await fetch(`http://127.0.0.1:${port}/snapshot`, { method: "POST", headers: auth, body: "x".repeat(2 * 1024 * 1024 + 1) });
+    assert.equal(response.status, 413);
+    assert.equal((await response.json()).error, "REMOTE_WORKER_BODY_LIMIT");
+    response = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(response.status, 200);
     await new Promise(resolve => worker.close(resolve));
-    pass("SQLPlus injection, redaction and worker method checks");
+    process.env.PATH = previousPath;
+    delete process.env.MB_T100_SQLPLUS_ENABLED;
+    pass("SQLPlus injection, redaction and worker error handling");
   }
   // T100 adapter declares its real auth mode and validates the complete input schema.
   {

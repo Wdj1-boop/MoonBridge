@@ -499,21 +499,26 @@ export async function scanSource(source) {
 
 async function readJson(req) {
   let body = "";
+  let tooLarge = false;
   for await (const chunk of req) {
+    if (tooLarge) continue;
+    if (body.length + chunk.length > 2 * 1024 * 1024) { tooLarge = true; body = ""; continue; }
     body += chunk;
-    if (body.length > 2 * 1024 * 1024) { const error = Error("REMOTE_WORKER_BODY_LIMIT"); error.statusCode = 413; throw error; }
   }
-  return JSON.parse(body || "{}");
+  if (tooLarge) { const error = Error("REMOTE_WORKER_BODY_LIMIT"); error.statusCode = 413; throw error; }
+  try { return JSON.parse(body || "{}"); } catch { throw Error("REMOTE_WORKER_BODY_INVALID"); }
 }
 export function createRemoteWorker(token) {
   if (!token || token.length < 32) throw Error("MB_REMOTE_WORKER_TOKEN must contain at least 32 characters");
   return http.createServer(async (req, res) => {
     const send = (status, value) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
+    let source = null;
     try {
       if (req.url === "/health" && req.method === "GET") return send(200, { status: "ok", service: "MoonBridge Remote Worker" });
       if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: "REMOTE_WORKER_UNAUTHORIZED" });
       if (req.method !== "POST") return send(405, { error: "REMOTE_WORKER_METHOD_NOT_ALLOWED" });
-      const source = await readJson(req);
+      source = await readJson(req);
+      if (!source || typeof source !== "object" || Array.isArray(source)) throw Error("REMOTE_WORKER_BODY_INVALID");
       if (req.url === "/test") {
         const result = await scanSource(source);
         return send(200, { healthy: true, services: result.dockerServices, filesScanned: result.filesScanned, interfacesFound: result.interfacesFound });
@@ -521,7 +526,14 @@ export function createRemoteWorker(token) {
       if (req.url === "/snapshot") return send(200, await scanSource(source));
       return send(404, { error: "REMOTE_WORKER_NOT_FOUND" });
     } catch (error) {
-      return send(error.statusCode || 422, { error: redact(error.message || error, [source?.privateKey]) });
+      const status = Number.isInteger(error?.statusCode) ? error.statusCode : 422;
+      const detail = error instanceof Error ? error.message : String(error || "REMOTE_WORKER_FAILED");
+      try {
+        if (res.headersSent) res.end();
+        else send(status, { error: redact(detail, [source?.privateKey]) });
+      } catch {
+        res.destroy();
+      }
     }
   });
 }
