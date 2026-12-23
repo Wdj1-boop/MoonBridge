@@ -13,7 +13,7 @@
     "start:legacy": "node apps/web/server.mjs",
     "test:local": "node apps/console/isolated-local-test.mjs",
     "test": "node --test --test-concurrency=1 apps/web/tests/*.test.mjs",
-    "test:console": "node --test --test-concurrency=1 apps/console/migrations.test.mjs",
+    "test:console": "node --test --test-concurrency=1 apps/console/migrations.test.mjs && node apps/console/qa-regression.mjs",
     "test:migrations": "node apps/console/migration-verify.mjs",
     "test:legacy-import": "node apps/console/legacy-import-verify.mjs",
     "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js",
