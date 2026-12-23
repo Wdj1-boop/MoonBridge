@@ -143,3 +143,25 @@ small { font-size: 12px; }
 .remote-result-row code { font-size: 12px; }
 .result-block, .run-card pre { font-size: 12px; }
 .scan-contract pre, .step-item pre, .shared-state pre { font-size: 12px; }
+
+/* P2-08 remaining Native micro text: model, identity, toast and panel helpers */
+aside .brand span,
+.model-selected-chip,
+.identity-section-label small,
+.identity-security-note,
+.model-multiselect-summary > button,
+.identity-write-state small,
+.bar .actions > .badge { font-size: 11px; }
+.assistant-planner,
+.model-provider-head small,
+.model-discovery-inline small,
+.model-multiselect-summary,
+.attachment-copy small,
+.attachment-preview-meta small,
+.assistant-failure small,
+.panel-warning small,
+.panel-error-copy small,
+.toast-copy small,
+.tenant small,
+.identity-trigger-copy small,
+.identity-options small { font-size: 12px; }

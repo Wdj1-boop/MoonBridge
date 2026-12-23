@@ -364,6 +364,15 @@ try {
     const box = await legacyNav.nth(i).boundingBox();
     await assert(box && box.y >= 0 && box.y + box.height <= 900, `Legacy navigation item ${i} should be visible at 1440x900: ${JSON.stringify(box)}`);
   }
+  const legacyTypeScale = await page.evaluate(() => ({
+    navSection: parseFloat(getComputedStyle(document.querySelector('.nav-section')).fontSize),
+    tenantSmall: parseFloat(getComputedStyle(document.querySelector('.tenant-card small')).fontSize),
+    userRole: parseFloat(getComputedStyle(document.querySelector('.user-trigger-copy small')).fontSize),
+  }));
+  await assert(legacyTypeScale.navSection >= 11, `Legacy nav section text should be >= 11px: ${JSON.stringify(legacyTypeScale)}`);
+  await assert(legacyTypeScale.tenantSmall >= 12, `Legacy tenant caption should be >= 12px: ${JSON.stringify(legacyTypeScale)}`);
+  await assert(legacyTypeScale.userRole >= 12, `Legacy user role caption should be >= 12px: ${JSON.stringify(legacyTypeScale)}`);
+  results.push('legacy-type-scale');
   results.push('legacy-sidebar-compact');
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('.nav-item[data-route="overview"]').click();

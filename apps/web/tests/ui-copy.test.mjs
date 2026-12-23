@@ -84,3 +84,43 @@ test('remote scan WSDL placeholder matches the https endpoint contract', () => {
   assert.ok(remoteScan.includes('https://erp.example.com/service'));
   assert.ok(!remoteScan.includes('service?wsdl'), 'WSDL endpoint placeholder must not include a query string');
 });
+
+test('minimum legible type scale is enforced in both consoles', () => {
+  const effectiveFontSize = (css, selector) => {
+    let found = null;
+    for (const chunk of css.split('}')) {
+      const brace = chunk.lastIndexOf('{');
+      if (brace < 0) continue;
+      const head = chunk.slice(0, brace);
+      const previousBrace = head.lastIndexOf('{');
+      const selectorList = head.slice(previousBrace + 1).replace(/\/\*[\s\S]*?\*\//g, '').split(',').map(part => part.trim());
+      if (!selectorList.includes(selector)) continue;
+      const matches = [...chunk.slice(brace + 1).matchAll(/font-size:\s*([0-9]+)px/g)];
+      if (matches.length) found = Number(matches[matches.length - 1][1]);
+    }
+    return found;
+  };
+  const legacy = read('apps/web/public/styles.css');
+  const legacyExpectations = [
+    ['.nav-section', 11], ['.sidebar-meta', 11], ['.login-footer', 11], ['.version-badge', 11],
+    ['.tenant-card small', 12], ['.chat-session-item small', 12], ['.org-inline-editor>p', 12],
+    ['.setup-progress-current', 12], ['.middleware-detail', 11], ['.error-details', 12],
+    ['.filter-bar select', 13], ['.org-inline-editor input', 13], ['.list-pagination select', 13],
+    ['.business-type-select>span', 11], ['.chat-session-select small', 12],
+  ];
+  for (const [selector, minimum] of legacyExpectations) {
+    const size = effectiveFontSize(legacy, selector);
+    assert.ok(size >= minimum, `Legacy ${selector} should render at >= ${minimum}px, got ${size}px`);
+  }
+  const refinements = read('apps/console/refinements.css');
+  const nativeExpectations = [
+    ['.assistant-planner', 12], ['.model-provider-head small', 12], ['.model-selected-chip', 11],
+    ['.attachment-copy small', 12], ['.assistant-failure small', 12], ['.identity-write-state small', 11],
+    ['.panel-warning small', 12], ['.toast-copy small', 12], ['.tenant small', 12],
+    ['.identity-trigger-copy small', 12], ['.identity-security-note', 11], ['.model-multiselect-summary', 12],
+  ];
+  for (const [selector, minimum] of nativeExpectations) {
+    const size = effectiveFontSize(refinements, selector);
+    assert.ok(size >= minimum, `Native ${selector} should render at >= ${minimum}px, got ${size}px`);
+  }
+});

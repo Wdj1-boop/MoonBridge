@@ -291,6 +291,14 @@ export async function smoke(origin) {
         const box = await desktopNav.nth(i).boundingBox();
         assert.ok(box && box.y >= 0 && box.y + box.height <= 900, `Navigation item ${i} should be fully visible at 1440x900: ${JSON.stringify(box)}`);
       }
+      const nativeTypeScale = await page.evaluate(() => ({
+        tenantSmall: parseFloat(getComputedStyle(document.querySelector(".tenant small")).fontSize),
+        identityCopy: parseFloat(getComputedStyle(document.querySelector(".identity-trigger-copy small")).fontSize),
+        navLabel: parseFloat(getComputedStyle(document.querySelector(".navLabel")).fontSize),
+      }));
+      assert.ok(nativeTypeScale.tenantSmall >= 12, `Native tenant caption should be >= 12px: ${JSON.stringify(nativeTypeScale)}`);
+      assert.ok(nativeTypeScale.identityCopy >= 12, `Native identity caption should be >= 12px: ${JSON.stringify(nativeTypeScale)}`);
+      assert.ok(nativeTypeScale.navLabel >= 11, `Native navigation section label should be >= 11px: ${JSON.stringify(nativeTypeScale)}`);
       await page.setViewportSize({ width: 390, height: 844 });
       await click("展开导航");
       const mobileNav = page.getByRole("dialog", { name: "工作台导航" }).getByRole("navigation").getByRole("button");
