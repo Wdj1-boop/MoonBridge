@@ -32,7 +32,8 @@ for (const [method, path, summary, asynchronous = false] of routes) {
 }
 const output = YAML.stringify(document, { lineWidth: 0 });
 if (process.argv.includes("--check")) {
-  if (fs.readFileSync(file, "utf8") !== output) throw Error("OpenAPI is stale; run node deploy/generate-openapi.mjs");
+  const normalize = value => value.replaceAll("\r\n", "\n");
+  if (normalize(fs.readFileSync(file, "utf8")) !== normalize(output)) throw Error("OpenAPI is stale; run node deploy/generate-openapi.mjs");
   console.log("OpenAPI complete and current:", Object.keys(document.paths).length, "paths");
 } else {
   fs.writeFileSync(file, output);
