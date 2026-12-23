@@ -53,11 +53,32 @@ const run = (command, args, options = {}) => new Promise((resolve, reject) => {
   child.on("close", code => code === 0 ? finish(null, output) : finish(Error("REMOTE_COMMAND_FAILED:" + redact(output.slice(-1200), options.redact || []))));
 });
 
+const sourcePort = source => {
+  const raw = source?.port;
+  const port = raw === undefined || raw === null || raw === "" ? 22 : Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("REMOTE_PORT_INVALID");
+  return port;
+};
+const validGitRef = value => {
+  const ref = String(value || "");
+  if (!ref) return true;
+  if (ref.length > 255 || ref === "@") return false;
+  if (CONTROL_CHARS.test(ref) || ref.includes(" ") || ref.includes("..") || ref.includes("@{")) return false;
+  if (ref.startsWith("-") || ref.startsWith("/") || ref.endsWith("/") || ref.endsWith(".") || ref.includes("//")) return false;
+  if (/[~^:?*\[\\]/.test(ref)) return false;
+  return ref.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));
+};
+const validGitRepository = value => {
+  const repository = String(value || "");
+  return (repository.startsWith("git@") || repository.startsWith("ssh://")) && repository.length > 4 && !CONTROL_CHARS.test(repository) && !repository.includes(" ");
+};
 function sshFiles(directory, source) {
   if (!source.privateKey || !source.knownHosts) throw Error("SSH_PRIVATE_KEY_AND_HOST_REQUIRED");
   if (!/^[a-z_][a-z0-9_-]*$/i.test(String(source.username || ""))) throw Error("REMOTE_USERNAME_INVALID");
   if (!/^[a-z0-9._:-]+$/i.test(String(source.host || "")) || String(source.host).startsWith("-")) throw Error("REMOTE_HOST_INVALID");
-  if (CONTROL_CHARS.test(String(source.rootPath || ""))) throw Error("REMOTE_PATH_INVALID");
+  const rootPath = String(source.rootPath || "");
+  if (rootPath.length > 500 || CONTROL_CHARS.test(rootPath) || rootPath.includes("..") || (source.sourceType === "sftp" && (!rootPath.trim() || rootPath.includes(" ")))) throw Error("REMOTE_PATH_INVALID");
+  sourcePort(source);
   const hosts = path.join(directory, "known-hosts");
   fs.writeFileSync(hosts, source.knownHosts, { mode: 0o600 });
   if (source.privateKey.startsWith("password:")) {
@@ -74,9 +95,9 @@ function sshFiles(directory, source) {
 
 export function gitCloneArgs(source, destination) {
   const repository = String(source.repository || "");
-  if (!repository || CONTROL_CHARS.test(repository)) throw Error("REMOTE_REPOSITORY_INVALID");
+  if (!repository || !validGitRepository(repository)) throw Error("REMOTE_REPOSITORY_INVALID");
   const ref = String(source.repoRef || "");
-  if (ref.length > 255 || CONTROL_CHARS.test(ref) || /\s/.test(ref) || ref.startsWith("-") || ref.includes("..")) throw Error("REMOTE_REF_INVALID");
+  if (!validGitRef(ref)) throw Error("REMOTE_REF_INVALID");
   return ["clone", "--depth", "1", "--single-branch", "--filter=blob:none", ...(ref ? [`--branch=${ref}`] : []), "--", repository, destination];
 }
 
@@ -88,6 +109,7 @@ async function acquire(source, directory) {
     return { root: fs.realpathSync(root), commitSha: "" };
   }
   const credentials = sshFiles(directory, source);
+  const port = sourcePort(source);
   const passwordAuth = !!credentials.password;
   if (source.sourceType === "git_ssh" && passwordAuth) throw Error("GIT_SSH_KEY_REQUIRED");
   const optionList = [
@@ -111,7 +133,7 @@ async function acquire(source, directory) {
     // Never recursively download an ERP installation. Discover a bounded candidate
     // list remotely, then fetch only small text files needed for static analysis.
     const command = remoteFindCommand(source.rootPath);
-    const listing = await run("ssh", [...(credentials.key ? ["-i", credentials.key] : []), "-p", String(source.port || 22), ...optionArgs, "-l", source.username, source.host, command], { env: environment, timeout: 60000, maxOutput: 4 * 1024 * 1024 });
+    const listing = await run("ssh", [...(credentials.key ? ["-i", credentials.key] : []), "-p", String(port), ...optionArgs, "-l", source.username, source.host, command], { env: environment, timeout: 60000, maxOutput: 4 * 1024 * 1024 });
     const selected = selectRemoteFiles(listing);
     if (!selected.length) throw Error("REMOTE_PROJECT_EMPTY");
     const root = source.rootPath.replace(/\/+$/, "") || "/";
@@ -123,7 +145,7 @@ async function acquire(source, directory) {
     }).join("\n") + "\n";
     // OpenSSH batch mode disables password authentication. Password sessions
     // consume the same commands through stdin; key sessions retain -b safety.
-    const args = [...(passwordAuth ? [] : ["-b", "-"]), ...(credentials.key ? ["-i", credentials.key] : []), "-P", String(source.port || 22), ...optionArgs, `${source.username}@${source.host}`];
+    const args = [...(passwordAuth ? [] : ["-b", "-"]), ...(credentials.key ? ["-i", credentials.key] : []), "-P", String(port), ...optionArgs, `${source.username}@${source.host}`];
     await run("sftp", args, { input: batch, env: environment, timeout: 180000 });
     for (const file of selected) {
       const local = path.join(destination, ...file.path.split("/"));
@@ -349,15 +371,22 @@ function codeEvidence(files) {
 
 function remoteDocumentRequest(url, source, suffix = "") {
   return new Promise((resolve, reject) => {
-    let target;
+    let base;
     try {
-      target = suffix ? new URL(suffix, url.endsWith("/") ? url : url + "/") : new URL(url);
+      base = new URL(url);
     } catch {
       return reject(Error("T100_URL_INVALID"));
     }
-    if (target.protocol !== "http:" && target.protocol !== "https:") return reject(Error("T100_URL_INVALID"));
-    if (target.protocol === "http:" && !["127.0.0.1", "localhost", "::1"].includes(target.hostname) && process.env.MB_MODE === "production") {
+    if (base.username || base.password || base.search || base.hash) return reject(Error("T100_ENDPOINT_INVALID"));
+    if (base.protocol !== "http:" && base.protocol !== "https:") return reject(Error("T100_URL_INVALID"));
+    if (base.protocol === "http:" && !["127.0.0.1", "localhost", "::1"].includes(base.hostname) && process.env.MB_MODE === "production") {
       return reject(Error("T100_HTTPS_REQUIRED"));
+    }
+    let target;
+    try {
+      target = suffix ? new URL(suffix, base.href.endsWith("/") ? base.href : base.href + "/") : base;
+    } catch {
+      return reject(Error("T100_URL_INVALID"));
     }
     if (source.privateKey && CONTROL_CHARS.test(String(source.privateKey))) return reject(Error("T100_CONNECTION_PARAMETER_INVALID:token"));
     const client = target.protocol === "https:" ? https : http;

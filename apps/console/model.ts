@@ -181,6 +181,7 @@ const titles: Record<string, string> = {
   INTERFACE_ADAPTER_REQUIRED: "该 T100 接口需要 Genero SOAP 适配器和已验证地址，当前未执行调用",
   INTERFACE_HTTP_STATUS: "上游接口返回异常状态，请管理员核对地址、协议和授权",
   IMPORT_MODEL_INVALID: "大模型未返回有效的扫描文档，请调整文档后重试",
+  IMPORT_DESCRIPTION_LIMIT: "接口描述内容超过长度限制",
   IMPORT_SCHEMA_VERSION: "扫描文档版本不受支持，请下载最新规则",
   IMPORT_INTERFACE_LIMIT: "扫描文档必须包含 1 至 100 个接口",
   IMPORT_INTERFACE_DUPLICATE: "扫描文档包含重复接口，请检查后重试",
@@ -199,6 +200,16 @@ const titles: Record<string, string> = {
   REMOTE_TOOL_UNAVAILABLE: "远程扫描主机缺少所需命令或工具",
   REMOTE_COMMAND_TIMEOUT: "远程扫描命令执行超时",
   REMOTE_COMMAND_FAILED: "远程扫描命令执行失败，请检查连接和项目内容",
+  REMOTE_ROOT_NOT_FOUND: "远程项目目录不存在或无权限访问",
+  GIT_SSH_KEY_REQUIRED: "Git SSH 扫描必须使用私钥认证，请配置 SSH 私钥",
+  REMOTE_REF_INVALID: "Git 分支或标签名称格式不正确",
+  T100_ENDPOINT_INVALID: "T100 服务接口地址格式不正确，请使用 HTTPS 地址",
+  REMOTE_WORKER_RESPONSE_LIMIT: "远程扫描 Worker 返回内容超过大小限制",
+  REMOTE_WORKER_BODY_INVALID: "远程扫描 Worker 请求内容格式不正确",
+  REMOTE_WORKER_BODY_LIMIT: "远程扫描 Worker 请求内容超过大小限制",
+  REMOTE_WORKER_UNAUTHORIZED: "远程扫描 Worker 身份认证失败，请检查令牌配置",
+  REMOTE_WORKER_METHOD_NOT_ALLOWED: "远程扫描 Worker 不支持当前请求方式",
+  REMOTE_WORKER_NOT_FOUND: "远程扫描 Worker 接口不存在",
   REMOTE_SNAPSHOT_INCOMPLETE: "项目快照不完整，请重新扫描",
   REMOTE_USERNAME_INVALID: "SSH 用户名格式不正确",
   T100_SQLPLUS_DISABLED: "当前容器未启用 SQL*Plus 连接方式，请改用 T100 适配器或 WebService",
@@ -214,6 +225,9 @@ const titles: Record<string, string> = {
   T100_URL_INVALID: "T100 服务地址无效，请使用 HTTP 或 HTTPS 地址",
   REMOTE_SOURCE_NOT_FOUND: "远程项目配置不存在或不在当前部门",
   REMOTE_SOURCE_DISABLED: "远程项目配置已停用",
+  REMOTE_CONFIG_EXISTS: "相同来源的远程项目配置已存在",
+  REMOTE_RULE_LIMIT: "包含或排除规则最多各 20 条",
+  REMOTE_CREDENTIAL_LIMIT: "SSH 私钥或 known_hosts 内容超过长度限制",
   REMOTE_SOURCE_TYPE_INVALID: "远程项目来源类型不受支持",
   REMOTE_PATH_INVALID: "项目目录包含不安全路径",
   REMOTE_REPOSITORY_INVALID: "Git SSH 仓库地址格式不正确",
@@ -225,6 +239,8 @@ const titles: Record<string, string> = {
   REMOTE_SCAN_NOT_FOUND: "扫描任务不存在或不在当前部门",
   REMOTE_SCAN_CANCELLED: "扫描任务已取消",
   REMOTE_SCAN_STATE_CHANGED: "扫描任务状态已变化，请刷新后重试",
+  REMOTE_RESULT_NOT_FOUND: "远程扫描结果不存在或不在当前部门",
+  REMOTE_RESULT_ACTION_INVALID: "扫描结果仅支持启用或停用操作",
   WRITE_PAUSED: "写入已暂停",
   KEY_CONFLICT: "请求与已有操作冲突",
   CONFLICT: "操作冲突，请刷新后重试",
@@ -278,6 +294,7 @@ export const errorLabel = (k: string) => {
   const code = k.split(":")[0];
   if (titles[k]) return titles[k];
   if (titles[code]) return titles[code];
+  if (code.startsWith("T100_HTTP_")) return "T100 服务返回异常状态，请检查地址和授权";
   return /^[A-Z][A-Z0-9_]*$/.test(code) ? "操作未成功，请稍后重试或联系管理员" : k;
 };
 export type ErrorInfo = { message: string; detail: string };

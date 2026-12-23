@@ -60,3 +60,27 @@ test('legacy chat composer has accessible name and worker error codes are locali
   }
   assert.ok(model.includes('const code = k.split(":")[0]'));
 });
+
+test('remote scan and worker error codes are localized in both consoles', () => {
+  const model = read('apps/console/model.ts');
+  const app = read('apps/web/public/app.js');
+  const codes = [
+    'GIT_SSH_KEY_REQUIRED', 'REMOTE_REF_INVALID', 'REMOTE_ROOT_NOT_FOUND', 'T100_ENDPOINT_INVALID',
+    'REMOTE_WORKER_RESPONSE_LIMIT', 'REMOTE_WORKER_BODY_INVALID', 'REMOTE_WORKER_BODY_LIMIT',
+    'REMOTE_WORKER_UNAUTHORIZED', 'REMOTE_WORKER_METHOD_NOT_ALLOWED', 'REMOTE_WORKER_NOT_FOUND',
+    'REMOTE_CONFIG_EXISTS', 'REMOTE_RULE_LIMIT', 'REMOTE_CREDENTIAL_LIMIT', 'REMOTE_RESULT_NOT_FOUND',
+    'REMOTE_RESULT_ACTION_INVALID', 'IMPORT_DESCRIPTION_LIMIT',
+  ];
+  for (const code of codes) {
+    assert.ok(model.includes(`  ${code}:`), `model.ts should map ${code}`);
+    assert.ok(app.includes(`  ${code}:`), `app.js should map ${code}`);
+  }
+  assert.ok(model.includes('code.startsWith("T100_HTTP_")'), 'model.ts should localize T100 HTTP status codes');
+  assert.ok(app.includes('/^T100_HTTP_/'), 'app.js should localize T100 HTTP status codes');
+});
+
+test('remote scan WSDL placeholder matches the https endpoint contract', () => {
+  const remoteScan = read('apps/console/RemoteScan.tsx');
+  assert.ok(remoteScan.includes('https://erp.example.com/service'));
+  assert.ok(!remoteScan.includes('service?wsdl'), 'WSDL endpoint placeholder must not include a query string');
+});

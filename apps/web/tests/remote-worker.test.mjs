@@ -55,3 +55,28 @@ test("git ssh scans reject password credentials and invalid refs before spawning
     },
   );
 });
+
+test("git ref validation mirrors backend ref rules", () => {
+  for (const ref of ["feature/demo-1.0", "feature@2"]) {
+    const args = gitCloneArgs({ ...baseSource, repoRef: ref }, "/tmp/out");
+    assert.ok(args.includes(`--branch=${ref}`), ref);
+  }
+  for (const ref of [
+    "@", "~main", "main^", "a:b", "a?b", "a*b", "a[b", "a\\b",
+    "/main", "main/", "main.", "a//b", ".hidden", "a/.hidden", "a.lock",
+    "a/b.lock", "a@{b", "a..b", "bad ref", "-main", "a".repeat(256),
+  ]) {
+    assert.throws(() => gitCloneArgs({ ...baseSource, repoRef: ref }, "/tmp/out"), /REMOTE_REF_INVALID/, ref);
+  }
+});
+
+test("repository, sftp credential and endpoint validation fail closed before spawning", async () => {
+  for (const repository of ["https://example.com/team/project.git", "git@example.com:team project.git", "git@"]) {
+    assert.throws(() => gitCloneArgs({ ...baseSource, repository }, "/tmp/out"), /REMOTE_REPOSITORY_INVALID/, repository);
+  }
+  await assert.rejects(scanSource({ ...baseSource, sourceType: "sftp", rootPath: "../secret" }), /REMOTE_PATH_INVALID/);
+  await assert.rejects(scanSource({ ...baseSource, sourceType: "sftp", rootPath: "my project" }), /REMOTE_PATH_INVALID/);
+  await assert.rejects(scanSource({ ...baseSource, sourceType: "sftp", rootPath: "/opt/app", port: 70000 }), /REMOTE_PORT_INVALID/);
+  await assert.rejects(scanSource({ ...baseSource, sourceType: "t100_adapter", repository: "https://user:pass@example.com/" }), /T100_ENDPOINT_INVALID/);
+  await assert.rejects(scanSource({ ...baseSource, sourceType: "t100_adapter", repository: "https://example.com/api?token=1" }), /T100_ENDPOINT_INVALID/);
+});

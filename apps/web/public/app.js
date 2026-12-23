@@ -46,9 +46,26 @@ const friendlyErrorLabels = {
   FORBIDDEN: '当前身份无此权限或访问已被拒绝',
   RATE_LIMITED: '请求过于频繁，请稍后重试',
   SERVICE_UNAVAILABLE: '服务暂时不可用，请稍后重试',
+  REMOTE_ROOT_NOT_FOUND: '远程项目目录不存在或无权限访问',
+  GIT_SSH_KEY_REQUIRED: 'Git SSH 扫描必须使用私钥认证，请配置 SSH 私钥',
+  REMOTE_REF_INVALID: 'Git 分支或标签名称格式不正确',
+  T100_ENDPOINT_INVALID: 'T100 服务接口地址格式不正确，请使用 HTTPS 地址',
+  REMOTE_WORKER_RESPONSE_LIMIT: '远程扫描 Worker 返回内容超过大小限制',
+  REMOTE_WORKER_BODY_INVALID: '远程扫描 Worker 请求内容格式不正确',
+  REMOTE_WORKER_BODY_LIMIT: '远程扫描 Worker 请求内容超过大小限制',
+  REMOTE_WORKER_UNAUTHORIZED: '远程扫描 Worker 身份认证失败，请检查令牌配置',
+  REMOTE_WORKER_METHOD_NOT_ALLOWED: '远程扫描 Worker 不支持当前请求方式',
+  REMOTE_WORKER_NOT_FOUND: '远程扫描 Worker 接口不存在',
+  REMOTE_CONFIG_EXISTS: '相同来源的远程项目配置已存在',
+  REMOTE_RULE_LIMIT: '包含或排除规则最多各 20 条',
+  REMOTE_CREDENTIAL_LIMIT: 'SSH 私钥或 known_hosts 内容超过长度限制',
+  REMOTE_RESULT_NOT_FOUND: '远程扫描结果不存在或不在当前部门',
+  REMOTE_RESULT_ACTION_INVALID: '扫描结果仅支持启用或停用操作',
+  IMPORT_DESCRIPTION_LIMIT: '接口描述内容超过长度限制',
 };
 function friendlyErrorMessage(message, code, status) {
   if (code && friendlyErrorLabels[code]) return friendlyErrorLabels[code];
+  if (/^T100_HTTP_/.test(code || '') || /^T100_HTTP_/.test(message || '')) return 'T100 服务返回异常状态，请检查地址和授权';
   if (!message) return status >= 500 ? '服务暂时不可用，请稍后重试' : '请求失败，请稍后重试';
   if (/socket hang up|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|upstream|\b(?:\d{1,3}\.){3}\d{1,3}\b/i.test(message)) return status >= 500 ? '服务暂时不可用，请稍后重试' : '请求失败，请稍后重试';
   if (/^[A-Z][A-Z0-9_]*$/.test(message)) return friendlyErrorLabels[message] || '操作未成功，请稍后重试或联系管理员';
