@@ -43,6 +43,8 @@ import {
   Toast,
   Confirm,
   Raw,
+  openFormHasUnsavedChanges,
+  trackUnsavedEdits,
   type Confirmation,
 } from "./elements";
 import {
@@ -82,6 +84,13 @@ const canOpenTab = (tab: string, actor: Actor) => {
   if (tab === "运行监控") return actor.rights.includes("operate");
   return pageNames.includes(tab);
 };
+type ApiFailure = Error & { code?: string; traceId?: string };
+const apiFailure = (code: string, traceId = "") => {
+  const error = new Error(label(code || "REQUEST_FAILED")) as ApiFailure;
+  error.code = code;
+  error.traceId = traceId;
+  return error;
+};
 async function request<T>(
   path: string,
   body?: unknown,
@@ -106,10 +115,7 @@ async function request<T>(
   const x = await r.json();
   if (!r.ok) {
     console.warn("MoonBridge request error", x.code, x.traceId);
-    const error = new Error(label(x.code || "REQUEST_FAILED")) as Error & { traceId?: string; code?: string };
-    error.traceId = x.traceId;
-    error.code = x.code;
-    throw error;
+    throw apiFailure(x.code || "REQUEST_FAILED", x.traceId);
   }
   return x;
 }
@@ -180,7 +186,7 @@ async function streamChatRequest(
   const response = await fetch("/api/v1/assistant/chat-stream", { method: "POST", headers, body: JSON.stringify(body) });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw Error(label(data.code || "REQUEST_FAILED"));
+    throw apiFailure(data.code || "REQUEST_FAILED", data.traceId || "");
   }
   if (!response.body) throw Error("当前浏览器不支持流式会话，请使用最新版本浏览器");
   const reader = response.body.getReader();
@@ -193,7 +199,7 @@ async function streamChatRequest(
     else if (event.type === "delta") handlers.onDelta(event.content || "");
     else if (event.type === "messages") handlers.onMessages(event.messages || []);
     else if (event.type === "done") done = event;
-    else if (event.type === "error") throw Error(label(event.code || "REQUEST_FAILED"));
+    else if (event.type === "error") throw apiFailure(event.code || "REQUEST_FAILED", event.traceId || "");
   };
   try {
     for (;;) {
@@ -292,6 +298,11 @@ function App() {
     [businessSection, setBusinessSection] = useState<"launch" | "records">("launch"),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false);
+  const pendingCount = useRef(0);
+  const pendingRef = useRef<Set<string>>(new Set());
+  const [pendingKeys, setPendingKeys] = useState<Set<string>>(new Set());
+  const isPending = (key: string) => pendingKeys.has(key);
+  const loadSeq = useRef(0);
   const [items, setItems] = useState<Item[]>([]),
     [item, setItem] = useState<Item>(),
     [evidence, setEvidence] = useState("");
@@ -360,12 +371,12 @@ function App() {
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatPhase, setChatPhase] = useState("");
+  const [chatFailure, setChatFailure] = useState<{ text: string; detail: string }>();
   const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment>();
   const [conversationFilter, setConversationFilter] = useState("");
   const [contextOpen, setContextOpen] = useState(false);
   const messagePane = useRef<HTMLDivElement>(null);
-  const pendingPage = useRef<string | undefined>(undefined);
   const attachmentInput = useRef<HTMLInputElement>(null);
   const right = (r: string) => !!me?.rights.includes(r);
   const contextDocuments = messages.flatMap(message => message.payload.knowledge || []).filter((document, index, all) => all.findIndex(item => item.id === document.id) === index);
@@ -385,8 +396,13 @@ function App() {
     setEvidence("");
     setReason("");
   };
-  const task = async (f: () => Promise<unknown>) => {
-    if (busy) return;
+  const task = async (f: () => Promise<unknown>, key?: string) => {
+    if (key && pendingRef.current.has(key)) return;
+    if (key) {
+      pendingRef.current.add(key);
+      setPendingKeys(new Set(pendingRef.current));
+    }
+    pendingCount.current += 1;
     setBusy(true);
     notify("");
     setMsg("");
@@ -402,17 +418,25 @@ function App() {
             : errorMessage(e),
       );
     } finally {
-      setBusy(false);
+      pendingCount.current = Math.max(0, pendingCount.current - 1);
+      if (pendingCount.current === 0) setBusy(false);
+      if (key) {
+        pendingRef.current.delete(key);
+        setPendingKeys(new Set(pendingRef.current));
+      }
     }
   };
-  const refresh = async (nextTab = tab) => {
+  const refresh = async (nextTab = tab, alive: () => boolean = () => true) => {
     const data = await request<Actor>("me");
+    if (!alive()) return data;
     setMe(data);
     sessionStorage.setItem("moonbridge.native.department", data.department);
     if (data.setupRequired) setTab("接入向导");
-    setItems(await request<Item[]>("history"));
-    if (nextTab === "AI 助手") await ensureConversation(data.name, data.department);
-    if (!data.capabilities.some((c) => c.code === code))
+    const nextItems = await request<Item[]>("history");
+    if (!alive()) return data;
+    setItems(nextItems);
+    if (nextTab === "AI 助手" && alive()) await ensureConversation(data.name, data.department);
+    if (alive() && !data.capabilities.some((c) => c.code === code))
       choose(
         (localDemo &&
           data.capabilities.find((c) => c.code === "sales.customer_month")) ||
@@ -503,6 +527,7 @@ function App() {
   const sendChat = async () => {
     const message = chatInput.trim();
     if (!message) return;
+    setChatFailure(undefined);
     const attachments = wireChatAttachments(chatAttachments);
     if (new Blob([JSON.stringify(attachments)]).size > 42000) throw Error("附件解析内容过多，请减少附件或缩短文档后重试");
     const optimisticUserId = -Date.now(), optimisticAssistantId = optimisticUserId - 1;
@@ -512,9 +537,10 @@ function App() {
       { id: optimisticAssistantId, role: "assistant", content: "", createdAt: new Date().toISOString(), payload: { state: "PLANNING" } },
     ]);
     setChatInput("");
-    clearChatAttachments();
+    setChatAttachments([]);
     setChatPhase("正在提交问题…");
     let id = conversationId;
+    let succeeded = false;
     try {
       id = await ensureConversation(me?.name || "", me?.department || "", true);
       setConversationId(id);
@@ -550,6 +576,7 @@ function App() {
           setMessages(queued.messages);
         }
       }
+      succeeded = true;
     } catch (error) {
       if (id) {
         const formal = await request<AssistantMessage[]>(`conversations/${id}/messages`).catch(() => undefined);
@@ -558,10 +585,33 @@ function App() {
       } else {
         setMessages(current => current.filter(item => item.id !== optimisticUserId && item.id !== optimisticAssistantId));
       }
-      throw error;
+      setChatInput(current => (current.trim() ? current : message));
+      setChatAttachments(current => (current.length ? current : optimisticAttachments));
+      const detail = [
+        error instanceof Error ? error.message : String(error),
+        (error as ApiFailure)?.code,
+        (error as ApiFailure)?.traceId ? `追踪编号 ${(error as ApiFailure).traceId}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      setChatFailure({ text: errorMessage(error), detail });
+      return;
     } finally {
+      if (succeeded) {
+        for (const attachment of optimisticAttachments) {
+          if (attachment.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.previewUrl);
+        }
+      }
       setChatPhase("");
-      await loadConversationList();
+      void loadConversationList().catch(() => undefined);
+    }
+  };
+  const copyDiagnostic = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("诊断信息已复制");
+    } catch {
+      notify("复制失败，请手动选择错误信息");
     }
   };
   const applyModelConfig = (data: ModelConfig, preferredId = "") => {
@@ -667,6 +717,7 @@ function App() {
     return `${metric.value ?? "—"}${metric.unit || ""}`;
   };
   const load = async (t: string, pushHistory = false) => {
+    const seq = ++loadSeq.current;
     setTab(t);
     if (pushHistory && t !== tab) {
       const url = new URL(location.href);
@@ -676,21 +727,40 @@ function App() {
     if (t === tab) notify("");
     open();
     setReport("");
-    const actor = await refresh(t);
+    const actor = await refresh(t, () => seq === loadSeq.current);
+    if (seq !== loadSeq.current) return;
     if (!canOpenTab(t, actor)) {
       setTab("AI 助手");
       await ensureConversation(actor.name, actor.department);
       return;
     }
     if (t === "能力契约") {
-      try { setDefs(await request<Definition[]>("definitions")); }
-      finally { setDefsLoading(false); }
+      setDefsLoading(true);
+      try {
+        const nextDefs = await request<Definition[]>("definitions");
+        if (seq !== loadSeq.current) return;
+        setDefs(nextDefs);
+      } finally {
+        if (seq === loadSeq.current) setDefsLoading(false);
+      }
     }
-    if (t === "模型服务") await loadModelProviders();
-    if (t === "授权诊断" && actor.rights.includes("audit"))
-      setBindings(await request("bindings"));
-    if (t === "运行监控") setReport(pretty(await request("metrics")));
+    if (t === "模型服务") {
+      const config = await request<ModelConfig>("model-config");
+      if (seq !== loadSeq.current) return;
+      applyModelConfig(config);
+    }
+    if (t === "授权诊断" && actor.rights.includes("audit")) {
+      const nextBindings = await request<typeof bindings>("bindings");
+      if (seq !== loadSeq.current) return;
+      setBindings(nextBindings);
+    }
+    if (t === "运行监控") {
+      const nextReport = await request("metrics");
+      if (seq !== loadSeq.current) return;
+      setReport(pretty(nextReport));
+    }
   };
+  useEffect(() => trackUnsavedEdits(), []);
   useEffect(() => {
     void task(async () => {
       if (location.hostname === "127.0.0.1") {
@@ -722,22 +792,11 @@ function App() {
     const restore = () => {
       const next = tabFromLocation();
       if (next === tab) return;
-      if (busy) {
-        pendingPage.current = next;
-        setTab(next);
-      } else {
-        void task(() => load(next));
-      }
+      void task(() => load(next));
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, busy, me?.name]);
-  useEffect(() => {
-    if (busy || !pendingPage.current) return;
-    const next = pendingPage.current;
-    pendingPage.current = undefined;
-    void task(() => load(next));
-  }, [busy]);
+  }, [tab, me?.name]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -885,7 +944,7 @@ function App() {
       <button
         type="button"
         disabled={!question.trim()}
-        onClick={() => task(() => preview(design))}
+        onClick={() => task(() => preview(design), "preview-business")}
       >
         生成候选
       </button>
@@ -966,8 +1025,15 @@ function App() {
       departments={me.departments}
       onDepartmentChange={next => {
         if (next === me.department || !me.departments?.some(identity => identity.id === next)) return;
-        sessionStorage.setItem("moonbridge.native.department", next);
-        location.reload();
+        const apply = () => {
+          sessionStorage.setItem("moonbridge.native.department", next);
+          location.reload();
+        };
+        if (openFormHasUnsavedChanges()) {
+          void ask("放弃未保存的修改", "切换部门将清空当前表单内容，关闭后将无法恢复。", true).then(ok => { if (ok) apply(); });
+          return;
+        }
+        apply();
       }}
       writes={me.writes}
       demo={localDemo}
@@ -1009,16 +1075,16 @@ function App() {
           }}
         />
       )}
-      <fieldset disabled={busy} className="stack" aria-busy={busy}>
+      <fieldset className="stack" aria-busy={busy}>
         {tab === "AI 助手" && (
           <section className="assistant-layout">
             <aside className="conversation-sidebar card">
-              <div className="row"><h2><MessageSquareText />会话</h2><button className="icon" title="新建会话" aria-label="新建会话" onClick={() => task(newConversation)}><Plus /></button></div>
+              <div className="row"><h2><MessageSquareText />会话</h2><button className="icon" title="新建会话" aria-label="新建会话" onClick={() => task(newConversation, "new-conversation")}><Plus /></button></div>
               <input className="conversation-search" aria-label="搜索会话" value={conversationFilter} onChange={event => setConversationFilter(event.target.value)} placeholder="搜索当前账号的会话" />
               <div className="conversation-list">
                 {conversations.filter(conversation => conversation.title.toLowerCase().includes(conversationFilter.toLowerCase())).map(conversation => <div className="conversation-item" key={conversation.conversationId}>
-                  <button className={conversation.conversationId === conversationId ? "conversation-link active" : "conversation-link"} onClick={() => task(() => selectConversation(conversation.conversationId))}><strong>{conversation.title}</strong><small>{fmt(conversation.updatedAt)}</small></button>
-                  <button className="conversation-delete" title={`删除会话 ${conversation.title}`} aria-label={`删除会话 ${conversation.title}`} onClick={() => task(() => removeConversation(conversation.conversationId, conversation.title))}><Trash2 /></button>
+                  <button className={conversation.conversationId === conversationId ? "conversation-link active" : "conversation-link"} onClick={() => task(() => selectConversation(conversation.conversationId), "select-conversation")}><strong>{conversation.title}</strong><small>{fmt(conversation.updatedAt)}</small></button>
+                  <button className="conversation-delete" title={`删除会话 ${conversation.title}`} aria-label={`删除会话 ${conversation.title}`} onClick={() => task(() => removeConversation(conversation.conversationId, conversation.title), "delete-conversation")}><Trash2 /></button>
                 </div>)}
               </div>
             </aside>
@@ -1037,10 +1103,22 @@ function App() {
                   </div>
                 </div>)}
               </div>
-              <form className="assistant-composer" onSubmit={event => { event.preventDefault(); void task(sendChat); }}>
+              {chatFailure && (
+                <div className="assistant-failure" role="alert">
+                  <div>
+                    <strong>{chatFailure.text}</strong>
+                    {chatFailure.detail && <small>{chatFailure.detail}</small>}
+                  </div>
+                  <div className="actions">
+                    <button type="button" onClick={() => { setChatFailure(undefined); void task(sendChat, "chat"); }}>重试发送</button>
+                    <button type="button" onClick={() => void copyDiagnostic(chatFailure.detail || chatFailure.text)}>复制错误详情</button>
+                  </div>
+                </div>
+              )}
+              <form className="assistant-composer" onSubmit={event => { event.preventDefault(); void task(sendChat, "chat"); }}>
                 <div className="assistant-input-shell">
                   <AttachmentList attachments={chatAttachments} onPreview={setPreviewAttachment} onRemove={removeChatAttachment} />
-                  <textarea aria-label="向 AI 提问或下发任务" required maxLength={3000} value={chatInput} onChange={event => setChatInput(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && chatInput.trim()) { event.preventDefault(); void task(sendChat); } }} placeholder="询问公司信息，或下发权限范围内的业务任务…" />
+                  <textarea aria-label="向 AI 提问或下发任务" required maxLength={3000} value={chatInput} onChange={event => setChatInput(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && chatInput.trim()) { event.preventDefault(); void task(sendChat, "chat"); } }} placeholder="询问公司信息，或下发权限范围内的业务任务…" />
                   <div className="assistant-composer-foot"><div className="assistant-composer-tools"><input ref={attachmentInput} hidden type="file" multiple aria-label="添加会话附件" accept=".png,.jpg,.jpeg,.webp,.txt,.md,.markdown,.html,.htm,.json,.csv,.log,.pdf,.docx" onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ""; void task(() => addChatAttachments(files)); }} /><button type="button" className="ghost attachment-add" disabled={chatAttachments.length >= 3} onClick={() => attachmentInput.current?.click()}><Paperclip />添加文件</button>{!messages.length && <div className="assistant-suggestions">{["你能做什么？", "查询中兴公司上月的订单、出货和毛利", "把 C-102 的备注改为每周三对账"].map(text => <button type="button" key={text} onClick={() => setChatInput(text)}>{text}</button>)}</div>}</div><button className="primary assistant-send" type="submit" disabled={!chatInput.trim()}><Send />发送</button></div>
                 </div>
               </form>
@@ -1078,13 +1156,13 @@ function App() {
                   <div><dt>连接状态</dt><dd><span className={"badge " + (provider.healthStatus === "ready" ? "green" : provider.healthStatus === "error" ? "red" : "grey")}>{provider.healthStatus === "ready" ? "连接正常" : provider.healthStatus === "error" ? "连接失败" : "尚未测试"}</span></dd></div>
                 </dl>
                 <div className="model-provider-actions">
-                  <button onClick={() => { setModelTestProvider(provider); void task(() => testModelProvider(provider.id)); }}><Activity />测试连接</button>
+                  <button onClick={() => { setModelTestProvider(provider); void task(() => testModelProvider(provider.id), "test-model"); }}><Activity />测试连接</button>
                   <button onClick={() => { setModelConfig({ ...provider, source: "database", canManage: true, usable: false, apiKey: "", clearApiKey: false }); setModelEditorOpen(true); }}>编辑</button>
                 </div>
               </article>)}
             </section>
             {modelEditorOpen && <Modal title={modelConfig.id ? "编辑模型供应商" : "新增模型供应商"} close={() => setModelEditorOpen(false)}>
-              <form className="model-editor-form" onSubmit={event => { event.preventDefault(); void task(saveModelConfig); }}>
+              <form className="model-editor-form" onSubmit={event => { event.preventDefault(); void task(saveModelConfig, "save-model"); }}>
                 {msg && <p role="alert" className="enterprise-error">{msg}</p>}
                 <div className="model-form-grid">
                   <label>供应商名称
@@ -1101,7 +1179,7 @@ function App() {
                   <input aria-label="模型服务地址" type="url" required maxLength={1000} value={modelConfig.baseUrl} onChange={event => setModelConfig({ ...modelConfig, baseUrl: event.target.value })} placeholder={modelConfig.providerType === "ollama" ? "http://127.0.0.1:11434/v1" : "https://api.example.com/v1"} />
                   <small>OpenAI 兼容端点，支持根地址、/v1 或完整 /chat/completions；本地 HTTP 仅允许回环地址。</small>
                 </label>
-                <div className="model-discovery-inline"><div><strong>从供应商获取模型目录</strong><small>{modelConfig.availableModels.length ? `已获取 ${modelConfig.availableModels.length} 个模型，可在下方选择或手动输入` : "填写地址和密钥后获取，无需先保存供应商"}</small></div><button type="button" onClick={() => task(discoverModelProvider)}><Activity />获取模型列表</button></div>
+                <div className="model-discovery-inline"><div><strong>从供应商获取模型目录</strong><small>{modelConfig.availableModels.length ? `已获取 ${modelConfig.availableModels.length} 个模型，可在下方选择或手动输入` : "填写地址和密钥后获取，无需先保存供应商"}</small></div><button type="button" onClick={() => task(discoverModelProvider, "discover-model")}><Activity />获取模型列表</button></div>
                 <div className="model-form-grid">
                   <label>API 密钥（API Key）
                     <input aria-label="模型 API 密钥" type="password" autoComplete="new-password" maxLength={4096} value={modelConfig.apiKey || ""} onChange={event => setModelConfig({ ...modelConfig, apiKey: event.target.value, clearApiKey: false })} placeholder={modelConfig.apiKeyConfigured ? "已保存，留空保持不变" : modelConfig.providerType === "ollama" ? "本地模型可留空" : "输入供应商 API Key"} />
@@ -1130,21 +1208,21 @@ function App() {
                 </div>
                 {modelConfig.source === "environment" && <p className="model-form-notice">当前值来自环境变量，保存后会建立独立的供应商配置。</p>}
                 <div className="model-editor-actions">
-                  <div>{modelConfig.id && !modelConfig.isDefault && <button type="button" className="danger" onClick={() => task(() => deleteModelProvider(modelConfig))}><Trash2 />删除供应商</button>}</div>
-                  <div className="actions end"><button type="button" onClick={() => setModelEditorOpen(false)}>取消</button><button className="primary" type="submit" disabled={busy}><Save />{busy ? "保存中…" : modelConfig.id ? "保存修改" : "创建供应商"}</button></div>
+                  <div>{modelConfig.id && !modelConfig.isDefault && <button type="button" className="danger" onClick={() => task(() => deleteModelProvider(modelConfig), "delete-model")}><Trash2 />删除供应商</button>}</div>
+                  <div className="actions end"><button type="button" onClick={() => setModelEditorOpen(false)}>取消</button><button className="primary" type="submit" disabled={isPending("save-model")}><Save />{isPending("save-model") ? "保存中…" : modelConfig.id ? "保存修改" : "创建供应商"}</button></div>
                 </div>
               </form>
             </Modal>}
             {modelTestProvider && <Modal title={`${modelTestProvider.name} · 连接测试`} close={() => setModelTestProvider(undefined)}>
               <div className="model-test-result">
-                {busy ? <div className="model-test-banner"><LoaderCircle className="spin" /><strong>正在验证模型连接</strong><small>正在获取模型目录并验证默认模型，最长约 6 秒</small></div> : <div className={"model-test-banner " + (modelTestProvider.healthStatus === "ready" ? "success" : "failure")}>
+                {isPending("test-model") ? <div className="model-test-banner"><LoaderCircle className="spin" /><strong>正在验证模型连接</strong><small>正在获取模型目录并验证默认模型，最长约 6 秒</small></div> : <div className={"model-test-banner " + (modelTestProvider.healthStatus === "ready" ? "success" : "failure")}>
                   {modelTestProvider.healthStatus === "ready" ? <Check /> : <TriangleAlert />}
                   <strong>{modelTestProvider.healthStatus === "ready" ? "连接正常" : "连接失败"}</strong>
                   <small>{modelTestProvider.healthStatus === "ready" ? "模型目录已获取，默认模型可用" : modelTestProvider.healthError || "请检查配置后重试"}</small>
                 </div>}
                 <section><h3>配置模型</h3><div className="model-chip-list">{(modelTestProvider.availableModels.length ? modelTestProvider.availableModels : modelTestProvider.allowedModels.length ? modelTestProvider.allowedModels : [modelTestProvider.defaultModel]).map(model => <span key={model}>{model}</span>)}</div></section>
                 <details className="model-test-details"><summary>查看供应商配置（已脱敏）</summary><dl><div><dt>类型</dt><dd>{modelTestProvider.providerType}</dd></div><div><dt>地址</dt><dd>{modelTestProvider.baseUrl}</dd></div><div><dt>凭据</dt><dd>{modelTestProvider.apiKeyConfigured ? "已配置" : "未配置"}</dd></div></dl></details>
-                <div className="actions end"><button onClick={() => task(() => testModelProvider(modelTestProvider.id))}><Activity />重新测试</button><button className="primary" onClick={() => setModelTestProvider(undefined)}>完成</button></div>
+                <div className="actions end"><button onClick={() => task(() => testModelProvider(modelTestProvider.id), "test-model")}><Activity />重新测试</button><button className="primary" onClick={() => setModelTestProvider(undefined)}>完成</button></div>
               </div>
             </Modal>}
           </div>
@@ -1173,7 +1251,7 @@ function App() {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void task(run);
+                    void task(run, "run-business");
                   }}
                 >
                   <div className={"fields " + (write ? "writeFields" : "")}>
@@ -1262,7 +1340,7 @@ function App() {
                     </small>
                     <button
                       className="primary"
-                      disabled={busy || !cap || (!write && !metrics.length)}
+                      disabled={isPending("run-business") || !cap || (!write && !metrics.length)}
                     >
                       {write ? "创建变更预检" : "预览查询条件"}
                       <ArrowRight />
@@ -1377,7 +1455,7 @@ function App() {
                 {item.result.assignee ? (
                   <p>处理人 {item.result.assignee}</p>
                 ) : (
-                  <button onClick={() => task(() => act("claim"))}>
+                  <button onClick={() => task(() => act("claim"), "act-claim")}>
                     认领处理
                   </button>
                 )}
@@ -1399,7 +1477,7 @@ function App() {
                       open(await request<Item>("runs", { planId: item.id }));
                       setBusinessSection("records");
                       await refresh();
-                    })
+                    }, "confirm-query")
                   }
                 >
                   确认查询
@@ -1424,7 +1502,7 @@ function App() {
               {state === "PREVIEWED" && mine && (
                 <button
                   className="primary"
-                  onClick={() => task(() => act("submit", bound))}
+                  onClick={() => task(() => act("submit", bound), "act-submit")}
                 >
                   确认送审
                 </button>
@@ -1438,8 +1516,9 @@ function App() {
                     className={d === "APPROVE" ? "primary" : "danger"}
                     disabled={!reason.trim()}
                     onClick={() =>
-                      task(() =>
-                        act("decisions", { ...bound, decision: d, reason }),
+                      task(
+                        () => act("decisions", { ...bound, decision: d, reason }),
+                        "act-decisions",
                       )
                     }
                   >
@@ -1450,7 +1529,7 @@ function App() {
                 <button
                   disabled={!me.writes}
                   className="primary"
-                  onClick={() => task(() => act("commit", bound))}
+                  onClick={() => task(() => act("commit", bound), "act-commit")}
                 >
                   提交变更
                 </button>
@@ -1463,19 +1542,19 @@ function App() {
                   "QUEUED",
                   "RUNNING",
                 ].includes(item.state) && (
-                  <button onClick={() => task(() => act("cancel"))}>
+                  <button onClick={() => task(() => act("cancel"), "act-cancel")}>
                     取消申请
                   </button>
                 )}
               {mine && state === "SUCCEEDED" && item.result.version && (
-                <button onClick={() => task(() => act("compensations"))}>
+                <button onClick={() => task(() => act("compensations"), "act-compensations")}>
                   申请恢复旧值
                 </button>
               )}
               {op &&
                 ["MANUAL_REQUIRED", "UNKNOWN"].includes(item.state) &&
                 right("resolve") && (
-                  <button onClick={() => task(() => act("reconcile"))}>
+                  <button onClick={() => task(() => act("reconcile"), "act-reconcile")}>
                     只读查证
                   </button>
                 )}
@@ -1485,7 +1564,7 @@ function App() {
                     <button
                       disabled={reason !== item.result.proposal.ref}
                       onClick={() =>
-                        task(() => act("reviews", { externalRef: reason }))
+                        task(() => act("reviews", { externalRef: reason }), "act-reviews")
                       }
                     >
                       独立复核结案
@@ -1496,11 +1575,13 @@ function App() {
                         key={x}
                         disabled={!reason}
                         onClick={() =>
-                          task(() =>
-                            act("proposals", {
-                              outcome: x,
-                              externalRef: reason,
-                            }),
+                          task(
+                            () =>
+                              act("proposals", {
+                                outcome: x,
+                                externalRef: reason,
+                              }),
+                            "act-proposals",
                           )
                         }
                       >

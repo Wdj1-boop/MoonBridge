@@ -309,6 +309,48 @@ try {
   await assert(landscape.document <= landscape.viewport + 1, `Landscape overflow: ${JSON.stringify(landscape)}`);
   results.push('landscape-reduced-motion');
 
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.locator('#user-trigger').click();
+  await page.locator('#user-dropdown:not([hidden])').waitFor();
+  await page.keyboard.press('Escape');
+  await assert(page.locator('#user-dropdown').isHidden(), 'User dropdown should close on Escape');
+  await assert(page.locator('#user-trigger').getAttribute('aria-expanded').then(value => value === 'false'), 'User dropdown aria-expanded should reset');
+  await page.locator('#user-trigger').click();
+  await page.locator('#user-dropdown:not([hidden])').waitFor();
+  await page.locator('h1').first().click();
+  await assert(page.locator('#user-dropdown').isHidden(), 'User dropdown should close on outside click');
+  results.push('user-dropdown-keyboard');
+
+  await page.locator('.nav-item[data-route="business"]').click();
+  await page.locator('.business-quick-types [data-action="resource-type"][data-type="customer"]').click();
+  await page.locator('[data-action="new-record"]').click();
+  await page.locator('#record-form [name="title"]').fill('未保存草稿验证');
+  await page.keyboard.press('Escape');
+  await page.locator('#modal-unsaved-guard').waitFor();
+  await assert(page.locator('#modal[open]').isVisible(), 'Dirty modal should stay open on Escape');
+  await page.locator('#modal-unsaved-guard [data-unsaved="continue"]').click();
+  await assert(page.locator('#record-form [name="title"]').inputValue().then(value => value === '未保存草稿验证'), 'Continue editing should preserve draft');
+  await page.locator('#modal [data-action="close-modal"]').first().click();
+  await page.locator('#modal-unsaved-guard [data-unsaved="discard"]').click();
+  await page.locator('#modal').waitFor({ state: 'hidden' });
+  results.push('legacy-modal-unsaved-guard');
+
+  await page.locator('.nav-item[data-route="chat"]').click();
+  await page.locator('.chat-session-item').first().waitFor();
+  const chatSessionText = await page.locator('.chat-session-list').innerText();
+  await assert(!chatSessionText.includes("|| '") && !chatSessionText.includes("'}") && !chatSessionText.includes('暂无会话'), `Chat session list rendered template residue: ${chatSessionText}`);
+  results.push('chat-session-template');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#mobile-menu').click();
+  await page.locator('#sidebar.open').waitFor();
+  await assert(page.locator('#sidebar-close').isVisible(), 'Mobile drawer close button should be visible');
+  await assert(page.evaluate(() => document.activeElement?.id === 'sidebar-close'), 'Focus should enter mobile drawer');
+  await page.keyboard.press('Escape');
+  await assert(!(await page.locator('#sidebar').evaluate(node => node.classList.contains('open'))), 'Mobile drawer should close on Escape');
+  await assert(page.evaluate(() => document.activeElement?.id === 'mobile-menu'), 'Focus should return to menu trigger');
+  results.push('mobile-drawer-keyboard');
+
   console.log(JSON.stringify({ ok: errors.length === 0, results, errors }, null, 2));
   if (errors.length) process.exitCode = 1;
 } catch (error) {

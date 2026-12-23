@@ -55,7 +55,6 @@ small { font-size: 12px; }
 }
 
 @media (max-width: 1000px) {
-  .assistant-layout > aside.conversation-sidebar { display: block; }
   .enterprise-page-actions { justify-content: flex-start; }
 }
 
@@ -83,7 +82,6 @@ small { font-size: 12px; }
   .document-preview-button { width: 44px; height: 44px; }
   .assistant-console-head { flex-direction: column; gap: 12px; }
   .assistant-head-actions { justify-content: flex-start; }
-  .conversation-sidebar { max-height: 260px; }
   .conversation-list { grid-template-columns: 1fr; }
   .enterprise-page-actions { align-items: stretch; }
   .entity-actions { width: 100%; justify-content: flex-start; }

@@ -2244,3 +2244,46 @@ dialog.drawer:has(.attachment-preview.document) { inset: 0 0 0 auto; width: min(
   .attachment-item { flex-basis: min(218px, 82vw); }
   .attachment-image-stage { min-height: 220px; }
 }
+
+/* Phase 1 UI review fixes: unsaved modal guard, chat draft recovery, mobile assistant layout */
+.modalConfirm { position: sticky; bottom: 0; display: grid; gap: 10px; margin: 18px -22px -22px; padding: 16px 22px; background: var(--surface-raised); border-top: 1px solid rgba(242, 189, 102, .35); z-index: 3; }
+.modalConfirm h3 { margin: 0; font-size: 15px; }
+.modalConfirm p { margin: 0; color: var(--muted); font-size: 12px; }
+.assistant-failure { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 22px 12px; padding: 11px 13px; color: #ffd7d7; background: rgba(234, 106, 121, .09); border: 1px solid rgba(234, 106, 121, .28); border-radius: 8px; flex-wrap: wrap; }
+.assistant-failure > div:first-child { display: grid; gap: 3px; min-width: 0; }
+.assistant-failure strong { font-size: 12px; }
+.assistant-failure small { color: #ffb4b4; font-size: 10px; overflow-wrap: anywhere; }
+.assistant-failure .actions { display: flex; gap: 6px; flex: none; }
+.identity-write-state { display: flex; align-items: center; gap: 7px; margin: 6px 4px; padding: 8px 10px; color: var(--soft); background: var(--surface-soft); border: 1px solid var(--border); border-radius: 8px; font-size: 11px; }
+.identity-write-state svg { width: 14px; color: var(--muted); }
+.identity-write-state.writes { color: #ffd38a; border-color: rgba(242, 189, 102, .35); background: rgba(242, 189, 102, .07); }
+.identity-write-state.writes svg { color: #ffd38a; }
+.identity-write-state small { margin-left: auto; color: var(--muted); font-size: 9px; }
+@media (max-width: 1050px) {
+  .assistant-layout { display: flex; flex-direction: column; height: calc(100dvh - 190px); min-height: 480px; gap: 10px; }
+  .conversation-sidebar { display: flex; flex-direction: row; flex: none; align-items: center; gap: 8px; height: auto; max-height: none; padding: 8px 10px; overflow: hidden; }
+  .conversation-sidebar .row { flex: none; margin: 0; }
+  .conversation-sidebar h2 { margin: 0; font-size: 13px; white-space: nowrap; }
+  .conversation-search { display: none; }
+  .conversation-list { display: flex; flex: 1; gap: 6px; min-width: 0; margin: 0; overflow-x: auto; padding-bottom: 2px; }
+  .conversation-item { display: flex; flex: none; align-items: center; gap: 2px; }
+  .conversation-link { width: auto; max-width: 150px; padding: 6px 9px; white-space: nowrap; }
+  .conversation-link small { display: none; }
+  .conversation-delete { min-width: 34px; min-height: 34px; opacity: .8; }
+  .assistant-console { flex: 1; min-height: 0; overflow: hidden; }
+  .assistant-console-head { align-items: center; padding: 11px 14px; gap: 8px; }
+  .assistant-console-head .eyebrow, .assistant-console-head p { display: none; }
+  .assistant-console-head h2 { margin: 0; font-size: 16px; }
+  .assistant-head-actions { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .assistant-messages { flex: 1; min-height: 0; max-height: none; padding: 12px; overflow-y: auto; }
+  .assistant-composer { flex: none; gap: 8px; padding: 10px 12px; }
+  .assistant-composer textarea { min-height: 52px; max-height: 96px; }
+  .assistant-composer-foot { flex-direction: row; align-items: flex-end; }
+  .assistant-suggestions { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; }
+  .assistant-failure { margin: 0 12px 8px; }
+}
+@media (max-width: 620px) {
+  .bar .actions > .badge { display: inline-flex; align-items: center; white-space: nowrap; font-size: 10px; padding: 4px 6px; }
+  .bar .demoFlag { display: none; }
+  .identity-write-state { border-radius: 7px; }
+}

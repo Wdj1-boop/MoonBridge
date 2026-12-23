@@ -91,10 +91,10 @@ export async function smoke(origin) {
       await page.getByLabel("密码", { exact: true }).fill("Demo@12345");
       await click("登录工作台");
       await page.getByText("Native · 本地演示").waitFor();
-      await page.locator("fieldset.stack:enabled").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
     };
     const send = async (text) => {
-      await page.locator("fieldset.stack:enabled").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       const count = await page.locator(".assistant-message.assistant").count();
       const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat-stream");
       const currentId = await page.locator(".assistant-console").getAttribute("data-conversation-id");
@@ -158,6 +158,22 @@ export async function smoke(origin) {
           .count(),
         0,
       );
+
+      const draftText = "我的未发送草稿内容-请勿丢失-001";
+      const planPattern = "**/api/v1/assistant/plan";
+      await page.route(planPattern, route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "OAUTH_UNAVAILABLE", traceId: "trace-draft-test" }) }));
+      await page.getByLabel("向 AI 提问或下发任务").fill(draftText);
+      await click("发送");
+      await page.locator(".assistant-failure").waitFor();
+      assert.match(await page.locator(".assistant-failure").innerText(), /trace-draft-test/);
+      assert.equal(await page.getByLabel("向 AI 提问或下发任务").inputValue(), draftText);
+      const retryResponse = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/assistant/plan" && r.status() === 503);
+      await page.locator(".assistant-failure").getByRole("button", { name: "重试发送", exact: true }).click();
+      await retryResponse;
+      await page.waitForFunction((text) => document.querySelector('textarea[aria-label="向 AI 提问或下发任务"]')?.value === text && !!document.querySelector(".assistant-failure"), draftText);
+      assert.equal(await page.getByLabel("向 AI 提问或下发任务").inputValue(), draftText);
+      await page.unroute(planPattern);
+      await page.getByLabel("向 AI 提问或下发任务").fill("");
 
       await send("你能做什么？");
       assert.match(
@@ -226,6 +242,11 @@ export async function smoke(origin) {
         await checkWidth();
       }
       await page.setViewportSize({ width: 390, height: 850 });
+      const composerBox = await page.getByLabel("向 AI 提问或下发任务").boundingBox();
+      assert.ok(composerBox && composerBox.y + composerBox.height <= 850, `Composer should stay inside the mobile viewport: ${JSON.stringify(composerBox)}`);
+      const conversationBar = await page.locator(".conversation-sidebar").boundingBox();
+      assert.ok(conversationBar && conversationBar.height <= 120, `Mobile conversation bar should stay compact: ${JSON.stringify(conversationBar)}`);
+      await page.locator(".bar .actions > .badge").waitFor({ state: "visible" });
       await page.screenshot({
         path: "docs/screenshots/native-ai-assistant-mobile.png",
         fullPage: true,
@@ -238,7 +259,7 @@ export async function smoke(origin) {
       assert.equal(await page.getByRole("menuitemradio").count(), 2);
       await page.getByRole("menuitemradio", { name: /财务隔离部门/ }).click();
       await page.getByRole("button", { name: /^当前身份：系统管理员，复核审批员，财务隔离部门/ }).waitFor();
-      await page.locator("fieldset.stack:enabled").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       assert.equal(await page.evaluate(() => sessionStorage.getItem("moonbridge.native.department")), "finance-only");
       assert.equal(await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).count(), 0);
       const financeIdentityConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
@@ -246,7 +267,7 @@ export async function smoke(origin) {
       await page.getByRole("button", { name: /^当前身份：系统管理员/ }).click();
       await page.getByRole("menuitemradio", { name: /华东销售部/ }).click();
       await page.getByRole("button", { name: /^当前身份：系统管理员，系统管理员，华东销售部/ }).waitFor();
-      await page.locator("fieldset.stack:enabled").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       assert.equal(await page.locator(".assistant-console").getAttribute("data-conversation-id"), adminHomeConversation);
       await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).waitFor();
       await page.reload();
@@ -271,7 +292,7 @@ export async function smoke(origin) {
             .getByRole("navigation")
             .getByRole("button", { name })
             .click();
-          await page.locator("fieldset.stack:enabled").waitFor();
+          await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
           await checkWidth();
         };
         await checkWidth();
@@ -462,10 +483,10 @@ export async function modelSmoke(origin) {
       await page.getByLabel("密码", { exact: true }).fill("Demo@12345");
       await click("登录工作台");
       await page.getByText("Native · 本地演示").waitFor();
-      await page.locator("fieldset.stack:enabled").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
     };
     const send = async (text) => {
-      await page.locator("fieldset.stack:enabled").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       const count = await page.locator(".assistant-message.assistant").count();
       const response = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/assistant/chat-stream");
       const currentId = await page.locator(".assistant-console").getAttribute("data-conversation-id");
@@ -730,7 +751,7 @@ export async function modelSmoke(origin) {
       assert.equal(testResponse.status(), 200);
       assert.equal((await testResponse.json()).healthy, true);
       await secondItem.getByText("连接正常", { exact: true }).waitFor();
-      await page.locator("fieldset.stack:enabled").waitFor();
+      await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       await page.waitForTimeout(250);
       await page.screenshot({ path: "docs/screenshots/native-model-provider-test.png", fullPage: true });
       await click("关闭弹窗");

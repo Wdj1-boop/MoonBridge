@@ -35,6 +35,7 @@ state.filters = structuredClone(filterDefaults);
 const main = $('#main-content');
 const modal = $('#modal');
 let modalOpener = null;
+let modalGuardOpener = null;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -115,15 +116,45 @@ async function enterApp() {
   if (!routeNames[state.route]) state.route = 'overview';
   applyAccessControl(); await renderRoute();
 }
+function modalFieldValues() { return $$('#modal-body form input, #modal-body form select, #modal-body form textarea').filter(el => el.type !== 'hidden').map(el => `${el.name || el.id || el.type}:${el.type === 'checkbox' || el.type === 'radio' ? el.checked : el.value}`).join('|'); }
 function openModal(title, content, eyebrow = 'MOONBRIDGE CONTROL', wide = false) {
   releaseDocumentPreview();
   if (!modal.open) modalOpener = document.activeElement;
   modal.classList.toggle('modal-wide', wide); $('#modal-title').textContent = title; $('#modal-eyebrow').textContent = eyebrow; $('#modal-body').innerHTML = content;
+  $('#modal-unsaved-guard')?.remove();
+  modalGuardOpener = null;
   if (!modal.open) modal.showModal();
-  requestAnimationFrame(() => $('#modal-body input, #modal-body select, #modal-body button')?.focus());
+  modal.dataset.initialSnapshot = modalFieldValues();
+  requestAnimationFrame(() => { const target = $('#modal-body input:not([type="hidden"]), #modal-body select, #modal-body textarea') || $('#modal-body button'); target?.focus(); });
 }
 function releaseDocumentPreview() { if (state.documentPreviewUrl) { URL.revokeObjectURL(state.documentPreviewUrl); state.documentPreviewUrl = null; } }
-function closeModal() { releaseDocumentPreview(); modal.close(); if (modalOpener?.isConnected) modalOpener.focus(); }
+function closeModal() {
+  $('#modal-unsaved-guard')?.remove();
+  modalGuardOpener = null;
+  releaseDocumentPreview(); modal.close(); delete modal.dataset.initialSnapshot;
+  if (modalOpener?.isConnected) modalOpener.focus();
+}
+function requestCloseModal() {
+  if (modal.dataset.initialSnapshot !== undefined && $('#modal-body form') && modalFieldValues() !== modal.dataset.initialSnapshot) {
+    if ($('#modal-unsaved-guard')) return;
+    modalGuardOpener = document.activeElement;
+    const guard = document.createElement('div');
+    guard.id = 'modal-unsaved-guard'; guard.className = 'modal-unsaved-guard';
+    guard.setAttribute('role', 'alertdialog'); guard.setAttribute('aria-modal', 'true'); guard.setAttribute('aria-label', '放弃未保存的修改');
+    guard.innerHTML = '<strong>放弃未保存的修改？</strong><p>当前表单有未保存内容，关闭后将无法恢复。</p><div class="form-actions"><button type="button" class="btn" data-unsaved="continue">继续编辑</button><button type="button" class="btn btn-danger" data-unsaved="discard">放弃修改</button></div>';
+    $('#modal-body').appendChild(guard);
+    guard.querySelector('[data-unsaved="continue"]').onclick = () => {
+      guard.remove();
+      const opener = modalGuardOpener; modalGuardOpener = null;
+      if (opener?.isConnected && opener !== modal && $('#modal-body').contains(opener)) opener.focus({ preventScroll: true });
+      else $('#modal-body form input:not([type="hidden"]):not([disabled]), #modal-body form select:not([disabled]), #modal-body form textarea:not([disabled])')?.focus({ preventScroll: true });
+    };
+    guard.querySelector('[data-unsaved="discard"]').onclick = () => closeModal();
+    guard.querySelector('[data-unsaved="continue"]').focus();
+    return;
+  }
+  closeModal();
+}
 function pageHead(eyebrow, title, description, actions = '') { return `<div class="page-head"><div><span class="mini-label">${esc(eyebrow)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="page-actions">${actions}</div></div>`; }
 function loading() { return `<div class="loading-state"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`; }
 function empty(title, description, iconName = 'database') { return `<div class="empty-state">${icon(iconName)}<h3>${esc(title)}</h3><p>${esc(description)}</p></div>`; }
@@ -177,7 +208,7 @@ function setRoute(route) {
     state.setupStepId = 'interfaces'; toast('服务认证尚未解锁', '请先完成接口与能力配置。', 'error'); route = 'guide';
   }
   if (route === 'guide' && !state.setupStepId) state.setupStepId = progress?.currentStep ?? 'environment';
-  state.route = route; location.hash = route; $('#sidebar').classList.remove('open'); $('#sidebar-backdrop').classList.remove('open'); renderRoute();
+  state.route = route; location.hash = route; closeMobileDrawer(false); renderRoute();
 }
 async function renderRoute() {
   const renderId = ++state.renderId; clearTimeout(state.runTimer);
@@ -215,10 +246,60 @@ $('#login-form').addEventListener('submit', async event => {
   event.preventDefault(); const button = event.submitter; const values = formData(event.target);
   await busy(button, async () => { try { const result = await api('/api/auth/login', { method: 'POST', body: values }); state.token = result.token; localStorage.setItem('moonbridge_token', state.token); await enterApp(); } catch (error) { toast('登录失败', error.message, 'error'); } });
 });
-$('#user-trigger').addEventListener('click', () => { const dropdown = $('#user-dropdown'); dropdown.hidden = !dropdown.hidden; $('#user-trigger').setAttribute('aria-expanded', String(!dropdown.hidden)); });
-$('#mobile-menu').addEventListener('click', () => { $('#sidebar').classList.add('open'); $('#sidebar-backdrop').classList.add('open'); });
-$('#sidebar-backdrop').addEventListener('click', () => { $('#sidebar').classList.remove('open'); $('#sidebar-backdrop').classList.remove('open'); });
-modal.addEventListener('click', event => { if (event.target === modal) closeModal(); });
+function userDropdownItems() { return $$('#user-dropdown button'); }
+function closeUserDropdown(restoreFocus = false) { const dropdown = $('#user-dropdown'); if (!dropdown) return; dropdown.hidden = true; $('#user-trigger')?.setAttribute('aria-expanded', 'false'); if (restoreFocus) $('#user-trigger')?.focus(); }
+function openMobileDrawer() {
+  const sidebar = $('#sidebar'); if (!sidebar) return;
+  sidebar.classList.add('open'); $('#sidebar-backdrop').classList.add('open');
+  sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true');
+  const workspace = document.querySelector('.workspace'); if (workspace) workspace.inert = true;
+  ($('#sidebar-close') || sidebar.querySelector('button'))?.focus({ preventScroll: true });
+}
+function closeMobileDrawer(restoreFocus = false) {
+  const sidebar = $('#sidebar'); if (!sidebar) return;
+  const wasOpen = sidebar.classList.contains('open');
+  sidebar.classList.remove('open'); $('#sidebar-backdrop').classList.remove('open');
+  sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal');
+  const workspace = document.querySelector('.workspace'); if (workspace) workspace.inert = false;
+  if (restoreFocus && wasOpen) $('#mobile-menu')?.focus({ preventScroll: true });
+}
+$('#user-trigger').addEventListener('click', () => {
+  const dropdown = $('#user-dropdown');
+  const opening = dropdown.hidden;
+  dropdown.hidden = !opening;
+  $('#user-trigger').setAttribute('aria-expanded', String(opening));
+  if (opening) userDropdownItems()[0]?.focus({ preventScroll: true });
+});
+$('#user-trigger').addEventListener('keydown', event => {
+  if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    const dropdown = $('#user-dropdown');
+    if (dropdown.hidden) { dropdown.hidden = false; $('#user-trigger').setAttribute('aria-expanded', 'true'); }
+    userDropdownItems()[0]?.focus({ preventScroll: true });
+  }
+});
+$('#user-dropdown').addEventListener('keydown', event => {
+  const items = userDropdownItems();
+  if (!items.length) return;
+  const index = items.indexOf(document.activeElement);
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  } else if (event.key === 'Escape') {
+    event.preventDefault(); closeUserDropdown(true);
+  } else if (event.key === 'Tab') {
+    closeUserDropdown(false);
+  }
+});
+document.addEventListener('pointerdown', event => {
+  if (!$('#user-dropdown').hidden && !event.target.closest('.user-menu-wrap')) closeUserDropdown(false);
+});
+$('#mobile-menu').addEventListener('click', openMobileDrawer);
+$('#sidebar-backdrop').addEventListener('click', () => closeMobileDrawer(true));
+$('#sidebar-close')?.addEventListener('click', () => closeMobileDrawer(true));
+modal.addEventListener('cancel', event => { event.preventDefault(); requestCloseModal(); });
+modal.addEventListener('click', event => { if (event.target === modal) requestCloseModal(); });
 window.addEventListener('hashchange', () => { const route = location.hash.slice(1); if (route !== state.route && routeNames[route]) { state.route = route; renderRoute(); } });
 async function renderOverview(renderId) {
   const data = await api('/api/overview'); if (renderId !== state.renderId) return; state.overview = data;
@@ -876,7 +957,7 @@ async function renderChat(renderId) {
   const current = visibleSessions.find(item => item.id === state.chatSessionId); let messages = [];
   if (current) { try { messages = (await api(`/api/ai/sessions/${current.id}/messages`)).items; } catch (error) { if (error.code !== 'SESSION_ACCESS_DENIED') throw error; state.chatSessionId = null; } }
   if (renderId !== state.renderId) return; state.chatMessages = messages;
-  main.innerHTML = `${pageHead('AI CONVERSATION', 'AI 会话', '通过对话完成任务，并查看知识检索、上下文压缩、记忆和工具执行证据。', can('chat.session.create') ? `<button class="btn btn-primary" data-action="new-chat-session">${icon('plus')} 新建会话</button>` : '')}<div class="chat-layout"><aside class="card chat-session-panel"><div class="card-head"><h2>会话</h2><span class="badge neutral">${sessionPage.total}</span></div><div class="chat-session-list">${sessionPage.items.map(item => `<div class="chat-session-item ${item.id === state.chatSessionId ? 'active' : ''}" ><button class="chat-session-select" data-action="select-chat" data-id="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(agentName(item.agentId))} · ${item.knowledgeBaseIds.length} 个知识库</small><span>v${item.contextVersion}</span></button>${can('chat.session.delete') ? `<button class="chat-session-delete icon-btn" data-action="delete-chat-session" data-id="${esc(item.id)}" aria-label="删除会话 ${esc(item.title)}">${icon('trash')}</button>` : ''}</div>`).join('')} || '<p class="muted">暂无会话，点击“新建会话”开始。</p>'}</div>${listPager('chat', { ...sessionPage, items: sessionPage.items })}</aside><section class="card chat-workspace">${current ? `<div class="chat-header"><div><strong>${esc(current.title)}</strong><small>默认模型统一入口 · ${esc(current.routingReason ?? '自动路由')} · 自动压缩</small></div><div><button class="btn btn-sm" data-action="chat-memory" data-id="${esc(current.id)}">${icon('database')} 记忆</button></div></div><div class="chat-messages">${messages.map(message => `<article class="chat-message ${message.role}"><div class="chat-message-role">${message.role === 'user' ? icon('user') : icon('bot')}<span>${message.role === 'user' ? '你' : esc(agentName(current.agentId))}</span><small>${date(message.createdAt)}</small></div><div class="chat-message-content">${esc(message.content)}</div>${message.runId ? `<button class="chat-evidence-link" data-action="chat-evidence" data-id="${esc(message.runId)}">${icon('eye')} 查看运行与引用证据</button>` : ''}</article>`).join('') || empty('开始第一个任务', 'Agent 会根据任务检索知识库并调用权限内工具。', 'bot')}</div><form id="chat-message-form" class="chat-composer"><textarea name="content" required placeholder="你可以先问“你能做什么”，或直接下发业务任务"></textarea><div><span>知识检索、精排和工具权限将在每次任务中独立执行</span><button class="btn btn-primary" type="submit">${icon('play')} 发送任务</button></div></form>` : empty('创建 AI 会话', '直接输入问题，系统自动匹配知识和工具。', 'bot')}</section></div>`;
+  main.innerHTML = `${pageHead('AI CONVERSATION', 'AI 会话', '通过对话完成任务，并查看知识检索、上下文压缩、记忆和工具执行证据。', can('chat.session.create') ? `<button class="btn btn-primary" data-action="new-chat-session">${icon('plus')} 新建会话</button>` : '')}<div class="chat-layout"><aside class="card chat-session-panel"><div class="card-head"><h2>会话</h2><span class="badge neutral">${sessionPage.total}</span></div><div class="chat-session-list">${sessionPage.items.length ? sessionPage.items.map(item => `<div class="chat-session-item ${item.id === state.chatSessionId ? 'active' : ''}" ><button class="chat-session-select" data-action="select-chat" data-id="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(agentName(item.agentId))} · ${item.knowledgeBaseIds.length} 个知识库</small><span>v${item.contextVersion}</span></button>${can('chat.session.delete') ? `<button class="chat-session-delete icon-btn" data-action="delete-chat-session" data-id="${esc(item.id)}" aria-label="删除会话 ${esc(item.title)}">${icon('trash')}</button>` : ''}</div>`).join('') : '<p class="muted">暂无会话，点击“新建会话”开始。</p>'}</div>${listPager('chat', { ...sessionPage, items: sessionPage.items })}</aside><section class="card chat-workspace">${current ? `<div class="chat-header"><div><strong>${esc(current.title)}</strong><small>默认模型统一入口 · ${esc(current.routingReason ?? '自动路由')} · 自动压缩</small></div><div><button class="btn btn-sm" data-action="chat-memory" data-id="${esc(current.id)}">${icon('database')} 记忆</button></div></div><div class="chat-messages">${messages.map(message => `<article class="chat-message ${message.role}"><div class="chat-message-role">${message.role === 'user' ? icon('user') : icon('bot')}<span>${message.role === 'user' ? '你' : esc(agentName(current.agentId))}</span><small>${date(message.createdAt)}</small></div><div class="chat-message-content">${esc(message.content)}</div>${message.runId ? `<button class="chat-evidence-link" data-action="chat-evidence" data-id="${esc(message.runId)}">${icon('eye')} 查看运行与引用证据</button>` : ''}</article>`).join('') || empty('开始第一个任务', 'Agent 会根据任务检索知识库并调用权限内工具。', 'bot')}</div><form id="chat-message-form" class="chat-composer"><textarea name="content" required placeholder="你可以先问“你能做什么”，或直接下发业务任务"></textarea><div><span>知识检索、精排和工具权限将在每次任务中独立执行</span><button class="btn btn-primary" type="submit">${icon('play')} 发送任务</button></div></form>` : empty('创建 AI 会话', '直接输入问题，系统自动匹配知识和工具。', 'bot')}</section></div>`;
 }
 async function pollChatRun(runId) {
   state.chatPolls ??= new Map(); if (state.chatPolls.get(runId)) return; state.chatPolls.set(runId, true);
@@ -1125,6 +1206,17 @@ async function renderGuide(renderId) {
   renderGuideWorkspace();
 }
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    if (!$('#user-dropdown').hidden) { closeUserDropdown(true); event.preventDefault(); return; }
+    if ($('#sidebar').classList.contains('open')) { closeMobileDrawer(true); event.preventDefault(); return; }
+  }
+  if ($('#sidebar').classList.contains('open') && event.key === 'Tab') {
+    const focusables = $$('#sidebar button, #sidebar a, #sidebar input, #sidebar select, #sidebar [tabindex]').filter(el => !el.hidden && el.offsetParent !== null && !el.disabled);
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !focusables.includes(document.activeElement))) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && (document.activeElement === last || !focusables.includes(document.activeElement))) { event.preventDefault(); first.focus(); }
+  }
   if (event.key === 'Enter' && event.target.id === 'allowed-model-input') { event.preventDefault(); addProviderAllowedModels(event.target.value); event.target.value = ''; openProviderModelDropdown('allowed'); event.target.focus(); }
   if (event.key === 'Enter' && event.target.name === 'defaultModel' && event.target.closest('#default-model-combobox')) {
     event.preventDefault(); const [first] = providerModelsMatching(state.providerDefaultQuery ?? ''); if (first) event.target.value = first;
@@ -1134,9 +1226,9 @@ document.addEventListener('keydown', event => {
 document.addEventListener('click', async event => {
   if (!event.target.closest('.model-combobox')) closeProviderModelDropdowns();
   const routeButton = event.target.closest('[data-route]');
-  if (routeButton) { setRoute(routeButton.dataset.route); $('#user-dropdown').hidden = true; return; }
+  if (routeButton) { setRoute(routeButton.dataset.route); closeUserDropdown(false); return; }
   const demoButton = event.target.closest('[data-demo-user]');
-  if (demoButton) { $('#user-dropdown').hidden = true; await demoLogin(demoButton.dataset.demoUser); return; }
+  if (demoButton) { closeUserDropdown(false); await demoLogin(demoButton.dataset.demoUser); return; }
   const button = event.target.closest('[data-action]'); if (!button) return;
   const action = button.dataset.action; const recordId = button.dataset.id;
   try {
@@ -1164,7 +1256,7 @@ document.addEventListener('click', async event => {
     if (action === 'reset-filters') { const page = button.dataset.page; state.filters[page] = structuredClone(filterDefaults[page]); if (page === 'business') state.query = ''; if (page === 'audit') { state.auditDecision = ''; state.auditPage = 1; } state.listPages[page] = { ...listState(page), page: 1 }; await renderRoute(); return; }
     if (action === 'refresh-route') await renderRoute();
     else if (action === 'logout') { try { await api('/api/auth/logout', { method: 'POST' }); } finally { showLogin(); } }
-    else if (action === 'close-modal') closeModal();
+    else if (action === 'close-modal') requestCloseModal();
     else if (action === 'copy-code') { await navigator.clipboard.writeText(button.closest('.code-block').querySelector('pre').textContent); toast('已复制到剪贴板'); }
     else if (action === 'new-record') openModal(`新增${state.resourceType === 'customer' ? '客户' : '资产'}信息`, recordForm(), 'BUSINESS CREATE');
     else if (action === 'view-record') showRecord(findRecord(recordId));

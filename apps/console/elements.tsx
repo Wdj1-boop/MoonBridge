@@ -220,6 +220,66 @@ export function SignIn({ demo, busy, error, onLogin, onToken }: AuthProps) {
     </main>
   );
 }
+const modalSnapshot = (root: ParentNode) =>
+  Array.from(root.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("form input, form select, form textarea"))
+    .filter((element) => !(element instanceof HTMLInputElement && element.type === "hidden"))
+    .map((element) => {
+      const key = element.name || element.id || element.tagName;
+      if (element instanceof HTMLInputElement) {
+        return `${key}:${element.type === "checkbox" || element.type === "radio" ? String(element.checked) : element.value}`;
+      }
+      return `${key}:${element.value}`;
+    })
+    .join("|");
+
+const editedFields = new Set<HTMLElement>();
+let unsavedTrackingInstalled = false;
+
+export function trackUnsavedEdits() {
+  if (unsavedTrackingInstalled || typeof document === "undefined") return () => {};
+  unsavedTrackingInstalled = true;
+  const mark = (event: Event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.closest("dialog")) return;
+    if (target.matches("input,select,textarea") && !(target instanceof HTMLInputElement && target.type === "hidden")) {
+      editedFields.add(target);
+    }
+  };
+  const clear = (event: Event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    for (const field of Array.from(editedFields)) {
+      if (form.contains(field)) editedFields.delete(field);
+    }
+  };
+  document.addEventListener("input", mark, true);
+  document.addEventListener("change", mark, true);
+  document.addEventListener("submit", clear, true);
+  return () => {
+    document.removeEventListener("input", mark, true);
+    document.removeEventListener("change", mark, true);
+    document.removeEventListener("submit", clear, true);
+    editedFields.clear();
+    unsavedTrackingInstalled = false;
+  };
+}
+
+export function openFormHasUnsavedChanges() {
+  for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]"))) {
+    if (!dialog.querySelector("form")) continue;
+    if (modalSnapshot(dialog) !== (dialog.dataset.initialSnapshot ?? "")) return true;
+  }
+  for (const field of Array.from(editedFields)) {
+    if (!field.isConnected || field.closest("dialog")) {
+      editedFields.delete(field);
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function Modal({
   title,
   close,
@@ -234,15 +294,56 @@ export function Modal({
   closeLabel?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [pendingClose, setPendingClose] = useState(false);
+  const continueRef = useRef<HTMLButtonElement>(null);
+  const pendingFocus = useRef<HTMLElement | null>(null);
+  const dirty = () => {
+    const dialog = ref.current;
+    return !!dialog && !!dialog.querySelector("form") && modalSnapshot(dialog) !== (dialog.dataset.initialSnapshot ?? "");
+  };
+  const rememberFocus = () => {
+    const dialog = ref.current;
+    pendingFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== dialog ? document.activeElement : dialog;
+  };
+  const requestClose = () => {
+    if (dirty()) {
+      rememberFocus();
+      setPendingClose(true);
+      return;
+    }
+    close();
+  };
   useEffect(() => {
     const d = ref.current!;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     d.showModal();
+    d.dataset.initialSnapshot = modalSnapshot(d);
+    const target = d.querySelector<HTMLElement>(
+      "input:not([type=hidden]):not([hidden]):not([disabled]),select:not([hidden]):not([disabled]),textarea:not([hidden]):not([disabled])",
+    );
+    target?.focus({ preventScroll: true });
     return () => {
       d.close();
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
+  useEffect(() => {
+    if (pendingClose) {
+      continueRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const previous = pendingFocus.current;
+    pendingFocus.current = null;
+    if (!previous) return;
+    const dialog = ref.current;
+    if (dialog && previous.isConnected && previous !== dialog && dialog.contains(previous)) {
+      previous.focus({ preventScroll: true });
+      return;
+    }
+    dialog?.querySelector<HTMLElement>(
+      "form input:not([type=hidden]):not([hidden]):not([disabled]), form select:not([disabled]), form textarea:not([disabled]), input:not([type=hidden]):not([hidden]):not([disabled])",
+    )?.focus({ preventScroll: true });
+  }, [pendingClose]);
   return (
     <dialog
       ref={ref}
@@ -250,20 +351,60 @@ export function Modal({
       className={side ? "drawer" : ""}
       onCancel={(e) => {
         e.preventDefault();
-        close();
+        if (pendingClose) {
+          setPendingClose(false);
+          return;
+        }
+        requestClose();
       }}
       onClick={(e) => {
-        if (e.target === ref.current) close();
+        if (e.target === ref.current) {
+          if (pendingClose) return;
+          requestClose();
+        }
+      }}
+      onClickCapture={(event) => {
+        const button = (event.target as HTMLElement).closest("button");
+        if (button?.textContent?.trim() !== "取消") return;
+        if (pendingClose || dirty()) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!pendingClose) {
+            rememberFocus();
+            setPendingClose(true);
+          }
+        }
       }}
     >
       <div className="modalContent">
         <div className="row">
           <h2>{title}</h2>
-          <button className="icon ghost" aria-label={closeLabel} onClick={close}>
+          <button className="icon ghost" aria-label={closeLabel} onClick={requestClose}>
             <X />
           </button>
         </div>
         {children}
+        {pendingClose && (
+          <div className="modalConfirm" role="alertdialog" aria-modal="true" aria-labelledby="modal-confirm-title">
+            <h3 id="modal-confirm-title">放弃未保存的修改？</h3>
+            <p>当前表单有未保存内容，关闭后将无法恢复。</p>
+            <div className="actions end">
+              <button ref={continueRef} type="button" onClick={() => setPendingClose(false)}>
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  setPendingClose(false);
+                  close();
+                }}
+              >
+                放弃修改
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </dialog>
   );
@@ -381,9 +522,10 @@ function IdentityMenu({
   onDepartmentChange,
   demo,
   logout,
+  writes,
 }: Pick<
   FrameProps,
-  "name" | "department" | "departments" | "onDepartmentChange" | "demo" | "logout"
+  "name" | "department" | "departments" | "onDepartmentChange" | "demo" | "logout" | "writes"
 >) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -465,6 +607,11 @@ function IdentityMenu({
               );
             })}
           </div>
+          <div className={"identity-write-state" + (writes ? " writes" : "")}>
+            <ShieldCheck />
+            <span>{writes ? "写入已开放" : "只读模式"}</span>
+            <small>{writes ? "写操作仍需预检、审批与版本校验" : "当前身份不会修改业务系统"}</small>
+          </div>
           <p className="identity-security-note">
             <ShieldCheck /> 权限、菜单与会话将随身份安全切换
           </p>
@@ -520,7 +667,6 @@ export function Frame({
                   <button
                     aria-current={tab === t ? "page" : undefined}
                     key={t}
-                    disabled={busy}
                     onClick={() => {
                       setMenu(false);
                       if (t !== tab) {
@@ -596,7 +742,6 @@ export function Frame({
               title="刷新"
               aria-label="刷新"
               onClick={() => go(tab)}
-              disabled={busy}
             >
               <RefreshCw className={busy ? "spin" : ""} />
             </button>
@@ -607,6 +752,7 @@ export function Frame({
               onDepartmentChange={onDepartmentChange}
               demo={demo}
               logout={logout}
+              writes={writes}
             />
           </div>
           {busy && (
