@@ -8,18 +8,113 @@ fn remote_service_key(source : Json) -> String {
 }
 
 ///|
-/// Git refs are passed to `git clone --branch=` as one argument; reject flag-likes,
-/// control characters and malformed ref syntax before they reach the worker.
+/// Git refs are passed to `git clone --branch=` as one argument; enforce the
+/// `git check-ref-format` rules so malformed refs fail with a clear error.
 fn remote_ref_valid(value : String) -> Bool {
-  value.is_empty() ||
-  (value.length() <= 255 &&
+  if value.is_empty() {
+    return true
+  }
+  if value.length() > 255 || value == "@" {
+    return false
+  }
+  if !control_free(value) ||
+    value.contains(" ") ||
+    value.contains("..") ||
+    value.contains("@{") {
+    return false
+  }
+  if value.has_prefix("-") ||
+    value.has_prefix("/") ||
+    value.has_suffix("/") ||
+    value.has_suffix(".") ||
+    value.contains("//") {
+    return false
+  }
+  if value.iter().any(c =>
+    c == '~' ||
+    c == '^' ||
+    c == ':' ||
+    c == '?' ||
+    c == '*' ||
+    c == '[' ||
+    c == '\\'
+  ) {
+    return false
+  }
+  for part in value.split("/") {
+    let component = part.to_owned()
+    if component.is_empty() ||
+      component.has_prefix(".") ||
+      component.has_suffix(".lock") {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn remote_repository_valid(value : String) -> Bool {
+  (value.has_prefix("git@") || value.has_prefix("ssh://")) &&
+  value.length() > 4 &&
+  control_free(value) &&
+  !value.contains(" ")
+}
+
+///|
+fn remote_host_valid(value : String) -> Bool {
+  !value.is_empty() &&
+  !value.has_prefix("-") &&
+  value.iter().all(c =>
+    (c >= 'a' && c <= 'z') ||
+    (c >= 'A' && c <= 'Z') ||
+    (c >= '0' && c <= '9') ||
+    c == '.' ||
+    c == '_' ||
+    c == ':' ||
+    c == '-'
+  )
+}
+
+///|
+fn remote_username_valid(value : String) -> Bool {
+  let chars = value.to_array()
+  if chars.is_empty() || chars.length() > 128 {
+    return false
+  }
+  let first = chars[0]
+  let first_ok = (first >= 'a' && first <= 'z') ||
+    (first >= 'A' && first <= 'Z') ||
+    first == '_'
+  if !first_ok {
+    return false
+  }
+  chars.iter().all(c =>
+    (c >= 'a' && c <= 'z') ||
+    (c >= 'A' && c <= 'Z') ||
+    (c >= '0' && c <= '9') ||
+    c == '_' ||
+    c == '-'
+  )
+}
+
+///|
+fn remote_root_path_valid(value : String, source_type : String) -> Bool {
+  !value.trim().is_empty() &&
+  value.length() <= 500 &&
+  control_free(value) &&
+  !value.contains("..") &&
+  (source_type != "sftp" || !value.contains(" "))
+}
+
+///|
+fn remote_endpoint_valid(value : String) -> Bool {
+  (value.has_prefix("https://") ||
+  (env("MB_MODE") == "test" && local_model_url(value))) &&
   control_free(value) &&
   !value.contains(" ") &&
-  !value.contains("..") &&
-  !value.has_prefix("-") &&
-  !value.has_prefix("/") &&
-  !value.has_suffix("/") &&
-  !value.contains("//"))
+  !value.contains("@") &&
+  !value.contains("#") &&
+  !value.contains("?")
 }
 
 ///|
@@ -49,6 +144,7 @@ fn remote_source_list(a : Json) -> Json raise {
 
 ///|
 fn remote_source_secret(a : Json, id : String) -> Json raise {
+  check(valid_uuid(id), 404, "REMOTE_SOURCE_NOT_FOUND")
   let row = db(
     "select to_jsonb(s)||jsonb_build_object('sourceType',source_type,'rootPath',root_path,'repoRef',repo_ref,'baseUrl',base_url,'authType',service_auth_type,'knownHosts',known_hosts,'includeRules',include_rules,'excludeRules',exclude_rules,'privateKey',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.remote_source_configs s where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'",
     args={ "id": id, "department": s(a, "department"), "key": env("MB_MODEL_CONFIG_KEY") },
@@ -67,7 +163,7 @@ fn save_remote_source(a : Json, input : Json) -> Json raise {
   check(["git_ssh", "sftp", "local", "t100_adapter", "t100_metadata", "t100_webservice"].contains(sourceType), 422, "REMOTE_SOURCE_TYPE_INVALID")
   check(sourceType != "local" || env("MB_MODE") == "test", 403, "LOCAL_SOURCE_DISABLED")
   let rootPath = required(input, "rootPath", limit=500)
-  check(!rootPath.contains("..") && !rootPath.contains("\u0000") && (sourceType != "sftp" || !rootPath.contains(" ")), 422, "REMOTE_PATH_INVALID")
+  check(remote_root_path_valid(rootPath, sourceType), 422, "REMOTE_PATH_INVALID")
   let baseUrl = required(input, "baseUrl", limit=1000)
   check(internal_service_url(baseUrl) && !baseUrl.contains("@") && !baseUrl.contains("#") && !baseUrl.contains("?"), 422, "SERVICE_URL_INVALID")
   check(["none", "bearer"].contains(s(input, "authType")), 422, "SERVICE_AUTH_INVALID")
@@ -75,11 +171,11 @@ fn save_remote_source(a : Json, input : Json) -> Json raise {
   check(n(input, "port") >= 1 && n(input, "port") <= 65535, 422, "REMOTE_PORT_INVALID")
   if sourceType == "git_ssh" {
     let repository = required(input, "repository", limit=1000)
-    check((repository.has_prefix("git@") || repository.has_prefix("ssh://")) && !repository.contains(" ") && control_free(repository), 422, "REMOTE_REPOSITORY_INVALID")
+    check(remote_repository_valid(repository), 422, "REMOTE_REPOSITORY_INVALID")
   }
   if ["t100_adapter", "t100_webservice"].contains(sourceType) {
     let endpoint = required(input, "repository", limit=1000)
-    check((endpoint.has_prefix("https://") || (env("MB_MODE") == "test" && local_model_url(endpoint))), 422, "T100_ENDPOINT_INVALID")
+    check(remote_endpoint_valid(endpoint), 422, "T100_ENDPOINT_INVALID")
   }
   if sourceType == "t100_metadata" && !(env("MB_MODE") == "test" && rootPath.has_suffix(".json")) {
     ignore(required(input, "host", limit=255))
@@ -91,7 +187,8 @@ fn save_remote_source(a : Json, input : Json) -> Json raise {
   if sourceType == "sftp" {
     ignore(required(input, "host", limit=255))
     ignore(required(input, "username", limit=128))
-    check(!s(input, "host").contains(" ") && !s(input, "host").contains("/"), 422, "REMOTE_HOST_INVALID")
+    check(remote_host_valid(s(input, "host")), 422, "REMOTE_HOST_INVALID")
+    check(remote_username_valid(s(input, "username")), 422, "REMOTE_USERNAME_INVALID")
   }
   let mut id = if s(input, "id").is_empty() { uuid() } else { required(input, "id") }
   let mut old = if s(input, "id").is_empty() { @json.null } else { remote_source_secret(a, id) }
@@ -134,6 +231,7 @@ fn delete_remote_source(a : Json, input : Json) -> Json raise {
   enterprise_admin(a)
   exact(input, ["id"])
   let id = required(input, "id")
+  check(valid_uuid(id), 404, "REMOTE_SOURCE_NOT_FOUND")
   let used = db("select to_jsonb(exists(select 1 from bridge.remote_scan_jobs where source_id=($1::jsonb->>'id')::uuid))", args={ "id": id })
   if used == Json::boolean(true) {
     ignore(db("update bridge.remote_source_configs set enabled=false,updated=now() where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") }))
@@ -247,6 +345,7 @@ fn remote_scan_list(a : Json) -> Json raise {
 ///|
 fn remote_scan_view(a : Json, id : String) -> Json raise {
   enterprise_admin(a)
+  check(valid_uuid(id), 404, "REMOTE_SCAN_NOT_FOUND")
   let job = db(
     "select to_jsonb(j) from bridge.remote_scan_jobs j where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department'",
     args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") },
@@ -265,6 +364,7 @@ fn cancel_remote_scan(a : Json, input : Json) -> Json raise {
   enterprise_admin(a)
   exact(input, ["id"])
   let id = required(input, "id")
+  check(valid_uuid(id), 404, "REMOTE_SCAN_NOT_FOUND")
   let result = db(
     "update bridge.remote_scan_jobs set status='cancelled',stage='管理员已取消',finished=now() where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and status in ('queued','fetching','analyzing') returning jsonb_build_object('id',id,'status',status)",
     args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") },
@@ -335,6 +435,7 @@ fn remote_result_list(a : Json) -> Json raise {
 ///|
 fn remote_result_view(a : Json, id : String) -> Json raise {
   enterprise_admin(a)
+  check(valid_uuid(id), 404, "REMOTE_RESULT_NOT_FOUND")
   let result = db("select to_jsonb(r) from bridge.remote_service_results r where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") })
   check(result != @json.null, 404, "REMOTE_RESULT_NOT_FOUND")
   let source = db("select to_jsonb(s) from bridge.remote_source_configs s where id=(select source_id from bridge.remote_service_results where id=($1::jsonb->>'id')::uuid)", args={ "id": id })
@@ -357,6 +458,7 @@ fn remote_result_status(a : Json, input : Json) -> Json raise {
   let id = required(input, "id")
   let action = required(input, "action")
   check(["disable", "enable"].contains(action), 422, "REMOTE_RESULT_ACTION_INVALID")
+  check(valid_uuid(id), 404, "REMOTE_RESULT_NOT_FOUND")
   let result = db("select to_jsonb(r) from bridge.remote_service_results r where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department' for update", args={ "id": id, "department": s(a, "department") })
   check(result != @json.null, 404, "REMOTE_RESULT_NOT_FOUND")
   let status = if action == "disable" { "disabled" } else if get(result, "published_import_id") != @json.null { "published" } else { "review" }

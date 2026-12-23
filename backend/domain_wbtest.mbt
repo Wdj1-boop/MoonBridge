@@ -331,3 +331,99 @@ test "remote ref validation accepts plain refs and rejects unsafe values" {
   assert_false(remote_ref_valid("a//b"))
   assert_false(remote_ref_valid("a".repeat(256)))
 }
+///|
+test "remote ref validation enforces git check-ref-format rules" {
+  for valid in ["", "main", "release/2026.12", "refs/tags/v1.0.0", "feature@2"] {
+    assert_true(remote_ref_valid(valid))
+  }
+  for invalid in [
+    "-main", "main branch", "main\nnext", "a..b", "/main", "main/", "a//b",
+    "@", "main~1", "main^", "a:b", "a?b", "a*b", "a[b", "a\\b", "a@{b",
+    "main.", ".hidden", "refs/heads/foo.lock",
+  ] {
+    assert_false(remote_ref_valid(invalid))
+  }
+  assert_false(remote_ref_valid("a".repeat(256)))
+}
+
+///|
+test "remote source parameter helpers reject unsafe values" {
+  assert_true(remote_repository_valid("git@example.com:team/project.git"))
+  assert_true(remote_repository_valid("ssh://git@example.com/team/project.git"))
+  assert_false(remote_repository_valid("https://example.com/repo.git"))
+  assert_false(remote_repository_valid("git@example.com:team/project.git\n"))
+  assert_false(remote_repository_valid("git@example.com:team/project name.git"))
+  assert_true(remote_host_valid("db.internal"))
+  assert_true(remote_host_valid("10.0.0.8"))
+  assert_true(remote_host_valid("::1"))
+  assert_false(remote_host_valid("-oProxyCommand=sh"))
+  assert_false(remote_host_valid("host name"))
+  assert_false(remote_host_valid("host/path"))
+  assert_true(remote_username_valid("scanner_01"))
+  assert_false(remote_username_valid("-root"))
+  assert_false(remote_username_valid("root\nnext"))
+  assert_false(remote_username_valid(""))
+  assert_true(remote_root_path_valid("examples/demo-project", "local"))
+  assert_true(remote_root_path_valid("/opt/app", "sftp"))
+  assert_false(remote_root_path_valid("/opt/app\nrm", "sftp"))
+  assert_false(remote_root_path_valid("/opt/../etc", "sftp"))
+  assert_false(remote_root_path_valid("/opt/my app", "sftp"))
+  assert_true(remote_endpoint_valid("https://erp.example.com/api"))
+  assert_false(remote_endpoint_valid("https://user:pass@erp.example.com"))
+  assert_false(remote_endpoint_valid("https://erp.example.com/path?x=1"))
+  assert_false(remote_endpoint_valid("https://erp.example.com/path#frag"))
+  assert_false(remote_endpoint_valid("http://erp.example.com"))
+}
+
+///|
+test "remote endpoints reject malformed identifiers with not-found errors" {
+  let admin : Json = {
+    "id": "binding-admin",
+    "subject": "admin",
+    "department": "sales-east",
+    "client": "console",
+    "person_scopes": ["catalog"],
+    "client_scopes": ["catalog"],
+    "agent_scopes": ["catalog"],
+  }
+  let scanView = try {
+    ignore(remote_scan_view(admin, "not-a-uuid"))
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "UNEXPECTED"
+  }
+  assert_eq(scanView, "REMOTE_SCAN_NOT_FOUND")
+  let cancel = try {
+    ignore(cancel_remote_scan(admin, ({ "id": "not-a-uuid" } : Json)))
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "UNEXPECTED"
+  }
+  assert_eq(cancel, "REMOTE_SCAN_NOT_FOUND")
+  let resultView = try {
+    ignore(remote_result_view(admin, "not-a-uuid"))
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "UNEXPECTED"
+  }
+  assert_eq(resultView, "REMOTE_RESULT_NOT_FOUND")
+  let resultStatus = try {
+    ignore(remote_result_status(admin, ({ "id": "not-a-uuid", "action": "disable" } : Json)))
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "UNEXPECTED"
+  }
+  assert_eq(resultStatus, "REMOTE_RESULT_NOT_FOUND")
+  let deleteSource = try {
+    ignore(delete_remote_source(admin, ({ "id": "not-a-uuid" } : Json)))
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "UNEXPECTED"
+  }
+  assert_eq(deleteSource, "REMOTE_SOURCE_NOT_FOUND")
+}
