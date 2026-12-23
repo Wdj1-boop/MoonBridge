@@ -500,6 +500,7 @@ async function scanT100Source(source) {
 
 export async function scanSource(source) {
   if (["t100_adapter", "t100_metadata", "t100_webservice"].includes(source.sourceType)) return scanT100Source(source);
+  if (!["local", "git_ssh", "sftp"].includes(source.sourceType)) throw Error("REMOTE_SOURCE_TYPE_INVALID");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "moonbridge-scan-"));
   try {
     const { root, commitSha } = await acquire(source, directory);
