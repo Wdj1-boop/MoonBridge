@@ -28,7 +28,13 @@ fn local_login(input : Json) -> Json raise {
 
 ///|
 fn local_request_path(path : String) -> String {
-  path.split("?").to_array()[0].to_owned()
+  let chars = path.to_array()
+  let result : Array[Char] = []
+  for c in chars {
+    if c == '?' { break }
+    result.push(c)
+  }
+  String::from_array(result)
 }
 
 ///|
@@ -62,7 +68,15 @@ async fn local_page(
   } else {
     return false
   }
-  let content = @fs.read_binary(env("MB_LOCAL_DIST", fallback="apps/console/dist") + file)
+  let content = try {
+    @fs.read_binary(env("MB_LOCAL_DIST", fallback="apps/console/dist") + file)
+  } catch {
+    _ => {
+      conn.send_response(404, "Not Found", extra_headers={ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" })
+      conn.end_response()
+      return true
+    }
+  }
   conn.send_response(200, "OK", extra_headers={
     "Content-Type": mime + "; charset=utf-8",
     "Content-Length": content.length().to_string(),

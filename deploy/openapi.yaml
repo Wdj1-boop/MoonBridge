@@ -1194,3 +1194,324 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
       summary: 上传会话与分块状态
+  /api/v1/integration/remote-results:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 远程扫描服务结果
+  /api/v1/integration/remote-results/{id}:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 远程扫描结果详情
+  /api/v1/integration/remote-results/status:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 更新远程扫描结果状态
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/remote-scans:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 远程扫描执行记录
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 启动远程项目扫描
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/remote-scans/{id}:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 远程扫描执行详情
+  /api/v1/integration/remote-scans/cancel:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 取消远程项目扫描
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/remote-sources:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 远程项目来源配置
+  /api/v1/integration/remote-sources/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 保存远程项目来源配置
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/remote-sources/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除或停用远程项目来源配置
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/remote-sources/test:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 测试远程项目来源连接
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/scan-rules:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 下载项目扫描规则
+  /api/v1/orchestration/apps:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 服务级编排应用
+  /api/v1/orchestration/apps/delete:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 删除服务级编排应用
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/rag/documents/{id}/content:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 预览知识文档完整内容
+  /api/v1/integration/document-import:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 调用模型解析项目文档
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/integration/document-import/apply:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 审核并发布导入应用
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/assistant/chat-stream:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 流式助手消息与任务入口
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true

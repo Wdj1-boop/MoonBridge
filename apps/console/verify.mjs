@@ -786,6 +786,9 @@ try {
     MB_ORIGIN: "https://example.invalid",
     MB_LISTEN: "127.0.0.1:" + prodPort,
     MB_PROXY_SECRET: secret,
+    MB_INTROSPECT_URL: "https://127.0.0.1:1",
+    MB_INTROSPECT_SECRET: "qa-introspection-secret",
+    MB_ISSUER: "https://issuer.example.invalid",
   };
   launch("api");
   await wait(450);
@@ -846,6 +849,32 @@ try {
     "Runtime DB permissions, revoked reviewer and production identity boundary passed",
   );
 } finally {
+  // QA protocol and validation regression coverage.
+  await api("me?foo=bar");
+  await api("conversations/not-a-uuid/messages", null, "sales", 404);
+  await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
+  const invalidRemote = await api("integration/remote-sources/save", {
+    id: "", name: "QA SQLPlus validation", description: "", sourceType: "t100_metadata",
+    host: "db.internal", port: 1521, username: "ERPUSER", repository: "ORCL", rootPath: "ERPUSER",
+    repoRef: "main", baseUrl: "https://erp.example.com", authType: "none", knownHosts: "",
+    privateKey: "unsafe\nDELETE FROM ERP_ORDERS WHERE 1=1; --POC\nexit", includeRules: [], excludeRules: [], enabled: true,
+  }, "sales", 422);
+  assert.equal(invalidRemote.code, "T100_CONNECTION_PARAMETER_INVALID");
+  const jsonHeaders = { Authorization: "Bearer " + users.sales, Origin: base, "Idempotency-Key": randomUUID() };
+  const mixed = await fetch(base + "/api/v1/suggestions", { method: "POST", headers: { ...jsonHeaders, "Content-Type": "Application/JSON" }, body: JSON.stringify({ question: "上月订单", capability: cap }) });
+  assert.equal(mixed.status, 200);
+  const invalidMime = await fetch(base + "/api/v1/suggestions", { method: "POST", headers: { ...jsonHeaders, "Content-Type": "application/jsonx" }, body: JSON.stringify({ question: "上月订单", capability: cap }) });
+  assert.equal(invalidMime.status, 415);
+  const slowStatus = await new Promise((resolve, reject) => {
+    const request = http.request(base + "/api/v1/suggestions", { method: "POST", headers: { ...jsonHeaders, "Content-Type": "application/json", "Content-Length": 100 }, timeout: 10000 }, response => resolve(response.statusCode));
+    request.on("error", reject);
+    request.on("timeout", () => request.destroy(Error("slow request assertion timeout")));
+    request.end();
+  });
+  assert.equal(slowStatus, 408);
+  const oauthFailure = await fetch("http://127.0.0.1:" + (port + 1) + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + users.sales, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  assert.equal(oauthFailure.status, 503);
+  console.log("QA HTTP, SQLPlus validation and OAuth error semantics passed");
   for (const p of children) p.kill();
   erp.closeAllConnections();
   erp.close();

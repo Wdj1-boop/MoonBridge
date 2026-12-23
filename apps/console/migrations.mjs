@@ -66,10 +66,16 @@ async function verifySurface(db) {
     throw Error("MIGRATION_SURFACE_INCOMPLETE:" + result.rows[0].missing.join(","));
 }
 
+function withoutTransactionDelimiters(sql) {
+  return sql.replace(/^\s*(?:BEGIN|COMMIT)\s*;\s*$/gim, "");
+}
+
 export async function backfillLegacyKnowledge(db) {
-  await db.query(`insert into bridge.rag_documents(department,scope,title,file_name,split_method,embedding_model,source_ref)
-    select k.department,k.scope,k.title,'legacy-knowledge.txt','semantic','legacy-lexical-v1',k.id
+  await db.query(`insert into bridge.rag_documents(department,scope,title,file_name,split_method,embedding_model,source_ref,status)
+    select k.department,k.scope,k.title,'legacy-knowledge.txt','semantic','legacy-lexical-v1',k.id,case when k.active then 'ready' else 'archived' end
     from bridge.knowledge_documents k on conflict do nothing`);
+  await db.query(`update bridge.rag_documents d set status='archived' from bridge.knowledge_documents k
+    where d.department=k.department and d.source_ref=k.id and not k.active and d.status<>'archived'`);
   await db.query(`insert into bridge.rag_chunks(document_id,seq,content,embedding)
     select d.id,0,k.content,'[]'::jsonb from bridge.knowledge_documents k
     join bridge.rag_documents d on d.department=k.department and d.source_ref=k.id
@@ -112,13 +118,20 @@ export async function applyMigrations(
         continue;
       }
       const started = performance.now();
-      await db.query(file.sql.replaceAll("mb_runtime", runtimeRole));
-      const elapsed = Math.max(0, Math.round(performance.now() - started));
-      await db.query(
-        "insert into public.moonbridge_migrations(version,name,sha256,elapsed_ms) values($1,$2,$3,$4)",
-        [file.version, file.name, file.sha256, elapsed],
-      );
-      completed.push({ version: file.version, name: file.name, sha256: file.sha256, elapsedMs: elapsed });
+      await db.query("begin");
+      try {
+        await db.query(withoutTransactionDelimiters(file.sql).replaceAll("mb_runtime", runtimeRole));
+        const elapsed = Math.max(0, Math.round(performance.now() - started));
+        await db.query(
+          "insert into public.moonbridge_migrations(version,name,sha256,elapsed_ms) values($1,$2,$3,$4)",
+          [file.version, file.name, file.sha256, elapsed],
+        );
+        await db.query("commit");
+      } catch (error) {
+        await db.query("rollback").catch(() => {});
+        throw error;
+      }
+      completed.push({ version: file.version, name: file.name, sha256: file.sha256, elapsedMs: Math.max(0, Math.round(performance.now() - started)) });
     }
     await verifySurface(db);
     await backfillLegacyKnowledge(db);

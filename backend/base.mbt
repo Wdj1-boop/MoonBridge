@@ -13,6 +13,31 @@ fn env(key : String, fallback~ : String = "") -> String {
 }
 
 ///|
+fn api_path(req : @http.RequestHeader) -> String {
+  let chars = req.path.to_array()
+  let result : Array[Char] = []
+  for c in chars {
+    if c == '?' { break }
+    result.push(c)
+  }
+  String::from_array(result)
+}
+
+///|
+fn valid_uuid(value : String) -> Bool {
+  if value.length() != 36 { return false }
+  let chars = value.to_array()
+  for i in 0..<chars.length() {
+    if [8, 13, 18, 23].contains(i) {
+      if chars[i] != '-' { return false }
+    } else {
+      let c = chars[i]
+      if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+  }
+  true
+}
+
 fn check(ok : Bool, status : Int32, code : String) -> Unit raise {
   if !ok {
     raise Reject(status, code)
@@ -30,6 +55,12 @@ fn db(sql : String, args? : Json) -> Json raise {
   )
   if out == "!conflict" {
     raise Reject(409, "CONFLICT")
+  }
+  if out.has_prefix("!state:22") {
+    raise Reject(422, "INVALID_DATA")
+  }
+  if out.has_prefix("!state:42") {
+    raise Reject(422, "INVALID_SQL")
   }
   if out.has_prefix("!") {
     raise Reject(503, "STORE_UNAVAILABLE")
@@ -124,6 +155,10 @@ fn exact(v : Json, keys : Array[String]) -> Unit raise {
 }
 
 ///|
+fn control_free(value : String) -> Bool {
+  value.iter().all(c => c.to_int() >= 32 && c.to_int() != 127)
+}
+
 fn required(j : Json, key : String, limit~ : Int32 = 128) -> String raise {
   let value = s(j, key)
   check(

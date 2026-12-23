@@ -214,8 +214,10 @@ fn command(
       let principal = if s(b, "binding") != "" {
         console_only(a)
         need(a, "audit")
-        let target = actor("id", s(b, "binding"))
-        check(s(target, "department") == s(a, "department"), 404, "NOT_FOUND")
+        let binding = s(b, "binding")
+        check(valid_uuid(binding), 404, "NOT_FOUND")
+        let target = db("select to_jsonb(b) from bridge.bindings b where id=($1::jsonb->>'id')::uuid and active", args={ "id": binding })
+        check(target != @json.null && s(target, "department") == s(a, "department"), 404, "NOT_FOUND")
         target
       } else {
         a

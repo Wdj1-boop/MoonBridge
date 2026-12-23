@@ -131,6 +131,7 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
 ///|
 fn conversation_row(a : Json, id : String) -> Json raise {
   console_only(a)
+  check(valid_uuid(id), 404, "NOT_FOUND")
   let row = db(
     "select to_jsonb(c) from bridge.conversations c where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and not deleted",
     args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") },

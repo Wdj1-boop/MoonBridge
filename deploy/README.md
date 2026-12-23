@@ -133,3 +133,11 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 - 修复接收端后按已核实的单个 eid 重置 dead、attempts、lease、due 并保留处理审计。重发事件不能用于重发 ERP 命令。证据归档与保留按客户审批的期限执行。没有独立归档时本地审计不能抵御数据库特权管理员篡改。
 - 用 deploy/backup.ps1 -Destination 新文件路径生成逻辑备份并校验目录。正式备份还需企业配置 WAL 归档、异地加密和恢复点监控。恢复时先隔离 Worker，在新空库执行 pg_restore --single-transaction --exit-on-error --no-owner，恢复授权角色，先停写，再按 ERP 流水对比恢复点前后命令。无法核实的范围继续冻结。不要在执行进程运行时覆盖业务库。
 - 发布失败时停写、停止新 Worker，回到上一个已验证的 API、Worker 和配套页面。检查数据库前后兼容性与未决流水，不能只回滚二进制就重新提交。旧版演示库与新库不能互相代替。
+
+
+## 本次交付边界与恢复说明
+
+- 官方 `remote-worker` 镜像默认不启用 SQL*Plus。`t100_metadata` 实时 Oracle 扫描只应在自定义安装并明确启用 SQL*Plus 的 Worker 中使用（`MB_T100_SQLPLUS_ENABLED=1`）；官方容器请使用元数据 JSON、WSDL 或 T100 适配器。连接参数和密码禁止换行及其他控制字符，错误摘要会脱敏。
+- 迁移 SQL 与迁移台账在同一事务中提交。若历史部署在首次迁移阶段中断，可在明确确认数据库后使用 `MB_MIGRATE_REPAIR=1` 和匹配的 `MB_MIGRATE_EXPECT_DATABASE` 执行受控修复；远程数据库还必须显式设置 `MB_MIGRATE_ALLOW_REMOTE=yes`。
+- 审计归档同时保存最大序号和未归档序号集合。乱序提交的事务会留在待归档集合中，后续运行继续补归档，不会因最大序号提前推进而静默丢失。
+- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `RELEASE-CHECKS.md`，不依赖实施过程记录。

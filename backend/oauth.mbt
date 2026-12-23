@@ -37,7 +37,8 @@ async fn introspect(req : @http.RequestHeader) -> Json {
       @percent.encode(env("MB_INTROSPECT_SECRET")),
     ),
   )
-  let info = @async.with_timeout(4000, () => {
+  let info = try {
+    @async.with_timeout(4000, () => {
     let conn = @http.post_stream(url, headers={
       "Authorization": "Basic " + basic,
       "Content-Type": "application/x-www-form-urlencoded",
@@ -55,8 +56,14 @@ async fn introspect(req : @http.RequestHeader) -> Json {
       )
       buffer.write_bytesview(chunk)
     }
-    @json.parse(@utf8.decode(buffer.to_bytes()), reject_duplicate_keys=true)
-  })
+      @json.parse(@utf8.decode(buffer.to_bytes()), reject_duplicate_keys=true)
+    })
+  } catch {
+    _ => {
+      check(false, 503, "OAUTH_UNAVAILABLE")
+      @json.null
+    }
+  }
   let aud = env("MB_ORIGIN") + "/mcp"
   check(
     flag(info, "active") &&

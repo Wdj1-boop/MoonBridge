@@ -29,6 +29,7 @@ export async function smoke(origin) {
     403,
   );
   assert.equal((await fetch(origin + "/api/v1/me")).status, 401);
+  assert.equal((await fetch(origin + "/assets/does-not-exist.js")).status, 404);
   const adminResponse = await login("admin", "Demo@12345");
   const salesResponse = await login("sales", "Demo@12345");
   assert.equal(adminResponse.status, 200);

@@ -1,9 +1,31 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
 import { chromium } from 'playwright';
+import { createApplication } from '../app.mjs';
+import { loadConfig } from '../config/loader.mjs';
 
-fs.mkdirSync('docs/screenshots', { recursive: true });
-
-const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true });
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbridge-browser-smoke-'));
+const screenshotRoot = process.env.SHOT_DIR || 'docs/screenshots';
+fs.mkdirSync(screenshotRoot, { recursive: true });
+let app; let modelServer;
+modelServer = http.createServer((request, response) => {
+  response.writeHead(200, { 'content-type': 'application/json' });
+  if (request.url === '/v1/models') return response.end(JSON.stringify({ data: [{ id: 'deepseek-r1:14b' }, { id: 'fixture-other-model' }] }));
+  if (request.url === '/v1/chat/completions') return response.end(JSON.stringify({ choices: [{ message: { content: '{"interfaceCode":"customer.read","input":{}}' } }] }));
+  response.writeHead(404); response.end('{}');
+});
+await new Promise(resolve => modelServer.listen(0, '127.0.0.1', resolve));
+const modelBaseUrl = `http://127.0.0.1:${modelServer.address().port}/v1`;
+const loaded = loadConfig({ databaseFile: path.join(temp, 'browser.db'), objectDirectory: path.join(temp, 'objects') });
+loaded.config.server.port = 0;
+loaded.config.agentModel = { ...loaded.config.agentModel, provider: 'openai-compatible', baseUrl: modelBaseUrl, apiKey: 'browser-fixture-key', model: 'deepseek-r1:14b', allowedModels: 'deepseek-r1:14b' };
+app = await createApplication({ loaded, silent: true });
+const address = await app.start();
+const base = `http://127.0.0.1:${address.port}`;
+const chromePath = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const browser = await chromium.launch({ executablePath: fs.existsSync(chromePath) ? chromePath : undefined, headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
 const errors = [];
 page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
@@ -15,22 +37,22 @@ async function capture(options) {
   await page.screenshot(options);
 }
 try {
-  await page.goto('http://127.0.0.1:3210', { waitUntil: 'networkidle' });
+  await page.goto(base, { waitUntil: 'networkidle' });
   await assert(page.locator('h1').filter({ hasText: '让每一次 Agent 调用' }).isVisible(), 'Login hero missing');
-  await capture({ path: 'docs/screenshots/login.png', fullPage: true }); results.push('login');
+  await capture({ path: screenshotRoot + '/login.png', fullPage: true }); results.push('login');
 
   await page.locator('.demo-users [data-demo-user="admin"]').click();
   await page.locator('h1').filter({ hasText: '欢迎回来' }).waitFor();
-  await capture({ path: 'docs/screenshots/overview.png', fullPage: true }); results.push('overview');
+  await capture({ path: screenshotRoot + '/overview.png', fullPage: true }); results.push('overview');
 
   await page.locator('[data-action="run-scenario"][data-scenario="delete-check"]').click();
   await page.locator('h1').filter({ hasText: 'Agent 协作' }).waitFor();
   await page.waitForFunction(() => document.querySelector('#run-detail')?.textContent.includes('部分拦截'), null, { timeout: 15000 });
-  await capture({ path: 'docs/screenshots/agent-denied.png', fullPage: true }); results.push('agent-denied');
+  await capture({ path: screenshotRoot + '/agent-denied.png', fullPage: true }); results.push('agent-denied');
   await page.locator('#modal [data-action="close-modal"]').first().click();
   await page.locator('[data-action="agent-view"][data-view="registry"]').click();
   await page.locator('.agent-summary-card').first().waitFor();
-  await capture({ path: 'docs/screenshots/agents-registry.png', fullPage: true }); results.push('agent-registry');
+  await capture({ path: screenshotRoot + '/agents-registry.png', fullPage: true }); results.push('agent-registry');
   const initialAgentCount = await page.locator('.agent-summary-card').count();
   await page.locator('[data-filter-form="agents"] select[name="role"]').selectOption('writer');
   await page.waitForFunction(() => document.querySelectorAll('.agent-summary-card').length === 1);
@@ -46,7 +68,7 @@ try {
   await page.locator('#agent-execution-provider').selectOption('provider-default');
   await page.waitForFunction(() => document.querySelector('#agent-execution-model')?.textContent.includes('deepseek-r1:14b'));
   await page.locator('#agent-execution-model').selectOption('deepseek-r1:14b');
-  await page.screenshot({ path: 'docs/screenshots/agent-model-registration.png', fullPage: true });
+  await page.screenshot({ path: screenshotRoot + '/agent-model-registration.png', fullPage: true });
   await page.locator('#agent-form button[type="submit"]').click();
   await page.waitForFunction((agentId) => document.querySelector('.agent-registry-grid')?.textContent.includes(agentId), uiAgentId);
   await assert(page.locator('.agent-registry-grid').textContent().then(text => text.includes('deepseek-r1:14b')), 'Registered remote model is not visible on Agent card'); results.push('agent-model-registration');
@@ -55,7 +77,7 @@ try {
   await page.locator('[data-action="new-model-provider"]').click();
   await page.locator('#model-provider-form [name="name"]').fill(uiProviderName);
   await page.locator('#model-provider-form [name="providerType"]').selectOption('custom');
-  await page.locator('#model-provider-form [name="baseUrl"]').fill('http://127.0.0.1:11434/v1');
+  await page.locator('#model-provider-form [name="baseUrl"]').fill(modelBaseUrl);
   await page.locator('#model-provider-form [name="apiKey"]').fill('ollama');
   await page.locator('[data-action="discover-provider-models"]').click();
   await page.locator('#default-model-list [data-id="deepseek-r1:14b"]').waitFor({ state: 'attached' });
@@ -69,7 +91,7 @@ try {
   await page.locator('.model-provider-card').filter({ hasText: uiProviderName }).locator('[data-action="test-model-provider"]').click();
   await page.locator('#modal[open]').waitFor();
   await page.locator('#modal').filter({ hasText: '连接正常' }).waitFor();
-  await capture({ path: 'docs/screenshots/model-providers.png', fullPage: true }); results.push('model-provider-crud');
+  await capture({ path: screenshotRoot + '/model-providers.png', fullPage: true }); results.push('model-provider-crud');
   await page.locator('#modal [data-action="close-modal"]').first().click();
   await page.locator('.model-provider-card').filter({ hasText: uiProviderName }).locator('[data-action="default-model-provider"]').click();
   await page.locator('.model-provider-card').filter({ hasText: uiProviderName }).locator('.badge.success').first().waitFor();
@@ -82,7 +104,7 @@ try {
   await page.locator('#run-form').waitFor();
   await page.locator('[data-action="select-template"][data-template="single"]').click();
   await page.locator('#run-form textarea[name="task"]').waitFor();
-  await capture({ path: 'docs/screenshots/task-launcher.png', fullPage: true }); results.push('task-launcher-modal');
+  await capture({ path: screenshotRoot + '/task-launcher.png', fullPage: true }); results.push('task-launcher-modal');
   await page.locator('#modal [data-action="close-modal"]').first().click();
   await page.locator('[data-action="agent-view"][data-view="runs"]').click();
   await page.locator('[data-filter-form="runs"] select[name="status"]').selectOption('completed_with_denials');
@@ -92,10 +114,12 @@ try {
   await page.locator('.nav-item[data-route="permissions"]').click();
   await page.locator('.subject-policy-card').first().waitFor();
   await assert(page.locator('.subject-policy-card').count().then(count => count === 4), 'Expected four grouped subjects on first page');
-  await assert(page.locator('.subject-policy-card').first().locator('.interface-permission').count().then(count => count === 5), 'First subject should aggregate five interfaces');
+  const expectedSubjectInterfaceCount = loaded.bootstrap.permissions.filter(permission => permission.subjectId === 'dept-sales' && permission.effect === 'allow').length;
+  const firstSubjectInterfaceCount = await page.locator('.subject-policy-card').first().locator('.interface-permission').count();
+  await assert(Promise.resolve(firstSubjectInterfaceCount === expectedSubjectInterfaceCount), `First subject should aggregate ${expectedSubjectInterfaceCount} interfaces, received ${firstSubjectInterfaceCount}`);
   await page.locator('[data-action="permission-page"][data-page="2"]').click();
   await page.waitForFunction(() => document.querySelector('.pagination')?.textContent.includes('第 2 / 2 页'));
-  await capture({ path: 'docs/screenshots/permissions-page.png', fullPage: true }); results.push('permission-pagination');
+  await capture({ path: screenshotRoot + '/permissions-page.png', fullPage: true }); results.push('permission-pagination');
   await page.locator('[data-filter-form="permissions"] input[type="search"]').fill('customer.delete');
   await page.locator('[data-filter-form="permissions"] button[type="submit"]').click();
   await page.waitForFunction(() => document.querySelectorAll('.subject-policy-card').length === 1);
@@ -103,12 +127,12 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.subject-policy-card').length === 4); results.push('permission-filter');
   await page.locator('[data-action="permission-group"]').first().click();
   await page.locator('#modal[open]').waitFor();
-  await assert(page.locator('.permission-rule-item').count().then(count => count === 5), 'Subject management modal should contain five independent rules');
+  await assert(page.locator('.permission-rule-item').count().then(count => count === expectedSubjectInterfaceCount), 'Subject management modal should contain all independent rules');
   await page.locator('#modal [data-action="close-modal"]').first().click(); results.push('permission-grouped');
   await page.locator('[data-action="open-evaluator"]').click();
   await page.locator('#evaluator-form button[type="submit"]').click();
   await page.locator('#evaluator-result .decision-banner.deny').waitFor();
-  await capture({ path: 'docs/screenshots/permissions.png', fullPage: true }); results.push('permission-evaluator');
+  await capture({ path: screenshotRoot + '/permissions.png', fullPage: true }); results.push('permission-evaluator');
   await page.locator('#modal [data-action="close-modal"]').first().click();
 
   await page.locator('.nav-item[data-route="business"]').click();
@@ -118,7 +142,7 @@ try {
   await page.locator('#record-form [name="content"]').fill('通过真实 Chrome 页面创建并持久化的验收记录。');
   await page.locator('#record-form button[type="submit"]').click();
   await page.locator('td').filter({ hasText: title }).waitFor(); results.push('business-create');
-  await capture({ path: 'docs/screenshots/business.png', fullPage: true });
+  await capture({ path: screenshotRoot + '/business.png', fullPage: true });
   await page.locator('[data-filter-form="business"] select[name="department"]').selectOption('dept-finance');
   await page.waitForFunction(() => document.querySelectorAll('tbody tr').length === 1 && document.querySelector('tbody')?.textContent.includes('CUS-003'));
   await page.locator('[data-action="reset-filters"][data-page="business"]').click();
@@ -138,24 +162,32 @@ try {
   await page.waitForFunction((count) => document.querySelectorAll('.interface-card').length === count, initialInterfaceCount); results.push('interface-filter');
   await page.locator('[data-action="select-service"][data-id="all"]').click();
   await page.locator('.interface-module-card').first().waitFor();
-  const allServiceGroupTitles = await page.locator('.interface-module-card h3').allTextContents();
-  await assert(allServiceGroupTitles.includes('核心业务服务'), 'All-services view should include the core service group');
-  await assert(allServiceGroupTitles.includes('老系统导入服务'), 'All-services view should include the legacy service group');
-  await assert(!allServiceGroupTitles.includes('客户业务'), 'All-services view must not split again by module');
-  await capture({ path: 'docs/screenshots/interface-all-services.png', fullPage: true }); results.push('all-services-grouping');
+  const allServiceGroupTitles = new Set();
+  for (let pageNumber = 1; pageNumber <= 10; pageNumber++) {
+    for (const title of await page.locator('.interface-module-card h3').allTextContents()) allServiceGroupTitles.add(title);
+    const next = page.locator(`[data-action="list-page"][data-list="interfaces"][data-page="${pageNumber + 1}"]`);
+    if (!await next.count() || await next.isDisabled()) break;
+    await next.click();
+    await page.waitForFunction(expected => document.querySelector('.list-pagination')?.textContent.includes(`第 ${expected} /`), pageNumber + 1);
+  }
+  const interfaceServiceIds = new Set(loaded.bootstrap.interfaces.map(item => item.serviceId));
+  for (const service of loaded.bootstrap.services.filter(item => interfaceServiceIds.has(item.id))) await assert(allServiceGroupTitles.has(service.name), `All-services view should include ${service.name}; actual groups: ${JSON.stringify([...allServiceGroupTitles])}`);
+  await assert(!allServiceGroupTitles.has('客户业务'), 'All-services view must not split again by module');
+  await capture({ path: screenshotRoot + '/interface-all-services.png', fullPage: true }); results.push('all-services-grouping');
 
   await page.locator('[data-action="interface-detail"]').first().click();
   await page.locator('#modal[open]').waitFor();
-  await capture({ path: 'docs/screenshots/interface-detail.png', fullPage: true }); results.push('interface-detail-modal');
+  await capture({ path: screenshotRoot + '/interface-detail.png', fullPage: true }); results.push('interface-detail-modal');
   await page.locator('#modal [data-action="close-modal"]').first().click();
 
   await page.locator('[data-action="edit-interface"]').first().click();
   await page.locator('#interface-form').waitFor();
-  await assert(page.locator('#interface-form [name="code"]').isDisabled(), 'Capability code should be immutable during editing');
+  await assert(page.locator('#interface-form .generated-code-field code').innerText().then(async value => value === await page.locator('#interface-form').getAttribute('data-code')), 'Capability code should be immutable during editing');
+  await assert(page.locator('#interface-form [name="code"]').count().then(count => count === 0), 'Capability code must not be editable through a form input');
   await page.locator('#interface-form [name="name"]').fill('资产新增接口 · 已编辑');
   await page.locator('#interface-service').selectOption('service-legacy');
   await page.locator('#interface-module').selectOption('module-general');
-  await page.screenshot({ path: 'docs/screenshots/interface-edit.png', fullPage: true });
+  await page.screenshot({ path: screenshotRoot + '/interface-edit.png', fullPage: true });
   await page.locator('#interface-form button[type="submit"]').click();
   await page.locator('[data-action="select-service"][data-id="service-legacy"]').click();
   await page.waitForFunction(() => document.querySelector('.interface-card-grid')?.textContent.includes('资产新增接口 · 已编辑')); results.push('interface-edit');
@@ -183,7 +215,7 @@ try {
   await page.locator('#interface-import-form button[type="submit"]').click();
   await page.locator('.import-candidate').first().waitFor();
   await assert(page.locator('.import-candidate').count().then(count => count === 2), 'Expected two parsed import candidates');
-  await capture({ path: 'docs/screenshots/interface-import-preview.png', fullPage: true });
+  await capture({ path: screenshotRoot + '/interface-import-preview.png', fullPage: true });
   await page.locator('[data-action="commit-import"]').click();
   await page.waitForFunction(code => document.querySelector('.interface-card-grid')?.textContent.includes(code), `${importResource}.read`); results.push('interface-import');
 
@@ -198,14 +230,14 @@ try {
   await page.locator('#import-content').fill(serviceImportDocument);
   await page.locator('#interface-import-form button[type="submit"]').click();
   await page.locator('.import-candidate').first().waitFor();
-  await capture({ path: 'docs/screenshots/service-import-scope.png', fullPage: true });
+  await capture({ path: screenshotRoot + '/service-import-scope.png', fullPage: true });
   await page.locator('[data-action="commit-import"]').click();
   await page.locator('.interface-branch-head').filter({ hasText: '界面导入服务' }).waitFor();
   await assert(page.locator('.service-tree').textContent().then(text => text.includes('界面导入服务')), 'Newly imported service missing from service tree'); results.push('service-import-mode');
 
   await page.locator('.nav-item[data-route="baseData"]').click();
   await page.locator('h1').filter({ hasText: '基础信息' }).waitFor();
-  await capture({ path: 'docs/screenshots/base-data.png', fullPage: true });
+  await capture({ path: screenshotRoot + '/base-data.png', fullPage: true });
   const uiTypeCode = `ui-type-${Date.now()}`;
   await page.locator('[data-action="new-base-data"]').click();
   await page.locator('#base-data-form [name="code"]').fill(uiTypeCode);
@@ -230,16 +262,16 @@ try {
   await page.locator('#modal [data-action="close-modal"]').first().click(); results.push('base-data-options');
 
   await page.locator('.nav-item[data-route="business"]').click();
-  await page.locator(`[data-action="resource-type"][data-type="${uiTypeCode}"]`).click();
+  await page.locator('#business-type-select').selectOption(uiTypeCode);
   await page.locator('.empty-state').filter({ hasText: '尚未登记查询接口' }).waitFor();
   await page.locator('[data-action="register-capability"][data-capability="read"]').click();
-  await assert(page.locator('#interface-form [name="code"]').inputValue().then(value => value === `${uiTypeCode}.read`), 'Capability registration was not prefilled correctly');
+  await assert(page.locator('#interface-form').getAttribute('data-code').then(value => value === `${uiTypeCode}.read`), 'Capability registration was not prefilled correctly');
   await page.locator('#modal [data-action="close-modal"]').first().click(); results.push('business-capability-guidance');
 
   await page.locator('.nav-item[data-route="middleware"]').click();
   await page.locator('.middleware-card').first().waitFor();
   await assert(page.locator('.middleware-card').count().then(count => count === 8), 'Expected eight middleware cards');
-  await capture({ path: 'docs/screenshots/middleware.png', fullPage: true }); results.push('middleware');
+  await capture({ path: screenshotRoot + '/middleware.png', fullPage: true }); results.push('middleware');
   await assert(!await page.locator('.config-grid').count(), 'Inline configuration panel should be removed');
   await page.locator('[data-filter-form="middleware"] select[name="provider"]').selectOption('sqlite');
   await page.waitForFunction(() => document.querySelectorAll('.middleware-card-button').length === 2);
@@ -248,28 +280,28 @@ try {
   await page.locator('.middleware-card-button[data-tab="database"]').click();
   await page.locator('#modal[open]').waitFor();
   await assert(page.locator('#modal-title').filter({ hasText: '数据库' }).isVisible(), 'Database configuration modal missing');
-  await page.screenshot({ path: 'docs/screenshots/middleware-modal.png', fullPage: true }); results.push('middleware-config-modal');
+  await page.screenshot({ path: screenshotRoot + '/middleware-modal.png', fullPage: true }); results.push('middleware-config-modal');
   await page.locator('#modal [data-action="close-modal"]').last().click();
 
   await page.locator('.nav-item[data-route="audit"]').click();
-  await page.locator('[data-filter-form="audit"] input[type="search"]').fill('AGENT_PERMISSION_DENIED');
+  await page.locator('[data-filter-form="audit"] input[name="query"]').fill('AGENT_PERMISSION_DENIED');
   await page.locator('[data-filter-form="audit"] button[type="submit"]').click();
   await page.waitForFunction(() => document.querySelectorAll('tbody tr').length >= 1 && document.querySelector('tbody')?.textContent.includes('AGENT_PERMISSION_DENIED'));
   await page.locator('[data-action="reset-filters"][data-page="audit"]').click(); results.push('audit-filter');
 
   await page.locator('.nav-item[data-route="guide"]').click();
-  await page.locator('h1').filter({ hasText: '接入与配置指南' }).waitFor();
-  await assert(page.locator('.guide-accordion').count().then(count => count === 5), 'Expected five accordion steps');
-  await page.locator('.guide-accordion summary').nth(1).click();
-  await assert(page.locator('.guide-accordion').nth(1).getAttribute('open').then(value => value !== null), 'Second guide step did not expand');
-  await capture({ path: 'docs/screenshots/guide.png', fullPage: true }); results.push('guide-accordion');
+  await page.locator('.setup-step-button').first().waitFor();
+  await assert(page.locator('.setup-step-button').count().then(count => count === 5), 'Expected five setup steps');
+  await page.locator('.setup-step-button').nth(1).click();
+  await assert(page.locator('.setup-step-button').nth(1).getAttribute('class').then(value => value.includes('active')), 'Second setup step did not become active');
+  await capture({ path: screenshotRoot + '/guide.png', fullPage: true }); results.push('guide-accordion');
 
   await page.locator('.nav-item[data-route="business"]').click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(300);
   const dimensions = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }));
   await assert(dimensions.document <= dimensions.viewport + 1, `Horizontal overflow: ${JSON.stringify(dimensions)}`);
-  await capture({ path: 'docs/screenshots/mobile-business.png', fullPage: true }); results.push('mobile-responsive');
+  await capture({ path: screenshotRoot + '/mobile-business.png', fullPage: true }); results.push('mobile-responsive');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1024, height: 768 });
@@ -281,6 +313,6 @@ try {
   if (errors.length) process.exitCode = 1;
 } catch (error) {
   console.error(error);
-  await capture({ path: 'docs/screenshots/browser-failure.png', fullPage: true });
+  await capture({ path: screenshotRoot + '/browser-failure.png', fullPage: true });
   console.log(JSON.stringify({ results, errors }, null, 2)); process.exitCode = 1;
-} finally { await browser.close(); }
+} finally { await browser.close(); await app.close(); await new Promise(resolve => modelServer.close(resolve)); fs.rmSync(temp, { recursive: true, force: true }); }

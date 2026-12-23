@@ -85,6 +85,7 @@ services:
       MB_REMOTE_WORKER_PORT: 3211
       MB_REMOTE_WORKER_TOKEN: ${MB_REMOTE_WORKER_TOKEN:?set remote worker token}
       MB_REMOTE_ALLOW_LOCAL: "0"
+      MB_T100_SQLPLUS_ENABLED: ${MB_T100_SQLPLUS_ENABLED:-0}
     tmpfs:
       - /tmp:size=512m,mode=1777
     healthcheck:

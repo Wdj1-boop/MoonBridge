@@ -36,7 +36,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY apps/remote-worker/ ./apps/remote-worker/
-ENV MB_REMOTE_WORKER_PORT=3211 MB_REMOTE_ALLOW_LOCAL=0
+ENV MB_REMOTE_WORKER_PORT=3211 MB_REMOTE_ALLOW_LOCAL=0 MB_T100_SQLPLUS_ENABLED=0
 USER node
 EXPOSE 3211
 CMD ["node","apps/remote-worker/index.mjs"]

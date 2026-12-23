@@ -264,8 +264,7 @@ function businessTypeSwitcher(availableTypes, currentTypeName) {
 }
 
 async function renderBusiness(renderId) {
-  const readable = new Set(state.bootstrap?.access?.effectiveInterfaces ?? []);
-  const availableTypes = baseItems('business_type', true).filter(item => item.metadata.recordEnabled !== false && readable.has(`${item.code}.read`));
+  const availableTypes = baseItems('business_type', true).filter(item => item.metadata.recordEnabled !== false);
   if (!availableTypes.length) { main.innerHTML = `${pageHead('BUSINESS WORKSPACE', '业务信息', '当前角色尚未获得任何业务类型的查询权限。')}<section class="card">${empty('暂无可访问的业务信息', '请联系管理员配置业务读取权限；系统不会发起未授权的数据请求。', 'shield')}</section>`; return; }
   if (!availableTypes.some(item => item.code === state.resourceType)) state.resourceType = availableTypes[0].code;
   const currentTypeName = baseLabel('business_type', state.resourceType, state.resourceType);

@@ -13,6 +13,24 @@ const IGNORED = new Set([".git", "node_modules", "dist", "build", "target", "ven
 const SECRET_FILE = /(^|\/)(\.env|id_rsa|id_ed25519|[^/]+\.(pem|key|p12|pfx|keystore))$/i;
 const SECRET_TEXT = /((?:password|passwd|secret|token|api[_-]?key|private[_-]?key)\s*[:=]\s*)([^\s,;]+)/gi;
 const safeName = value => String(value || "service").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 80);
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const redact = (value, secrets = []) => {
+  let text = String(value || "REMOTE_COMMAND_FAILED");
+  for (const secret of secrets) {
+    const raw = String(secret || "");
+    if (raw) text = text.replaceAll(raw, "***");
+    if (raw.startsWith("password:")) {
+      const password = raw.slice("password:".length);
+      if (password) text = text.replaceAll(password, "***");
+    }
+  }
+  return text.replace(/connect\s+\S+/gi, "connect [redacted]").replace(/(private key|password|token)[^\n]*/gi, "$1 [redacted]");
+};
+const sqlPlusField = (value, name, allowSpace = false) => {
+  const text = String(value || "");
+  if (!text || text.length > 4096 || CONTROL_CHARS.test(text) || (!allowSpace && /\s/.test(text))) throw Error("T100_CONNECTION_PARAMETER_INVALID:" + name);
+  return text;
+};
 const run = (command, args, options = {}) => new Promise((resolve, reject) => {
   const child = spawn(command, args, { ...options, shell: false, windowsHide: true });
   if (options.input !== undefined) child.stdin.end(options.input);
@@ -22,11 +40,14 @@ const run = (command, args, options = {}) => new Promise((resolve, reject) => {
   child.stdout?.on("data", chunk => { if (output.length < maxOutput) output += chunk.toString().slice(0, maxOutput - output.length); });
   child.stderr?.on("data", chunk => { if (output.length < maxOutput) output += chunk.toString().slice(0, maxOutput - output.length); });
   child.on("error", error => { clearTimeout(timer); reject(Error("REMOTE_TOOL_UNAVAILABLE:" + error.code)); });
-  child.on("close", code => { clearTimeout(timer); code === 0 ? resolve(output) : reject(Error("REMOTE_COMMAND_FAILED:" + output.slice(-1200))); });
+  child.on("close", code => { clearTimeout(timer); code === 0 ? resolve(output) : reject(Error("REMOTE_COMMAND_FAILED:" + redact(output.slice(-1200), options.redact || []))); });
 });
 
 function sshFiles(directory, source) {
   if (!source.privateKey || !source.knownHosts) throw Error("SSH_PRIVATE_KEY_AND_HOST_REQUIRED");
+  if (!/^[a-z_][a-z0-9_-]*$/i.test(String(source.username || ""))) throw Error("REMOTE_USERNAME_INVALID");
+  if (!/^[a-z0-9._:-]+$/i.test(String(source.host || "")) || String(source.host).startsWith("-")) throw Error("REMOTE_HOST_INVALID");
+  if (CONTROL_CHARS.test(String(source.rootPath || ""))) throw Error("REMOTE_PATH_INVALID");
   const hosts = path.join(directory, "known-hosts");
   fs.writeFileSync(hosts, source.knownHosts, { mode: 0o600 });
   if (source.privateKey.startsWith("password:")) {
@@ -63,11 +84,10 @@ async function acquire(source, directory) {
     fs.mkdirSync(destination);
     const environment = passwordAuth ? { ...process.env, MB_SSH_PASSWORD: credentials.password, SSH_ASKPASS: credentials.askpass, SSH_ASKPASS_REQUIRE: "force", DISPLAY: "moonbridge" } : process.env;
     const optionArgs = options.split(" ").flatMap(value => value.includes("=") ? ["-o", value] : []);
-    const endpoint = `${source.username}@${source.host}`;
     // Never recursively download an ERP installation. Discover a bounded candidate
     // list remotely, then fetch only small text files needed for static analysis.
     const command = remoteFindCommand(source.rootPath);
-    const listing = await run("ssh", [...(credentials.key ? ["-i", credentials.key] : []), "-p", String(source.port || 22), ...optionArgs, endpoint, command], { env: environment, timeout: 60000, maxOutput: 4 * 1024 * 1024 });
+    const listing = await run("ssh", [...(credentials.key ? ["-i", credentials.key] : []), "-p", String(source.port || 22), ...optionArgs, "-l", source.username, source.host, command], { env: environment, timeout: 60000, maxOutput: 4 * 1024 * 1024 });
     const selected = selectRemoteFiles(listing);
     if (!selected.length) throw Error("REMOTE_PROJECT_EMPTY");
     const root = source.rootPath.replace(/\/+$/, "") || "/";
@@ -79,7 +99,7 @@ async function acquire(source, directory) {
     }).join("\n") + "\n";
     // OpenSSH batch mode disables password authentication. Password sessions
     // consume the same commands through stdin; key sessions retain -b safety.
-    const args = [...(passwordAuth ? [] : ["-b", "-"]), ...(credentials.key ? ["-i", credentials.key] : []), "-P", String(source.port || 22), ...optionArgs, endpoint];
+    const args = [...(passwordAuth ? [] : ["-b", "-"]), ...(credentials.key ? ["-i", credentials.key] : []), "-P", String(source.port || 22), ...optionArgs, `${source.username}@${source.host}`];
     await run("sftp", args, { input: batch, env: environment, timeout: 180000 });
     for (const file of selected) {
       const local = path.join(destination, ...file.path.split("/"));
@@ -365,10 +385,17 @@ function t100Result(source, project, files = 1) {
 }
 
 async function sqlPlusMetadata(source) {
+  if (process.env.MB_T100_SQLPLUS_ENABLED !== "1") throw Error("T100_SQLPLUS_DISABLED");
   const schema = String(source.rootPath || "").toUpperCase();
   if (!/^[A-Z][A-Z0-9_]*$/.test(schema)) throw Error("T100_SCHEMA_INVALID");
-  const script = `connect ${source.username}/${source.privateKey}@${source.host}:${source.port || 1521}/${source.repository}\nset pagesize 0 linesize 32767 feedback off heading off\nselect object_type||'|'||object_name from all_objects where owner='${schema}' and object_type in ('TABLE','VIEW','PROCEDURE','FUNCTION','PACKAGE');\nselect table_name||'|'||column_name||'|'||data_type from all_tab_columns where owner='${schema}';\nexit\n`;
-  const output = await run("sqlplus", ["-S", "/nolog"], { input: script, timeout: 60000 });
+  const username = sqlPlusField(source.username, "username");
+  const password = sqlPlusField(source.privateKey, "password", true);
+  const host = sqlPlusField(source.host, "host");
+  const repository = sqlPlusField(source.repository, "repository");
+  const port = Number(source.port || 1521);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("T100_CONNECTION_PARAMETER_INVALID:port");
+  const script = `connect ${username}/${password}@${host}:${port}/${repository}\nset pagesize 0 linesize 32767 feedback off heading off\nselect object_type||'|'||object_name from all_objects where owner='${schema}' and object_type in ('TABLE','VIEW','PROCEDURE','FUNCTION','PACKAGE');\nselect table_name||'|'||column_name||'|'||data_type from all_tab_columns where owner='${schema}';\nexit\n`;
+  const output = await run("sqlplus", ["-S", "/nolog"], { input: script, timeout: 60000, redact: [source.privateKey] });
   if (/ORA-\d+|SP2-\d+/.test(output)) throw Error("T100_METADATA_QUERY_FAILED");
   const objects = [], columns = [];
   for (const line of output.split(/\r?\n/)) {
@@ -474,7 +501,7 @@ async function readJson(req) {
   let body = "";
   for await (const chunk of req) {
     body += chunk;
-    if (body.length > 2 * 1024 * 1024) throw Error("REMOTE_WORKER_BODY_LIMIT");
+    if (body.length > 2 * 1024 * 1024) { const error = Error("REMOTE_WORKER_BODY_LIMIT"); error.statusCode = 413; throw error; }
   }
   return JSON.parse(body || "{}");
 }
@@ -483,8 +510,9 @@ export function createRemoteWorker(token) {
   return http.createServer(async (req, res) => {
     const send = (status, value) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
     try {
-      if (req.url === "/health") return send(200, { status: "ok", service: "MoonBridge Remote Worker" });
+      if (req.url === "/health" && req.method === "GET") return send(200, { status: "ok", service: "MoonBridge Remote Worker" });
       if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: "REMOTE_WORKER_UNAUTHORIZED" });
+      if (req.method !== "POST") return send(405, { error: "REMOTE_WORKER_METHOD_NOT_ALLOWED" });
       const source = await readJson(req);
       if (req.url === "/test") {
         const result = await scanSource(source);
@@ -493,7 +521,7 @@ export function createRemoteWorker(token) {
       if (req.url === "/snapshot") return send(200, await scanSource(source));
       return send(404, { error: "REMOTE_WORKER_NOT_FOUND" });
     } catch (error) {
-      return send(422, { error: String(error.message || error).replace(/(private key|password|token)[^\n]*/gi, "$1 [redacted]") });
+      return send(error.statusCode || 422, { error: redact(error.message || error, [source?.privateKey]) });
     }
   });
 }

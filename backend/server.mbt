@@ -7,6 +7,10 @@ fn header(
 }
 
 ///|
+fn json_request(req : @http.RequestHeader) -> Bool {
+  header(req, "Content-Type").split(";").to_array()[0].trim().to_lower() == "application/json"
+}
+
 fn authenticate(
   req : @http.RequestHeader,
   delegation~ : Json = @json.null,
@@ -69,7 +73,7 @@ async fn dispatch(
   b : Json,
   trace : String,
 ) -> (Int32, Json) {
-  let path = req.path
+  let path = api_path(req)
   if path == "/health" {
     return (
       200,
@@ -91,7 +95,7 @@ async fn dispatch(
   check(post_request || req.meth == Get, 405, "METHOD_NOT_ALLOWED")
   if post_request {
     check(
-      header(req, "Content-Type").split(";").to_array()[0] == "application/json",
+      json_request(req),
       415,
       "JSON_REQUIRED",
     )
@@ -206,7 +210,8 @@ pub async fn serve() -> Unit {
   log_event("api.start", s(settings(), "installation"))
   server.run_forever(
     (req, conn) => {
-      if env("MB_HTTP_LOG") == "true" { log_event("http.request", req.meth.to_string() + " " + req.path) }
+      let routePath = api_path(req)
+      if env("MB_HTTP_LOG") == "true" { log_event("http.request", req.meth.to_string() + " " + routePath) }
       let trace = uuid() catch { _ => "unavailable" }
       let mut input = @json.null
       let (status, out) = try {
@@ -217,16 +222,21 @@ pub async fn serve() -> Unit {
           }
         }
         if req.meth == Post {
-          let largeBody = ["/api/v1/rag/documents", "/api/v1/integration/document-import"].contains(req.path)
-          input = @async.with_timeout(if largeBody { 20000 } else { 5000 }, () => body(conn, limit=if largeBody { 4194304 } else { 65536 }))
+          let largeBody = ["/api/v1/rag/documents", "/api/v1/integration/document-import"].contains(routePath)
+          input = try {
+            @async.with_timeout(if largeBody { 20000 } else { 5000 }, () => body(conn, limit=if largeBody { 4194304 } else { 65536 }))
+          } catch {
+            Reject(code, reason) => raise Reject(code, reason)
+            _ => raise Reject(408, "REQUEST_TIMEOUT")
+          }
         }
-        if req.path == "/api/v1/assistant/chat-stream" && req.meth == Post {
+        if routePath == "/api/v1/assistant/chat-stream" && req.meth == Post {
           check(header(req, "Origin") == "" || header(req, "Origin") == env("MB_ORIGIN"), 403, "ORIGIN_DENIED")
-          check(header(req, "Content-Type").has_prefix("application/json"), 415, "JSON_REQUIRED")
+          check(json_request(req), 415, "JSON_REQUIRED")
           assistant_chat_stream(req, conn, input)
           return
         }
-        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test", "/api/v1/integration/document-import", "/api/v1/integration/remote-sources/test"].contains(req.path) && req.meth == Post {
+        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test", "/api/v1/integration/document-import", "/api/v1/integration/remote-sources/test"].contains(routePath) && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -234,11 +244,11 @@ pub async fn serve() -> Unit {
             "ORIGIN_DENIED",
           )
           check(
-            header(req, "Content-Type").has_prefix("application/json"),
+            json_request(req),
             415,
             "JSON_REQUIRED",
           )
-          let output = match req.path {
+          let output = match routePath {
             "/api/v1/rag/documents" => rag_import(req, input)
             "/api/v1/rag/search" => rag_search(req, input)
             "/api/v1/integration/invoke" => invoke_interface(req, input)
@@ -247,8 +257,8 @@ pub async fn serve() -> Unit {
             "/api/v1/integration/remote-sources/test" => test_remote_source(req, input)
             _ => queue_orchestration(req, input)
           }
-          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans"].contains(req.path) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
-        } else if req.path == "/api/v1/model-config/test" && req.meth == Post {
+          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans"].contains(routePath) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
+        } else if routePath == "/api/v1/model-config/test" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -256,12 +266,12 @@ pub async fn serve() -> Unit {
             "ORIGIN_DENIED",
           )
           check(
-            header(req, "Content-Type").has_prefix("application/json"),
+            json_request(req),
             415,
             "JSON_REQUIRED",
           )
           (200, test_model_provider(req, input))
-        } else if req.path == "/api/v1/model-config/discover" && req.meth == Post {
+        } else if routePath == "/api/v1/model-config/discover" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -269,12 +279,12 @@ pub async fn serve() -> Unit {
             "ORIGIN_DENIED",
           )
           check(
-            header(req, "Content-Type").has_prefix("application/json"),
+            json_request(req),
             415,
             "JSON_REQUIRED",
           )
           (200, discover_model_provider(req, input))
-        } else if req.path == "/api/v1/assistant/plan" && req.meth == Post {
+        } else if routePath == "/api/v1/assistant/plan" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -282,13 +292,13 @@ pub async fn serve() -> Unit {
             "ORIGIN_DENIED",
           )
           check(
-            header(req, "Content-Type").has_prefix("application/json"),
+            json_request(req),
             415,
             "JSON_REQUIRED",
           )
           let output = assistant_plan(req, input)
           (if !s(output, "planningRunId").is_empty() { 202 } else { 200 }, output)
-        } else if req.path == "/api/v1/suggestions" && req.meth == Post {
+        } else if routePath == "/api/v1/suggestions" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -296,7 +306,7 @@ pub async fn serve() -> Unit {
             "ORIGIN_DENIED",
           )
           check(
-            header(req, "Content-Type").has_prefix("application/json"),
+            json_request(req),
             415,
             "JSON_REQUIRED",
           )
@@ -307,7 +317,7 @@ pub async fn serve() -> Unit {
       } catch {
         Reject(code, reason) => {
           log_event(reason, trace)
-          if req.path == "/mcp" && code != 401 {
+          if routePath == "/mcp" && code != 401 && reason != "OAUTH_UNAVAILABLE" {
             (
               200,
               (
@@ -343,7 +353,7 @@ pub async fn serve() -> Unit {
         h["ETag"] = "\"" + n(out, "rev").to_string() + "\""
       }
       if status == 401 {
-        h["WWW-Authenticate"] = if req.path == "/mcp" {
+        h["WWW-Authenticate"] = if routePath == "/mcp" {
           "Bearer resource_metadata=\"" +
           env("MB_ORIGIN") +
           "/.well-known/oauth-protected-resource/mcp\""
@@ -360,9 +370,10 @@ pub async fn serve() -> Unit {
         },
         extra_headers=h,
       )
-      if !(req.path == "/mcp" && status == 202) {
+      if !(routePath == "/mcp" && status == 202) {
         conn.text.write(out.stringify())
       }
+      conn.end_response()
     },
     allow_failure=true,
     max_connections=128,

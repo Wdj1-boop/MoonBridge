@@ -8,9 +8,20 @@ fn remote_service_key(source : Json) -> String {
 }
 
 ///|
+fn remote_public_error(reason : String, secret~ : String = "") -> String {
+  let redacted = if secret.is_empty() { reason } else { reason.replace(old=secret, new="***") }
+  let lower = redacted.to_lower()
+  if lower.contains("connect ") || lower.contains("ora-") || lower.contains("sp2-") {
+    "T100_METADATA_CONNECTION_FAILED"
+  } else {
+    redacted
+  }
+}
+
 fn remote_source_public(row : Json) -> Json {
-  join(select_fields(row, ["id", "name", "description", "source_type", "host", "port", "username", "repository", "root_path", "repo_ref", "base_url", "service_auth_type", "known_hosts", "include_rules", "exclude_rules", "enabled", "health", "health_error", "created", "updated"]), {
+  join(select_fields(row, ["id", "name", "description", "source_type", "host", "port", "username", "repository", "root_path", "repo_ref", "base_url", "service_auth_type", "known_hosts", "include_rules", "exclude_rules", "enabled", "health", "created", "updated"]), {
     "privateKeyConfigured": get(row, "secret_encrypted") != @json.null,
+    "health_error": remote_public_error(s(row, "health_error")),
   })
 }
 
@@ -58,6 +69,8 @@ fn save_remote_source(a : Json, input : Json) -> Json raise {
     ignore(required(input, "host", limit=255))
     ignore(required(input, "username", limit=128))
     ignore(required(input, "repository", limit=255))
+    check(control_free(s(input, "host")) && control_free(s(input, "username")) && control_free(s(input, "repository")) && control_free(s(input, "privateKey")) && control_free(rootPath), 422, "T100_CONNECTION_PARAMETER_INVALID")
+    check(!s(input, "host").contains(" ") && !s(input, "username").contains(" ") && !s(input, "repository").contains(" "), 422, "T100_CONNECTION_PARAMETER_INVALID")
   }
   if sourceType == "sftp" {
     ignore(required(input, "host", limit=255))
@@ -121,7 +134,7 @@ async fn remote_worker(path : String, input : Json) -> Json {
   let token = env("MB_REMOTE_WORKER_TOKEN")
   let internal = base.has_prefix("http://remote-worker:") || base.has_prefix("http://127.0.0.1:") || base.has_prefix("http://localhost:")
   check(token.length() >= 32 && (base.has_prefix("https://") || internal || (env("MB_MODE") == "test" && local_model_url(base))), 503, "REMOTE_WORKER_CONFIGURATION")
-  @async.with_timeout(120000, () => {
+  @async.with_timeout(240000, () => {
     let conn = @http.post_stream(base + path, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token })
     defer conn.close()
     conn.write(@utf8.encode(input.stringify()))
@@ -154,12 +167,13 @@ async fn test_remote_source(req : @http.RequestHeader, input : Json) -> Json {
     remote_worker("/test", source)
   } catch {
     Reject(_, reason) => {
+      let safeReason = remote_public_error(reason, secret=s(source, "privateKey"))
       ignore(transaction(() => {
-        ignore(db("update bridge.remote_source_configs set health='error',health_error=$1::jsonb->>'error',updated=now() where id=($1::jsonb->>'id')::uuid", args={ "id": id, "error": reason }))
+        ignore(db("update bridge.remote_source_configs set health='error',health_error=$1::jsonb->>'error',updated=now() where id=($1::jsonb->>'id')::uuid", args={ "id": id, "error": safeReason }))
         event(s(a, "subject"), id, "integration.remote-source.test", details={ "healthy": false })
         @json.null
       }))
-      return { "healthy": false, "error": reason }
+      return { "healthy": false, "error": safeReason }
     }
     e => raise e
   }

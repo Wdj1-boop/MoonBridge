@@ -182,7 +182,7 @@ async fn tick() -> Unit {
   }
   let id = s(job, "id")
   log_event(s(job, "state"), id)
-  let timeout = if s(job, "capability") == "remote.scan" { 240000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan"].contains(s(job, "capability")) { 60000 } else { 30000 }
+  let timeout = if s(job, "capability") == "remote.scan" { 300000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan"].contains(s(job, "capability")) { 60000 } else { 30000 }
   let answer : Json = @async.with_timeout(timeout, () => {
     match s(job, "kind") {
       "runs" => execute_query(job)

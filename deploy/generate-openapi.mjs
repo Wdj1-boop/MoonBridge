@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { verifyRouteCoverage } from "./route-coverage.mjs";
 
 const require = createRequire(new URL("../apps/console/package.json", import.meta.url));
 const YAML = require("yaml");
@@ -30,11 +31,12 @@ for (const [method, path, summary, asynchronous = false] of routes) {
     operation.responses["404"] ||= { $ref: "#/components/responses/Error" };
   }
 }
+const coverage = verifyRouteCoverage(document);
 const output = YAML.stringify(document, { lineWidth: 0 });
 if (process.argv.includes("--check")) {
   const normalize = value => value.replaceAll("\r\n", "\n");
   if (normalize(fs.readFileSync(file, "utf8")) !== normalize(output)) throw Error("OpenAPI is stale; run node deploy/generate-openapi.mjs");
-  console.log("OpenAPI complete and current:", Object.keys(document.paths).length, "paths");
+  console.log("OpenAPI complete and current:", Object.keys(document.paths).length, "paths", JSON.stringify(coverage));
 } else {
   fs.writeFileSync(file, output);
   console.log("OpenAPI generated:", Object.keys(document.paths).length, "paths");

@@ -9,11 +9,18 @@ const operations = [
   { id: "queryCustomerOrders", module: "客户经营", capability: "客户经营", name: "T100 客户订单查询", description: "由 T100 只读适配器提供订单查询", method: "POST", path: "/operations/queryCustomerOrders", action: "read", scope: "t100.customer.orders.read", requestSchema: schema(), responseMapping: { departmentField: "department" }, evidence: { type: "adapter", confidence: "confirmed" } },
   { id: "queryCustomerProfit", module: "财务结算", capability: "财务结算", name: "T100 客户利润查询", description: "由 T100 只读适配器提供利润查询", method: "POST", path: "/operations/queryCustomerProfit", action: "read", scope: "t100.finance.profit.read", requestSchema: schema(), responseMapping: { departmentField: "department" }, evidence: { type: "adapter", confidence: "confirmed" } },
 ];
-const metadata = { service: { name: "T100 演示 ERP", baseUrl: publicUrl, authType: "none", description: "传统 ERP 只读适配器演示" }, operations, evidence: [{ path: "t100/metadata", type: "adapter", confidence: "confirmed" }] };
+const metadata = { service: { name: "T100 演示 ERP", baseUrl: publicUrl, authType: demo ? "none" : "bearer", description: "传统 ERP 只读适配器演示" }, operations, evidence: [{ path: "t100/metadata", type: "adapter", confidence: "confirmed" }] };
 const rows = {
   queryCustomerOrders: [{ orderId: "T100-SO-001", department: "sales-east", customerId: "C-102", month: "2026-11", amount: "1200.00", currency: "CNY" }],
   queryCustomerProfit: [{ profitId: "T100-P-001", department: "sales-east", customerId: "C-102", month: "2026-11", profit: "650.00", currency: "CNY" }],
 };
+function validOperationInput(input, required) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const allowed = new Set(["customerId", "month"]);
+  if (Object.keys(input).some(key => !allowed.has(key))) return false;
+  return required.every(key => typeof input[key] === "string" && input[key].trim().length > 0);
+}
+
 const server = http.createServer(async (req, res) => {
   const send = (status, value) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
   if (req.url === "/health") return send(200, { status: "ok", service: "T100 Readonly Adapter", operations: operations.length });
@@ -25,7 +32,7 @@ const server = http.createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     try {
       const input = JSON.parse(body || "{}");
-      if (!input.customerId || !input.month) return send(422, { error: "CUSTOMER_AND_MONTH_REQUIRED" });
+      if (!validOperationInput(input, ["customerId", "month"])) return send(422, { error: "CUSTOMER_AND_MONTH_REQUIRED" });
       return send(200, { items: rows[match[1]].filter(row => row.customerId === input.customerId && row.month === input.month), department: "sales-east", complete: true });
     } catch { return send(400, { error: "INVALID_JSON" }); }
   }

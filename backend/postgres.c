@@ -62,7 +62,15 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mb_sql(moonbit_bytes_t sql,moonbit_bytes_t da
     }else{
         const char *state=resultErrorField(r,'C');
         fprintf(stderr,"{\"event\":\"db.error\",\"sqlstate\":\"%.5s\"}\n",state?state:"00000");
-        out=copy_result(state&&!strcmp(state,"23505")?"!conflict":"!db");
+        if(state&&!strcmp(state,"23505")) {
+            out=copy_result("!conflict");
+        } else if(state) {
+            char code[16];
+            snprintf(code,sizeof(code),"!state:%.5s",state);
+            out=copy_result(code);
+        } else {
+            out=copy_result("!db");
+        }
     }
     clear(r);
     return out;

@@ -8,9 +8,14 @@ if (!database || env.MB_MIGRATE_EXPECT_DATABASE !== database)
 const loopback = ["127.0.0.1", "localhost", "::1"].includes(env.PGHOST || "");
 if (!loopback && env.MB_MIGRATE_ALLOW_REMOTE !== "yes")
   throw Error("Remote migration requires MB_MIGRATE_ALLOW_REMOTE=yes");
-const legacyLocal = env.MB_MIGRATE_LEGACY_LOCAL === "1";
-if (legacyLocal && (!loopback || database !== "moonbridge_local"))
+const repair = env.MB_MIGRATE_REPAIR === "1";
+if (repair && env.MB_MIGRATE_EXPECT_DATABASE !== database)
+  throw Error("Controlled migration repair requires an explicit matching MB_MIGRATE_EXPECT_DATABASE");
+const legacyLocal = env.MB_MIGRATE_LEGACY_LOCAL === "1" || repair;
+if (legacyLocal && !repair && (!loopback || database !== "moonbridge_local"))
   throw Error("Legacy baseline adoption is limited to the local demo database");
+if (repair && !loopback && env.MB_MIGRATE_ALLOW_REMOTE !== "yes")
+  throw Error("Remote migration repair additionally requires MB_MIGRATE_ALLOW_REMOTE=yes");
 const db = new pg.Client();
 await db.connect();
 try {

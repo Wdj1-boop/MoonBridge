@@ -1,4 +1,9 @@
 ///|
+test "request path strips query" {
+  assert_eq(local_request_path("me?foo=bar"), "me")
+}
+
+///|
 test "decimal calculations, signed and exact" {
   assert_eq(cents("-0.05") + cents("1.2"), 115L)
   assert_eq(decimal(-305L), "-3.05")
