@@ -34,10 +34,22 @@ export async function smoke(origin) {
   const salesResponse = await login("sales", "Demo@12345");
   assert.equal(adminResponse.status, 200);
   assert.equal(salesResponse.status, 200);
-  const adminToken = (await adminResponse.json()).token;
+  const adminLogin = await adminResponse.json();
+  const adminToken = adminLogin.token;
   const salesToken = (await salesResponse.json()).token;
   const adminMe = await (await api("me", adminToken)).json();
   assert.equal(adminMe.department, "sales-east");
+  const headerlessMeResponse = await fetch(origin + "/api/v1/me", {
+    headers: { Authorization: "Bearer " + adminToken },
+  });
+  assert.equal(headerlessMeResponse.status, 200);
+  const headerlessMe = await headerlessMeResponse.json();
+  assert.equal(headerlessMe.department, adminLogin.department);
+  assert.ok(headerlessMe.rights.includes("catalog"));
+  const headerlessDefinitions = await fetch(origin + "/api/v1/definitions", {
+    headers: { Authorization: "Bearer " + adminToken },
+  });
+  assert.equal(headerlessDefinitions.status, 200);
   assert.ok(adminMe.departments.some(identity => identity.id === "finance-only"));
   const financeMe = await (await api("me", adminToken, undefined, "finance-only")).json();
   assert.equal(financeMe.name, "admin");

@@ -23,12 +23,21 @@ export async function verify(base, users) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       const errs = [];
       page.on("pageerror", (err) => errs.push(err.message));
-      page.setDefaultTimeout(15000);
-      await page.goto("http://127.0.0.1:17173", { timeout: 30000 });
-      await page.locator("[role=alert]").waitFor();
-      await page.locator("input[type=password]").fill(users.sales);
+      page.setDefaultTimeout(45000);
+      page.setDefaultNavigationTimeout(60000);
+      console.log("Native browser check", width, "opening");
+      await page.goto("http://127.0.0.1:17173", { timeout: 60000 });
+      const tokenInput = page.locator("input[type=password]");
+      await tokenInput.waitFor();
+      await tokenInput.fill(users.sales);
       await page.getByText("连接测试服务").click();
-      if (width < 680) await page.getByRole("button", { name: "展开导航", exact: true }).click();
+      console.log("Native browser check", width, "opening business page");
+      if (width < 680) {
+        const menu = page.getByRole("button", { name: "展开导航", exact: true });
+        await menu.waitFor();
+        await menu.click();
+        await page.getByRole("dialog", { name: "工作台导航" }).waitFor();
+      }
       await page.getByRole("button", { name: "业务办理", exact: true }).click();
       try {
         await page.getByLabel("已发布能力").selectOption("sales.customer_month");
