@@ -259,7 +259,6 @@ const titles: Record<string, string> = {
   OAUTH_UNAVAILABLE: "企业身份认证服务暂不可用，请稍后重试",
   AUTH_JWKS_UNAVAILABLE: "企业身份认证服务暂不可用，请稍后重试",
   AUTH_CHANGED: "登录状态已变化，请重新登录",
-  REMOTE_COMMAND_FAILED: "远程扫描服务执行失败，请稍后重试或联系管理员",
   MODEL_STREAM_BROKEN: "模型流式响应中断，请重试或联系管理员",
   HISTORY_BACKEND_DOWN: "任务历史记录服务暂不可用，请稍后重试",
   MODEL_UNAVAILABLE: "模型服务暂不可用，请稍后重试",
