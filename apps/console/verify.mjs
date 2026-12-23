@@ -657,6 +657,7 @@ try {
   );
   await api(revoked.op + "/commit", revoked.submit, "sales", 401, 3);
   assert.equal(calls, 4);
+  for (let attempt = 0; attempt < 100 && received < 2; attempt++) await wait(100);
   assert.ok(received >= 2, "outbox should retry identical event");
   mode = "crash";
   await db.query(
