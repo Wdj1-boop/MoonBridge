@@ -88,7 +88,9 @@ npm run check
 npm test
 moon check --target native --deny-warn
 moon test --target wasm kernel
+moon test --target wasm apps/core-demo
 moon test --target native kernel backend
+moon test --target native apps/core-demo
 moon build --target native --release apps/api apps/worker
 npm --prefix apps/console run build
 ```

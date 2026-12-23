@@ -6,6 +6,7 @@ package "moonbridge/core/apps/core-demo"
 // Errors
 
 // Types and methods
+type DemoResult
 
 // Type aliases
 

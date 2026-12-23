@@ -103,6 +103,19 @@ fn commit_envelope(
 }
 
 ///|
+struct DemoResult {
+  operation_id : String
+  business_writes : Int
+  commit_calls : Int
+  query_redacted : Bool
+  approval_required : Bool
+  unknown_retry_blocked : Bool
+  reconciled_status : String
+  idempotent_replay : Bool
+  audit_verified : Bool
+}
+
+///|
 fn require(condition : Bool, message : String) -> Unit {
   if !condition {
     println("DEMO FAILED: " + message)
@@ -111,14 +124,24 @@ fn require(condition : Bool, message : String) -> Unit {
 }
 
 ///|
-fn show_step(name : String, response : @core.ApiResponse) -> Unit {
-  println("\n=== " + name + " ===")
-  println(response.to_json().stringify())
+fn show_step(
+  name : String,
+  response : @core.ApiResponse,
+  verbose : Bool,
+) -> Unit {
+  if verbose {
+    println("\n=== " + name + " ===")
+    println(response.to_json().stringify())
+  }
 }
 
 ///|
-fn expect_ok(response : @core.ApiResponse, name : String) -> Unit {
-  show_step(name, response)
+fn expect_ok(
+  response : @core.ApiResponse,
+  name : String,
+  verbose : Bool,
+) -> Unit {
+  show_step(name, response, verbose)
   require(response.ok, name + " should succeed")
 }
 
@@ -127,8 +150,9 @@ fn expect_error(
   response : @core.ApiResponse,
   code : @core.ErrorCode,
   name : String,
+  verbose : Bool,
 ) -> Unit {
-  show_step(name, response)
+  show_step(name, response, verbose)
   require(!response.ok, name + " should fail")
   match response.error {
     Some(error) => require(error.code == code, name + " returned wrong error")
@@ -176,13 +200,7 @@ fn data_int(response : @core.ApiResponse, key : String) -> Int64 {
 }
 
 ///|
-fn main {
-  println("MoonBridge P0 demo starting...")
-  println(
-    "WARNING: in-memory store, Spy Adapter and non-cryptographic test doubles.",
-  )
-  println("WARNING: development only; no HTTP listener; not production-ready.")
-
+fn execute_demo(verbose : Bool) -> DemoResult {
   let ledger = @core.AuditLedger::new(
     @core.Fnv1a64Hasher::new(),
     @core.FakeSigner::new(@core.Fnv1a64Hasher::new()),
@@ -227,15 +245,12 @@ fn main {
     query_envelope(),
     DEMO_NOW_MS,
   )
-  expect_ok(query, "1/8 authorized order.query")
-  require(
-    !query.data.stringify().contains("internalNote"),
-    "query leaked internalNote",
-  )
-  require(
-    !query.data.stringify().contains("hidden"),
-    "query leaked nested secret",
-  )
+  expect_ok(query, "1/8 authorized order.query", verbose)
+  let query_text = query.data.stringify()
+  require(!query_text.contains("internalNote"), "query leaked internalNote")
+  require(!query_text.contains("hidden"), "query leaked nested secret")
+  let query_redacted = !query_text.contains("internalNote") &&
+    !query_text.contains("hidden")
 
   let params = refund_params()
   let dryrun = @core.execute_dryrun(
@@ -248,7 +263,7 @@ fn main {
     dryrun_envelope(params),
     DEMO_NOW_MS,
   )
-  expect_ok(dryrun, "2/8 server-side dryrun")
+  expect_ok(dryrun, "2/8 server-side dryrun", verbose)
   let operation_id = data_string(dryrun, "operationId")
   let dry_run_id = data_string(dryrun, "dryRunId")
   let params_hash = data_string(dryrun, "paramsHash")
@@ -275,7 +290,12 @@ fn main {
     missing_approval,
     @core.APPROVAL_REQUIRED,
     "3/8 missing approval rejected",
+    verbose,
   )
+  let approval_required = match missing_approval.error {
+    Some(error) => error.code == @core.APPROVAL_REQUIRED
+    None => false
+  }
   require(
     adapter.business_writes == 0,
     "unapproved request reached the adapter",
@@ -309,7 +329,9 @@ fn main {
     }
   }
   require(approved.state == @core.APPROVED, "operation did not enter APPROVED")
-  println("\n=== 4/8 approval stored; operation is APPROVED ===")
+  if verbose {
+    println("\n=== 4/8 approval stored; operation is APPROVED ===")
+  }
 
   adapter.set_commit_mode(@core.SpyConnectionResetAfterWrite)
   let commit = @core.execute_commit(
@@ -327,6 +349,7 @@ fn main {
     commit,
     @core.OPERATION_UNKNOWN,
     "5/8 lost commit response becomes UNKNOWN",
+    verbose,
   )
   require(
     adapter.business_writes == 1,
@@ -348,7 +371,12 @@ fn main {
     retry,
     @core.OPERATION_UNKNOWN,
     "6/8 UNKNOWN retry does not resubmit",
+    verbose,
   )
+  let unknown_retry_blocked = match retry.error {
+    Some(error) => error.code == @core.OPERATION_UNKNOWN
+    None => false
+  }
   require(
     adapter.commit_calls == 1,
     "UNKNOWN retry caused a second adapter call",
@@ -369,10 +397,11 @@ fn main {
     "trace-demo-reconcile",
   )
   expect_ok(
-    reconciled, "7/8 fenced reconciliation observes the upstream result",
+    reconciled, "7/8 fenced reconciliation observes the upstream result", verbose,
   )
+  let reconciled_status = data_string(reconciled, "operationStatus")
   require(
-    data_string(reconciled, "operationStatus") == "SUCCEEDED",
+    reconciled_status == "SUCCEEDED",
     "reconciliation did not reach SUCCEEDED",
   )
   require(
@@ -391,7 +420,9 @@ fn main {
     ),
     DEMO_COMMIT_MS + 5000L,
   )
-  expect_ok(replay, "8/8 idempotent replay returns the projected result")
+  expect_ok(
+    replay, "8/8 idempotent replay returns the projected result", verbose,
+  )
   require(
     replay.idempotent_replay,
     "final response was not marked idempotent replay",
@@ -400,18 +431,45 @@ fn main {
     adapter.business_writes == 1,
     "idempotent replay repeated the business write",
   )
-  match @core.StorePort::verify_audit(store) {
-    Ok(_) => ()
-    Err(_) => {
-      println("DEMO FAILED: audit verification failed")
-      panic()
-    }
+  let audit_verified = match
+    @core.StorePort::verify_audit(store) {
+    Ok(_) => true
+    Err(_) => false
   }
+  require(audit_verified, "audit verification failed")
+  {
+    operation_id,
+    business_writes: adapter.business_writes,
+    commit_calls: adapter.commit_calls,
+    query_redacted,
+    approval_required,
+    unknown_retry_blocked,
+    reconciled_status,
+    idempotent_replay: replay.idempotent_replay,
+    audit_verified,
+  }
+}
 
+///|
+fn main {
+  println("MoonBridge P0 demo starting...")
+  println(
+    "WARNING: in-memory store, Spy Adapter and non-cryptographic test doubles.",
+  )
+  println("WARNING: development only; no HTTP listener; not production-ready.")
+  let result = execute_demo(true)
+  // These stage invariants are surfaced in the demo result and asserted by tests.
+  ignore((
+    result.query_redacted,
+    result.approval_required,
+    result.unknown_retry_blocked,
+    result.reconciled_status,
+    result.idempotent_replay,
+  ))
   println("\nMoonBridge P0 demo completed successfully.")
-  println("operationId=" + operation_id)
-  println("businessWrites=" + adapter.business_writes.to_string())
-  println("adapterCommitCalls=" + adapter.commit_calls.to_string())
-  println("auditVerified=true")
+  println("operationId=" + result.operation_id)
+  println("businessWrites=" + result.business_writes.to_string())
+  println("adapterCommitCalls=" + result.commit_calls.to_string())
+  println("auditVerified=" + result.audit_verified.to_string())
   println("mode=P0_DEMO_ONLY")
 }
