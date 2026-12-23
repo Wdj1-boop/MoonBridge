@@ -1,6 +1,6 @@
 # MoonBridge Native
 
-当前 1.0.0 的实施差异见 [实施清单](docs/design/08-triage.md)，构建与验收结果见 [实施验证记录](docs/design/09-implementation.md)。生产部署使用 [运行手册](deploy/README.md)，本地演示固定使用 3210 端口。
+当前 1.0.0 的验收要求见 [发布验收矩阵](docs/design/06-release-checks.md)。生产部署使用 [运行手册](deploy/README.md)，本地演示固定使用 3210 端口。
 
 [English](README.md) | 中文
 
@@ -22,7 +22,7 @@
 
 模型只接收问题、近期会话文本、权限内能力元数据和权限内知识，不接触 ERP 凭证或原始业务行。模型可以回答知识问题并规划后续工具调用。每条回答会明确标识使用「默认模型规划」还是「本地规则规划」。模型未配置或调用失败时使用有边界的本地规划器，所有计划仍会由服务端再次校验。
 
-新版通过 MoonBit Native API 提供 React 页面，独立 Worker 执行任务，PostgreSQL 持久化。演示环境使用合成 ERP 数据，生产环境使用企业登录。首次安装请参阅[本地运行及生产部署](deploy/README.md)、[分项验收结果](deploy/ACCEPTANCE.md)及 [ERP 契约](deploy/ERP.md)。
+新版通过 MoonBit Native API 提供 React 页面，独立 Worker 执行任务，PostgreSQL 持久化。演示环境使用合成 ERP 数据，生产环境使用企业登录。首次安装请参阅[本地运行及生产部署](deploy/README.md)、[发布验收矩阵](docs/design/06-release-checks.md)及 [ERP 契约](deploy/ERP.md)。
 
 ---
 

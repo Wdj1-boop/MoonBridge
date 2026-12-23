@@ -1,6 +1,6 @@
 # MoonBridge Native 交付与运行手册
 
-**发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [验收矩阵](ACCEPTANCE.md) 和客户签字记录决定。
+**发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [发布验收矩阵](../docs/design/06-release-checks.md) 和客户签字记录决定。
 
 当前项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动新版本地演示，固定使用 3210。根 Dockerfile 与 deploy/Dockerfile 均构建 Native API、Worker 和独立控制台镜像，apps/web 只通过显式 legacy 命令保留。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。旧数据、授权及审批不自动迁移。
 
