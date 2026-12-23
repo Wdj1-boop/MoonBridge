@@ -46,6 +46,7 @@ if (modelEnabled) {
       "Native model requires a name and an HTTPS chat/completions URL (HTTP is loopback-only)",
     );
 }
+const exe = win ? ".exe" : "";
 const nativeExecutable = (name) => {
   const base = path.join(buildRoot, "native/release/build/apps", name, name);
   return [base + ".exe", base].find(candidate => fs.existsSync(candidate)) || base + ".exe";
