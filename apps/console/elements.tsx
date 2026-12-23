@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { Brand, Bridge } from "./Brand";
 import { actorLabel, departmentLabel, type DepartmentIdentity } from "./model";
+import { navGroups } from "./navigation";
 
 export function navigateTabs(event: ReactKeyboardEvent<HTMLElement>) {
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || !(event.target instanceof HTMLButtonElement)) return;
@@ -537,13 +538,7 @@ const icons: Record<string, typeof Shield> = {
   组织与授权: Building2,
   基础组件: Database,
 };
-const navGroups = [
-  { title: "工作空间", items: ["AI 助手", "业务办理", "知识库", "任务编排"] },
-  { title: "接入与集成", items: ["接入向导", "服务与接口", "基础组件"] },
-  { title: "模型与能力", items: ["模型服务", "能力契约"] },
-  { title: "组织与权限", items: ["组织与授权", "授权诊断"] },
-  { title: "运行与审计", items: ["审批与异常", "运行监控"] },
-];
+
 const summaries: Record<string, string> = {
   "AI 助手": "通过自然语言查询知识并执行权限内任务。",
   接入向导: "按依赖顺序完成身份、组织、系统连接与执行验证。",
@@ -742,8 +737,8 @@ export function Frame({
         {navGroups.map(group => (
           <div key={group.title}>
             <div className="navLabel">{group.title}</div>
-            {tabs
-              .filter(t => group.items.includes(t))
+            {group.items
+              .filter(t => tabs.includes(t))
               .map((t) => {
                 const Icon = icons[t];
                 return (

@@ -259,6 +259,23 @@ export async function smoke(origin) {
       await logout();
       await signIn("管理员");
       const adminHomeConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const desktopNav = page.getByRole("navigation").getByRole("button");
+      assert.equal(await desktopNav.count(), 13);
+      const desktopNavLabels = await desktopNav.allTextContents();
+      assert.ok(desktopNavLabels.findIndex(text => text.includes("审批与异常")) <= 3, `Approval navigation should stay near the top: ${desktopNavLabels.join(", ")}`);
+      for (let i = 0; i < 13; i++) {
+        const box = await desktopNav.nth(i).boundingBox();
+        assert.ok(box && box.y >= 0 && box.y + box.height <= 900, `Navigation item ${i} should be fully visible at 1440x900: ${JSON.stringify(box)}`);
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await click("展开导航");
+      const mobileNav = page.getByRole("dialog", { name: "工作台导航" }).getByRole("navigation").getByRole("button");
+      assert.equal(await mobileNav.count(), 13);
+      const lastMobileNav = await mobileNav.last().boundingBox();
+      assert.ok(lastMobileNav && lastMobileNav.y + lastMobileNav.height <= 844, `Last mobile navigation item should be visible: ${JSON.stringify(lastMobileNav)}`);
+      await click("关闭导航");
+      await page.setViewportSize({ width: 1440, height: 1000 });
       const definitionsPattern = "**/api/v1/definitions";
       await page.route(definitionsPattern, route => route.fulfill({ status: 503, contentType: "text/html", body: "<html>gateway timeout</html>" }));
       await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).click();

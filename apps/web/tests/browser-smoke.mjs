@@ -351,6 +351,15 @@ try {
   await assert(page.evaluate(() => document.activeElement?.id === 'mobile-menu'), 'Focus should return to menu trigger');
   results.push('mobile-drawer-keyboard');
 
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const legacyNav = page.locator('#sidebar .nav-item');
+  const legacyNavCount = await legacyNav.count();
+  await assert(legacyNavCount === 17, `Expected 17 legacy navigation items, found ${legacyNavCount}`);
+  for (let i = 0; i < legacyNavCount; i++) {
+    const box = await legacyNav.nth(i).boundingBox();
+    await assert(box && box.y >= 0 && box.y + box.height <= 900, `Legacy navigation item ${i} should be visible at 1440x900: ${JSON.stringify(box)}`);
+  }
+  results.push('legacy-sidebar-compact');
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('.nav-item[data-route="overview"]').click();
   await page.locator('#main-content h1').waitFor();

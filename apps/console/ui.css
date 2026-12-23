@@ -2313,3 +2313,35 @@ dialog.drawer:has(.attachment-preview.document) { inset: 0 0 0 auto; width: min(
   .panel-error[role="alert"], .panel-warning { flex-wrap: wrap; }
   .panel-error[role="alert"] .actions, .panel-warning button { margin-left: 28px; }
 }
+
+/* P2-04 compact sidebar: keep all primary navigation items and badges above the fold */
+aside,
+dialog.drawer:has(nav) .modalContent { gap: 12px; padding: 14px 12px 12px; }
+aside .brand { padding: 0 4px; }
+aside .brand svg:not(.bridge) { width: 27px; height: 27px; }
+.tenant { gap: 9px; padding: 8px 10px; }
+.tenant svg { width: 28px; height: 28px; padding: 6px; }
+.tenant small { font-size: 10px; }
+.tenant b { font-size: 12px; }
+nav { gap: 8px; }
+nav > div + div { padding-top: 8px; }
+.navLabel { margin: 0 10px 3px; font-size: 10px; letter-spacing: .8px; }
+nav button { min-height: 36px; margin: 2px 0; font-size: 13px; gap: 10px; }
+nav button svg { width: 16px; height: 16px; }
+dialog.drawer:has(nav) .modalContent { gap: 8px; padding: 10px 12px 8px; }
+dialog.drawer:has(nav) nav { gap: 4px; }
+dialog.drawer:has(nav) nav > div + div { padding-top: 4px; }
+dialog.drawer:has(nav) .navLabel { margin: 0 10px 1px; }
+dialog.drawer:has(nav) nav button { margin: 0; }
+@media (max-height: 820px) and (min-width: 1001px) {
+  .tenant { display: none; }
+}
+@media (max-height: 820px) {
+  dialog.drawer:has(nav) .tenant { display: none; }
+}
+@media (max-height: 760px) and (min-width: 1001px) {
+  aside { gap: 8px; padding-top: 10px; }
+  nav { gap: 5px; }
+  nav > div + div { padding-top: 5px; }
+  nav button { min-height: 33px; margin: 1px 0; }
+}

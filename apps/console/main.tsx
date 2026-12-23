@@ -71,6 +71,7 @@ import {
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
+import { allowedTabs, isCatalogTab, isOperateTab, pageNames } from "./navigation";
 import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
 import "./ui.css";
 import "./refinements.css";
@@ -80,16 +81,13 @@ let localDemo = false;
 const sessionKey = "moonbridge.native.local";
 const conversationKey = (owner: string, department: string) =>
   `moonbridge.native.conversation.${owner}.${department}`;
-const pageNames = ["AI 助手", "知识库", "业务办理", "任务编排", "审批与异常", "接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务", "授权诊断", "运行监控"];
 const tabFromLocation = () => {
   const requested = new URL(location.href).searchParams.get("tab") || "AI 助手";
   return pageNames.includes(requested) ? requested : "AI 助手";
 };
-const canOpenTab = (tab: string, actor: Actor) => {
-  if (["接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务"].includes(tab)) return actor.rights.includes("catalog");
-  if (tab === "运行监控") return actor.rights.includes("operate");
-  return pageNames.includes(tab);
-};
+const canOpenTab = (tab: string, actor: Actor) =>
+  pageNames.includes(tab) &&
+  (isCatalogTab(tab) ? actor.rights.includes("catalog") : isOperateTab(tab) ? actor.rights.includes("operate") : true);
 type ApiFailure = Error & { code?: string; traceId?: string; status?: number };
 const statusFailureMessage = (status: number) =>
   status === 401
@@ -1031,16 +1029,7 @@ function App() {
   const op = item?.kind === "operations",
     manual = op || item?.kind === "tickets";
   const state = item?.state;
-  const tabs = [
-    "AI 助手",
-    "知识库",
-    "业务办理",
-    "任务编排",
-    "审批与异常",
-    ...(right("catalog") ? ["接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务"] : []),
-    "授权诊断",
-    ...(right("operate") ? ["运行监控"] : []),
-  ];
+  const tabs = allowedTabs(right("catalog"), right("operate"));
   const records = items.filter((i) =>
     tab === "审批与异常"
       ? ["operations", "tickets"].includes(i.kind)
