@@ -93,6 +93,10 @@ export async function smoke(origin) {
       await page.getByText("Native · 本地演示").waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
     };
+    const logout = async () => {
+      await page.getByRole("button", { name: /^当前身份：/ }).click();
+      await click("退出登录");
+    };
     const send = async (text) => {
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       const count = await page.locator(".assistant-message.assistant").count();
@@ -252,7 +256,7 @@ export async function smoke(origin) {
         fullPage: true,
       });
       await page.setViewportSize({ width: 1440, height: 1000 });
-      await click("退出登录");
+      await logout();
       await signIn("管理员");
       const adminHomeConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       const definitionsPattern = "**/api/v1/definitions";
@@ -268,17 +272,37 @@ export async function smoke(origin) {
       await page.getByRole("navigation").getByRole("button", { name: "AI 助手", exact: true }).click();
       await page.locator(".assistant-console").waitFor();
       await page.locator(".conversation-link.active").waitFor();
-      await page.getByRole("button", { name: /^当前身份：系统管理员/ }).click();
-      assert.equal(await page.getByRole("menuitemradio").count(), 2);
-      await page.getByRole("menuitemradio", { name: /财务隔离部门/ }).click();
+      const identityTrigger = page.getByRole("button", { name: /^当前身份：系统管理员/ });
+      await identityTrigger.click();
+      assert.equal(await identityTrigger.getAttribute("aria-expanded"), "true");
+      assert.equal(await page.locator(".identity-popover .identity-options button").count(), 2);
+      await page.keyboard.press("Escape");
+      await page.locator(".identity-popover").waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("identity-trigger")), true);
+      await identityTrigger.click();
+      const identityOptions = page.locator(".identity-popover .identity-options button");
+      await identityOptions.first().focus();
+      const firstOptionText = await page.evaluate(() => document.activeElement?.textContent);
+      await page.keyboard.press("ArrowDown");
+      assert.notEqual(await page.evaluate(() => document.activeElement?.textContent), firstOptionText);
+      await page.keyboard.press("Escape");
+      await page.locator(".identity-popover").waitFor({ state: "detached" });
+      await identityTrigger.click();
+      await identityOptions.first().focus();
+      for (let i = 0; i < 5 && await page.locator(".identity-popover").count(); i++) {
+        await page.keyboard.press("Tab");
+      }
+      await page.locator(".identity-popover").waitFor({ state: "detached" });
+      await identityTrigger.click();
+      await page.locator(".identity-popover .identity-options button", { hasText: "财务隔离部门" }).click();
       await page.getByRole("button", { name: /^当前身份：系统管理员，复核审批员，财务隔离部门/ }).waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       assert.equal(await page.evaluate(() => sessionStorage.getItem("moonbridge.native.department")), "finance-only");
       assert.equal(await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).count(), 0);
       const financeIdentityConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       assert.notEqual(financeIdentityConversation, adminHomeConversation);
-      await page.getByRole("button", { name: /^当前身份：系统管理员/ }).click();
-      await page.getByRole("menuitemradio", { name: /华东销售部/ }).click();
+      await identityTrigger.click();
+      await page.locator(".identity-popover .identity-options button", { hasText: "华东销售部" }).click();
       await page.getByRole("button", { name: /^当前身份：系统管理员，系统管理员，华东销售部/ }).waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       assert.equal(await page.locator(".assistant-console").getAttribute("data-conversation-id"), adminHomeConversation);
@@ -324,8 +348,7 @@ export async function smoke(origin) {
         await page.getByRole("dialog").waitFor({ state: "hidden" });
         await navigate("业务办理");
       }
-      await click("展开导航");
-      await click("退出登录");
+      await logout();
       await page.getByLabel("密码", { exact: true }).waitFor();
       assert.deepEqual(errors, []);
       console.log(
@@ -498,6 +521,10 @@ export async function modelSmoke(origin) {
       await page.getByText("Native · 本地演示").waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
     };
+    const logout = async () => {
+      await page.getByRole("button", { name: /^当前身份：/ }).click();
+      await click("退出登录");
+    };
     const send = async (text) => {
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       const count = await page.locator(".assistant-message.assistant").count();
@@ -547,7 +574,7 @@ export async function modelSmoke(origin) {
       await page.setViewportSize({ width: 390, height: 850 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
       await page.setViewportSize({ width: 1440, height: 1000 });
-      await click("退出登录");
+      await logout();
       await signIn("业务员");
       const salesModelStatus = await (await api("model-status", salesToken)).json();
       assert.equal(salesModelStatus.usable, true, JSON.stringify(salesModelStatus));
@@ -610,7 +637,7 @@ export async function modelSmoke(origin) {
 
       const firstProviderId = publicConfig.id;
       smokeProviderIds.add(firstProviderId);
-      await click("退出登录");
+      await logout();
       await signIn("管理员");
       assert.equal((await api("integration/scan-rules", salesToken)).status, 403);
       await click("服务与接口");

@@ -588,6 +588,7 @@ function IdentityMenu({
 >) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const fallbackRole = demo
     ? roles.find((item) => item.id === name)?.role || "企业账号"
     : "企业账号";
@@ -602,7 +603,11 @@ function IdentityMenu({
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     const keyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("pointerdown", pointer);
     document.addEventListener("keydown", keyboard);
@@ -612,13 +617,21 @@ function IdentityMenu({
     };
   }, [open]);
   return (
-    <div className="identity-menu" ref={root}>
+    <div
+      className="identity-menu"
+      ref={root}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && !event.currentTarget.contains(next)) setOpen(false);
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         className="identity-trigger"
         aria-label={`当前身份：${actorLabel(name)}，${currentRole}，${departmentLabel(department)}`}
-        aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls="identity-popover"
         onClick={() => setOpen((value) => !value)}
       >
         <span className="identity-avatar">{actorLabel(name)[0]}</span>
@@ -629,7 +642,21 @@ function IdentityMenu({
         <ChevronDown className={open ? "open" : ""} />
       </button>
       {open && (
-        <div className="identity-popover" role="menu" aria-label="账号与身份">
+        <div
+          id="identity-popover"
+          className="identity-popover"
+          role="group"
+          aria-label="账号与身份"
+          onKeyDown={(event) => {
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled])"));
+            const index = items.indexOf(document.activeElement as HTMLElement);
+            if (index < 0) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }}
+        >
           <div className="identity-profile">
             <span className="identity-avatar">{actorLabel(name)[0]}</span>
             <div>
@@ -647,8 +674,7 @@ function IdentityMenu({
               return (
                 <button
                   type="button"
-                  role="menuitemradio"
-                  aria-checked={active}
+                  aria-pressed={active}
                   className={active ? "active" : ""}
                   key={identity.id}
                   onClick={() => {
@@ -677,7 +703,7 @@ function IdentityMenu({
           {demo && (
             <>
               <div className="identity-divider" />
-              <button type="button" role="menuitem" className="identity-logout" onClick={logout}>
+              <button type="button" className="identity-logout" onClick={logout}>
                 <LogOut /> 退出登录
               </button>
             </>
@@ -703,8 +729,6 @@ export function Frame({
   children,
 }: FrameProps) {
   const [menu, setMenu] = useState(false);
-  const currentRole = departments.find((item) => item.id === department)?.role ||
-    (demo ? roles.find((item) => item.id === name)?.role : "企业账号");
   const nav = (
     <>
       <div className="tenant">
@@ -745,25 +769,6 @@ export function Frame({
           </div>
         ))}
       </nav>
-      <div className="account">
-        <b>{name[0]?.toUpperCase()}</b>
-        <div>
-          <strong>{name}</strong>
-          <small>
-            {currentRole}
-          </small>
-        </div>
-        {demo && (
-          <button
-            className="icon ghost"
-            onClick={logout}
-            aria-label="退出登录"
-            title="退出登录"
-          >
-            <LogOut />
-          </button>
-        )}
-      </div>
     </>
   );
   return (
