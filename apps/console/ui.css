@@ -114,13 +114,15 @@ button:disabled {
   cursor: not-allowed;
 }
 button.primary,
+a.primary,
 .primary:disabled {
   color: #04271f;
   background: var(--mint);
   border-color: transparent;
   font-weight: 700;
 }
-button.primary:hover:not(:disabled) {
+button.primary:hover:not(:disabled),
+a.primary:hover {
   color: #052820;
   background: #73efc8;
   border-color: transparent;
@@ -2432,4 +2434,4 @@ dialog.drawer:has(nav) nav button { margin: 0; }
 /* P3 sign-in and breadcrumb polish */
 .crumb-home { padding: 4px 6px; color: var(--soft); background: transparent; border: 0; border-radius: 6px; font-size: 13px; }
 .crumb-home:hover, .crumb-home:focus-visible { color: var(--mint); }
-.sso-entry { display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; }
+.sso-entry { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 13px; border: 1px solid transparent; border-radius: 9px; text-decoration: none; }

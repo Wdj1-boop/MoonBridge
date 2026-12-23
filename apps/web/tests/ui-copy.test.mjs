@@ -23,6 +23,8 @@ test('legacy interface keeps visible eyebrow and status copy in Chinese', () => 
   assert.ok(!app.includes("textContent = step.complete ? '✓'"), 'setup status should use SVG icons instead of text characters');
   assert.ok(app.includes('stateNode.innerHTML = `${icon(status[0])}'));
   assert.ok(app.includes("stateNode.setAttribute('aria-label', status[1])"));
+  assert.ok(!app.includes('>STEP '), 'guide step label should be localized');
+  assert.ok(app.includes('>步骤 ${String(index + 1)'), 'guide step label should use Chinese copy');
 });
 
 test('native console avoids English section eyebrows and exposes login polish copy', () => {
@@ -36,6 +38,11 @@ test('native console avoids English section eyebrows and exposes login polish co
   assert.ok(elements.includes('VITE_SSO_LOGIN_URL'));
   assert.ok(elements.includes('前往统一身份认证登录'));
   assert.ok(elements.includes('取消'));
+  assert.ok(elements.includes('url.protocol !== "http:" && url.protocol !== "https:"'), 'SSO URL should reject non-http(s) protocols');
+  assert.ok(elements.includes('rel="noreferrer"'));
+  const uiCss = read('apps/console/ui.css');
+  assert.ok(uiCss.includes('a.primary'), 'SSO anchor should share primary button styling');
+  assert.ok(uiCss.includes('.sso-entry { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 13px; border: 1px solid transparent; border-radius: 9px; text-decoration: none; }'));
 });
 
 test('SSO login entry is documented and wired through build configuration', () => {

@@ -78,10 +78,11 @@ export function SignIn({ demo, busy, error, onLogin, onToken }: AuthProps) {
     ? (() => {
         try {
           const url = new URL(ssoBase, location.origin);
+          if (url.protocol !== "http:" && url.protocol !== "https:") return "";
           if (!url.searchParams.has("redirect")) url.searchParams.set("redirect", location.pathname + location.search);
           return url.toString();
         } catch {
-          return ssoBase;
+          return "";
         }
       })()
     : "";
@@ -204,7 +205,7 @@ export function SignIn({ demo, busy, error, onLogin, onToken }: AuthProps) {
             <>
               {error && <ErrorText>{error}</ErrorText>}
               {ssoHref && (
-                <a className="primary enter sso-entry" href={ssoHref}>
+                <a className="primary enter sso-entry" href={ssoHref} rel="noreferrer">
                   前往统一身份认证登录 <ArrowRight />
                 </a>
               )}
