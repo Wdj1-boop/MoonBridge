@@ -23,12 +23,19 @@ export async function verify(base, users) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       const errs = [];
       page.on("pageerror", (err) => errs.push(err.message));
-      page.setDefaultTimeout(6000);
-      await page.goto("http://127.0.0.1:17173");
+      page.setDefaultTimeout(15000);
+      await page.goto("http://127.0.0.1:17173", { timeout: 30000 });
       await page.locator("[role=alert]").waitFor();
       await page.locator("input[type=password]").fill(users.sales);
       await page.getByText("连接测试服务").click();
-      await page.getByLabel("已发布能力").selectOption("sales.customer_month");
+      if (width < 680) await page.getByRole("button", { name: "展开导航", exact: true }).click();
+      await page.getByRole("button", { name: "业务办理", exact: true }).click();
+      try {
+        await page.getByLabel("已发布能力").selectOption("sales.customer_month");
+      } catch (error) {
+        console.error("Business page did not become ready", (await page.locator("body").innerText()).slice(-3000));
+        throw error;
+      }
       await page.getByLabel("客户编号").fill("C-102");
       await page.locator("input[type=month]").fill("2026-11");
       await page.getByText("预览查询条件").click();

@@ -650,8 +650,6 @@ try {
   console.log(
     "approval, compensation, conflict, manual review, kill switch passed",
   );
-  if (process.env.UI_TEST)
-    await (await import("./browser.mjs")).verify(base, users);
   await api("controls", { writes: true });
   const revoked = await ready(await api("operations", change, "sales", 202));
   await db.query(
@@ -775,6 +773,8 @@ try {
   await api("setup/complete", {}, "sales");
   assert.equal((await api("me")).setupRequired, false);
   console.log("Interface review and dependency-checked setup passed");
+  if (process.env.UI_TEST)
+    await (await import("./browser.mjs")).verify(base, users);
   await db.query("insert into bridge.bindings(subject,department,client,agent,person_scopes,client_scopes,agent_scopes,valid_until) values('sales','other','console','',array[$1],array[$1],array[$1],now()+interval '2 hours')", [cap]);
   await db.query("delete from bridge.limits");
   const prodPort = port + 1,
