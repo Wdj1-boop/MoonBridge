@@ -197,6 +197,12 @@ async fn tick() -> Unit {
     Reject(_, code) => { "error": code }
     _ => { "error": "TRANSPORT_FAILURE" }
   }
+  if @async.is_being_cancelled() {
+    // Graceful shutdown cancelled the in-flight attempt; keep the durable
+    // COMMITTING/UNKNOWN record for lease recovery instead of overwriting it
+    // with a transport error that was caused by our own cancellation.
+    return
+  }
   let result = transaction(() => complete(job, answer))
   log_event(s(result, "state"), id)
 }
