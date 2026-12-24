@@ -226,7 +226,7 @@ pub async fn worker() -> Unit {
   vault_load_secrets()
   credential_key_load()
   ignore(cost_config())
-  ignore(outbound_guard_config())
+  let guardConfig = outbound_guard_config()
   ignore(alert_thresholds())
   ignore(alert_webhook_config())
   let otel = otel_config()
@@ -292,7 +292,16 @@ pub async fn worker() -> Unit {
     }
     let mut lastHeartbeat = 0UL
     let mut last_notify = 0UL
+    let mut lastGuardCleanup = 0UL
     while true {
+      if guardConfig.shared_rate_limit &&
+        @env.now() - lastGuardCleanup > 60000UL {
+        outbound_shared_cleanup() catch {
+          Reject(_, code) => log_event("outbound.guard.cleanup.error", code)
+          _ => log_event("outbound.guard.cleanup.error", "INTERNAL")
+        }
+        lastGuardCleanup = @env.now()
+      }
       if @env.now() - lastHeartbeat > 5000UL {
         ignore(db("insert into bridge.worker_heartbeats(id,version,seen_at) values($1::jsonb->>'id',$1::jsonb->>'version',now()) on conflict(id) do update set version=excluded.version,seen_at=now()", args={ "id": workerId, "version": env("MB_BUILD_VERSION", fallback="1.0.0") }))
         lastHeartbeat = @env.now()

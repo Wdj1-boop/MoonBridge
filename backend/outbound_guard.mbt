@@ -4,11 +4,15 @@
 /// connector, registered interface services, model providers and the remote
 /// worker).
 ///
-/// State is process-local and keyed by target kind plus normalized origin
-/// (`scheme://host:port`). It is bounded so administrator-configured targets
-/// cannot grow memory without limit. Every state transition is synchronous in
-/// the single-threaded async runtime, so counts cannot interleave between an
-/// acquire and its matching release.
+/// Bulkhead, breaker, local quota and statistics are process-local and keyed
+/// by target kind plus normalized origin (`scheme://host:port`). They are
+/// bounded so administrator-configured targets cannot grow memory without
+/// limit. Every state transition is synchronous in the single-threaded async
+/// runtime, so counts cannot interleave between an acquire and its matching
+/// release. When `MB_OUTBOUND_SHARED_RATE_LIMIT` is enabled together with a
+/// per-minute quota, the quota window is stored in PostgreSQL
+/// (`bridge.outbound_rate_windows`) and shared atomically across API/Worker
+/// instances; bulkhead and breaker state remain per instance.
 ///
 /// Failure policy:
 ///   - only upstream availability failures (status/code >= 500 and timeouts or
@@ -23,6 +27,9 @@
 ///   - a saturated bulkhead rejects with `OUTBOUND_BULKHEAD_FULL` (503) without
 ///     counting as an upstream failure;
 ///   - an exceeded per-minute quota rejects with `OUTBOUND_RATE_LIMITED` (429);
+///     in shared mode the atomic quota store is consulted after circuit and
+///     bulkhead admission, and any store failure rejects with
+///     `OUTBOUND_GUARD_UNAVAILABLE` (503) instead of allowing the call;
 ///   - malformed configuration fails closed at API/Worker startup with
 ///     `OUTBOUND_CONFIG_INVALID` instead of silently disabling protection.
 const OUTBOUND_STATE_LIMIT : Int32 = 1024
@@ -39,6 +46,7 @@ priv struct OutboundGuardConfig {
   failure_threshold : Int32
   cooldown_ms : UInt64
   rate_limit_per_minute : Int32
+  shared_rate_limit : Bool
 }
 
 ///|
@@ -55,6 +63,7 @@ priv struct OutboundKeyState {
   mut circuit_rejections : UInt64
   mut bulkhead_rejections : UInt64
   mut rate_rejections : UInt64
+  mut shared_unavailable : UInt64
 }
 
 ///|
@@ -90,6 +99,23 @@ fn outbound_env_int(
 }
 
 ///|
+fn outbound_env_bool(key : String, fallback : Bool) -> Bool raise {
+  match @env.get_env_var(key) {
+    None => fallback
+    Some(raw) => {
+      let text = raw.trim().to_lower().to_owned()
+      if text == "true" || text == "1" {
+        true
+      } else if text == "false" || text == "0" {
+        false
+      } else {
+        raise Reject(503, "OUTBOUND_CONFIG_INVALID")
+      }
+    }
+  }
+}
+
+///|
 fn outbound_guard_config() -> OutboundGuardConfig raise {
   let max_concurrency = outbound_env_int(
     "MB_OUTBOUND_MAX_CONCURRENCY",
@@ -115,11 +141,16 @@ fn outbound_guard_config() -> OutboundGuardConfig raise {
     0,
     100000,
   )
+  let shared_rate_limit = outbound_env_bool(
+    "MB_OUTBOUND_SHARED_RATE_LIMIT",
+    false,
+  )
   {
     max_concurrency,
     failure_threshold,
     cooldown_ms: (cooldown_seconds * 1000).to_uint64(),
     rate_limit_per_minute,
+    shared_rate_limit,
   }
 }
 
@@ -166,6 +197,7 @@ fn outbound_state(slot : String) -> OutboundKeyState {
         circuit_rejections: 0UL,
         bulkhead_rejections: 0UL,
         rate_rejections: 0UL,
+        shared_unavailable: 0UL,
       }
       outbound_states[slot] = state
       state
@@ -174,24 +206,69 @@ fn outbound_state(slot : String) -> OutboundKeyState {
 }
 
 ///|
-/// Admit one call at `now_ms` or reject it with a stable error code. The
-/// returned ticket must be passed to `outbound_exit` exactly once.
-fn outbound_enter_at(key : String, now_ms : UInt64) -> OutboundTicket raise {
+/// Acquire one slot in the shared per-minute quota window or return an error
+/// code. The SQL upsert is atomic across instances and caps the stored count
+/// at `limit + 1` so rejected calls cannot grow the row unboundedly. Any
+/// storage failure fails closed.
+fn outbound_shared_acquire_code(
+  key : String,
+  _now_ms : UInt64,
+  limit : Int32,
+) -> String {
+  try {
+    let row = db(
+      (
+        #|with acquired as (
+        #|  insert into bridge.outbound_rate_windows(guard_key,window_start_ms,calls)
+        #|  values($1::jsonb->>'key',floor(extract(epoch from now())/60)::bigint*60000,1)
+        #|  on conflict(guard_key,window_start_ms) do update
+        #|    set calls=least(bridge.outbound_rate_windows.calls+1,($1::jsonb->>'limit')::int+1)
+        #|  returning calls
+        #|)
+        #|select jsonb_build_object('calls',calls) from acquired
+      ),
+      args={ "key": key, "limit": alert_number(limit.to_int64()) },
+    )
+    if row == @json.null {
+      "OUTBOUND_GUARD_UNAVAILABLE"
+    } else {
+      let calls = n(row, "calls")
+      if calls <= 0 {
+        "OUTBOUND_GUARD_UNAVAILABLE"
+      } else if calls <= limit {
+        ""
+      } else {
+        "OUTBOUND_RATE_LIMITED"
+      }
+    }
+  } catch {
+    _ => "OUTBOUND_GUARD_UNAVAILABLE"
+  }
+}
+
+///|
+fn outbound_shared_cleanup() -> Unit raise {
+  ignore(
+    db(
+      "delete from bridge.outbound_rate_windows where window_start_ms < floor(extract(epoch from now())/60)::bigint*60000 - 600000",
+    ),
+  )
+}
+
+///|
+/// Admit one call at `now_ms` or reject it with a stable error code. `shared_quota`
+/// returns an empty string when the shared window admits the call, or an error
+/// code when it rejects or the shared store is unavailable. The returned ticket
+/// must be passed to `outbound_exit` exactly once.
+fn outbound_enter_with_shared(
+  key : String,
+  now_ms : UInt64,
+  shared_quota : (String, UInt64, Int32) -> String,
+) -> OutboundTicket raise {
   let config = outbound_guard_config()
   let slot = outbound_state_slot(key)
   let state = outbound_state(slot)
-  if config.rate_limit_per_minute > 0 {
-    if state.window_start == 0UL ||
-      now_ms < state.window_start ||
-      now_ms - state.window_start >= OUTBOUND_RATE_WINDOW_MS {
-      state.window_start = now_ms
-      state.window_calls = 0
-    }
-    if state.window_calls >= config.rate_limit_per_minute {
-      state.rate_rejections += 1UL
-      raise Reject(429, "OUTBOUND_RATE_LIMITED")
-    }
-  }
+  let shared = config.shared_rate_limit && config.rate_limit_per_minute > 0
   let mut probe = false
   if state.open_until > 0UL {
     if now_ms < state.open_until || state.probe_in_flight {
@@ -205,7 +282,28 @@ fn outbound_enter_at(key : String, now_ms : UInt64) -> OutboundTicket raise {
     raise Reject(503, "OUTBOUND_BULKHEAD_FULL")
   }
   if config.rate_limit_per_minute > 0 {
-    state.window_calls += 1
+    if shared {
+      let code = shared_quota(key, now_ms, config.rate_limit_per_minute)
+      if code == "OUTBOUND_RATE_LIMITED" {
+        state.rate_rejections += 1UL
+        raise Reject(429, code)
+      } else if !code.is_empty() {
+        state.shared_unavailable += 1UL
+        raise Reject(503, code)
+      }
+    } else {
+      if state.window_start == 0UL ||
+        now_ms < state.window_start ||
+        now_ms - state.window_start >= OUTBOUND_RATE_WINDOW_MS {
+        state.window_start = now_ms
+        state.window_calls = 0
+      }
+      if state.window_calls >= config.rate_limit_per_minute {
+        state.rate_rejections += 1UL
+        raise Reject(429, "OUTBOUND_RATE_LIMITED")
+      }
+      state.window_calls += 1
+    }
   }
   state.in_flight += 1
   if probe {
@@ -216,6 +314,20 @@ fn outbound_enter_at(key : String, now_ms : UInt64) -> OutboundTicket raise {
     probe,
     threshold: config.failure_threshold,
     cooldown_ms: config.cooldown_ms,
+  }
+}
+
+///|
+fn outbound_enter_at(key : String, now_ms : UInt64) -> OutboundTicket raise {
+  let config = outbound_guard_config()
+  if config.shared_rate_limit && config.rate_limit_per_minute > 0 {
+    outbound_enter_with_shared(
+      key,
+      now_ms,
+      (k, now, limit) => outbound_shared_acquire_code(k, now, limit),
+    )
+  } else {
+    outbound_enter_with_shared(key, now_ms, (_, _, _) => "")
   }
 }
 
@@ -306,6 +418,7 @@ fn outbound_guard_snapshot() -> Json raise {
   let mut circuit_rejections = 0UL
   let mut bulkhead_rejections = 0UL
   let mut rate_rejections = 0UL
+  let mut shared_unavailable = 0UL
   for key in keys {
     match outbound_states.get(key) {
       Some(state) => {
@@ -323,6 +436,7 @@ fn outbound_guard_snapshot() -> Json raise {
         circuit_rejections += state.circuit_rejections
         bulkhead_rejections += state.bulkhead_rejections
         rate_rejections += state.rate_rejections
+        shared_unavailable += state.shared_unavailable
         if items.length() < OUTBOUND_SNAPSHOT_ITEM_LIMIT {
           items.push(
             ({
@@ -351,6 +465,7 @@ fn outbound_guard_snapshot() -> Json raise {
       "rateLimitPerMinute": alert_number(
         config.rate_limit_per_minute.to_int64(),
       ),
+      "sharedRateLimit": Json::boolean(config.shared_rate_limit),
     } : Json),
     "keys": alert_number(keys.length().to_int64()),
     "open": alert_number(open_count.to_int64()),
@@ -363,6 +478,9 @@ fn outbound_guard_snapshot() -> Json raise {
       "circuit": alert_number(circuit_rejections.reinterpret_as_int64()),
       "bulkhead": alert_number(bulkhead_rejections.reinterpret_as_int64()),
       "rate": alert_number(rate_rejections.reinterpret_as_int64()),
+      "sharedUnavailable": alert_number(
+        shared_unavailable.reinterpret_as_int64(),
+      ),
     } : Json),
     "items": Json::array(items),
   }

@@ -30,6 +30,7 @@ let outbound_guard_test_keys : Array[String] = [
   "MB_OUTBOUND_FAILURE_THRESHOLD",
   "MB_OUTBOUND_COOLDOWN_SECONDS",
   "MB_OUTBOUND_RATE_LIMIT_PER_MINUTE",
+  "MB_OUTBOUND_SHARED_RATE_LIMIT",
 ]
 
 ///|
@@ -43,12 +44,14 @@ test "outbound guard configuration defaults and fails closed" {
   assert_eq(defaults.failure_threshold, 5)
   assert_eq(defaults.cooldown_ms, 30000UL)
   assert_eq(defaults.rate_limit_per_minute, 0)
+  assert_true(!defaults.shared_rate_limit)
 
   let valid = [
     ("MB_OUTBOUND_MAX_CONCURRENCY", "4"),
     ("MB_OUTBOUND_FAILURE_THRESHOLD", "3"),
     ("MB_OUTBOUND_COOLDOWN_SECONDS", "10"),
     ("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "60"),
+    ("MB_OUTBOUND_SHARED_RATE_LIMIT", "true"),
   ]
   for (key, value) in valid {
     @env.set_env_var(key, value)
@@ -58,6 +61,7 @@ test "outbound guard configuration defaults and fails closed" {
   assert_eq(configured.failure_threshold, 3)
   assert_eq(configured.cooldown_ms, 10000UL)
   assert_eq(configured.rate_limit_per_minute, 60)
+  assert_true(configured.shared_rate_limit)
 
   let invalid = [
     ("MB_OUTBOUND_MAX_CONCURRENCY", ""),
@@ -70,6 +74,9 @@ test "outbound guard configuration defaults and fails closed" {
     ("MB_OUTBOUND_COOLDOWN_SECONDS", "3601"),
     ("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "-1"),
     ("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "100001"),
+    ("MB_OUTBOUND_SHARED_RATE_LIMIT", ""),
+    ("MB_OUTBOUND_SHARED_RATE_LIMIT", "yes"),
+    ("MB_OUTBOUND_SHARED_RATE_LIMIT", "2"),
   ]
   for (key, value) in invalid {
     for (base_key, base_value) in valid {
@@ -162,6 +169,83 @@ test "outbound circuit breaker opens probes and recovers" {
   let firstItem = arr(get(snapshot, "items"))[0]
   assert_eq(s(firstItem, "key"), key)
   assert_true(!flag(firstItem, "open"))
+  outbound_states.clear()
+  outbound_guard_test_restore(saved)
+}
+
+///|
+test "shared outbound quota enforces global window and fails closed" {
+  let saved = outbound_guard_test_save(outbound_guard_test_keys)
+  @env.set_env_var("MB_OUTBOUND_MAX_CONCURRENCY", "4")
+  @env.set_env_var("MB_OUTBOUND_FAILURE_THRESHOLD", "2")
+  @env.set_env_var("MB_OUTBOUND_COOLDOWN_SECONDS", "10")
+  @env.set_env_var("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "2")
+  @env.set_env_var("MB_OUTBOUND_SHARED_RATE_LIMIT", "true")
+  outbound_states.clear()
+  let key = "service|https://shared.example.test:443"
+  let calls : Map[String, Int32] = Map([])
+  let store : (String, UInt64, Int32) -> String = (k, _now, limit) => {
+    let count = match calls.get(k) {
+      Some(value) => value + 1
+      None => 1
+    }
+    calls[k] = count
+    if count <= limit {
+      ""
+    } else {
+      "OUTBOUND_RATE_LIMITED"
+    }
+  }
+  let first = outbound_enter_with_shared(key, 3000000UL, store)
+  outbound_exit_at(first, true, 3000000UL)
+  let second = outbound_enter_with_shared(key, 3000001UL, store)
+  outbound_exit_at(second, true, 3000001UL)
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_shared(key, 3000002UL, store))
+    }),
+    "OUTBOUND_RATE_LIMITED",
+  )
+  let other = outbound_enter_with_shared(
+    "model|https://other.example.test:443",
+    3000002UL,
+    store,
+  )
+  outbound_exit_at(other, true, 3000002UL)
+
+  let failing : (String, UInt64, Int32) -> String = (_k, _now, _limit) => {
+    "OUTBOUND_GUARD_UNAVAILABLE"
+  }
+  let down_key = "service|https://down.example.test:443"
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_shared(down_key, 3000003UL, failing))
+    }),
+    "OUTBOUND_GUARD_UNAVAILABLE",
+  )
+  match outbound_states.get(down_key) {
+    Some(state) => {
+      assert_eq(state.shared_unavailable, 1UL)
+      assert_eq(state.in_flight, 0)
+      assert_eq(state.failures, 0)
+      assert_eq(state.open_until, 0UL)
+    }
+    None => fail("expected shared guard unavailable state")
+  }
+  match outbound_states.get(key) {
+    Some(state) => {
+      assert_eq(state.rate_rejections, 1UL)
+      assert_eq(state.window_calls, 0)
+      assert_eq(state.in_flight, 0)
+      assert_eq(state.failures, 0)
+    }
+    None => fail("expected shared guard limit state")
+  }
+  let snapshot = outbound_guard_snapshot()
+  assert_true(flag(get(snapshot, "config"), "sharedRateLimit"))
+  let rejected = get(snapshot, "rejected")
+  assert_eq(n(rejected, "rate"), 1)
+  assert_eq(n(rejected, "sharedUnavailable"), 1)
   outbound_states.clear()
   outbound_guard_test_restore(saved)
 }
