@@ -210,6 +210,7 @@ pub async fn serve() -> Unit {
     "TEST_LOOPBACK_ONLY",
   )
   vault_load_secrets()
+  credential_key_load()
   check(
     env("MB_WRITE_CONTRACT") != "verified" || env("MB_ERP_ID") != "",
     503,

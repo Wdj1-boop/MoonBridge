@@ -1,5 +1,6 @@
 import {
   "moonbridge/core/backend",
+  "moonbitlang/core/env",
 }
 
 supported_targets = "-all+native"

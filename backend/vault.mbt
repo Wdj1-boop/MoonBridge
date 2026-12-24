@@ -46,6 +46,17 @@ fn vault_token_valid(token : String) -> Bool {
 }
 
 ///|
+/// Shared Vault connection settings used by the KV v2 bootstrap and Vault
+/// Transit credential-key management. An unconfigured `MB_VAULT_ADDR` yields an
+/// empty connection so both features stay disabled by default.
+priv struct VaultConnection {
+  addr : String
+  token : String
+  ns : String
+  timeout_ms : Int32
+}
+
+///|
 /// Base Vault address: HTTPS only outside test mode, no userinfo/query/fragment
 /// and no path component (the KV v2 API path is appended by the client). Test
 /// mode may use an explicit loopback HTTP fixture, matching the OTLP and alert
@@ -170,17 +181,10 @@ fn vault_env_int(
 }
 
 ///|
-fn vault_config() -> VaultConfig raise {
+fn vault_connection_config() -> VaultConnection raise {
   let rawAddr = env("MB_VAULT_ADDR").trim().to_owned()
   if rawAddr.is_empty() {
-    return {
-      addr: "",
-      token: "",
-      mount: "",
-      path: "",
-      ns: "",
-      timeout_ms: 0,
-    }
+    return { addr: "", token: "", ns: "", timeout_ms: 0 }
   }
   let addr = if rawAddr.has_suffix("/") {
     rawAddr[:rawAddr.length() - 1].to_owned()
@@ -191,9 +195,6 @@ fn vault_config() -> VaultConfig raise {
     "MB_VAULT_TOKEN",
     "VAULT_CONFIG_INVALID",
   ).trim().to_owned()
-  let rawMount = env("MB_VAULT_MOUNT").trim().to_owned()
-  let mount = if rawMount.is_empty() { "secret" } else { rawMount }
-  let path = env("MB_VAULT_SECRET_PATH").trim().to_owned()
   let ns = env("MB_VAULT_NAMESPACE").trim().to_owned()
   let timeoutSeconds = vault_env_int(
     "MB_VAULT_TIMEOUT_SECONDS",
@@ -204,19 +205,41 @@ fn vault_config() -> VaultConfig raise {
   check(
     vault_addr_valid(addr) &&
     vault_token_valid(token) &&
-    vault_mount_valid(mount) &&
-    vault_secret_path_valid(path) &&
     (ns.is_empty() || vault_namespace_valid(ns)),
     503,
     "VAULT_CONFIG_INVALID",
   )
+  { addr, token, ns, timeout_ms: timeoutSeconds * 1000 }
+}
+
+///|
+fn vault_config() -> VaultConfig raise {
+  let connection = vault_connection_config()
+  if connection.addr.is_empty() {
+    return {
+      addr: "",
+      token: "",
+      mount: "",
+      path: "",
+      ns: "",
+      timeout_ms: 0,
+    }
+  }
+  let rawMount = env("MB_VAULT_MOUNT").trim().to_owned()
+  let mount = if rawMount.is_empty() { "secret" } else { rawMount }
+  let path = env("MB_VAULT_SECRET_PATH").trim().to_owned()
+  check(
+    vault_mount_valid(mount) && vault_secret_path_valid(path),
+    503,
+    "VAULT_CONFIG_INVALID",
+  )
   {
-    addr,
-    token,
+    addr: connection.addr,
+    token: connection.token,
     mount,
     path,
-    ns,
-    timeout_ms: timeoutSeconds * 1000,
+    ns: connection.ns,
+    timeout_ms: connection.timeout_ms,
   }
 }
 
@@ -430,6 +453,17 @@ fn vault_apply_secrets(set : VaultSecretSet) -> Json {
 /// Vault is not configured this is a no-op, keeping the existing environment
 /// and secret-file behavior unchanged.
 async fn vault_load_secrets() -> Unit raise {
+  let addr = env("MB_VAULT_ADDR").trim()
+  if addr.is_empty() {
+    return
+  }
+  // Transit-only setups may share the Vault connection without configuring a
+  // KV v2 secret path; KV bootstrap stays active whenever a path is present
+  // or Transit is not configured (missing path then still fails closed).
+  if env("MB_VAULT_SECRET_PATH").trim().is_empty() &&
+    !env("MB_VAULT_TRANSIT_KEY").trim().is_empty() {
+    return
+  }
   let config = vault_config()
   if config.addr.is_empty() {
     return
