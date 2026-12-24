@@ -740,6 +740,8 @@ try {
   await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "sales", 403);
   await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "reviewer");
   await api("integration/interfaces/advance", { id: "review.orders", action: "publish" }, "reviewer");
+  const publishedCapabilities = await api("capabilities");
+  assert.ok(publishedCapabilities.some(item => item.code === "review.orders"), "Published interface must be visible through its permission scope");
   await db.query("delete from bridge.limits");
   const genericKey = randomUUID();
   const genericBody = { interfaceId: "review.orders", input: {} };

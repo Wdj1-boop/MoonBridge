@@ -1,11 +1,13 @@
 ///|
 fn catalog(a : Json) -> Json raise {
   let rows = db(
-    "select coalesce(jsonb_agg(to_jsonb(d) order by code),'[]') from bridge.definitions d where status='PUBLISHED'",
+    "select coalesce(jsonb_agg(to_jsonb(d) || jsonb_build_object('permissionScope',coalesce(i.scope,d.code)) order by d.code),'[]') from bridge.definitions d left join bridge.interface_catalog i on i.id=d.code where d.status='PUBLISHED'",
   )
   Json::array(
     arr(rows)
-    .filter(d => allowed(a, s(d, "code")))
+    // Imported interfaces use a stable definition code for execution, while
+    // authorization is granted on their separately configured scope.
+    .filter(d => allowed(a, s(d, "permissionScope")))
     .map(d => {
       let spec = get(d, "spec")
       (
