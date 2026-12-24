@@ -389,11 +389,37 @@ fn tools(a : Json) -> Array[Json] {
 }
 
 ///|
+fn mcp_string_array_ok(value : Json, max_items : Int32, max_length : Int32) -> Bool {
+  match value {
+    Json::Array(items) => {
+      if items.length() > max_items {
+        return false
+      }
+      for item in items {
+        match item {
+          Json::String(text) =>
+            if text.is_empty() || text.length() > max_length {
+              return false
+            }
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+///|
 fn mcp(a : Json, b : Json) -> Json raise {
   check(s(b, "jsonrpc") == "2.0", 400, "BAD_RPC")
+  let rpcMethod = match get(b, "method") {
+    Json::String(value) => value
+    _ => raise Reject(400, "BAD_RPC")
+  }
   let id = get(b, "id")
   let params = get(b, "params")
-  let result : Json = match s(b, "method") {
+  let result : Json = match rpcMethod {
     "initialize" =>
       {
         "protocolVersion": "2025-11-25",
@@ -403,11 +429,16 @@ fn mcp(a : Json, b : Json) -> Json raise {
     "notifications/initialized" | "ping" => Json::empty_object()
     "tools/list" => { "tools": tools(a) }
     "tools/call" => {
+      check(get(params, "name") is Json::String(_), 422, "INVALID_TOOL_CALL")
       let name = required(params, "name")
       let args = get(params, "arguments")
+      check(args is Json::Object(_), 422, "INVALID_TOOL_CALL")
       let t = tools(a).filter(item => s(item, "name") == name)
       check(t.length() == 1, 403, "TOOL_NOT_ALLOWED")
       exact(args, strings(get(get(t[0], "inputSchema"), "required")))
+      if name == "sales_customer_month" {
+        check(mcp_string_array_ok(get(args, "metrics"), 12, 80), 422, "INVALID_TOOL_CALL")
+      }
       let out = match name {
         "run_status" => read_route(a, ["runs", required(args, "runId")])
         "operation_status" =>

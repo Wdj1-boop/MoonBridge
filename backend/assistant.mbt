@@ -47,7 +47,7 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
         "temperature": 0,
         "messages": [
           { "role": "system", "content": instructions },
-          { "role": "user", "content": prompt },
+          { "role": "user", "content": sanitize_untrusted_text(prompt, 3000) },
         ],
       })
       let choices = arr(get(res, "choices"))
@@ -411,10 +411,12 @@ fn chat_attachments(input : Json) -> Array[Json] raise {
     ignore(required(attachment, "name", limit=160))
     ignore(required(attachment, "type", limit=100))
     check(n(attachment, "size") > 0 && n(attachment, "size") <= 10485760, 422, "ATTACHMENT_SIZE")
+    let marked = get(attachment, "truncated")
+    check(marked == @json.null || marked == Json::boolean(true) || marked == Json::boolean(false), 422, "ATTACHMENT_TRUNCATED")
     let kind = s(attachment, "kind")
     if kind == "document" {
       let content = s(attachment, "content")
-      check(!content.trim().is_empty() && content.length() <= 8000 && s(attachment, "dataUrl").is_empty(), 422, "ATTACHMENT_CONTENT")
+      check(!content.trim().is_empty() && content.length() <= 8000 && !content.contains("\u0000") && s(attachment, "dataUrl").is_empty(), 422, "ATTACHMENT_CONTENT")
     } else if kind == "image" {
       let data = s(attachment, "dataUrl")
       check(data.length() <= 12000 && (data.has_prefix("data:image/jpeg;base64,") || data.has_prefix("data:image/png;base64,") || data.has_prefix("data:image/webp;base64,")), 422, "ATTACHMENT_IMAGE")

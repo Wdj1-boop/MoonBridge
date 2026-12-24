@@ -1,6 +1,22 @@
 ///|
-/// Strip control characters and Unicode bidirectional/zero-width format marks
-/// from untrusted model context, normalize line endings, and cap rendered size.
+fn unsafe_invisible_code(code : Int32) -> Bool {
+  (code >= 0x200B && code <= 0x200F) ||
+  (code >= 0x202A && code <= 0x202E) ||
+  (code >= 0x2060 && code <= 0x206F) ||
+  (code >= 0xFE00 && code <= 0xFE0F) ||
+  (code >= 0xE0000 && code <= 0xE007F) ||
+  (code >= 0xE0100 && code <= 0xE01EF) ||
+  (code >= 0xFFF9 && code <= 0xFFFB) ||
+  code == 0xFEFF ||
+  code == 0x00AD ||
+  code == 0x061C ||
+  code == 0x180E
+}
+
+///|
+/// Strip control characters and Unicode bidirectional/zero-width/tag format
+/// marks from untrusted model context, normalize line endings, and cap rendered
+/// size.
 fn sanitize_untrusted_text(value : String, limit : Int32) -> String {
   let out : Array[Char] = []
   let mut last_was_cr = false
@@ -34,13 +50,7 @@ fn sanitize_untrusted_text(value : String, limit : Int32) -> String {
       out.push('\n')
       continue
     }
-    if (code >= 0x200B && code <= 0x200F) ||
-      (code >= 0x202A && code <= 0x202E) ||
-      (code >= 0x2060 && code <= 0x206F) ||
-      code == 0xFEFF ||
-      code == 0x00AD ||
-      code == 0x061C ||
-      code == 0x180E {
+    if unsafe_invisible_code(code) {
       continue
     }
     out.push(c)
@@ -61,6 +71,7 @@ fn bounded_history_attachments(items : Array[Json]) -> Array[Json] {
         "name": sanitize_untrusted_text(s(item, "name"), 160),
         "type": sanitize_untrusted_text(s(item, "type"), 100),
         "kind": "document",
+        "truncated": flag(item, "truncated"),
         "content": sanitize_untrusted_text(s(item, "content"), 800),
       }
       out.push(value)
@@ -137,25 +148,33 @@ fn bounded_model_attachments(attachments : Array[Json]) -> Array[Json] {
       break
     }
     let kind = s(item, "kind")
+    let attachmentId = sanitize_untrusted_text(s(item, "id"), 128)
+    let size : Json = match get(item, "size") {
+      Number(value, ..) if value >= 0.0 && value <= 10485760.0 =>
+        Json::number(value)
+      _ => Json::number(0.0)
+    }
     if kind == "document" {
       let value : Json = {
-        "id": s(item, "id"),
+        "id": attachmentId,
         "name": sanitize_untrusted_text(s(item, "name"), 160),
         "type": sanitize_untrusted_text(s(item, "type"), 100),
-        "size": get(item, "size"),
+        "size": size,
         "kind": "document",
-        "truncated": get(item, "truncated"),
+        "truncated": flag(item, "truncated"),
+        "trust": "untrusted",
         "content": sanitize_untrusted_text(s(item, "content"), 4000),
       }
       out.push(value)
     } else if kind == "image" {
       let value : Json = {
-        "id": s(item, "id"),
+        "id": attachmentId,
         "name": sanitize_untrusted_text(s(item, "name"), 160),
         "type": sanitize_untrusted_text(s(item, "type"), 100),
-        "size": get(item, "size"),
+        "size": size,
         "kind": "image",
-        "truncated": get(item, "truncated"),
+        "truncated": flag(item, "truncated"),
+        "trust": "untrusted",
       }
       out.push(value)
     }
@@ -192,10 +211,9 @@ fn valid_business_target(value : String) -> Bool {
     if code <= 32 ||
       code == 127 ||
       (code >= 128 && code <= 159) ||
-      (code >= 0x200B && code <= 0x200F) ||
-      (code >= 0x202A && code <= 0x202E) ||
-      (code >= 0x2060 && code <= 0x206F) ||
-      code == 0xFEFF {
+      code == 0x2028 ||
+      code == 0x2029 ||
+      unsafe_invisible_code(code) {
       return false
     }
   }
@@ -204,7 +222,21 @@ fn valid_business_target(value : String) -> Bool {
 
 ///|
 fn valid_plan_note(value : String, limit : Int32) -> Bool {
-  !value.trim().is_empty() &&
-  value.length() <= limit &&
-  !value.contains("\u0000")
+  if value.trim().is_empty() || value.length() > limit {
+    return false
+  }
+  for c in value.to_array() {
+    let code = c.to_int()
+    if code == 0 || code == 0x2028 || code == 0x2029 ||
+      unsafe_invisible_code(code) {
+      return false
+    }
+    if code < 32 && code != 9 && code != 10 && code != 13 {
+      return false
+    }
+    if code == 127 || (code >= 128 && code <= 159) {
+      return false
+    }
+  }
+  true
 }
