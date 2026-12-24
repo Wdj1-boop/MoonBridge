@@ -199,6 +199,7 @@ test "cost budget status and alerts fire at warning and hard limits" {
     queue_age_seconds: 300,
     unknown_age_seconds: 900,
     audit_archive_failures: 1,
+    audit_chain_lag_seconds: 300,
     model_budget_micros: 1000L,
   }
   let quiet = evaluate_alerts(base, budgeted)

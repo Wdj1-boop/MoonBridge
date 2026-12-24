@@ -10,6 +10,7 @@ priv struct AlertThresholds {
   queue_age_seconds : Int32
   unknown_age_seconds : Int32
   audit_archive_failures : Int32
+  audit_chain_lag_seconds : Int32
   model_budget_micros : Int64
 }
 
@@ -59,6 +60,11 @@ fn alert_thresholds() -> AlertThresholds raise {
       1,
       max_count,
     ),
+    audit_chain_lag_seconds: alert_env_int(
+      "MB_ALERT_AUDIT_CHAIN_LAG_SECONDS",
+      300,
+      max_age,
+    ),
     model_budget_micros: cost.monthly_budget_micros,
   }
   thresholds
@@ -75,6 +81,9 @@ fn alert_thresholds_json(thresholds : AlertThresholds) -> Json {
     "unknownAgeSeconds": alert_number(thresholds.unknown_age_seconds.to_int64()),
     "auditArchiveFailures": alert_number(
       thresholds.audit_archive_failures.to_int64(),
+    ),
+    "auditChainLagSeconds": alert_number(
+      thresholds.audit_chain_lag_seconds.to_int64(),
     ),
     "modelMonthlyBudgetMicros": alert_number(
       thresholds.model_budget_micros,
@@ -215,6 +224,15 @@ fn evaluate_alerts(snapshot : Json, thresholds : AlertThresholds) -> Array[Json]
     "oldestQueuedAgeSeconds",
     thresholds.queue_age_seconds,
     "Oldest queued task exceeds the allowed age",
+  )
+  alert_if_reached(
+    alerts,
+    snapshot,
+    "warning",
+    "AUDIT_CHAIN_LAG",
+    "auditChainOldestUnsealedAgeSeconds",
+    thresholds.audit_chain_lag_seconds,
+    "Unsealed audit events exceed the allowed age",
   )
   if thresholds.model_budget_micros > 0L {
     let spent = alert_metric(snapshot, "modelMonthlyCostMicros")

@@ -417,6 +417,36 @@ fn otel_metrics_payload(
   metrics.push(
     otel_snapshot_metric(
       snapshot,
+      "auditChainEntries",
+      "moonbridge.audit.chain_entries",
+      "Sealed audit hash-chain entries",
+      "1",
+      time_ms,
+    ),
+  )
+  metrics.push(
+    otel_snapshot_metric(
+      snapshot,
+      "auditChainUnsealed",
+      "moonbridge.audit.chain_unsealed",
+      "Committed audit events not yet sealed into the hash chain",
+      "1",
+      time_ms,
+    ),
+  )
+  metrics.push(
+    otel_snapshot_metric(
+      snapshot,
+      "auditChainOldestUnsealedAgeSeconds",
+      "moonbridge.audit.chain_oldest_unsealed_age_seconds",
+      "Age of the oldest unsealed audit event",
+      "s",
+      time_ms,
+    ),
+  )
+  metrics.push(
+    otel_snapshot_metric(
+      snapshot,
       "modelMonthlyCostMicros",
       "moonbridge.model.monthly_cost_micros",
       "Estimated model spend for the current month in micro-USD",

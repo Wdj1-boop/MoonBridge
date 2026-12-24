@@ -253,6 +253,9 @@ test "otel metrics payload mirrors the runtime snapshot and alerts" {
     "unresolved": 4,
     "staleWorkers": 1,
     "auditArchiveFailures": 2,
+    "auditChainEntries": 17,
+    "auditChainUnsealed": 5,
+    "auditChainOldestUnsealedAgeSeconds": 61,
     "modelMonthlyCostMicros": 1234,
     "modelMonthlyTotalTokens": 5678,
   }
@@ -278,7 +281,7 @@ test "otel metrics payload mirrors the runtime snapshot and alerts" {
     "moonbridge/worker",
   )
   let metrics = arr(get(scopeMetrics[0], "metrics"))
-  assert_eq(metrics.length(), 13)
+  assert_eq(metrics.length(), 16)
 
   assert_eq(
     otel_test_gauge_value(
@@ -321,6 +324,24 @@ test "otel metrics payload mirrors the runtime snapshot and alerts" {
       otel_test_metric(metrics, "moonbridge.audit.archive_failures"),
     ),
     2,
+  )
+  assert_eq(
+    otel_test_gauge_value(
+      otel_test_metric(metrics, "moonbridge.audit.chain_entries"),
+    ),
+    17,
+  )
+  assert_eq(
+    otel_test_gauge_value(
+      otel_test_metric(metrics, "moonbridge.audit.chain_unsealed"),
+    ),
+    5,
+  )
+  assert_eq(
+    otel_test_gauge_value(
+      otel_test_metric(metrics, "moonbridge.audit.chain_oldest_unsealed_age_seconds"),
+    ),
+    61,
   )
   assert_eq(
     otel_test_gauge_value(
