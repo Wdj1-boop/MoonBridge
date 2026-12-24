@@ -150,6 +150,32 @@ test "assistant plan is bounded to the advertised capability" {
 }
 
 ///|
+test "registered no-parameter interface plans allow an empty query input" {
+  let capabilities : Array[Json] = [
+    {
+      "code": "service-import.example.4",
+      "risk": "R1",
+      "subject": "interfaceId",
+      "metrics": [],
+      "period": false,
+    },
+  ]
+  let plan : Json = {
+    "action": "query",
+    "capability": "service-import.example.4",
+    "target": "",
+    "month": "",
+    "metrics": [],
+    "note": "",
+    "unsupported": false,
+  }
+  assert_true(valid_chat_plan(plan, capabilities))
+  assert_false(valid_chat_plan(join(plan, { "target": "C-102" }), capabilities))
+  assert_false(valid_chat_plan(join(plan, { "month": "2026-11" }), capabilities))
+  assert_false(valid_chat_plan(join(plan, { "metrics": ["order_count"] }), capabilities))
+}
+
+///|
 test "model config follows main base URL conventions" {
   assert_eq(model_endpoint({ "baseUrl": "https://api.example.com/v1" }), "https://api.example.com/v1/chat/completions")
   assert_eq(model_endpoint({ "baseUrl": "http://127.0.0.1:11434" }), "http://127.0.0.1:11434/v1/chat/completions")

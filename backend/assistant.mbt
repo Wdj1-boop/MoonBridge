@@ -380,8 +380,18 @@ fn valid_chat_plan(plan : Json, capabilities : Array[Json]) -> Bool {
       valid_business_target(s(plan, "target")) &&
       valid_plan_note(s(plan, "note"), 2000)
   }
-  if action != "query" ||
-    !valid_month(s(plan, "month")) ||
+  if action != "query" {
+    return false
+  }
+  // Registered, no-parameter interfaces (for example an employee directory
+  // query) do not have a month, metric list, or customer target. Keep those
+  // fields empty instead of rejecting the plan or injecting a customerId.
+  if s(capability, "subject") == "interfaceId" {
+    return s(plan, "month").is_empty() &&
+      strings(get(plan, "metrics")).is_empty() &&
+      s(plan, "target").is_empty()
+  }
+  if !valid_month(s(plan, "month")) ||
     strings(get(plan, "metrics")).is_empty() ||
     !valid_business_target(s(plan, "target")) {
     return false
@@ -549,10 +559,14 @@ fn chat(a : Json, conversationId : String, b : Json) -> Json raise {
     let input : Json = { "month": s(plan, "month"), "metrics": get(plan, "metrics") }
     let subject = s(capability, "subject")
     let target = s(plan, "target")
-    let fullInput = join(input, match subject {
-      "supplierId" => { "supplierId": target }
-      _ => { "customerId": target }
-    })
+    let fullInput = if subject == "interfaceId" {
+      Json::object(Map([]))
+    } else {
+      join(input, match subject {
+        "supplierId" => { "supplierId": target }
+        _ => { "customerId": target }
+      })
+    }
     let compiled = compile_plan(a, { "capability": scope, "input": fullInput })
     let run = run_plan(a, { "planId": s(compiled, "id") })
     join(payload, { "runId": s(run, "id"), "run": run, "state": s(run, "state") })
