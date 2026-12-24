@@ -36,13 +36,9 @@ $env:CHROME_PATH='C:\Program Files\Google\Chrome\Application\chrome.exe'
 
 ```powershell
 moon check --target native --deny-warn
-moon test --target wasm kernel
-moon test --target wasm apps/core-demo
-moon test --target native kernel backend
-moon test --target native apps/core-demo
-moon test --target native apps/backup-drill
-moon test --target native connector apps/connector-sdk
-moon build --target native --release apps/api apps/worker apps/connector-sdk
+moon test --target wasm kernel catalog apps/core-demo
+moon test --target native kernel backend catalog connector apps/core-demo apps/audit-verify apps/backup-drill apps/connector-sdk apps/definition-migrate
+moon build --target native --release apps/api apps/worker apps/audit-verify apps/backup-drill apps/connector-sdk apps/definition-migrate
 npm --prefix apps/console ci
 npm --prefix apps/console run build
 ```
