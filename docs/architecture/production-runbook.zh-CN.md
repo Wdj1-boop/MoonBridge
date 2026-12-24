@@ -23,7 +23,8 @@
 
 - `GET /api/health`：基本信息。
 - `GET /api/ready`：数据库就绪。
-- `GET /api/metrics`：Worker、任务、写操作、outbox 和审计指标，需要 `middleware.read`。
+- `GET /api/metrics`：Worker、任务、写操作、outbox 和审计指标，需要 `middleware.read`。原生 `/api/v1/metrics` 同时返回容量年龄字段、`alerts`、`alertSummary` 与 `alertThresholds`；阈值通过 `MB_ALERT_STALE_WORKERS`、`MB_ALERT_OUTBOX_BACKLOG`、`MB_ALERT_DEAD_LETTERS`、`MB_ALERT_UNRESOLVED`、`MB_ALERT_QUEUE_AGE_SECONDS`、`MB_ALERT_UNKNOWN_AGE_SECONDS`、`MB_ALERT_AUDIT_ARCHIVE_FAILURES` 配置，非法值返回 `ALERT_CONFIG_INVALID` 且不静默放宽监控。
+- API 响应头 `traceparent` 按 W3C Trace Context 传播：合法上游上下文沿用 trace-id 并签发新 span-id，非法或缺失时生成新的 root 上下文，供 OpenTelemetry 兼容采集器串联。
 - `GET /api/audit/verify`：审计链完整性，需要 `audit.read`。
 
 写操作必须在“写操作中心”完成 Dry Run、审批和提交。R2 单审批，R3 双审批且禁止自审。UNKNOWN 只能只读对账；NOT_EXECUTED 需要重新预检；MANUAL_REQUIRED 必须人工核对，禁止重放。

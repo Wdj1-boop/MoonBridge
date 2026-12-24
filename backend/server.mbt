@@ -213,6 +213,7 @@ pub async fn serve() -> Unit {
       let routePath = api_path(req)
       if env("MB_HTTP_LOG") == "true" { log_event("http.request", req.meth.to_string() + " " + routePath) }
       let trace = uuid() catch { _ => "unavailable" }
+      let trace_parent = traceparent_next(header(req, "traceparent"), @env.rand(24), @env.now())
       let mut input = @json.null
       let (status, out) = try {
         if local_demo() {
@@ -348,6 +349,7 @@ pub async fn serve() -> Unit {
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "X-Request-Id": trace,
+        "traceparent": trace_parent,
       }
       if n(out, "rev") > 0 {
         h["ETag"] = "\"" + n(out, "rev").to_string() + "\""

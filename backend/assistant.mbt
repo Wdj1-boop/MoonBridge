@@ -604,6 +604,7 @@ async fn assistant_chat_stream(
     "Cache-Control": "no-store, no-transform",
     "X-Content-Type-Options": "nosniff",
     "X-Accel-Buffering": "no",
+    "traceparent": traceparent_next(header(req, "traceparent"), @env.rand(24), @env.now()),
   }
   conn.send_response(200, "OK", extra_headers=headers)
   try {

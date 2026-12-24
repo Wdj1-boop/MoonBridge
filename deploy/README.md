@@ -131,7 +131,7 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 
 ## 五、监控和应急
 
-- /health 用于进程检查，/ready 检查数据库，授权的 /api/v1/metrics 返回任务状态、未知单最早时间、死信与写入开关。监控数据库存储、队列延迟、最早未决时间和 Worker 存活。运行日志输出事件名与追踪标识，数据库失败只打印 SQLSTATE。23505 表示唯一约束冲突，需结合业务事件判断是否重复提交。生产禁止输出原始 token、完整 ERP 响应或包含参数的数据库日志。
+- /health 用于进程检查，/ready 检查数据库，授权的 /api/v1/metrics 返回任务状态、未知单最早时间、死信、写入开关、队列与未决时长（`oldestQueuedAgeSeconds`、`oldestUnknownAgeSeconds`），并附带运行告警评估结果（`alerts`、`alertSummary`、`alertThresholds`）。监控数据库存储、队列延迟、最早未决时间和 Worker 存活。告警阈值通过 `MB_ALERT_*` 配置（默认：staleWorkers=1、outboxBacklog=100、deadLetters=1、unresolved=5、queueAgeSeconds=300、unknownAgeSeconds=900、auditArchiveFailures=1），任何非正整数或越界值都会以 `ALERT_CONFIG_INVALID` 失败关闭。响应头 `traceparent` 按 W3C Trace Context 生成或沿用上游 trace-id，便于接入 OpenTelemetry 采集器。运行日志输出事件名与追踪标识，数据库失败只打印 SQLSTATE。23505 表示唯一约束冲突，需结合业务事件判断是否重复提交。生产禁止输出原始 token、完整 ERP 响应或包含参数的数据库日志。
 - 任务领取使用 75 秒租约、递增 fence 和行版本。普通外部操作设置 30 秒上限，知识、编排和模型规划上限为 60 秒，因此不会在租约内被另一 Worker 重复领取。写入失联后只查证。预检 10 分钟后失效，计划有效期 5 分钟且只能执行一次。若发生连接池或数据库瓶颈需压测后分进程扩容。
 - 需要停写时先在运行监控关闭开关或由管理员执行 UPDATE bridge.settings SET writes=false,revision=revision+1。已发送的命令仍要查证。切勿直接删除未知单、变更命令号或用另一张申请替代未决命令。暂停时保持只读查证凭证有效。
 - 事件发件箱按 eventId 去重，最多八次投递。未认领与超时工单按最近更新时间阈值 15 分钟、60 分钟产生事件。另行将死信、未决时长和归档失败接入企业告警。发件箱在 Worker 空闲时处理，持续高负载下要监控积压。
