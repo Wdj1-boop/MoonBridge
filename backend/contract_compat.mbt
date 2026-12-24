@@ -18,6 +18,19 @@ fn contract_compat(previous : Json, next : Json) -> Json {
 }
 
 ///|
+/// Rolling back switches the active version to a version that was previously
+/// published and retired when a newer version took over. Draft, reviewed or
+/// suspended versions cannot be reactivated without the normal review path,
+/// and an already active version is not a rollback target.
+fn definition_rollback_allowed(
+  currentVersion : Int32,
+  targetVersion : Int32,
+  targetStatus : String,
+) -> Bool {
+  targetStatus == "RETIRED" && targetVersion > 0 && targetVersion != currentVersion
+}
+
+///|
 /// Compatibility of a candidate spec with the currently published definition
 /// of `code`, including the version it would replace.
 fn definition_compat(code : String, spec : Json) -> Json raise {

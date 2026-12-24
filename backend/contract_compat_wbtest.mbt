@@ -235,3 +235,16 @@ test "definition change details summarize compatibility and impact" {
   assert_false(obj(suspend).contains("compatible"))
   assert_false(obj(suspend).contains("inFlight"))
 }
+
+///|
+test "definition rollback only accepts a retired different version" {
+  assert_true(definition_rollback_allowed(2, 1, "RETIRED"))
+  assert_true(definition_rollback_allowed(0, 1, "RETIRED"))
+  assert_true(definition_rollback_allowed(1, 2, "RETIRED"))
+  assert_false(definition_rollback_allowed(1, 1, "RETIRED"))
+  assert_false(definition_rollback_allowed(2, 1, "PUBLISHED"))
+  assert_false(definition_rollback_allowed(2, 1, "SUSPENDED"))
+  assert_false(definition_rollback_allowed(2, 1, "REVIEWED"))
+  assert_false(definition_rollback_allowed(2, 1, "DRAFT"))
+  assert_false(definition_rollback_allowed(2, 0, "RETIRED"))
+}

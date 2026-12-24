@@ -498,6 +498,27 @@ try {
   await api("definitions", { ...ref, action: "review" }, "sales", 409);
   await api("definitions", { ...ref, action: "review" }, "reviewer");
   await api("definitions", { ...ref, action: "publish" });
+  const draft2 = await api("definitions", {
+    code: "test.month",
+    spec: definition.spec,
+    action: "draft",
+  });
+  const ref2 = { code: draft2.code, version: draft2.version };
+  await api("definitions", { ...ref2, action: "validate" });
+  await api("definitions", { ...ref2, action: "review" }, "reviewer");
+  await api("definitions", { ...ref2, action: "publish" });
+  const rolledBack = await api("definitions", {
+    code: ref.code,
+    version: ref.version,
+    action: "rollback",
+  });
+  assert.equal(rolledBack.version, ref.version);
+  assert.equal(rolledBack.status, "PUBLISHED");
+  assert.equal(rolledBack.rolledBackFrom, ref2.version);
+  const versions = (await api("definitions")).filter((v) => v.code === "test.month");
+  assert.equal(versions.find((v) => v.version === ref.version).status, "PUBLISHED");
+  assert.equal(versions.find((v) => v.version === ref2.version).status, "RETIRED");
+  await api("definitions", { ...ref, action: "rollback" }, "sales", 409);
   await api("definitions", { ...ref, action: "suspend" });
   const start = performance.now();
   const timings = await Promise.all(

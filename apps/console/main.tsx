@@ -1942,7 +1942,7 @@ function App() {
               </div>
               <div className="definition-filters">
                 <label>搜索定义<input value={definitionFilter} onChange={event => { setDefinitionFilter(event.target.value); setDefinitionPage(1); }} placeholder="输入名称或能力编码" /></label>
-                <label>发布状态<select aria-label="发布状态" value={definitionStatus} onChange={event => { setDefinitionStatus(event.target.value); setDefinitionPage(1); }}><option value="">全部状态</option>{["DRAFT", "VALIDATED", "REVIEWED", "PUBLISHED", "SUSPENDED"].map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>
+                <label>发布状态<select aria-label="发布状态" value={definitionStatus} onChange={event => { setDefinitionStatus(event.target.value); setDefinitionPage(1); }}><option value="">全部状态</option>{["DRAFT", "VALIDATED", "REVIEWED", "PUBLISHED", "SUSPENDED", "RETIRED"].map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>
               </div>
               {defsError && defs.length > 0 && <PanelWarning message="能力定义刷新失败，当前显示上次加载结果" detail={defsError.detail} onRetry={() => void task(() => load("能力契约"))} />}
               {defsLoading && !defs.length && <LoadingPanel text="正在加载能力定义…" />}
@@ -2024,6 +2024,35 @@ function App() {
                               {label(v)}
                             </button>
                           ),
+                      )}
+                      {d.status === "RETIRED" && d.spec.type === "query" && (
+                        <button
+                          key={"rollback-" + d.version}
+                          onClick={() =>
+                            task(async () => {
+                              if (
+                                await ask(
+                                  label("rollback") + "到此版本",
+                                  String(d.spec.name || d.code) +
+                                    " · 版本 " +
+                                    d.version +
+                                    "。当前活动版本将退役，回滚后新请求按该版本执行。",
+                                  true,
+                                )
+                              ) {
+                                await request("definitions", {
+                                  code: d.code,
+                                  version: d.version,
+                                  action: "rollback",
+                                });
+                                await load(tab);
+                                notify("已回滚到版本 " + d.version);
+                              }
+                            })
+                          }
+                        >
+                          {label("rollback")}
+                        </button>
                       )}
                     </div>
                   </div>

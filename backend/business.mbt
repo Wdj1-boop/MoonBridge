@@ -536,6 +536,50 @@ fn publish(a : Json, b : Json) -> Json raise {
     "select to_jsonb(d) from bridge.definitions d where code=$1::jsonb->>'code' and version=($1::jsonb->>'version')::int for update",
     args=b,
   )
+  if action == "rollback" {
+    need(a, "publish")
+    check(v != @json.null, 404, "NOT_FOUND")
+    let current = db(
+      "select to_jsonb(d) from bridge.definitions d where code=$1::jsonb->>'code' and status='PUBLISHED' for update",
+      args=b,
+    )
+    let currentVersion = if current == @json.null {
+      0
+    } else {
+      n(current, "version")
+    }
+    check(
+      definition_rollback_allowed(
+        currentVersion,
+        n(v, "version"),
+        s(v, "status"),
+      ),
+      409,
+      "REVIEW_OR_STATE_REQUIRED",
+    )
+    validate_spec(get(v, "spec"))
+    let compat = definition_compat(code, get(v, "spec"))
+    let impact = contract_impact(code)
+    ignore(
+      db(
+        "update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'code' and status='PUBLISHED'",
+        args=b,
+      ),
+    )
+    let out = db(
+      "update bridge.definitions d set status='PUBLISHED' from (select $1::jsonb x)t where code=x->>'code' and version=(x->>'version')::int returning to_jsonb(d)",
+      args=b,
+    )
+    event(who, code, action, details=join(
+      definition_change_details(out, compat, impact),
+      { "fromVersion": currentVersion },
+    ))
+    return join(out, {
+      "compatibility": compat,
+      "impact": impact,
+      "rolledBackFrom": currentVersion,
+    })
+  }
   let compat = if s(v, "status") == "" {
     @json.null
   } else if ["validate", "publish"].contains(action) {
