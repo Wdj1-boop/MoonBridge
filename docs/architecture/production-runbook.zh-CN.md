@@ -32,6 +32,8 @@
 
 补偿通过原接口的 `connector.compensation` 契约创建新操作，不会直接反向改库。新增使用删除补偿，修改恢复预检前值，删除通过 restore 接口恢复。补偿仍需审批；记录已被后续操作改变时返回 `COMPENSATION_CONFLICT`。
 
+能力契约发布前，先调用 `POST /api/v1/definitions` 的 `draft` 或 `validate` 查看响应中的 `compatibility` 与 `impact`：只有展示名称（`name`）变更判为兼容，公式、时间字段、过滤条件、主键、来源、主体、类型/风险、指标增删及其他字段差异均为破坏性变更（须以新版本发布并由独立复核确认）。`impact.references` 给出引用该能力的活跃绑定与 Agent 数，`impact.inFlight` 与 `impact.pendingApprovals` 列出仍引用当前已发布版本的在途计划/运行/操作与待审批操作（各最多 20 条）。发布会使旧版本立即 RETIRED，引用旧版本的未决资源随后返回 `VERSION_CHANGED`，发布前应先完成、撤回或改用新版本重新发起。
+
 ## 分级停写（Kill switch）
 
 原生控制台“运行监控 → 写入控制”或 `POST /api/v1/controls`（需要 `operate` 权限并携带幂等键）可分别控制：

@@ -507,44 +507,69 @@ fn publish(a : Json, b : Json) -> Json raise {
       args=b,
     ),
   )
-  let out = if action == "draft" {
-    validate_spec(get(b, "spec"))
-    db(
+  if action == "draft" {
+    let spec = get(b, "spec")
+    validate_spec(spec)
+    let draft = db(
       "insert into bridge.definitions as d(code,version,spec,status,author) select x->>'code',coalesce((select max(version) from bridge.definitions where code=x->>'code'),0)+1,x->'spec','DRAFT',x->>'who' from(select $1::jsonb x)t returning to_jsonb(d)",
       args=join(b, { "who": who }),
     )
-  } else {
-    let v = db(
-      "select to_jsonb(d) from bridge.definitions d where code=$1::jsonb->>'code' and version=($1::jsonb->>'version')::int for update",
-      args=b,
+    let compat = definition_compat(code, spec)
+    let impact = contract_impact(code)
+    event(
+      who,
+      code,
+      action,
+      details=definition_change_details(draft, compat, impact),
     )
-    let state = match (s(v, "status"), action) {
-      ("DRAFT", "validate") => {
-        validate_spec(get(v, "spec"))
-        "VALIDATED"
-      }
-      ("VALIDATED", "review") if s(v, "author") != who => "REVIEWED"
-      ("REVIEWED", "publish") => {
-        need(a, "publish")
-        ignore(
-          db(
-            "update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'code' and status='PUBLISHED'",
-            args=b,
-          ),
-        )
-        "PUBLISHED"
-      }
-      ("PUBLISHED", "suspend") => {
-        need(a, "publish")
-        "SUSPENDED"
-      }
-      _ => raise Reject(409, "REVIEW_OR_STATE_REQUIRED")
-    }
-    db(
-      "update bridge.definitions d set status=x->>'status',reviewer=case when x->>'status'='REVIEWED' then x->>'who' else reviewer end from (select $1::jsonb x)t where code=x->>'code' and version=(x->>'version')::int returning to_jsonb(d)",
-      args=join(b, { "who": who, "status": state }),
-    )
+    return join(draft, { "compatibility": compat, "impact": impact })
   }
-  event(who, code, action, details={ "version": n(out, "version") })
-  out
+  let v = db(
+    "select to_jsonb(d) from bridge.definitions d where code=$1::jsonb->>'code' and version=($1::jsonb->>'version')::int for update",
+    args=b,
+  )
+  let compat = if s(v, "status") == "" {
+    @json.null
+  } else if ["validate", "publish"].contains(action) {
+    definition_compat(code, get(v, "spec"))
+  } else {
+    @json.null
+  }
+  let impact = if compat == @json.null {
+    @json.null
+  } else {
+    contract_impact(code)
+  }
+  let state = match (s(v, "status"), action) {
+    ("DRAFT", "validate") => {
+      validate_spec(get(v, "spec"))
+      "VALIDATED"
+    }
+    ("VALIDATED", "review") if s(v, "author") != who => "REVIEWED"
+    ("REVIEWED", "publish") => {
+      need(a, "publish")
+      ignore(
+        db(
+          "update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'code' and status='PUBLISHED'",
+          args=b,
+        ),
+      )
+      "PUBLISHED"
+    }
+    ("PUBLISHED", "suspend") => {
+      need(a, "publish")
+      "SUSPENDED"
+    }
+    _ => raise Reject(409, "REVIEW_OR_STATE_REQUIRED")
+  }
+  let out = db(
+    "update bridge.definitions d set status=x->>'status',reviewer=case when x->>'status'='REVIEWED' then x->>'who' else reviewer end from (select $1::jsonb x)t where code=x->>'code' and version=(x->>'version')::int returning to_jsonb(d)",
+    args=join(b, { "who": who, "status": state }),
+  )
+  event(who, code, action, details=definition_change_details(out, compat, impact))
+  if compat == @json.null {
+    out
+  } else {
+    join(out, { "compatibility": compat, "impact": impact })
+  }
 }
