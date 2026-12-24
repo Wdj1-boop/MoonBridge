@@ -290,10 +290,12 @@ pub async fn worker() -> Unit {
         }
       })
     }
-    // Audit chain sealing runs independently so long-running jobs cannot
-    // leave a large unsealed tail.
-    group.spawn_bg(no_wait=true, () => {
-      while true {
+    let mut lastHeartbeat = 0UL
+    let mut last_notify = 0UL
+    let mut lastGuardCleanup = 0UL
+    let mut lastChainSeal = 0UL
+    while true {
+      if @env.now() - lastChainSeal > 1000UL {
         ignore(
           seal_audit_chain_batch() catch {
             Reject(_, code) => {
@@ -306,13 +308,8 @@ pub async fn worker() -> Unit {
             }
           },
         )
-        @async.sleep(1000)
+        lastChainSeal = @env.now()
       }
-    })
-    let mut lastHeartbeat = 0UL
-    let mut last_notify = 0UL
-    let mut lastGuardCleanup = 0UL
-    while true {
       if (guardConfig.shared_rate_limit || guardConfig.shared_circuit ||
         guardConfig.shared_bulkhead) &&
         @env.now() - lastGuardCleanup > 60000UL {
