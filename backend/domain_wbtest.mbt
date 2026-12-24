@@ -579,3 +579,119 @@ test "control view and partial updates are validated and normalized" {
   assert_eq(control_update_code({ "capabilityWriteKills": Json::array([Json::boolean(true)]) }), "INVALID_CONTROL")
   assert_eq(control_update_code({ "capabilityWriteKills": Json::array([]) }), "")
 }
+
+///|
+fn semantic_planner_capabilities() -> Array[Json] {
+  [
+    {
+      "code": "sales.customer_month",
+      "name": "客户月度经营核对",
+      "risk": "R1",
+      "subject": "customerId",
+      "metrics": ["order_count", "shipment_count", "posted_gross_profit"],
+      "period": true,
+    },
+    {
+      "code": "procurement.supplier_month",
+      "name": "供应商采购入库核对",
+      "risk": "R1",
+      "subject": "supplierId",
+      "metrics": ["purchase_count", "receipt_count"],
+      "period": true,
+      "keywords": ["供应商", "采购", "入库"],
+      "metricInfo": [
+        { "code": "purchase_count", "label": "采购订单", "keywords": ["采购", "下单"] },
+        { "code": "receipt_count", "label": "入库单数", "keywords": ["入库", "收货"] },
+      ],
+    },
+  ]
+}
+
+///|
+test "semantic planner selects configured capability and metrics without code changes" {
+  let capabilities = semantic_planner_capabilities()
+  let legacy = local_chat_plan("查询 C-102 2026-11 订单", capabilities)
+  assert_eq(s(legacy, "capability"), "sales.customer_month")
+  assert_eq(strings(get(legacy, "metrics")), ["order_count"])
+  assert_eq(s(legacy, "target"), "C-102")
+  assert_eq(s(legacy, "month"), "2026-11")
+  assert_true(valid_chat_plan(legacy, capabilities))
+
+  let receipt = local_chat_plan("查询 V-102 2026-11 入库单和采购订单", capabilities)
+  assert_eq(s(receipt, "action"), "query")
+  assert_eq(s(receipt, "capability"), "procurement.supplier_month")
+  assert_eq(strings(get(receipt, "metrics")), ["purchase_count", "receipt_count"])
+  assert_eq(s(receipt, "target"), "V-102")
+  assert_eq(s(receipt, "month"), "2026-11")
+  assert_true(valid_chat_plan(receipt, capabilities))
+
+  let receiving = local_chat_plan("查询 V-102 2026-11 收货", capabilities)
+  assert_eq(s(receiving, "capability"), "procurement.supplier_month")
+  assert_eq(strings(get(receiving, "metrics")), ["receipt_count"])
+  assert_true(valid_chat_plan(receiving, capabilities))
+
+  let shipment = local_chat_plan("查询 C-102 2026-11 发货", capabilities)
+  assert_eq(s(shipment, "capability"), "sales.customer_month")
+  assert_eq(strings(get(shipment, "metrics")), ["shipment_count"])
+}
+
+///|
+test "metric semantic matching prefers configured keywords over legacy table" {
+  let metric : Json = {
+    "code": "receipt_count",
+    "label": "入库单数",
+    "keywords": ["入库", "收货"],
+  }
+  assert_true(metric_semantic_match(metric, "receipt_count", "查询入库明细"))
+  assert_true(metric_semantic_match(metric, "receipt_count", "查看入库单数"))
+  assert_false(metric_semantic_match(metric, "receipt_count", "查询订单"))
+  let legacy : Json = { "code": "purchase_count" }
+  assert_true(metric_semantic_match(legacy, "purchase_count", "采购情况"))
+  assert_false(metric_semantic_match(legacy, "purchase_count", "订单"))
+  assert_eq(
+    capability_semantic_score(
+      semantic_planner_capabilities()[1],
+      "查询采购入库",
+    ),
+    8,
+  )
+}
+
+///|
+test "assistant formats configured metric labels and keeps legacy names" {
+  let run : Json = {
+    "result": {
+      "metrics": [
+        { "code": "receipt_count", "value": 3, "unit": "笔", "label": "入库单数" },
+        { "code": "order_count", "value": 2, "unit": "笔" },
+      ],
+    },
+  }
+  let answer = run_answer(run)
+  assert_true(answer.contains("入库单数：3笔"))
+  assert_true(answer.contains("订单：2笔"))
+}
+
+///|
+test "aggregate carries configured metric label" {
+  let m : Json = {
+    "code": "receipt_count",
+    "key": "id",
+    "kind": "count",
+    "date": "when",
+    "states": ["CONFIRMED"],
+    "source": "purchases",
+    "label": "入库单数",
+  }
+  let row : Json = {
+    "id": "R1",
+    "state": "CONFIRMED",
+    "when": "2026-11-02T00:00:00+08:00",
+  }
+  let result = aggregate(m, [row], "2026-11")
+  assert_eq(s(result, "label"), "入库单数")
+  assert_eq(n(result, "value"), 1)
+  let unlabeled = aggregate(join(m, { "label": "" }), [row], "2026-11")
+  assert_eq(s(unlabeled, "label"), "")
+  assert_eq(n(unlabeled, "value"), 1)
+}

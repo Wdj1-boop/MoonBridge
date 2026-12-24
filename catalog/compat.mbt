@@ -42,6 +42,8 @@ fn compat_strings(j : Json) -> Array[String] {
 fn compat_reason(field : String, metric : Bool) -> String {
   if metric {
     match field {
+      "label" => "DISPLAY_FIELD_CHANGED"
+      "keywords" => "PLANNING_METADATA_CHANGED"
       "key" => "PRIMARY_KEY_CHANGED"
       "date" => "TIME_FIELD_CHANGED"
       "states" => "FILTER_CHANGED"
@@ -52,6 +54,7 @@ fn compat_reason(field : String, metric : Bool) -> String {
   } else {
     match field {
       "name" => "DISPLAY_FIELD_CHANGED"
+      "keywords" => "PLANNING_METADATA_CHANGED"
       "period" => "FILTER_CHANGED"
       "type" | "risk" => "SIDE_EFFECT_CHANGED"
       "subject" => "SUBJECT_CHANGED"
@@ -68,7 +71,12 @@ fn compat_change(
   before : Json,
   after : Json,
 ) -> Json {
-  let compatible = !metric && field == "name"
+  // Display labels, display names and deterministic planner keywords are
+  // non-executable metadata: changing them does not alter results. Every
+  // other field (including anything unknown to this build) stays breaking.
+  let compatible = field == "keywords" ||
+    (!metric && field == "name") ||
+    (metric && field == "label")
   {
     "path": path,
     "kind": if compatible { "compatible" } else { "breaking" },
@@ -119,8 +127,9 @@ fn compat_metrics(spec : Json) -> Map[String, Json] {
 /// Compares a candidate spec with the currently published spec (`@json.null`
 /// when the capability has no published version yet). The result lists every
 /// difference and whether any of them is breaking. Classification is
-/// conservative: only a renamed display field is compatible, every other
-/// difference (including an unknown field) is reported as breaking.
+/// conservative: only display names, metric labels and planner keywords are
+/// compatible; every other difference (including an unknown field) is
+/// reported as breaking.
 pub fn contract_compat(previous : Json, next : Json) -> Json {
   if previous == @json.null {
     return {

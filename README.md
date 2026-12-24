@@ -64,7 +64,7 @@ Open **http://127.0.0.1:3210**. To enable the optional legacy demo API, run `.\s
 - **Contract-bound compensation**: compensate creates with deletion, restore previous values after updates, and restore soft-deleted records through fresh Dry Run and approval workflows; stale compensation is rejected.
 - **Explicit tenant boundary**: production uses an explicit single-tenant mode until full tenant migration is available, rejecting unsupported identities in both password sessions and OIDC.
 - **Reliable events and recovery**: transactional outbox with stable event IDs, retries, read-only step recovery, and operational metrics.
-- **Semantic orchestration**: configure metrics, keywords, dependencies, count and money semantics in `requestMapping.semantic` without changing planner code.
+- **Semantic orchestration**: configure metrics, keywords, dependencies, count and money semantics in `requestMapping.semantic` without changing planner code; native capability definitions accept optional `keywords` and metric `label`/`keywords` for config-only deterministic planning and human-readable metric labels.
 - **Enterprise identity and evidence integrity**: optional OIDC RS256/JWKS authentication and sequence/previous/content hash verification for audit events.
 - **Visual authorization**: independent department, user, and Agent grants, a real-time permission evaluator, and row-level scopes.
 - **Strict Agent access control**: `effective = user ∩ agent ∩ row scope`; Agents never inherit department permissions from users.

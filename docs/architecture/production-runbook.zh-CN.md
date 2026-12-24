@@ -41,7 +41,7 @@
 
 补偿通过原接口的 `connector.compensation` 契约创建新操作，不会直接反向改库。新增使用删除补偿，修改恢复预检前值，删除通过 restore 接口恢复。补偿仍需审批；记录已被后续操作改变时返回 `COMPENSATION_CONFLICT`。
 
-能力契约发布前，先调用 `POST /api/v1/definitions` 的 `draft` 或 `validate` 查看响应中的 `compatibility` 与 `impact`：只有展示名称（`name`）变更判为兼容，公式、时间字段、过滤条件、主键、来源、主体、类型/风险、指标增删及其他字段差异均为破坏性变更（须以新版本发布并由独立复核确认）。`impact.references` 给出引用该能力的活跃绑定与 Agent 数，`impact.inFlight` 与 `impact.pendingApprovals` 列出仍引用当前已发布版本的在途计划/运行/操作与待审批操作（各最多 20 条）。发布会使旧版本立即 RETIRED，引用旧版本的未决资源随后返回 `VERSION_CHANGED`，发布前应先完成、撤回或改用新版本重新发起。
+能力契约发布前，先调用 `POST /api/v1/definitions` 的 `draft` 或 `validate` 查看响应中的 `compatibility` 与 `impact`：展示名称（`name`）、指标展示名称（`label`）与规划关键词（`keywords`）变更为兼容（`DISPLAY_FIELD_CHANGED`/`PLANNING_METADATA_CHANGED`），公式、时间字段、过滤条件、主键、来源、主体、类型/风险、指标增删及其他字段差异均为破坏性变更（须以新版本发布并由独立复核确认）。能力规格可选择配置 `keywords` 与指标 `label`/`keywords`（关键词 1–16 个、不重复、单个不超过 32 字符且不含控制字符；标签不超过 64 字符），原生确定性规划器据此在不修改代码的情况下选择能力与指标；非法配置返回 `INVALID_KEYWORDS`/`INVALID_LABEL`。`impact.references` 给出引用该能力的活跃绑定与 Agent 数，`impact.inFlight` 与 `impact.pendingApprovals` 列出仍引用当前已发布版本的在途计划/运行/操作与待审批操作（各最多 20 条）。发布会使旧版本立即 RETIRED，引用旧版本的未决资源随后返回 `VERSION_CHANGED`，发布前应先完成、撤回或改用新版本重新发起。
 
 ## 分级停写（Kill switch）
 

@@ -6,9 +6,9 @@
 /// formula, time field, filters, precision, primary key or side effects must
 /// ship as a new version, and a contract change lists referencing identities,
 /// in-flight tasks and pending approvals. Classification is conservative: only
-/// a renamed display field is compatible, every other difference (including a
-/// field this build does not know) is reported as breaking so reviewers see it
-/// before publication.
+/// display names, metric labels and deterministic planner keywords are
+/// compatible, every other difference (including a field this build does not
+/// know) is reported as breaking so reviewers see it before publication.
 
 ///|
 /// Reuses the shared pure contract comparison also used by the offline

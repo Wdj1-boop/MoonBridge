@@ -175,3 +175,86 @@ test "shared definition spec validation matches backend error codes" {
     Some("INVALID_METRIC"),
   )
 }
+
+///|
+test "shared contract compatibility allows planner metadata and validates it" {
+  let base = catalog_base_spec()
+  let metric = compat_obj(catalog_base_metric()).copy()
+  metric["label"] = Json::string("订单数")
+  metric["keywords"] = Json::array([Json::string("订单"), Json::string("下单")])
+  let spec_obj = compat_obj(base).copy()
+  spec_obj["keywords"] = Json::array([Json::string("客户"), Json::string("销售")])
+  spec_obj["metrics"] = Json::array([Json::object(metric)])
+  let promoted = Json::object(spec_obj)
+  assert_true(validate_definition_spec(promoted) is None)
+
+  let compat = contract_compat(base, promoted)
+  assert_eq(compat_get(compat, "compatible"), Json::boolean(true))
+  assert_eq(catalog_int_value(compat_get(compat, "breakingCount")), 0)
+  let changes = compat_arr(compat_get(compat, "changes"))
+  assert_eq(changes.length(), 3)
+  let expected : Array[(String, String)] = [
+    ("keywords", "PLANNING_METADATA_CHANGED"),
+    ("metrics[order_count].label", "DISPLAY_FIELD_CHANGED"),
+    ("metrics[order_count].keywords", "PLANNING_METADATA_CHANGED"),
+  ]
+  for i, (path, reason) in expected {
+    assert_eq(compat_get(changes[i], "kind"), Json::string("compatible"))
+    assert_eq(compat_get(changes[i], "path"), Json::string(path))
+    assert_eq(compat_get(changes[i], "reason"), Json::string(reason))
+  }
+
+  let spec_keywords = Json::array([Json::string("客户"), Json::string("销售")])
+  let spec_obj_invalid = compat_obj(base).copy()
+  spec_obj_invalid["keywords"] = spec_keywords
+  assert_true(validate_definition_spec(Json::object(spec_obj_invalid)) is None)
+  spec_obj_invalid["keywords"] = Json::array([Json::string(" 客户")])
+  assert_eq(
+    validate_definition_spec(Json::object(spec_obj_invalid)),
+    Some("INVALID_KEYWORDS"),
+  )
+  spec_obj_invalid["keywords"] = Json::string("客户")
+  assert_eq(
+    validate_definition_spec(Json::object(spec_obj_invalid)),
+    Some("INVALID_KEYWORDS"),
+  )
+
+  let many : Array[Json] = []
+  for i in 0..<17 {
+    many.push(Json::string("k" + i.to_string()))
+  }
+  let metric_keywords = [
+    (Json::array([]), Some("INVALID_KEYWORDS")),
+    (Json::string("订单"), Some("INVALID_KEYWORDS")),
+    (Json::array([Json::string("")]), Some("INVALID_KEYWORDS")),
+    (Json::array([Json::string(" 订单")]), Some("INVALID_KEYWORDS")),
+    (Json::array([Json::string("订单\n明细")]), Some("INVALID_KEYWORDS")),
+    (
+      Json::array([Json::string("订单"), Json::string("订单")]),
+      Some("INVALID_KEYWORDS"),
+    ),
+    (
+      Json::array([Json::string("012345678901234567890123456789012")]),
+      Some("INVALID_KEYWORDS"),
+    ),
+    (Json::array(many), Some("INVALID_KEYWORDS")),
+    (Json::array([Json::string("入库")]), None),
+  ]
+  for (value, code) in metric_keywords {
+    let next = catalog_spec_with_metric_field("keywords", value)
+    assert_eq(validate_definition_spec(next), code)
+  }
+
+  let labels = [
+    (Json::string(""), Some("INVALID_LABEL")),
+    (Json::string(" 入库单数"), Some("INVALID_LABEL")),
+    (Json::string("入库\n单数"), Some("INVALID_LABEL")),
+    (Json::string("字".repeat(65)), Some("INVALID_LABEL")),
+    (Json::number(1.0), Some("INVALID_LABEL")),
+    (Json::string("入库单数"), None),
+  ]
+  for (value, code) in labels {
+    let next = catalog_spec_with_metric_field("label", value)
+    assert_eq(validate_definition_spec(next), code)
+  }
+}

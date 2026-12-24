@@ -1,5 +1,5 @@
 ///|
-fn catalog(a : Json) -> Json raise {
+fn catalog(a : Json, planner~ : Bool = false) -> Json raise {
   let rows = db(
     "select coalesce(jsonb_agg(to_jsonb(d) || jsonb_build_object('permissionScope',coalesce(i.scope,d.code)) order by d.code),'[]') from bridge.definitions d left join bridge.interface_catalog i on i.id=d.code where d.status='PUBLISHED'",
   )
@@ -10,18 +10,35 @@ fn catalog(a : Json) -> Json raise {
     .filter(d => allowed(a, s(d, "permissionScope")))
     .map(d => {
       let spec = get(d, "spec")
-      (
-        {
-          "code": s(d, "code"),
-          "version": n(d, "version"),
-          "name": s(spec, "name"),
-          "subject": s(spec, "subject"),
-          "risk": s(spec, "risk"),
-          "metrics": metric_codes(spec).filter(m => {
-            metric_allowed(a, s(d, "code"), m)
-          }),
-          "period": flag(spec, "period"),
-        } : Json)
+      let base : Json = {
+        "code": s(d, "code"),
+        "version": n(d, "version"),
+        "name": s(spec, "name"),
+        "subject": s(spec, "subject"),
+        "risk": s(spec, "risk"),
+        "metrics": metric_codes(spec).filter(m => {
+          metric_allowed(a, s(d, "code"), m)
+        }),
+        "period": flag(spec, "period"),
+      }
+      if !planner {
+        base
+      } else {
+        // Planner-only hints stay out of the public catalog contract.
+        let metricInfo = arr(get(spec, "metrics"))
+          .filter(m => metric_allowed(a, s(d, "code"), s(m, "code")))
+          .map(m => {
+            ({
+              "code": s(m, "code"),
+              "label": s(m, "label"),
+              "keywords": strings(get(m, "keywords")),
+            } : Json)
+          })
+        join(base, {
+          "keywords": strings(get(spec, "keywords")),
+          "metricInfo": Json::array(metricInfo),
+        })
+      }
     }),
   )
 }

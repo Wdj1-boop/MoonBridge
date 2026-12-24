@@ -89,11 +89,15 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
     }
     if draft == @json.null {
       let metrics : Array[String] = []
+      let specMetrics = arr(get(spec, "metrics"))
       for m in codes {
-        if (m == "order_count" && prompt.contains("订单")) ||
-          (m == "shipment_count" && prompt.contains("出货")) ||
-          (m == "posted_gross_profit" && prompt.contains("毛利")) ||
-          (m == "purchase_count" && prompt.contains("采购")) {
+        let mut matchSpec : Json = ({ "code": m } : Json)
+        for item in specMetrics {
+          if s(item, "code") == m {
+            matchSpec = item
+          }
+        }
+        if metric_semantic_match(matchSpec, m, prompt) {
           metrics.push(m)
         }
       }
@@ -177,17 +181,91 @@ fn metric_name(code : String) -> String {
 }
 
 ///|
+/// Fallback keyword table for definitions published before planner metadata
+/// existed. Configured metric keywords/labels always take precedence.
+fn legacy_metric_keyword_match(code : String, message : String) -> Bool {
+  (code == "order_count" && message.contains("订单")) ||
+  (code == "shipment_count" &&
+    (message.contains("出货") || message.contains("发货"))) ||
+  (code == "posted_gross_profit" &&
+    (message.contains("毛利") || message.contains("利润"))) ||
+  (code == "purchase_count" && message.contains("采购"))
+}
+
+///|
+/// A metric with configured semantics matches when any configured keyword or
+/// its display label appears in the question; a metric without metadata keeps
+/// the legacy keyword mapping.
+fn metric_semantic_match(
+  metric : Json,
+  code : String,
+  message : String,
+) -> Bool {
+  let keywords = strings(get(metric, "keywords"))
+  let label = s(metric, "label")
+  if keywords.is_empty() && label.is_empty() {
+    return legacy_metric_keyword_match(code, message)
+  }
+  keywords.iter().any(keyword => message.contains(keyword)) ||
+  (!label.is_empty() && message.contains(label))
+}
+
+///|
+fn capability_metric_info(capability : Json, code : String) -> Json {
+  for item in arr(get(capability, "metricInfo")) {
+    if s(item, "code") == code {
+      return item
+    }
+  }
+  ({ "code": code } : Json)
+}
+
+///|
+fn capability_has_semantics(capability : Json) -> Bool {
+  if !strings(get(capability, "keywords")).is_empty() {
+    return true
+  }
+  arr(get(capability, "metricInfo")).iter().any(info => {
+    !strings(get(info, "keywords")).is_empty() || !s(info, "label").is_empty()
+  })
+}
+
+///|
+fn capability_semantic_score(capability : Json, message : String) -> Int32 {
+  let mut score = 0
+  for keyword in strings(get(capability, "keywords")) {
+    if message.contains(keyword) {
+      score += 3
+    }
+  }
+  for info in arr(get(capability, "metricInfo")) {
+    for keyword in strings(get(info, "keywords")) {
+      if message.contains(keyword) {
+        score += 1
+      }
+    }
+    let label = s(info, "label")
+    if !label.is_empty() && message.contains(label) {
+      score += 2
+    }
+  }
+  score
+}
+
+///|
 fn run_answer(run : Json) -> String {
   let result = get(run, "result")
   let parts : Array[String] = []
   for metric in arr(get(result, "metrics")) {
+    let label = s(metric, "label")
+    let name = if label.is_empty() { metric_name(s(metric, "code")) } else { label }
     let amounts = get(metric, "amounts")
     if amounts != @json.null && !obj(amounts).is_empty() {
       for currency, amount in obj(amounts) {
-        parts.push(metric_name(s(metric, "code")) + "：" + str(amount) + " " + currency)
+        parts.push(name + "：" + str(amount) + " " + currency)
       }
     } else {
-      parts.push(metric_name(s(metric, "code")) + "：" + get(metric, "value").stringify() + s(metric, "unit"))
+      parts.push(name + "：" + get(metric, "value").stringify() + s(metric, "unit"))
     }
   }
   if parts.is_empty() {
@@ -307,17 +385,40 @@ fn find_target(message : String, capability : Json) -> String {
 fn local_chat_plan(message : String, capabilities : Array[Json]) -> Json raise {
   let write = ["修改备注", "更新备注", "备注改", "改为", "改成"].iter().any(keyword => message.contains(keyword))
   let supplier = message.contains("供应商") || message.contains("采购")
-  let candidates = capabilities.filter(capability => {
-    if write {
-      s(capability, "risk") == "R2"
-    } else {
-      s(capability, "risk") == "R1" && ((supplier && s(capability, "subject") == "supplierId") || (!supplier && s(capability, "subject") == "customerId"))
+  let mut chosen : Json = @json.null
+  if write {
+    for capability in capabilities {
+      if chosen == @json.null && s(capability, "risk") == "R2" {
+        chosen = capability
+      }
     }
-  })
-  if candidates.is_empty() {
+  } else {
+    // Configured semantic keywords win over the legacy demo subject table.
+    let mut best = 0
+    for capability in capabilities {
+      if s(capability, "risk") == "R1" && capability_has_semantics(capability) {
+        let score = capability_semantic_score(capability, message)
+        if score > best {
+          best = score
+          chosen = capability
+        }
+      }
+    }
+    if chosen == @json.null {
+      for capability in capabilities {
+        if chosen == @json.null &&
+          s(capability, "risk") == "R1" &&
+          ((supplier && s(capability, "subject") == "supplierId") ||
+            (!supplier && s(capability, "subject") == "customerId")) {
+          chosen = capability
+        }
+      }
+    }
+  }
+  if chosen == @json.null {
     return { "action": "unsupported", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": true }
   }
-  let capability = candidates[0]
+  let capability = chosen
   let target = find_target(message, capability)
   let month = if message.contains("上月") || message.contains("上个月") {
     str(db("select to_jsonb(to_char((now() at time zone 'Asia/Shanghai')-interval '1 month','YYYY-MM'))"))
@@ -328,12 +429,9 @@ fn local_chat_plan(message : String, capabilities : Array[Json]) -> Json raise {
     found
   }
   let metrics : Array[String] = []
+  let aggregate = ["经营", "核对", "汇总", "情况"].iter().any(keyword => message.contains(keyword))
   for code in strings(get(capability, "metrics")) {
-    if (code == "order_count" && message.contains("订单")) ||
-      (code == "shipment_count" && (message.contains("出货") || message.contains("发货"))) ||
-      (code == "posted_gross_profit" && (message.contains("毛利") || message.contains("利润"))) ||
-      (code == "purchase_count" && message.contains("采购")) ||
-      ["经营", "核对", "汇总", "情况"].iter().any(keyword => message.contains(keyword)) {
+    if aggregate || metric_semantic_match(capability_metric_info(capability, code), code, message) {
       metrics.push(code)
     }
   }
@@ -510,7 +608,7 @@ fn chat(a : Json, conversationId : String, b : Json) -> Json raise {
   } else if modelPlan != @json.null {
     modelPlan
   } else {
-    local_chat_plan(message, capabilities)
+    local_chat_plan(message, arr(catalog(a, planner=true)))
   }
   let scope = s(plan, "capability")
   let knowledge = knowledge_matches(a, message, scope)
@@ -737,6 +835,10 @@ async fn execute_assistant_plan_job(r : Json) -> Json {
   }
   let capabilities = arr(catalog(a))
   let proposed = model_chat_plan(a, message, capabilities, history, attachments)
-  let plan = if proposed == @json.null { local_chat_plan(message, capabilities) } else { proposed }
+  let plan = if proposed == @json.null {
+    local_chat_plan(message, arr(catalog(a, planner=true)))
+  } else {
+    proposed
+  }
   { "status": "COMPLETED", "plan": plan }
 }

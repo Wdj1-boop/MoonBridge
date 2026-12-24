@@ -139,13 +139,15 @@ fn aggregate(m : Json, rows : Array[Json], month : String) -> Json raise {
   } else {
     { "value": count, "unit": "笔" }
   }
-  join(value, {
+  let base = join(value, {
     "code": s(m, "code"),
     "status": "COMPLETE",
     "count": count,
     "source": s(m, "source"),
     "dateField": s(m, "date"),
   })
+  let label = s(m, "label")
+  if label.is_empty() { base } else { join(base, { "label": label }) }
 }
 
 ///|
