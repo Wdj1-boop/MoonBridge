@@ -290,6 +290,25 @@ pub async fn worker() -> Unit {
         }
       })
     }
+    // Audit chain sealing runs independently so long-running jobs cannot
+    // leave a large unsealed tail.
+    group.spawn_bg(no_wait=true, () => {
+      while true {
+        ignore(
+          seal_audit_chain_batch() catch {
+            Reject(_, code) => {
+              log_event("audit.chain.seal.error", code)
+              @json.null
+            }
+            _ => {
+              log_event("audit.chain.seal.error", "INTERNAL")
+              @json.null
+            }
+          },
+        )
+        @async.sleep(1000)
+      }
+    })
     let mut lastHeartbeat = 0UL
     let mut last_notify = 0UL
     let mut lastGuardCleanup = 0UL

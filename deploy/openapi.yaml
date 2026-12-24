@@ -1684,3 +1684,15 @@ paths:
             schema:
               type: object
               additionalProperties: true
+  /api/v1/audit/integrity:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 审计链完整性校验

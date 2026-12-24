@@ -73,6 +73,7 @@ fn read_route(
   match path {
     ["outbox"] => outbox_events(a, query)
     ["audit", "events"] => audit_events(a, query)
+    ["audit", "integrity"] => audit_chain_integrity(a)
     ["org", "roles"] => org_roles(a)
     ["org", "changes"] => org_changes(a)
     ["middleware"] => middleware_list(a)

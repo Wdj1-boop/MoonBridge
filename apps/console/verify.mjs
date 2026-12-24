@@ -1022,7 +1022,34 @@ try {
   await api("audit/events?unknown=1", null, "sales", 422);
   await api("audit/events?actor=%E4%B8%AD", null, "sales", 422);
   await api("audit/events", null, "agent", 403);
-  console.log("QA audit event query and console authorization passed");
+  let integrity;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    integrity = await api("audit/integrity");
+    if (integrity.verify === "PASS" && integrity.unsealed === 0) break;
+    await wait(200);
+  }
+  assert.equal(integrity.verify, "PASS", JSON.stringify(integrity));
+  assert.ok(integrity.entries >= 1, "Worker must seal committed audit events");
+  assert.equal(integrity.complete, true);
+  const sealedAudit = await db.query(
+    "select e.eid, e.actor from bridge.audit_chain_entries c join bridge.events e on e.eid=c.event_eid order by c.chain_seq limit 1",
+  );
+  assert.equal(sealedAudit.rowCount, 1);
+  const victim = sealedAudit.rows[0];
+  await db.query("update bridge.events set actor=$1 where eid=$2", [
+    victim.actor + "-tampered",
+    victim.eid,
+  ]);
+  const tamperedAudit = await api("audit/integrity");
+  assert.equal(tamperedAudit.verify, "FAIL");
+  assert.equal(tamperedAudit.error, "AUDIT_ENTRY_TAMPERED");
+  await db.query("update bridge.events set actor=$1 where eid=$2", [
+    victim.actor,
+    victim.eid,
+  ]);
+  const restoredAudit = await api("audit/integrity");
+  assert.equal(restoredAudit.verify, "PASS", JSON.stringify(restoredAudit));
+  console.log("QA audit event query, console authorization and integrity chain passed");
   await api("conversations/not-a-uuid/messages", null, "sales", 404);
   await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
   const invalidRemote = await api("integration/remote-sources/save", {

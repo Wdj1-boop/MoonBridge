@@ -147,6 +147,13 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 - 用 deploy/backup.ps1 -Destination 新文件路径生成逻辑备份并校验目录。正式备份还需企业配置 WAL 归档、异地加密和恢复点监控。恢复时先隔离 Worker，在新空库执行 pg_restore --single-transaction --exit-on-error --no-owner，恢复授权角色，先停写，再按 ERP 流水对比恢复点前后命令。无法核实的范围继续冻结。不要在执行进程运行时覆盖业务库。跨平台自动演练可使用发布包内的 `backup-drill`（见下文“备份恢复自动演练”），它只允许回环测试集群并自动清理临时数据库与备份文件。
 - 发布失败时停写、停止新 Worker，回到上一个已验证的 API、Worker 和配套页面。检查数据库前后兼容性与未决流水，不能只回滚二进制就重新提交。旧版演示库与新库不能互相代替。
 
+## 原生审计哈希链与在线完整性校验
+
+`bridge.events` 保持追加写。Worker 每秒从已提交但尚未封链的事件中按序号取最多 500 条，写入 `bridge.audit_chain_entries`（迁移 `039`）并推进 `bridge.audit_chain_state`。每条链记录把规范化事件字段与上一条 `entry_hash` 做 SHA-256 并形成从 1 连续编号的链；封链事务锁定状态行，多 Worker 不会分配重复链序号。归档流程不会删除源事件行。
+
+`GET /api/v1/audit/integrity`（console 身份 + `audit` 权限）重放整条链并与当前 `bridge.events` 行逐条比较，每次调用记录 `audit.chain.verify` 审计事件。返回 `moonbridge-audit-chain-report/1`：`verify`（`PASS`/`FAIL`）、`entries`、`checked`、`events`、`unsealed`、`lastHash`、`error`、`failedChainSeq` 与 `complete`。封链后的行被修改或删除时返回 `FAIL`（`AUDIT_ENTRY_TAMPERED`、`AUDIT_EVENT_MISSING`、`AUDIT_CHAIN_PREVIOUS_HASH`、`AUDIT_CHAIN_STATE_*` 等）；`unsealed` 是尚未被 Worker 封链的尾部事件数，`complete` 要求没有未封链事件。响应不包含事件正文或凭据。
+
+> 本地链只能发现封链后的行级篡改或删除，无法阻止同时改写事件与链表的数据库特权管理员；生产仍需只写/异地归档与独立校验（见下节 `audit-verify`）。
 
 ## 审计归档离线校验与保留清理
 
