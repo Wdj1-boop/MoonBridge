@@ -54,6 +54,7 @@ fn read_route(
   query~ : String = "",
 ) -> Json raise {
   match path {
+    ["outbox"] => outbox_events(a, query)
     ["audit", "events"] => audit_events(a, query)
     ["org", "roles"] => org_roles(a)
     ["org", "changes"] => org_changes(a)
@@ -190,6 +191,7 @@ fn command(
   etag : String,
 ) -> Json raise {
   match path {
+    ["outbox", id, "retry"] => retry_outbox(a, id, b)
     ["rag", "documents", "delete"] => delete_rag_document(a, b)
     ["rag", "uploads"] => create_rag_upload(a, b)
     ["rag", "uploads", id, "chunks"] => save_rag_upload_chunk(a, id, b)

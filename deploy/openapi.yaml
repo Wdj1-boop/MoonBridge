@@ -1647,3 +1647,40 @@ paths:
         "422":
           $ref: "#/components/responses/Error"
       summary: 审计事件查询
+  /api/v1/outbox:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 发件箱死信与投递队列
+  /api/v1/outbox/{id}/retry:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 重放死信事件
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true

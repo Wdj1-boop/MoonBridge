@@ -144,7 +144,7 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 - 任务领取使用 75 秒租约、递增 fence 和行版本。普通外部操作设置 30 秒上限，知识、编排和模型规划上限为 60 秒，因此不会在租约内被另一 Worker 重复领取。写入失联后只查证。预检 10 分钟后失效，计划有效期 5 分钟且只能执行一次。若发生连接池或数据库瓶颈需压测后分进程扩容。
 - 需要停写时先在运行监控关闭开关或由管理员执行 UPDATE bridge.settings SET writes=false,revision=revision+1。已发送的命令仍要查证。切勿直接删除未知单、变更命令号或用另一张申请替代未决命令。暂停时保持只读查证凭证有效。
 - 事件发件箱按 eventId 去重，最多八次投递。未认领与超时工单按最近更新时间阈值 15 分钟、60 分钟产生事件。另行将死信、未决时长和归档失败接入企业告警。发件箱在 Worker 空闲时处理，持续高负载下要监控积压。
-- 修复接收端后按已核实的单个 eid 重置 dead、attempts、lease、due 并保留处理审计。重发事件不能用于重发 ERP 命令。证据归档与保留按客户审批的期限执行。没有独立归档时本地审计不能抵御数据库特权管理员篡改。
+- 修复接收端后使用运维接口处置死信：`GET /api/v1/outbox?status=dead`（需要 console 身份与 `operate` 权限，支持 `status=dead|pending|delivered`、`before` 序号游标与 `limit` 1–200，默认 dead/50）核对事件与尝试次数，再以 `POST /api/v1/outbox/{eid}/retry`（空对象请求体与幂等键）重放单个已核实的死信；接口只重置 `dead=false`、`attempts=0`、`lease=null`、`due=now()`，保留事件本体并记录 `outbox.retry` 审计事件，已投递返回 `OUTBOX_ALREADY_DELIVERED`（409）、非死信返回 `OUTBOX_NOT_DEAD`（409）、不存在返回 404，读取记录 `outbox.view` 审计事件。重发事件不能用于重发 ERP 命令。证据归档与保留按客户审批的期限执行。没有独立归档时本地审计不能抵御数据库特权管理员篡改。
 - 用 deploy/backup.ps1 -Destination 新文件路径生成逻辑备份并校验目录。正式备份还需企业配置 WAL 归档、异地加密和恢复点监控。恢复时先隔离 Worker，在新空库执行 pg_restore --single-transaction --exit-on-error --no-owner，恢复授权角色，先停写，再按 ERP 流水对比恢复点前后命令。无法核实的范围继续冻结。不要在执行进程运行时覆盖业务库。
 - 发布失败时停写、停止新 Worker，回到上一个已验证的 API、Worker 和配套页面。检查数据库前后兼容性与未决流水，不能只回滚二进制就重新提交。旧版演示库与新库不能互相代替。
 
