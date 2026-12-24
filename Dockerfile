@@ -11,6 +11,7 @@ RUN mkdir -p "$MOON_HOME/lib" && curl -fsSL --retry 3 "https://cli.moonbitlang.c
 WORKDIR /src
 COPY moon.mod moon.pkg ./
 COPY kernel/ kernel/
+COPY catalog/ catalog/
 COPY backend/ backend/
 COPY apps/api/ apps/api/
 COPY apps/worker/ apps/worker/
