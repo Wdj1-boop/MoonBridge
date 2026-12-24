@@ -4,8 +4,8 @@
 /// connector, registered interface services, model providers and the remote
 /// worker).
 ///
-/// Bulkhead, breaker, local quota and statistics are process-local and keyed
-/// by target kind plus normalized origin (`scheme://host:port`). They are
+/// Default bulkhead, breaker, rate window and statistics are process-local and
+/// keyed by target kind plus normalized origin (`scheme://host:port`). They are
 /// bounded so administrator-configured targets cannot grow memory without
 /// limit. Every state transition is synchronous in the single-threaded async
 /// runtime, so counts cannot interleave between an acquire and its matching
@@ -14,8 +14,12 @@
 /// (`bridge.outbound_rate_windows`) and shared atomically across API/Worker
 /// instances. When `MB_OUTBOUND_SHARED_CIRCUIT` is enabled, breaker state and
 /// the single half-open probe lease are stored in PostgreSQL
-/// (`bridge.outbound_circuits`) so one open circuit protects every instance;
-/// bulkhead slots and statistics remain per instance.
+/// (`bridge.outbound_circuits`) so one open circuit protects every instance.
+/// When `MB_OUTBOUND_SHARED_BULKHEAD` is enabled, concurrency slot leases are
+/// stored in PostgreSQL (`bridge.outbound_bulkhead_slots`) so
+/// `max_concurrency` caps concurrent calls across every instance; leases from
+/// crashed instances expire and are reclaimed automatically. Statistics remain
+/// per instance.
 ///
 /// Failure policy:
 ///   - only upstream availability failures (status/code >= 500 and timeouts or
@@ -37,6 +41,12 @@
 ///     `bridge.outbound_circuits`; an unavailable store rejects with
 ///     `OUTBOUND_GUARD_UNAVAILABLE` (503), and a failed outcome write is
 ///     counted in `sharedWriteFailures` without discarding the call result;
+///   - with `MB_OUTBOUND_SHARED_BULKHEAD`, a slot lease is acquired in
+///     `bridge.outbound_bulkhead_slots` before the quota check; a saturated
+///     shared bulkhead rejects with `OUTBOUND_BULKHEAD_FULL` (503) without
+///     counting as an upstream failure, an unavailable store rejects with
+///     `OUTBOUND_GUARD_UNAVAILABLE` (503), and a failed lease release is
+///     counted in `sharedWriteFailures` without discarding the call result;
 ///   - malformed configuration fails closed at API/Worker startup with
 ///     `OUTBOUND_CONFIG_INVALID` instead of silently disabling protection.
 const OUTBOUND_STATE_LIMIT : Int32 = 1024
@@ -55,6 +65,8 @@ priv struct OutboundGuardConfig {
   rate_limit_per_minute : Int32
   shared_rate_limit : Bool
   shared_circuit : Bool
+  shared_bulkhead : Bool
+  bulkhead_lease_ms : UInt64
 }
 
 ///|
@@ -83,6 +95,8 @@ priv struct OutboundTicket {
   threshold : Int32
   cooldown_ms : UInt64
   shared_circuit : Bool
+  shared_bulkhead : Bool
+  bulkhead_token : String
 }
 
 ///|
@@ -94,6 +108,8 @@ priv struct OutboundStores {
   circuit_admit : (String, UInt64) -> String
   circuit_report : (String, Bool, Bool, Int32, UInt64) -> Bool
   circuit_release : (String) -> Bool
+  bulkhead_acquire : (String, String, UInt64, Int32) -> String
+  bulkhead_release : (String, String) -> Bool
 }
 
 ///|
@@ -168,6 +184,16 @@ fn outbound_guard_config() -> OutboundGuardConfig raise {
     false,
   )
   let shared_circuit = outbound_env_bool("MB_OUTBOUND_SHARED_CIRCUIT", false)
+  let shared_bulkhead = outbound_env_bool(
+    "MB_OUTBOUND_SHARED_BULKHEAD",
+    false,
+  )
+  let bulkhead_lease_seconds = outbound_env_int(
+    "MB_OUTBOUND_BULKHEAD_LEASE_SECONDS",
+    300,
+    30,
+    3600,
+  )
   {
     max_concurrency,
     failure_threshold,
@@ -175,6 +201,8 @@ fn outbound_guard_config() -> OutboundGuardConfig raise {
     rate_limit_per_minute,
     shared_rate_limit,
     shared_circuit,
+    shared_bulkhead,
+    bulkhead_lease_ms: (bulkhead_lease_seconds * 1000).to_uint64(),
   }
 }
 
@@ -408,6 +436,107 @@ fn outbound_shared_circuit_release(key : String) -> Bool {
 }
 
 ///|
+/// Generate a unique slot-lease token without touching the database, so a
+/// storage failure is reported by the bulkhead store callback itself.
+fn outbound_new_token() -> String {
+  outbound_token_seq[0] += 1
+  let hi = @random.uint64()
+  let lo = @random.uint64()
+  "\{@env.now()}-\{outbound_token_seq[0]}-\{hi}-\{lo}"
+}
+
+///|
+let outbound_token_seq : Array[Int32] = [0]
+
+///|
+/// Acquire one concurrency slot lease in the shared bulkhead table. Returns an
+/// empty string when admitted, `OUTBOUND_BULKHEAD_FULL` when the shared limit
+/// is saturated, and `OUTBOUND_GUARD_UNAVAILABLE` on storage failure. A
+/// per-key advisory transaction lock serializes expired-lease reclamation,
+/// counting and insertion across instances; the lease lets slots owned by a
+/// crashed instance be reclaimed.
+fn outbound_shared_bulkhead_acquire_code(
+  key : String,
+  token : String,
+  lease_ms : UInt64,
+  limit : Int32,
+) -> String {
+  try {
+    let row = transaction(() => {
+      ignore(
+        db(
+          "select jsonb_build_object('locked',true) from (select pg_advisory_xact_lock(hashtext('moonbridge_outbound_bulkhead'),hashtext($1::jsonb->>'key'))) as l",
+          args={ "key": key },
+        ),
+      )
+      ignore(
+        db(
+          (
+            #|delete from bridge.outbound_bulkhead_slots
+            #|where guard_key=$1::jsonb->>'key'
+            #|and lease_until_ms <= floor(extract(epoch from now())*1000)::bigint
+          ),
+          args={ "key": key },
+        ),
+      )
+      db(
+        (
+          #|with active as (
+          #|  select count(*)::int as active from bridge.outbound_bulkhead_slots
+          #|  where guard_key=$1::jsonb->>'key'
+          #|),
+          #|inserted as (
+          #|  insert into bridge.outbound_bulkhead_slots(guard_key,slot_token,lease_until_ms)
+          #|  select $1::jsonb->>'key',$1::jsonb->>'token',
+          #|    floor(extract(epoch from now())*1000)::bigint+($1::jsonb->>'leaseMs')::bigint
+          #|  from active where active.active < ($1::jsonb->>'limit')::int
+          #|  returning 1
+          #|)
+          #|select jsonb_build_object('admitted',(select count(*) from inserted)) as result
+        ),
+        args={
+          "key": key,
+          "token": token,
+          "leaseMs": alert_number(lease_ms.reinterpret_as_int64()),
+          "limit": alert_number(limit.to_int64()),
+        },
+      )
+    })
+    if row == @json.null {
+      "OUTBOUND_GUARD_UNAVAILABLE"
+    } else if n(row, "admitted") >= 1 {
+      ""
+    } else {
+      "OUTBOUND_BULKHEAD_FULL"
+    }
+  } catch {
+    _ => "OUTBOUND_GUARD_UNAVAILABLE"
+  }
+}
+
+///|
+/// Release a shared bulkhead slot lease by deleting its unique token row. The
+/// lease expires on its own if the storage delete fails or the process exits.
+fn outbound_shared_bulkhead_release(key : String, token : String) -> Bool {
+  try {
+    let row = db(
+      (
+        #|with released as (
+        #|  delete from bridge.outbound_bulkhead_slots
+        #|  where guard_key=$1::jsonb->>'key' and slot_token=$1::jsonb->>'token'
+        #|  returning 1
+        #|)
+        #|select jsonb_build_object('released',(select count(*) from released)) as result
+      ),
+      args={ "key": key, "token": token },
+    )
+    row != @json.null
+  } catch {
+    _ => false
+  }
+}
+
+///|
 fn outbound_shared_cleanup() -> Unit raise {
   ignore(
     db(
@@ -417,6 +546,11 @@ fn outbound_shared_cleanup() -> Unit raise {
   ignore(
     db(
       "delete from bridge.outbound_circuits where updated_at_ms < floor(extract(epoch from now())*1000)::bigint - 86400000",
+    ),
+  )
+  ignore(
+    db(
+      "delete from bridge.outbound_bulkhead_slots where lease_until_ms <= floor(extract(epoch from now())*1000)::bigint",
     ),
   )
 }
@@ -435,6 +569,7 @@ fn outbound_enter_with_stores(
   let state = outbound_state(slot)
   let shared_quota = config.shared_rate_limit && config.rate_limit_per_minute > 0
   let shared_circuit = config.shared_circuit
+  let shared_bulkhead = config.shared_bulkhead
   let mut probe = false
   if shared_circuit {
     let decision = (stores.circuit_admit)(key, config.cooldown_ms)
@@ -454,7 +589,32 @@ fn outbound_enter_with_stores(
     }
     probe = true
   }
-  if state.in_flight >= config.max_concurrency {
+  let bulkhead_token = if shared_bulkhead {
+    outbound_new_token()
+  } else {
+    ""
+  }
+  if shared_bulkhead {
+    let code = (stores.bulkhead_acquire)(
+      key,
+      bulkhead_token,
+      config.bulkhead_lease_ms,
+      config.max_concurrency,
+    )
+    if code == "OUTBOUND_BULKHEAD_FULL" {
+      if probe && shared_circuit {
+        ignore((stores.circuit_release)(key))
+      }
+      state.bulkhead_rejections += 1UL
+      raise Reject(503, code)
+    } else if !code.is_empty() {
+      if probe && shared_circuit {
+        ignore((stores.circuit_release)(key))
+      }
+      state.shared_unavailable += 1UL
+      raise Reject(503, code)
+    }
+  } else if state.in_flight >= config.max_concurrency {
     if probe && shared_circuit {
       ignore((stores.circuit_release)(key))
     }
@@ -465,12 +625,22 @@ fn outbound_enter_with_stores(
     if shared_quota {
       let code = (stores.quota)(key, now_ms, config.rate_limit_per_minute)
       if code == "OUTBOUND_RATE_LIMITED" {
+        if shared_bulkhead {
+          if !(stores.bulkhead_release)(key, bulkhead_token) {
+            state.shared_write_failures += 1UL
+          }
+        }
         if probe && shared_circuit {
           ignore((stores.circuit_release)(key))
         }
         state.rate_rejections += 1UL
         raise Reject(429, code)
       } else if !code.is_empty() {
+        if shared_bulkhead {
+          if !(stores.bulkhead_release)(key, bulkhead_token) {
+            state.shared_write_failures += 1UL
+          }
+        }
         if probe && shared_circuit {
           ignore((stores.circuit_release)(key))
         }
@@ -485,6 +655,11 @@ fn outbound_enter_with_stores(
         state.window_calls = 0
       }
       if state.window_calls >= config.rate_limit_per_minute {
+        if shared_bulkhead {
+          if !(stores.bulkhead_release)(key, bulkhead_token) {
+            state.shared_write_failures += 1UL
+          }
+        }
         if probe && shared_circuit {
           ignore((stores.circuit_release)(key))
         }
@@ -505,6 +680,8 @@ fn outbound_enter_with_stores(
     threshold: config.failure_threshold,
     cooldown_ms: config.cooldown_ms,
     shared_circuit,
+    shared_bulkhead,
+    bulkhead_token,
   }
 }
 
@@ -518,6 +695,10 @@ fn outbound_production_stores() -> OutboundStores {
     circuit_report: (key, ok, probe, threshold, cooldown_ms) =>
       outbound_shared_circuit_report(key, ok, probe, threshold, cooldown_ms),
     circuit_release: key => outbound_shared_circuit_release(key),
+    bulkhead_acquire: (key, token, lease_ms, limit) =>
+      outbound_shared_bulkhead_acquire_code(key, token, lease_ms, limit),
+    bulkhead_release: (key, token) =>
+      outbound_shared_bulkhead_release(key, token),
   }
 }
 
@@ -539,6 +720,11 @@ fn outbound_exit_with_stores(
   }
   if ticket.probe {
     state.probe_in_flight = false
+  }
+  if ticket.shared_bulkhead {
+    if !(stores.bulkhead_release)(ticket.store_key, ticket.bulkhead_token) {
+      state.shared_write_failures += 1UL
+    }
   }
   if ticket.shared_circuit {
     if ok {
@@ -692,6 +878,10 @@ fn outbound_guard_snapshot() -> Json raise {
       ),
       "sharedRateLimit": Json::boolean(config.shared_rate_limit),
       "sharedCircuit": Json::boolean(config.shared_circuit),
+      "sharedBulkhead": Json::boolean(config.shared_bulkhead),
+      "bulkheadLeaseMs": alert_number(
+        config.bulkhead_lease_ms.reinterpret_as_int64(),
+      ),
     } : Json),
     "keys": alert_number(keys.length().to_int64()),
     "open": alert_number(open_count.to_int64()),

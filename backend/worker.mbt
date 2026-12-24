@@ -294,7 +294,8 @@ pub async fn worker() -> Unit {
     let mut last_notify = 0UL
     let mut lastGuardCleanup = 0UL
     while true {
-      if (guardConfig.shared_rate_limit || guardConfig.shared_circuit) &&
+      if (guardConfig.shared_rate_limit || guardConfig.shared_circuit ||
+        guardConfig.shared_bulkhead) &&
         @env.now() - lastGuardCleanup > 60000UL {
         outbound_shared_cleanup() catch {
           Reject(_, code) => log_event("outbound.guard.cleanup.error", code)

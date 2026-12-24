@@ -32,6 +32,8 @@ let outbound_guard_test_keys : Array[String] = [
   "MB_OUTBOUND_RATE_LIMIT_PER_MINUTE",
   "MB_OUTBOUND_SHARED_RATE_LIMIT",
   "MB_OUTBOUND_SHARED_CIRCUIT",
+  "MB_OUTBOUND_SHARED_BULKHEAD",
+  "MB_OUTBOUND_BULKHEAD_LEASE_SECONDS",
 ]
 
 ///|
@@ -47,6 +49,8 @@ test "outbound guard configuration defaults and fails closed" {
   assert_eq(defaults.rate_limit_per_minute, 0)
   assert_true(!defaults.shared_rate_limit)
   assert_true(!defaults.shared_circuit)
+  assert_true(!defaults.shared_bulkhead)
+  assert_eq(defaults.bulkhead_lease_ms, 300000UL)
 
   let valid = [
     ("MB_OUTBOUND_MAX_CONCURRENCY", "4"),
@@ -55,6 +59,8 @@ test "outbound guard configuration defaults and fails closed" {
     ("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "60"),
     ("MB_OUTBOUND_SHARED_RATE_LIMIT", "true"),
     ("MB_OUTBOUND_SHARED_CIRCUIT", "true"),
+    ("MB_OUTBOUND_SHARED_BULKHEAD", "true"),
+    ("MB_OUTBOUND_BULKHEAD_LEASE_SECONDS", "120"),
   ]
   for (key, value) in valid {
     @env.set_env_var(key, value)
@@ -66,6 +72,8 @@ test "outbound guard configuration defaults and fails closed" {
   assert_eq(configured.rate_limit_per_minute, 60)
   assert_true(configured.shared_rate_limit)
   assert_true(configured.shared_circuit)
+  assert_true(configured.shared_bulkhead)
+  assert_eq(configured.bulkhead_lease_ms, 120000UL)
 
   let invalid = [
     ("MB_OUTBOUND_MAX_CONCURRENCY", ""),
@@ -84,6 +92,14 @@ test "outbound guard configuration defaults and fails closed" {
     ("MB_OUTBOUND_SHARED_CIRCUIT", ""),
     ("MB_OUTBOUND_SHARED_CIRCUIT", "yes"),
     ("MB_OUTBOUND_SHARED_CIRCUIT", "2"),
+    ("MB_OUTBOUND_SHARED_BULKHEAD", ""),
+    ("MB_OUTBOUND_SHARED_BULKHEAD", "yes"),
+    ("MB_OUTBOUND_SHARED_BULKHEAD", "2"),
+    ("MB_OUTBOUND_BULKHEAD_LEASE_SECONDS", ""),
+    ("MB_OUTBOUND_BULKHEAD_LEASE_SECONDS", "0"),
+    ("MB_OUTBOUND_BULKHEAD_LEASE_SECONDS", "29"),
+    ("MB_OUTBOUND_BULKHEAD_LEASE_SECONDS", "3601"),
+    ("MB_OUTBOUND_BULKHEAD_LEASE_SECONDS", "abc"),
   ]
   for (key, value) in invalid {
     for (base_key, base_value) in valid {
@@ -502,6 +518,8 @@ test "shared outbound circuit breaker coordinates instances" {
     circuit_admit: admit,
     circuit_report: report,
     circuit_release: release,
+    bulkhead_acquire: (_, _, _, _) => "",
+    bulkhead_release: (_, _) => true,
   }
   // Instance A records two failures and opens the shared circuit.
   let first = outbound_enter_with_stores(key, nowRef[0], stores)
@@ -594,6 +612,8 @@ test "shared outbound circuit releases probes and fails closed on store errors" 
       releaseCalls[0] = releaseCalls[0] + 1
       true
     },
+    bulkhead_acquire: (_, _, _, _) => "",
+    bulkhead_release: (_, _) => true,
   }
   let state = outbound_state(outbound_state_slot(key))
   state.in_flight = 1
@@ -612,6 +632,8 @@ test "shared outbound circuit releases probes and fails closed on store errors" 
     circuit_admit: (_, _) => "OUTBOUND_GUARD_UNAVAILABLE",
     circuit_report: (_, _, _, _, _) => false,
     circuit_release: _ => false,
+    bulkhead_acquire: (_, _, _, _) => "",
+    bulkhead_release: (_, _) => true,
   }
   assert_eq(
     outbound_guard_test_error(() => {
@@ -634,6 +656,8 @@ test "shared outbound circuit releases probes and fails closed on store errors" 
     circuit_admit: (_, _) => "",
     circuit_report: (_, _, _, _, _) => false,
     circuit_release: _ => true,
+    bulkhead_acquire: (_, _, _, _) => "",
+    bulkhead_release: (_, _) => true,
   }
   let ticket = outbound_enter_with_stores(key, 6000002UL, okStores)
   outbound_exit_with_stores(ticket, true, 6000002UL, okStores)
@@ -667,6 +691,266 @@ fn outbound_enter_with_shared(
       circuit_admit: (_, _) => "",
       circuit_report: (_, _, _, _, _) => true,
       circuit_release: _ => true,
+      bulkhead_acquire: (_, _, _, _) => "",
+      bulkhead_release: (_, _) => true,
     },
   )
+}
+///|
+/// Fake shared bulkhead slot row used by the cross-instance coordinator tests.
+priv struct OutboundTestBulkheadSlot {
+  token : String
+  lease_until : UInt64
+}
+
+///|
+test "shared outbound bulkhead coordinates instances and reclaims leases" {
+  let saved = outbound_guard_test_save(outbound_guard_test_keys)
+  @env.set_env_var("MB_OUTBOUND_MAX_CONCURRENCY", "1")
+  @env.set_env_var("MB_OUTBOUND_FAILURE_THRESHOLD", "5")
+  @env.set_env_var("MB_OUTBOUND_COOLDOWN_SECONDS", "10")
+  @env.set_env_var("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "0")
+  @env.set_env_var("MB_OUTBOUND_SHARED_RATE_LIMIT", "false")
+  @env.set_env_var("MB_OUTBOUND_SHARED_CIRCUIT", "false")
+  @env.set_env_var("MB_OUTBOUND_SHARED_BULKHEAD", "true")
+  @env.set_env_var("MB_OUTBOUND_BULKHEAD_LEASE_SECONDS", "30")
+  outbound_states.clear()
+  let key = "service|https://shared-bulkhead.example.test:443"
+  let nowRef = [7000000UL]
+  let slots : Array[OutboundTestBulkheadSlot] = []
+  let releaseCalls = [0]
+  let releaseFails = [false]
+  let acquire : (String, String, UInt64, Int32) -> String = (
+    _k,
+    token,
+    lease_ms,
+    limit,
+  ) => {
+    let now = nowRef[0]
+    let kept : Array[OutboundTestBulkheadSlot] = []
+    for slot in slots {
+      if slot.lease_until > now {
+        kept.push(slot)
+      }
+    }
+    slots.clear()
+    for slot in kept {
+      slots.push(slot)
+    }
+    if slots.length() >= limit {
+      "OUTBOUND_BULKHEAD_FULL"
+    } else {
+      slots.push({ token, lease_until: now + lease_ms })
+      ""
+    }
+  }
+  let release : (String, String) -> Bool = (_k, token) => {
+    releaseCalls[0] = releaseCalls[0] + 1
+    if releaseFails[0] {
+      return false
+    }
+    let kept : Array[OutboundTestBulkheadSlot] = []
+    for slot in slots {
+      if slot.token != token {
+        kept.push(slot)
+      }
+    }
+    slots.clear()
+    for slot in kept {
+      slots.push(slot)
+    }
+    true
+  }
+  let stores : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: (_, _) => "",
+    circuit_report: (_, _, _, _, _) => true,
+    circuit_release: _ => true,
+    bulkhead_acquire: acquire,
+    bulkhead_release: release,
+  }
+  // Instance A acquires the only shared slot.
+  let first = outbound_enter_with_stores(key, nowRef[0], stores)
+  assert_true(first.shared_bulkhead)
+  assert_eq(slots.length(), 1)
+  match outbound_states.get(key) {
+    Some(state) => assert_eq(state.in_flight, 1)
+    None => fail("expected shared bulkhead state")
+  }
+  // Instance B has no local in-flight state but sees the shared slot taken.
+  outbound_states.clear()
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, nowRef[0] + 1UL, stores))
+    }),
+    "OUTBOUND_BULKHEAD_FULL",
+  )
+  match outbound_states.get(key) {
+    Some(state) => {
+      assert_eq(state.in_flight, 0)
+      assert_eq(state.bulkhead_rejections, 1UL)
+      assert_eq(state.failures, 0)
+      assert_eq(state.open_until, 0UL)
+    }
+    None => fail("expected rejected shared bulkhead state")
+  }
+  // Releasing the ticket frees the shared slot for other instances.
+  outbound_exit_with_stores(first, true, nowRef[0] + 1UL, stores)
+  assert_eq(slots.length(), 0)
+  outbound_states.clear()
+  let second = outbound_enter_with_stores(key, nowRef[0] + 2UL, stores)
+  assert_eq(slots.length(), 1)
+  // Simulate an instance crash by never exiting and advancing past the lease.
+  nowRef[0] = nowRef[0] + 30003UL
+  outbound_states.clear()
+  let reclaimed = outbound_enter_with_stores(key, nowRef[0], stores)
+  assert_eq(slots.length(), 1)
+  // A failed lease release is counted without discarding the call outcome.
+  releaseFails[0] = true
+  outbound_exit_with_stores(reclaimed, true, nowRef[0] + 1UL, stores)
+  nowRef[0] = nowRef[0] + 2UL
+  outbound_exit_with_stores(second, true, nowRef[0], stores)
+  assert_eq(releaseCalls[0], 3)
+  match outbound_states.get(key) {
+    Some(state) => {
+      assert_eq(state.shared_write_failures, 2UL)
+      assert_eq(state.in_flight, 0)
+    }
+    None => fail("expected shared bulkhead release failure state")
+  }
+  let snapshot = outbound_guard_snapshot()
+  assert_true(flag(get(snapshot, "config"), "sharedBulkhead"))
+  assert_eq(n(get(snapshot, "config"), "bulkheadLeaseMs"), 30000)
+  outbound_states.clear()
+  outbound_guard_test_restore(saved)
+}
+
+///|
+test "shared outbound bulkhead fails closed and releases on later rejections" {
+  let saved = outbound_guard_test_save(outbound_guard_test_keys)
+  @env.set_env_var("MB_OUTBOUND_MAX_CONCURRENCY", "2")
+  @env.set_env_var("MB_OUTBOUND_FAILURE_THRESHOLD", "5")
+  @env.set_env_var("MB_OUTBOUND_COOLDOWN_SECONDS", "10")
+  @env.set_env_var("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "1")
+  @env.set_env_var("MB_OUTBOUND_SHARED_RATE_LIMIT", "false")
+  @env.set_env_var("MB_OUTBOUND_SHARED_CIRCUIT", "false")
+  @env.set_env_var("MB_OUTBOUND_SHARED_BULKHEAD", "true")
+  outbound_states.clear()
+  let key = "model|https://bulkhead-quota.example.test:443"
+  let active = [0]
+  let releaseCalls = [0]
+  let acquire : (String, String, UInt64, Int32) -> String = (
+    _k,
+    _token,
+    _lease,
+    _limit,
+  ) => {
+    active[0] = active[0] + 1
+    ""
+  }
+  let release : (String, String) -> Bool = (_k, _token) => {
+    releaseCalls[0] = releaseCalls[0] + 1
+    if active[0] > 0 {
+      active[0] = active[0] - 1
+    }
+    true
+  }
+  let stores : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: (_, _) => "",
+    circuit_report: (_, _, _, _, _) => true,
+    circuit_release: _ => true,
+    bulkhead_acquire: acquire,
+    bulkhead_release: release,
+  }
+  let first = outbound_enter_with_stores(key, 8000000UL, stores)
+  outbound_exit_with_stores(first, true, 8000000UL, stores)
+  assert_eq(active[0], 0)
+  assert_eq(releaseCalls[0], 1)
+  // The second call acquires the shared slot, then the local quota rejects it.
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, 8000001UL, stores))
+    }),
+    "OUTBOUND_RATE_LIMITED",
+  )
+  assert_eq(active[0], 0)
+  assert_eq(releaseCalls[0], 2)
+  match outbound_states.get(key) {
+    Some(state) => {
+      assert_eq(state.rate_rejections, 1UL)
+      assert_eq(state.in_flight, 0)
+      assert_eq(state.shared_write_failures, 0UL)
+    }
+    None => fail("expected bulkhead quota rejection state")
+  }
+  // A shared quota rejection also releases the shared bulkhead slot.
+  @env.set_env_var("MB_OUTBOUND_SHARED_RATE_LIMIT", "true")
+  let sharedQuota : OutboundStores = {
+    quota: (_, _, _) => "OUTBOUND_RATE_LIMITED",
+    circuit_admit: (_, _) => "",
+    circuit_report: (_, _, _, _, _) => true,
+    circuit_release: _ => true,
+    bulkhead_acquire: acquire,
+    bulkhead_release: release,
+  }
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, 8000002UL, sharedQuota))
+    }),
+    "OUTBOUND_RATE_LIMITED",
+  )
+  assert_eq(active[0], 0)
+  assert_eq(releaseCalls[0], 3)
+  // Storage failure fails closed without consuming a slot or tripping the breaker.
+  outbound_states.clear()
+  let down : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: (_, _) => "",
+    circuit_report: (_, _, _, _, _) => true,
+    circuit_release: _ => true,
+    bulkhead_acquire: (_, _, _, _) => "OUTBOUND_GUARD_UNAVAILABLE",
+    bulkhead_release: (_, _) => false,
+  }
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, 8000003UL, down))
+    }),
+    "OUTBOUND_GUARD_UNAVAILABLE",
+  )
+  match outbound_states.get(key) {
+    Some(state) => {
+      assert_eq(state.shared_unavailable, 1UL)
+      assert_eq(state.in_flight, 0)
+      assert_eq(state.failures, 0)
+      assert_eq(state.open_until, 0UL)
+    }
+    None => fail("expected bulkhead store failure state")
+  }
+  // A shared-circuit probe denied by a full shared bulkhead releases its lease.
+  let probeKey = "model|https://bulkhead-probe.example.test:443"
+  let probeReleases = [0]
+  let probeStores : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: (_, _) => "probe",
+    circuit_report: (_, _, _, _, _) => true,
+    circuit_release: _ => {
+      probeReleases[0] = probeReleases[0] + 1
+      true
+    },
+    bulkhead_acquire: (_, _, _, _) => "OUTBOUND_BULKHEAD_FULL",
+    bulkhead_release: (_, _) => true,
+  }
+  @env.set_env_var("MB_OUTBOUND_SHARED_CIRCUIT", "true")
+  @env.set_env_var("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "0")
+  outbound_states.clear()
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(probeKey, 8000010UL, probeStores))
+    }),
+    "OUTBOUND_BULKHEAD_FULL",
+  )
+  assert_eq(probeReleases[0], 1)
+  outbound_states.clear()
+  outbound_guard_test_restore(saved)
 }
