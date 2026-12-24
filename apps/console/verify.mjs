@@ -893,6 +893,12 @@ try {
   );
 } catch (error) {
   primaryFailure = error;
+  // Surface the failure reason as a GitHub Actions annotation; public check-run
+  // annotations remain readable even when job logs require sign-in.
+  console.log(
+    "::error::" +
+      String(error?.stack || error || "verify failed").replaceAll("\n", "%0A"),
+  );
   throw error;
 } finally {
   // QA protocol and validation regression coverage runs only after the main flow passes.
