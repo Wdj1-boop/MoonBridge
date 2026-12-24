@@ -205,15 +205,32 @@ pub async fn serve() -> Unit {
     503,
     "PROXY_CONFIGURATION_REQUIRED",
   )
+  let otel = otel_config()
+  let spanBuffer : OtelSpanBuffer = { spans: [] }
   let server = @http.Server(@socket.Addr::parse(listen))
   defer server.close()
   log_event("api.start", s(settings(), "installation"))
-  server.run_forever(
+  @async.with_task_group(group => {
+    if !otel.endpoint.is_empty() {
+      let otelConfig = otel
+      group.spawn_bg(no_wait=true, () => {
+        while true {
+          @async.sleep(5000)
+          otel_trace_tick(spanBuffer, otelConfig) catch {
+            Reject(_, code) => log_event("otel.export.error", code)
+            _ => log_event("otel.export.error", "INTERNAL")
+          }
+        }
+      })
+    }
+    server.run_forever(
     (req, conn) => {
       let routePath = api_path(req)
+      let started_ms = @env.now()
+      let incoming_traceparent = header(req, "traceparent")
       if env("MB_HTTP_LOG") == "true" { log_event("http.request", req.meth.to_string() + " " + routePath) }
       let trace = uuid() catch { _ => "unavailable" }
-      let trace_parent = traceparent_next(header(req, "traceparent"), @env.rand(24), @env.now())
+      let trace_parent = traceparent_next(incoming_traceparent, @env.rand(24), started_ms)
       let mut input = @json.null
       let (status, out) = try {
         if local_demo() {
@@ -376,8 +393,21 @@ pub async fn serve() -> Unit {
         conn.text.write(out.stringify())
       }
       conn.end_response()
+      ignore(
+        otel_record_span(
+          spanBuffer,
+          incoming_traceparent,
+          trace_parent,
+          req.meth.to_string(),
+          routePath,
+          status,
+          started_ms,
+          @env.now(),
+        ),
+      )
     },
     allow_failure=true,
     max_connections=128,
-  )
+    )
+  })
 }

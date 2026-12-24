@@ -221,6 +221,7 @@ pub async fn worker() -> Unit {
   )
   ignore(alert_thresholds())
   ignore(alert_webhook_config())
+  let otel = otel_config()
   check(
     env("MB_MODE") != "production" || connector_url_valid(env("MB_ERP_URL")),
     503,
@@ -260,6 +261,18 @@ pub async fn worker() -> Unit {
         @async.sleep(30000)
       }
     })
+    if !otel.endpoint.is_empty() {
+      let otelConfig = otel
+      group.spawn_bg(no_wait=true, () => {
+        while true {
+          otel_metrics_tick(otelConfig) catch {
+            Reject(_, code) => log_event("otel.export.error", code)
+            _ => log_event("otel.export.error", "INTERNAL")
+          }
+          @async.sleep(otelConfig.interval_ms)
+        }
+      })
+    }
     let mut lastHeartbeat = 0UL
     let mut last_notify = 0UL
     while true {
