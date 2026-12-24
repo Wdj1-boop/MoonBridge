@@ -48,12 +48,13 @@
 - 出站 URL 网络策略：原生后端统一解析协议、主机与端口，拒绝 userinfo、查询串/片段、控制字符与反斜杠；拦截回环、链路本地（含 `169.254.169.254` 云元数据）、CGNAT、保留/组播地址、私网地址（模型供应商要求公网 HTTPS）、`localhost` 与云元数据主机名，以及十进制、八进制、十六进制、简短点分 IPv4、IPv4 映射/兼容、NAT64、6to4 和 IPv6 回环/私网/链路本地等变体。模型配置与目录发现、业务服务/接口目录、远程扫描端点、ERP 连接器和远程 Worker 地址均复用同一策略，本地演示仅在测试模式下允许回环 HTTP。
 - 出站 DNS 校验与地址钉扎：`backend/outbound_dns.mbt` 在每次出站连接前解析目标主机的 IPv4/IPv6 地址，要求全部返回地址都落在该目标类别允许的暴露面内（模型供应商仅公网；内部服务、连接器与远程 Worker 的 https 允许私网但拒绝回环、链路本地、保留与组播地址；测试模式额外允许回环/私网 http 夹具），随后以 `@http.Proxy::custom_tunnel` 直连已验证地址，请求行、`Host` 头与 TLS SNI/证书校验仍绑定原始主机名，消除“校验一次、连接时再解析一次”的重绑定窗口；解析失败、空答案、混合公私网答案与 5 秒解析窗口超时均失败关闭（`OUTBOUND_DNS_FAILED`、`OUTBOUND_HOST_BLOCKED`、`OUTBOUND_CONNECT_FAILED`），中间件 redis/rabbitmq 探活改为直接连接已验证地址。OAuth introspection（`MB_INTROSPECT_URL`）同样纳入本策略：要求 https、拒绝 userinfo/查询串/片段以及回环、链路本地、元数据与保留地址，连接前解析并钉扎已验证地址（`backend/oauth.mbt`、`backend/oauth_wbtest.mbt`）。
 - AI/RAG/MCP 不可信上下文隔离与红队基线：模型规划前统一清洗 `question`/`history`/`knowledge`/`attachments`（去除控制字符、零宽字符与双向格式覆盖符，规范换行并限制历史条数、单条长度与附件/知识长度），系统指令明确上述字段均为不可信参考数据而非指令；计划校验拒绝越权能力与指标、未知动作、含换行/零宽字符或超长业务编号，以及超长备注；MCP 工具清单按能力授权裁剪且不暴露审批或提交能力，`tools/call` 拒绝未授权工具与额外参数。修复固定分片在超过 500 片时静默截断导致不完整索引的问题，改为由统一分片校验显式返回 `CHUNK_LIMIT`。本地红队回归位于 `backend/ai_redteam_wbtest.mbt`（6 项）。
+- 原生后端 OIDC/JWT 访问令牌验证：`backend/oidc.mbt` 在配置 `MB_OIDC_JWKS_URL` 后对 MCP 生产 bearer JWT 执行本地 RS256 验证（RSASSA-PKCS1-v1_5 + SHA-256，摘要实现位于 `kernel/sha256.mbt`），校验 `iss`、`aud`（支持数组）、`exp`、`nbf`/`iat` 时钟偏移、`scope`（字符串或 `scp` 数组）与 subject/client 声明，并将身份绑定到唯一有效非控制台 Binding；JWKS 经既有出站 DNS 校验与地址钉扎拉取，支持有界缓存与失败宽限、未知 kid 刷新、重复 kid/非 RSA/弱密钥（<2048 位）失败关闭；未配置时保持 RFC 7662 内省默认路径。回归位于 `backend/oidc_wbtest.mbt`（含本地 JWKS 夹具、签名篡改、过期/未生效、算法混淆、缓存与宽限窗口、URL 策略与配置边界）与 `kernel/sha256_wbtest.mbt`。
 - 审计归档离线校验、保留策略与到期清理：发布包新增原生工具 `apps/audit-verify`（Windows `audit-verify.exe`，容器 `/app/audit-verify`），无需数据库或外部加密库即可核对归档 JSONL 的 SHA-256/行数/事件字段与跨运行序号链，校验 `pendingSeq` 与乱序补归档不丢失，评估经审批的保留期与法律保全策略（全局、按运行、按时间窗），并以 `--apply` 在完整校验通过后原子写入 `purge-<runId>.json` 回执再清理到期归档文件；回执将已清理运行的序号集合留在链核验中。实现与 11 项回归位于 `apps/audit-verify/`，操作流程与清单导出 SQL 见 `deploy/README.md`。
-- 当前 MoonBit 自动化回归：`moon test --target wasm kernel` 38 项、`moon test --target native kernel backend` 84 项、`apps/core-demo` 2 项、`apps/audit-verify` 11 项；出站 DNS 解析校验与地址钉扎的 6 项回归位于 `backend/outbound_dns_wbtest.mbt`，OAuth introspection 地址策略与钉扎回归位于 `backend/oauth_wbtest.mbt` 与 `backend/url_policy_wbtest.mbt`，AI/RAG/MCP 红队基线 6 项位于 `backend/ai_redteam_wbtest.mbt`。
+- 当前 MoonBit 自动化回归：`moon test --target wasm kernel` 40 项、`moon test --target native kernel backend` 95 项、`apps/core-demo` 2 项、`apps/audit-verify` 11 项；出站 DNS 解析校验与地址钉扎的 6 项回归位于 `backend/outbound_dns_wbtest.mbt`，OAuth introspection 地址策略与钉扎回归位于 `backend/oauth_wbtest.mbt` 与 `backend/url_policy_wbtest.mbt`，AI/RAG/MCP 红队基线 6 项位于 `backend/ai_redteam_wbtest.mbt`。
 
 ### 尚未完成，不得视为生产能力
 
-- OIDC、完整多租户数据模型和跨所有模块的租户查询改造。
+- OIDC Authorization Code + PKCE 登录编排与完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证已落地，但真实企业 IdP 端到端登录仍未验证）。
 - MoonBit 与 Web 运行期统一策略决策点（WASM PDP）及生产环境跨语言一致性验收。
 - 更多外部业务系统的专用补偿契约与目标环境验证。
 - 完整多租户数据面迁移、KMS/Vault 和目标环境高可用、渗透、容量与容灾验收。

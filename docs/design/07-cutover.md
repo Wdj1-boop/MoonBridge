@@ -77,7 +77,7 @@ COMMIT;
 | 本机与生产入口 | 本机 `npm start` 或 `.\start.ps1` 使用 3210。原型仅显式 `npm run start:legacy`。生产沿用 [Compose 配置](../../deploy/compose.yaml) 的同机回环 8080 上游与企业 HTTPS 入口，内部 API 8321、身份代理 4180 不对公网暴露。生产链路不使用本机演示启动器 |
 | 版本与运行时 | 固定通过测试的 API、Worker 和 web 镜像摘要，使用 [生产 Dockerfile](../../deploy/Dockerfile)。MB_MODE=production。先在目标系统验证 libpq、证书、健康检查和持久化。检查 API 内部 /ready、登录回调以及一条授权查询 |
 | 数据库 | PostgreSQL 17 独立库，复核 PGHOST、PGPORT、PGDATABASE、PGUSER、PGPASSWORD、PGSSLMODE=verify-full 和 PG_CA_FILE。迁移管理员与最小权限运行身份分离。核实 pgcrypto、角色归属、连接上限、备份、WAL 归档和恢复点 |
-| 身份与网关 | MB_ORIGIN 为真实 HTTPS 源，MB_ISSUER 与 OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_COOKIE_SECRET、OIDC_EMAIL_DOMAIN 按企业 IdP 设置。MB_PROXY_SECRET 至少 32 随机字节编码。外部身份头清除后由代理重设，禁用写请求重试。MCP 需另验 MB_INTROSPECT_URL、ID、SECRET 对应配置和范围 |
+| 身份与网关 | MB_ORIGIN 为真实 HTTPS 源，MB_ISSUER 与 OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_COOKIE_SECRET、OIDC_EMAIL_DOMAIN 按企业 IdP 设置。MB_PROXY_SECRET 至少 32 随机字节编码。外部身份头清除后由代理重设，禁用写请求重试。MCP 需另验 MB_INTROSPECT_URL、ID、SECRET 对应配置和范围，或按企业 IdP 配置 MB_OIDC_JWKS_URL 等本地 RS256/JWKS 验证项 |
 | ERP | API、Worker 使用同一 MB_ERP_ID，Worker 使用 HTTPS 的 MB_ERP_URL。MB_ERP_READ_TOKEN、MB_ERP_LOOKUP_TOKEN、MB_ERP_WRITE_TOKEN 独立签发，只给 Worker 对应权限。G2 不下发提交凭证，MB_WRITE_CONTRACT=manual 且数据库 writes=false |
 | 模型与外发 | 生产 MB_MODEL_CONFIG_KEY 至少 32 个随机字符，备份密钥版本与恢复权限。关闭时同时设置 MB_MODEL_ENABLED=false、禁用数据库中已保存的供应商、关闭远程出口并验证。后续将模型请求移至 Worker 时同步调整运行配置及密钥可见范围 |
 | 备份与演练 | [备份脚本](../../deploy/backup.ps1) 的逻辑导出与摘要只证明文件生成。另做异地加密、持续归档、附件与密钥恢复演练。[本地演练](../../deploy/rehearse.ps1) 仅限一次性回环实例，生产同构环境还须计时实测 |

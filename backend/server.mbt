@@ -108,7 +108,7 @@ async fn dispatch(
     return (200, resource_metadata())
   }
   let external = if path == "/mcp" && env("MB_MODE") == "production" {
-    introspect(req)
+    external_identity(req)
   } else {
     @json.null
   }

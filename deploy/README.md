@@ -98,6 +98,7 @@ COMMIT;
 | MB_PUBLIC_HOST | 不带协议和路径的公开主机名。nginx 拒绝其他 Host，MB_ORIGIN 必须与该主机及实际 HTTPS 端口一致 |
 | MB_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_COOKIE_SECRET、OIDC_EMAIL_DOMAIN | 企业身份源及 oauth2-proxy 注册配置。cookie 密钥用符合该代理要求的独立 32 字节随机密钥。回调路径 /oauth2/callback |
 | MB_INTROSPECT_URL、MB_INTROSPECT_ID、MB_INTROSPECT_SECRET | MCP 的 HTTPS 令牌内省端点，使用独立客户端 Basic 凭证。缺失时不能使用生产 MCP。需返回 active、iss、aud、exp、scope、sub、client_id。aud 包含外部源加 /mcp，scope 包含 moonbridge |
+| MB_OIDC_JWKS_URL、MB_OIDC_ISSUER、MB_OIDC_AUDIENCE、MB_OIDC_SCOPE、MB_OIDC_CLIENT_CLAIM、MB_OIDC_SUBJECT_CLAIM、MB_OIDC_CACHE_SECONDS、MB_OIDC_STALE_IF_ERROR_SECONDS | 可选：配置 MB_OIDC_JWKS_URL 后，MCP 生产请求中形如 JWT 的 Bearer 令牌改为本地 RS256/JWKS 验证，不再依赖内省端点；不透明令牌在有 MB_INTROSPECT_URL 时仍走内省。JWKS 地址必须 HTTPS 且经出站 DNS 校验与地址钉扎；issuer 默认取 MB_ISSUER，audience 默认 MB_ORIGIN+/mcp，scope 默认 moonbridge。令牌需包含 iss、aud、exp、scope、sub、client_id（RFC 9068），并映射到唯一有效非控制台 Binding；签名无效、过期、未知 kid、弱密钥（<2048 位）与非 RS256 算法均失败关闭。缓存 30–3600 秒、失败宽限 900 秒默认且不得越界 |
 | MB_ERP_ID、MB_ERP_URL | 固定环境实例标识及 HTTPS 服务根路径。API 和 Worker 使用相同 ID。更换目标必须更换 ID，旧目标未决单查清前不要切换 |
 | MB_ERP_READ_TOKEN、MB_ERP_WRITE_TOKEN、MB_ERP_LOOKUP_TOKEN | Worker 独占，至少 24 字符的独立凭证。按读取预检、条件写、只读流水分开。API 不配置 ERP 令牌 |
 | MB_WRITE_CONTRACT | 默认 manual。仅当 ERP 通过 [契约测试](ERP.md) 后设 verified。数据库 writes 初始为 false，需运维人员再显式开启 |
@@ -120,7 +121,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 docker compose --env-file deploy/.env -f deploy/compose.yaml exec api curl -fsS http://127.0.0.1:8321/ready
 ```
 
-上线前使用企业可信制品仓库复核编译器、依赖和基础镜像来源，锁定镜像摘要，扫描运行镜像。先验证无权限身份被拒绝，再以两个不同人员身份走读写，并检查企业身份服务退出与撤权。MCP 受保护资源发现路径为 /.well-known/oauth-protected-resource/mcp，采用 [MCP 授权](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) 与 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) 内省方案。工作台依赖 [oauth2-proxy 配置](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/)，需确认真实代理返回的主体字段。尚未验证具体企业 IdP。
+上线前使用企业可信制品仓库复核编译器、依赖和基础镜像来源，锁定镜像摘要，扫描运行镜像。先验证无权限身份被拒绝，再以两个不同人员身份走读写，并检查企业身份服务退出与撤权。MCP 受保护资源发现路径为 /.well-known/oauth-protected-resource/mcp，采用 [MCP 授权](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)；令牌校验支持 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) 内省或配置 MB_OIDC_JWKS_URL 后的本地 RS256/JWKS JWT 验证（RFC 9068 访问令牌），两者均失败关闭。工作台依赖 [oauth2-proxy 配置](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/)，需确认真实代理返回的主体字段。尚未验证具体企业 IdP。
 
 多部门用户使用独立 Binding。代理透传 `X-MoonBridge-Department`，后端只接受该主体已经授权的部门，控制台切换部门后重新加载。通用接口在生产环境先保存 pending 草稿，经过验证、另一人员复核和发布后才替换线上定义，复核期间旧定义继续执行。助手和编排规划由 Worker 异步执行，浏览器使用 planningRunId 恢复原任务。
 

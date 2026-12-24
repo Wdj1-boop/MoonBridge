@@ -88,6 +88,10 @@ pub fn scope_in(Array[String], String) -> Bool
 
 pub fn sdk_should_retry(ApiError) -> Bool
 
+pub fn sha256_digest(BytesView) -> Bytes
+
+pub fn sha256_hex(BytesView) -> String
+
 pub fn transition_operation(OperationState, OperationState, OperationState?) -> Result[OperationState, ErrorCode]
 
 pub fn validate_approval_binding(Operation, ApprovalBinding, Int64) -> Result[Unit, ErrorCode]

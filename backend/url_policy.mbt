@@ -651,3 +651,29 @@ fn oauth_introspect_url_valid(url : String) -> Bool {
     None => false
   }
 }
+
+///|
+/// OIDC JWKS endpoint. Same fail-closed policy as the introspection endpoint
+/// (https, no loopback/link-local/metadata/userinfo/query/fragment). Test mode
+/// additionally allows a loopback http fixture with an explicit port so the
+/// cache and rotation behaviour can be exercised without a trusted CA.
+fn oidc_jwks_url_valid(url : String) -> Bool {
+  if url.contains("@") || url.contains("#") || url.contains("?") {
+    return false
+  }
+  match parse_url_target(url) {
+    Some(target) =>
+      if target.scheme == "https" {
+        !url_denies_loopback(target.host)
+      } else if target.scheme == "http" {
+        env("MB_MODE") == "test" &&
+        target.port != 0 &&
+        (target.host == "127.0.0.1" ||
+        target.host == "localhost" ||
+        target.host == "::1")
+      } else {
+        false
+      }
+    None => false
+  }
+}

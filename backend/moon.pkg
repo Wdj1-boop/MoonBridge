@@ -8,6 +8,7 @@ import {
   "moonbitlang/core/json",
   "moonbitlang/core/string",
   "moonbitlang/core/math",
+  "moonbitlang/core/bigint",
   "moonbitlang/core/async",
   "moonbitlang/core/async/http",
   "moonbitlang/core/async/fs",
