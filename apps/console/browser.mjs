@@ -68,6 +68,12 @@ export async function verify(base, users) {
       if (await discard.count()) await discard.click();
       await page.getByRole("dialog", { name: "新增基础组件", exact: true }).waitFor({ state: "hidden" });
       console.log("Middleware component form passed", width);
+      await openNavigation();
+      await page.getByRole("button", { name: "接入向导", exact: true }).click();
+      await page.locator(".setup-flow").waitFor();
+      assert.equal(await page.locator(".setup-flow-step").count(), 5);
+      assert.equal(await page.locator(".setup-progress-track").getAttribute("role"), "progressbar");
+      if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/setup-flow-" + width + ".png" });
       const hostScope = "192.168.10.250.getemployee";
       await page.route("**/api/v1/org/roles", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ roles: [{ id: "qa-host-role", name: "T100 测试角色", level: 10, parent_id: "", scopes: [hostScope], denied: [], status: "active" }], assignments: [] }) }));
       await page.route("**/api/v1/org/changes", route => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));

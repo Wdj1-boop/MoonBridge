@@ -437,9 +437,18 @@ function SetupPage({ api, navigate }: { api: Api; navigate: (tab: string) => voi
   return <div className="enterprise-page">
     <FeedbackNotice error={error} notice={notice} busy={busy} />
     {initialLoading && <LoadingPanel text="正在检查接入依赖…" />}
-    {!initialLoading && <section className="enterprise-grid">
-      {data.steps.map((step: any, index: number) => <article className="enterprise-card" key={step.id}><div className="entity-head"><span className="entity-icon"><ListChecks /></span><div><strong>{index + 1}. {step.title}</strong><small>入口：{step.target}</small></div><span className={"badge " + (step.done ? "green" : "amber")}>{step.done ? "已满足" : "待完成"}</span></div><div className="setup-step-footer"><span>{step.done ? "配置已满足，可随时复核" : "完成此项后继续检查依赖"}</span><button className="ghost" onClick={() => navigate(step.target)}>{step.done ? "查看配置" : "前往处理"}<ChevronRight /></button></div></article>)}
-    </section>}
+    {!initialLoading && <>
+      <section className="setup-flow-summary" aria-label="接入进度"><div><span className="eyebrow">接入路径</span><strong>{data.steps.filter((step: any) => step.done).length} / {data.steps.length} 个阶段已完成</strong><p>按顺序完成身份、权限、连接、契约和执行验证，每一步都可以随时复核。</p></div><div className="setup-progress-track" role="progressbar" aria-label="接入完成比例" aria-valuemin={0} aria-valuemax={data.steps.length} aria-valuenow={data.steps.filter((step: any) => step.done).length}><span style={{ width: `${data.steps.length ? (data.steps.filter((step: any) => step.done).length / data.steps.length) * 100 : 0}%` }} /></div></section>
+      <ol className="setup-flow" aria-label="系统接入流程">
+        {data.steps.map((step: any, index: number) => {
+          const current = !step.done && data.steps.findIndex((item: any) => !item.done) === index;
+          return <li className={`setup-flow-step ${step.done ? "done" : "pending"} ${current ? "current" : ""}`} key={step.id}>
+            <div className="setup-flow-node" aria-hidden="true"><span>{step.done ? <ShieldCheck /> : index + 1}</span></div>
+            <article className="setup-flow-card"><div className="setup-flow-card-top"><div><small>阶段 {index + 1}</small><strong>{step.title}</strong><small>入口：{step.target}</small></div><span className={"badge " + (step.done ? "green" : "amber")}>{step.done ? "已满足" : current ? "当前待办" : "待完成"}</span></div><div className="setup-step-footer"><span>{step.done ? "配置已满足，可随时复核" : current ? "完成当前阶段后继续检查依赖" : "完成前置阶段后开放"}</span><button className="ghost" onClick={() => navigate(step.target)}>{step.done ? "查看配置" : "前往处理"}<ChevronRight /></button></div></article>
+          </li>;
+        })}
+      </ol>
+    </>}
     <div className="actions end"><button disabled={busy} onClick={() => void run(load, "接入状态已更新")}><Activity />{busy ? "正在检查…" : "重新检查"}</button><button className="primary" disabled={busy || !data.ready || data.completed} onClick={() => void run(async () => { await api("setup/complete", {}); location.reload(); })}><ShieldCheck />{data.completed ? "接入已完成" : busy ? "正在完成…" : "确认接入完成"}</button></div>
   </div>;
 }
