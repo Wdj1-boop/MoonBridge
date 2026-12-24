@@ -128,6 +128,46 @@ export type AuditPage = {
   hasMore: boolean;
   limit: number;
 };
+export type OutboxStatus = "dead" | "pending" | "delivered";
+export type OutboxItem = {
+  seq: number;
+  cursor: string;
+  eventId: string;
+  actor: string;
+  ref: string;
+  action: string;
+  at: string;
+  attempts: number;
+  due: string;
+  lease: string | null;
+  dead: boolean;
+  delivered: string | null;
+};
+export type OutboxSummary = {
+  pending: number;
+  dead: number;
+  delivered: number;
+};
+export type OutboxPage = {
+  items: OutboxItem[];
+  nextCursor: string;
+  hasMore: boolean;
+  limit: number;
+  status: OutboxStatus;
+  summary: OutboxSummary;
+};
+export type AuditIntegrityReport = {
+  format: string;
+  verify: "PASS" | "FAIL";
+  entries: number;
+  checked: number;
+  events: number;
+  unsealed: number;
+  lastHash: string;
+  error: string;
+  failedChainSeq: string;
+  complete: boolean;
+};
 const titles: Record<string, string> = {
   DRAFT: "草稿",
   VALIDATED: "已校验",
@@ -291,6 +331,19 @@ const titles: Record<string, string> = {
   INVALID_CONTROL: "控制参数无效，请检查开关或能力编码",
   KEY_CONFLICT: "请求与已有操作冲突",
   CONFLICT: "操作冲突，请刷新后重试",
+  OUTBOX_QUERY_INVALID: "发件箱查询条件无效",
+  OUTBOX_ALREADY_DELIVERED: "该事件已投递，无需重放",
+  OUTBOX_NOT_DEAD: "该事件当前不是死信，无法重放",
+  AUDIT_CHAIN_SEQUENCE: "审计哈希链序号不连续",
+  AUDIT_CHAIN_PREVIOUS_HASH: "审计哈希链前后哈希不衔接",
+  AUDIT_EVENT_MISSING: "哈希链引用的审计事件已缺失",
+  AUDIT_ENTRY_TAMPERED: "审计事件内容与哈希链不一致，疑似被篡改",
+  AUDIT_CHAIN_STATE_MISMATCH: "审计链条目数与链头状态不一致",
+  AUDIT_CHAIN_STATE_HASH: "审计链头哈希与重放结果不一致",
+  AUDIT_CHAIN_EVENT_COUNT: "审计事件总数与链覆盖范围不一致",
+  AUDIT_CHAIN_UNAVAILABLE: "审计链状态暂不可用，请稍后重试",
+  AUDIT_CHAIN_HASH_FAILED: "审计链哈希计算失败",
+  AUDIT_CHAIN_BATCH_INVALID: "审计链批次参数无效",
   REQUEST_FAILED: "请求未完成，请稍后重试",
   SERVICE_URL_INVALID: "服务地址无效，请输入合法的 HTTPS 地址，本地演示可使用回环 HTTP 地址",
   SERVICE_AUTH_INVALID: "服务认证方式不受支持",

@@ -137,6 +137,76 @@ export async function verify(base, users) {
       await page.getByText("查看证据").click();
       await page.getByRole("link", { name: "导出证据" }).waitFor();
       assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+      const deadEventId = "11111111-1111-4111-8111-111111111111";
+      let outboxDead = true;
+      let outboxRetryCount = 0;
+      const outboxStatuses = [];
+      const deadItem = {
+        seq: 4242, cursor: "4242", eventId: deadEventId, actor: "worker", ref: "qa-outbox",
+        action: "outbox.qa_dead", at: new Date().toISOString(), attempts: 8,
+        due: new Date().toISOString(), lease: null, dead: true, delivered: null,
+      };
+      await page.route("**/api/v1/outbox**", route => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (req.method() === "POST") {
+          if (url.pathname === "/api/v1/outbox/" + deadEventId + "/retry") {
+            outboxRetryCount += 1;
+            outboxDead = false;
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ redriven: true, status: "QUEUED", eventId: deadEventId, attempts: 0, due: new Date().toISOString(), dead: false, delivered: null }),
+            });
+          }
+          return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ code: "NOT_FOUND" }) });
+        }
+        const status = url.searchParams.get("status") || "dead";
+        outboxStatuses.push(status);
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            items: status === "dead" && outboxDead ? [deadItem] : [],
+            nextCursor: "",
+            hasMore: false,
+            limit: 50,
+            status,
+            summary: { pending: 0, dead: outboxDead ? 1 : 0, delivered: 0 },
+          }),
+        });
+      });
+      await openNavigation();
+      await page.getByRole("button", { name: "运行监控", exact: true }).click();
+      const outboxPanel = page.locator(".outbox-panel");
+      await outboxPanel.locator(".outbox-item").waitFor();
+      assert.ok((await outboxPanel.locator(".outbox-summary").innerText()).includes("死信 1"));
+      assert.ok((await outboxPanel.locator(".outbox-item").innerText()).includes("outbox.qa_dead"));
+      await outboxPanel.getByRole("button", { name: "重放死信", exact: true }).click();
+      const retryDialog = page.getByRole("dialog", { name: "重放死信", exact: true });
+      await retryDialog.waitFor();
+      await retryDialog.getByRole("button", { name: "重放死信", exact: true }).click();
+      await page.getByText("死信已重新入队", { exact: true }).waitFor();
+      await outboxPanel.getByText("暂无死信", { exact: true }).waitFor();
+      assert.equal(outboxRetryCount, 1);
+      await outboxPanel.getByRole("button", { name: "已投递", exact: true }).click();
+      await outboxPanel.getByText("暂无已投递事件", { exact: true }).waitFor();
+      assert.ok(outboxStatuses.includes("delivered"));
+      await page.unroute("**/api/v1/outbox**");
+      await openNavigation();
+      await page.getByRole("button", { name: "审计中心", exact: true }).click();
+      const integrityPanel = page.locator(".integrity-panel");
+      await integrityPanel.getByText("校验通过", { exact: true }).waitFor();
+      assert.ok((await integrityPanel.locator(".integrity-grid").innerText()).includes("已封链条目"));
+      await page.route("**/api/v1/audit/integrity", route => route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ format: "moonbridge-audit-chain-report/1", verify: "FAIL", entries: 3, checked: 3, events: 4, unsealed: 1, lastHash: "qa-hash", error: "AUDIT_ENTRY_TAMPERED", failedChainSeq: "2", complete: false }),
+      }));
+      await integrityPanel.getByRole("button", { name: "重新校验", exact: true }).click();
+      await integrityPanel.getByText("校验失败", { exact: true }).waitFor();
+      await integrityPanel.getByText(/错误码 AUDIT_ENTRY_TAMPERED/).waitFor();
+      await page.unroute("**/api/v1/audit/integrity");
       assert.deepEqual(errs, []);
       if (process.env.SHOT_DIR)
         await page.screenshot({

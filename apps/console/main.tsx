@@ -59,6 +59,11 @@ import {
   type ConversationSummary,
   type AuditEvent,
   type AuditPage,
+  type OutboxItem,
+  type OutboxPage,
+  type OutboxStatus,
+  type OutboxSummary,
+  type AuditIntegrityReport,
   type AssistantMessage,
   type ChatAttachment,
   type ErrorInfo,
@@ -417,6 +422,18 @@ function App() {
   const [auditRef, setAuditRef] = useState("");
   const [auditApplied, setAuditApplied] = useState({ action: "", actor: "", ref: "" });
   const auditSeq = useRef(0);
+  const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
+  const [outboxSummary, setOutboxSummary] = useState<OutboxSummary>();
+  const [outboxStatus, setOutboxStatus] = useState<OutboxStatus>("dead");
+  const [outboxNextCursor, setOutboxNextCursor] = useState("");
+  const [outboxLoading, setOutboxLoading] = useState(false);
+  const [outboxError, setOutboxError] = useState<ErrorInfo>();
+  const outboxSeq = useRef(0);
+  const metricsSeq = useRef(0);
+  const [auditIntegrity, setAuditIntegrity] = useState<AuditIntegrityReport>();
+  const [auditIntegrityLoading, setAuditIntegrityLoading] = useState(false);
+  const [auditIntegrityError, setAuditIntegrityError] = useState<ErrorInfo>();
+  const auditIntegritySeq = useRef(0);
   const [definitionFilter, setDefinitionFilter] = useState(() => readUrlState().defq);
   const [definitionStatus, setDefinitionStatus] = useState(() => readUrlState().defstatus);
   const [definitionPage, setDefinitionPage] = useState(() => readUrlState().defpage);
@@ -876,6 +893,75 @@ function App() {
     if (!auditNextCursor) return;
     await fetchAudit(auditApplied, auditNextCursor, true);
   };
+  const outboxQuery = (status: OutboxStatus, before = "") => {
+    const params = new URLSearchParams({ status, limit: "50" });
+    if (before) params.set("before", before);
+    return "outbox?" + params.toString();
+  };
+  const fetchOutbox = async (status: OutboxStatus = outboxStatus, before = "", append = false) => {
+    const seq = ++outboxSeq.current;
+    setOutboxLoading(true);
+    if (!append) setOutboxError(undefined);
+    try {
+      const page = await request<OutboxPage>(outboxQuery(status, before));
+      if (seq !== outboxSeq.current) return;
+      setOutboxStatus(status);
+      setOutboxSummary(page.summary);
+      setOutboxItems(prev => append ? [...prev, ...page.items] : page.items);
+      setOutboxNextCursor(page.nextCursor || "");
+      setOutboxError(undefined);
+    } catch (e) {
+      if (seq !== outboxSeq.current) return;
+      setOutboxError(errorInfo(e));
+      if (!append) {
+        setOutboxItems([]);
+        setOutboxNextCursor("");
+      }
+    } finally {
+      if (seq === outboxSeq.current) setOutboxLoading(false);
+    }
+  };
+  const selectOutboxStatus = async (status: OutboxStatus) => {
+    setOutboxStatus(status);
+    setOutboxItems([]);
+    setOutboxNextCursor("");
+    setOutboxError(undefined);
+    await fetchOutbox(status);
+  };
+  const fetchMetrics = async () => {
+    const seq = ++metricsSeq.current;
+    setReportError(undefined);
+    try {
+      const next = await request("metrics");
+      if (seq !== metricsSeq.current) return;
+      setReport(pretty(next));
+    } catch (e) {
+      if (seq !== metricsSeq.current) return;
+      setReportError(errorInfo(e));
+    }
+  };
+  const verifyAuditIntegrity = async () => {
+    const seq = ++auditIntegritySeq.current;
+    setAuditIntegrityLoading(true);
+    setAuditIntegrityError(undefined);
+    try {
+      const reportData = await request<AuditIntegrityReport>("audit/integrity");
+      if (seq !== auditIntegritySeq.current) return;
+      setAuditIntegrity(reportData);
+    } catch (e) {
+      if (seq !== auditIntegritySeq.current) return;
+      setAuditIntegrity(undefined);
+      setAuditIntegrityError(errorInfo(e));
+    } finally {
+      if (seq === auditIntegritySeq.current) setAuditIntegrityLoading(false);
+    }
+  };
+  const retryOutbox = async (item: OutboxItem) => {
+    if (!(await ask("重放死信", `确认将事件 ${item.action}（关联 ${item.ref || "—"}）重新加入投递队列？请先确认下游通知端点已恢复。`, true))) return;
+    await request(`outbox/${item.eventId}/retry`, {});
+    notify("死信已重新入队");
+    await Promise.all([fetchOutbox(outboxStatus), fetchMetrics()]);
+  };
   const load = async (t: string, pushHistory = false) => {
     const seq = ++loadSeq.current;
     setTab(t);
@@ -936,18 +1022,10 @@ function App() {
       setBindings(nextBindings);
     }
     if (t === "运行监控") {
-      setReportError(undefined);
-      try {
-        const nextReport = await request("metrics");
-        if (seq !== loadSeq.current) return;
-        setReport(pretty(nextReport));
-      } catch (e) {
-        if (seq !== loadSeq.current) return;
-        setReportError(errorInfo(e));
-      }
+      await Promise.all([fetchMetrics(), fetchOutbox(outboxStatus)]);
     }
     if (t === "审计中心") {
-      await fetchAudit(auditApplied);
+      await Promise.all([fetchAudit(auditApplied), verifyAuditIntegrity()]);
     }
   };
   useEffect(() => trackUnsavedEdits(), []);
@@ -2362,6 +2440,68 @@ function App() {
             {reportError && report && <PanelWarning message="运行指标刷新失败，当前显示上次加载结果" detail={reportError.detail} onRetry={() => void task(() => load("运行监控"))} />}
             {reportError && !report && <PanelError title="运行指标加载失败" message={reportError.message} detail={reportError.detail} onRetry={() => void task(() => load("运行监控"))} />}
             {report && <Monitor value={report} />}
+           <article className="card outbox-panel" aria-label="发件箱运维">
+             <div className="row">
+               <div>
+                 <h2><Send />发件箱运维</h2>
+                 <p>查看事务型事件发件箱。仅在修复下游后重放死信；查看与重放都会写入审计事件。</p>
+               </div>
+               <button type="button" className="ghost" disabled={outboxLoading} onClick={() => void task(() => fetchOutbox(outboxStatus), "outbox-refresh")}>{outboxLoading ? "加载中…" : "刷新发件箱"}</button>
+             </div>
+             {outboxSummary && (
+               <div className="outbox-summary" aria-label="发件箱摘要">
+                 <span className="badge red">死信 {outboxSummary.dead}</span>
+                 <span className="badge blue">待投递 {outboxSummary.pending}</span>
+                 <span className="badge green">已投递 {outboxSummary.delivered}</span>
+               </div>
+             )}
+             <div className="outbox-filters" role="group" aria-label="发件箱状态筛选">
+               {(["dead", "pending", "delivered"] as const).map(status => (
+                 <button key={status} type="button" className={outboxStatus === status ? "primary" : "ghost"} aria-pressed={outboxStatus === status} disabled={outboxLoading} onClick={() => void task(() => selectOutboxStatus(status), `outbox-filter-${status}`)}>
+                   {status === "dead" ? "死信" : status === "pending" ? "待投递" : "已投递"}
+                 </button>
+               ))}
+             </div>
+             {outboxError && outboxItems.length > 0 && <PanelWarning message="发件箱列表刷新失败，当前显示上次加载结果" detail={outboxError.detail} onRetry={() => void task(() => fetchOutbox(outboxStatus), "outbox-refresh")} />}
+             {outboxError && !outboxItems.length && <PanelError title="发件箱列表加载失败" message={outboxError.message} detail={outboxError.detail} onRetry={() => void task(() => fetchOutbox(outboxStatus), "outbox-refresh")} />}
+             {outboxLoading && !outboxItems.length && <LoadingPanel text="正在加载发件箱…" />}
+             {!outboxLoading && !outboxError && !outboxItems.length && (
+               <Empty title={outboxStatus === "dead" ? "暂无死信" : outboxStatus === "pending" ? "暂无待投递事件" : "暂无已投递事件"}>
+                 {outboxStatus === "dead" ? "所有事件均已投递或仍在重试预算内。" : "可切换状态查看其他投递记录。"}
+               </Empty>
+             )}
+             {outboxItems.length > 0 && (
+               <ol className="audit-list outbox-list">
+                 {outboxItems.map(item => (
+                   <li key={item.eventId} className="audit-item outbox-item">
+                     <div className="audit-item-head">
+                       <code>{item.action}</code>
+                       <span>{fmt(item.at)}</span>
+                     </div>
+                     <small>事件 {item.eventId} · 账号 {item.actor || "—"} · 关联 {item.ref || "—"} · 尝试 {item.attempts} 次</small>
+                     <div className="outbox-item-foot">
+                       <span className={"badge " + (item.dead && !item.delivered ? "red" : item.delivered ? "green" : "blue")}>
+                         {item.dead && !item.delivered ? "死信" : item.delivered ? "已投递" : "待投递"}
+                       </span>
+                       <small>
+                         {item.delivered ? `投递于 ${fmt(item.delivered)}` : `计划于 ${fmt(item.due)}${item.lease ? ` · 租约至 ${fmt(item.lease)}` : ""}`}
+                       </small>
+                       {outboxStatus === "dead" && !item.delivered && item.dead && (
+                         <button type="button" className="primary" disabled={isPending(`outbox-retry-${item.eventId}`)} onClick={() => void task(() => retryOutbox(item), `outbox-retry-${item.eventId}`)}>
+                           {isPending(`outbox-retry-${item.eventId}`) ? "重放中…" : "重放死信"}
+                         </button>
+                       )}
+                     </div>
+                   </li>
+                 ))}
+               </ol>
+             )}
+             {outboxNextCursor && (
+               <div className="audit-more">
+                 <button type="button" className="ghost" disabled={outboxLoading} onClick={() => void task(() => fetchOutbox(outboxStatus, outboxNextCursor, true), "outbox-more")}>{outboxLoading ? "加载中…" : "加载更多"}</button>
+               </div>
+             )}
+           </article>
             <article className="row controls">
               <div>
                 <h2>
@@ -2522,6 +2662,44 @@ function App() {
         )}
         {tab === "审计中心" && (
           <section className="stack">
+            <article className="card audit-panel integrity-panel" aria-label="审计链完整性">
+              <div className="row">
+                <div>
+                  <h2><ShieldCheck />审计链完整性</h2>
+                  <p>重放已封链的审计事件哈希链并与当前事件逐条核对；校验行为本身也会记录审计事件。</p>
+                </div>
+                <button type="button" className="ghost" disabled={auditIntegrityLoading} onClick={() => void task(verifyAuditIntegrity, "audit-integrity")}>{auditIntegrityLoading ? "校验中…" : "重新校验"}</button>
+              </div>
+              {auditIntegrityError && <PanelError title="审计链完整性校验失败" message={auditIntegrityError.message} detail={auditIntegrityError.detail} onRetry={() => void task(verifyAuditIntegrity, "audit-integrity")} />}
+              {auditIntegrityLoading && !auditIntegrity && !auditIntegrityError && <LoadingPanel text="正在重放审计链…" />}
+              {auditIntegrity && (
+                <>
+                  <div className="integrity-summary">
+                    <span className={"badge " + (auditIntegrity.verify === "PASS" ? "green" : "red")}>{auditIntegrity.verify === "PASS" ? "校验通过" : "校验失败"}</span>
+                    <span className={"badge " + (auditIntegrity.complete ? "green" : "amber")}>{auditIntegrity.complete ? "全部已封链" : `未封链 ${auditIntegrity.unsealed} 条`}</span>
+                  </div>
+                  <div className="integrity-grid">
+                    <div><small>已封链条目</small><strong>{auditIntegrity.entries}</strong></div>
+                    <div><small>已核对条目</small><strong>{auditIntegrity.checked}</strong></div>
+                    <div><small>审计事件总数</small><strong>{auditIntegrity.events}</strong></div>
+                    <div><small>尚未封链</small><strong>{auditIntegrity.unsealed}</strong></div>
+                  </div>
+                  {auditIntegrity.error && (
+                    <div className="integrity-error" role="alert">
+                      <strong>校验异常：{errorLabel(auditIntegrity.error)}</strong>
+                      <small>错误码 {auditIntegrity.error}{auditIntegrity.failedChainSeq ? ` · 链序号 ${auditIntegrity.failedChainSeq}` : ""}</small>
+                    </div>
+                  )}
+                  <div className="integrity-hash">
+                    <small>链头哈希</small>
+                    <code>{auditIntegrity.lastHash || "—"}</code>
+                  </div>
+                  {!auditIntegrity.complete && auditIntegrity.verify === "PASS" && (
+                    <p className="integrity-note">已封链部分校验通过；仍有 {auditIntegrity.unsealed} 条新事件等待 Worker 封链。</p>
+                  )}
+                </>
+              )}
+            </article>
             <article className="card audit-panel">
               <div className="row">
                 <div>

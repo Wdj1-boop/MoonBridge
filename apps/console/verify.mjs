@@ -1169,6 +1169,57 @@ try {
   const restoredAudit = await api("audit/integrity");
   assert.equal(restoredAudit.verify, "PASS", JSON.stringify(restoredAudit));
   console.log("QA audit event query, console authorization and integrity chain passed");
+  const deadEid = randomUUID(), retryEid = randomUUID(), deliveredEid = randomUUID();
+  await db.query("begin");
+  try {
+    for (const [eid, action] of [[deadEid, "outbox.qa_dead"], [retryEid, "outbox.qa_retry"], [deliveredEid, "outbox.qa_delivered"]]) {
+      await db.query("insert into bridge.events(eid,actor,ref,action,details) values($1,'qa','outbox-qa',$2,'{}'::jsonb)", [eid, action]);
+    }
+    for (const eid of [deadEid, retryEid]) {
+      await db.query("update bridge.outbox set dead=true, attempts=8, due=now() where eid=$1", [eid]);
+    }
+    await db.query("update bridge.outbox set delivered=now(), dead=false where eid=$1", [deliveredEid]);
+    await db.query("commit");
+  } catch (error) {
+    await db.query("rollback");
+    throw error;
+  }
+  const outboxPage = await api("outbox");
+  assert.equal(outboxPage.status, "dead");
+  assert.ok(outboxPage.summary.dead >= 1, "dead outbox summary " + JSON.stringify(outboxPage.summary));
+  assert.ok(outboxPage.summary.delivered >= 1, "delivered outbox summary " + JSON.stringify(outboxPage.summary));
+  const deadOutbox = outboxPage.items.find(item => item.eventId === deadEid);
+  assert.ok(deadOutbox, "dead letter should be listed");
+  assert.equal(deadOutbox.action, "outbox.qa_dead");
+  assert.equal(deadOutbox.attempts, 8);
+  assert.equal(deadOutbox.dead, true);
+  assert.equal(deadOutbox.delivered, null);
+  const pendingOutbox = await api("outbox?status=pending&limit=1");
+  assert.equal(pendingOutbox.status, "pending");
+  assert.equal(pendingOutbox.limit, 1);
+  assert.ok(pendingOutbox.items.length <= 1);
+  const deliveredOutbox = await api("outbox?status=delivered&limit=200");
+  assert.ok(deliveredOutbox.items.some(item => item.eventId === deliveredEid), "delivered event should be listed");
+  const invalidOutbox = await api("outbox?status=all", null, "sales", 422);
+  assert.equal(invalidOutbox.code, "OUTBOX_QUERY_INVALID");
+  const otherOutbox = await api("outbox", null, "agent", 403);
+  assert.equal(otherOutbox.code, "INTERACTIVE_ONLY");
+  const redriven = await api("outbox/" + retryEid + "/retry", {});
+  assert.equal(redriven.redriven, true);
+  assert.equal(redriven.status, "QUEUED");
+  assert.equal(redriven.eventId, retryEid);
+  assert.equal(redriven.dead, false);
+  assert.equal(redriven.attempts, 0);
+  const deliveredConflict = await api("outbox/" + deliveredEid + "/retry", {}, "sales", 409);
+  assert.equal(deliveredConflict.code, "OUTBOX_ALREADY_DELIVERED");
+  const invalidRetry = await api("outbox/not-a-uuid/retry", {}, "sales", 404);
+  assert.equal(invalidRetry.code, "NOT_FOUND");
+  const missingRetry = await api("outbox/" + randomUUID() + "/retry", {}, "sales", 404);
+  assert.equal(missingRetry.code, "NOT_FOUND");
+  const outboxAudit = await api("audit/events?action=outbox.&limit=20");
+  assert.ok(outboxAudit.events.some(item => item.action === "outbox.retry" && item.ref === retryEid), "outbox retry must be audited");
+  assert.ok(outboxAudit.events.some(item => item.action === "outbox.view"), "outbox view must be audited");
+  console.log("QA outbox dead-letter inspection, pagination filters and replay passed");
   await api("conversations/not-a-uuid/messages", null, "sales", 404);
   await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
   const invalidRemote = await api("integration/remote-sources/save", {
