@@ -117,9 +117,9 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
       console_only(a)
       need(a, "operate")
       let thresholds = alert_thresholds()
-      let snapshot = db(
-        "select jsonb_build_object('states',(select jsonb_object_agg(state,c) from(select state,count(*) c from bridge.resources group by state)t),'deadLetters',(select count(*) from bridge.outbox where dead),'oldestQueued',(select min(created) from bridge.resources where state='QUEUED'),'oldestQueuedAgeSeconds',(select coalesce(greatest(floor(extract(epoch from now()-min(created)))::bigint,0),0) from bridge.resources where state='QUEUED'),'oldestUnknown',(select min(updated) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'oldestUnknownAgeSeconds',(select coalesce(greatest(floor(extract(epoch from now()-min(updated)))::bigint,0),0) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'unresolved',(select count(*) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'outboxBacklog',(select count(*) from bridge.outbox where delivered is null and not dead),'workers',(select coalesce(jsonb_agg(to_jsonb(w) order by id),'[]') from bridge.worker_heartbeats w),'staleWorkers',(select count(*) from bridge.worker_heartbeats where seen_at<now()-interval '15 seconds'),'auditArchiveFailures',(select count(*) from bridge.audit_archive_runs where status='FAILED' and finished>now()-interval '24 hours'),'lastAuditArchive',(select to_jsonb(a) from bridge.audit_archive_runs a order by started desc limit 1),'writes',(select writes from bridge.settings),'controls',(select jsonb_build_object('writes',writes,'stopNewTasks',stop_new_tasks,'stopNewDryrun',stop_new_dryrun,'capabilityWriteKills',capability_write_kills,'revision',revision) from bridge.settings))",
-      )
+      let snapshot = join(metrics_snapshot(), {
+        "alertDeliveries": alert_delivery_summary(),
+      })
       metrics_view(snapshot, thresholds)
     }
     ["history"] => {

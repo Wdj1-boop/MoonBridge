@@ -1,0 +1,257 @@
+///|
+/// External alert notification channel.
+///
+/// The worker evaluates the same deterministic alert rules as the authorized
+/// metrics endpoint and pushes firing episodes to an operator configured
+/// webhook. Delivery state lives in `bridge.alert_deliveries` so:
+///   - each active episode is delivered at most once (dedup survives worker
+///     restarts and multiple workers);
+///   - transient webhook failures retry with bounded exponential backoff and
+///     stop after a fixed attempt budget instead of spinning forever;
+///   - resolving an alert clears the episode so a later recurrence notifies
+///     again with a fresh `notificationId`;
+///   - malformed configuration fails closed at worker startup and never
+///     silently disables monitoring.
+const ALERT_WEBHOOK_MAX_ATTEMPTS : Int32 = 6
+
+///|
+priv struct AlertWebhookConfig {
+  url : String
+  token : String
+}
+
+///|
+fn alert_webhook_token_valid(token : String) -> Bool {
+  token.length() >= 24 &&
+  token.length() <= 512 &&
+  token.iter().all(c => c.to_int() > 32 && c.to_int() < 127)
+}
+
+///|
+fn alert_webhook_url_valid(url : String) -> Bool {
+  if url.contains("@") || url.contains("#") || url.contains("?") {
+    return false
+  }
+  match parse_url_target(url) {
+    Some(target) =>
+      if target.scheme == "https" {
+        !url_denies_loopback(target.host)
+      } else if target.scheme == "http" {
+        env("MB_MODE") == "test" &&
+        target.port != 0 &&
+        (target.host == "127.0.0.1" ||
+        target.host == "localhost" ||
+        target.host == "::1")
+      } else {
+        false
+      }
+    None => false
+  }
+}
+
+///|
+fn alert_webhook_config() -> AlertWebhookConfig raise {
+  let url = env("MB_ALERT_WEBHOOK_URL").trim().to_owned()
+  let token = env("MB_ALERT_WEBHOOK_TOKEN").trim().to_owned()
+  if url.is_empty() {
+    return { url: "", token: "" }
+  }
+  check(
+    alert_webhook_url_valid(url) && alert_webhook_token_valid(token),
+    503,
+    "ALERT_WEBHOOK_CONFIG_INVALID",
+  )
+  { url: url, token: token }
+}
+
+///|
+fn alert_retry_delay_seconds(attempt : Int32) -> Int32 {
+  let mut delay = 30
+  let mut index = 1
+  while index < attempt && delay < 1800 {
+    delay = delay * 2
+    index += 1
+  }
+  if delay > 1800 {
+    1800
+  } else {
+    delay
+  }
+}
+
+///|
+fn alert_delivery_payload(alert : Json, episode : String, attempt : Int32) -> Json {
+  {
+    "format": "moonbridge-alert-notification/1",
+    "notificationId": episode,
+    "status": "firing",
+    "code": s(alert, "code"),
+    "severity": s(alert, "severity"),
+    "metric": s(alert, "metric"),
+    "value": get(alert, "value"),
+    "threshold": get(alert, "threshold"),
+    "message": s(alert, "message"),
+    "attempt": alert_number(attempt.to_int64()),
+  }
+}
+
+///|
+async fn alert_webhook_post(
+  config : AlertWebhookConfig,
+  payload : Json,
+) -> Bool {
+  try {
+    @async.with_timeout(5000, () => {
+      let proxy = outbound_proxy(OutboundService, config.url)
+      let conn = @http.post_stream(config.url, headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + config.token,
+      }, proxy~)
+      defer conn.close()
+      conn.write(@utf8.encode(payload.stringify()))
+      let response = conn.end_request()
+      let mut consumed = 0
+      while conn.read() is Some(chunk) {
+        consumed += chunk.length()
+        if consumed > 65536 {
+          break
+        }
+      }
+      response.code >= 200 && response.code < 300
+    })
+  } catch {
+    _ => false
+  }
+}
+
+///|
+fn alert_sync_deliveries(alerts : Array[Json]) -> Json raise {
+  db(
+    (
+      #|with incoming as (
+      #|  select e->>'code' as code, e->>'severity' as severity, e as payload
+      #|  from jsonb_array_elements($1::jsonb->'alerts') e
+      #|),
+      #|upserted as (
+      #|  insert into bridge.alert_deliveries as d(code,severity,active,payload,first_seen,last_seen,attempts,due,lease,notified_at,last_error)
+      #|  select code,severity,true,payload,now(),now(),0,now(),null,null,null from incoming
+      #|  on conflict(code) do update set
+      #|    severity=excluded.severity,
+      #|    active=true,
+      #|    payload=excluded.payload,
+      #|    last_seen=now(),
+      #|    first_seen=case when d.active then d.first_seen else now() end,
+      #|    episode=case when d.active then d.episode else gen_random_uuid() end,
+      #|    attempts=case when d.active then d.attempts else 0 end,
+      #|    due=case when d.active then d.due else now() end,
+      #|    lease=case when d.active then d.lease else null end,
+      #|    notified_at=case when d.active then d.notified_at else null end,
+      #|    last_error=case when d.active then d.last_error else null end
+      #|  returning 1
+      #|),
+      #|resolved as (
+      #|  update bridge.alert_deliveries d set active=false,lease=null,last_seen=now()
+      #|  where d.active and not exists(select 1 from incoming i where i.code=d.code)
+      #|  returning 1
+      #|)
+      #|select jsonb_build_object(
+      #|  'active',(select count(*) from upserted),
+      #|  'resolved',(select count(*) from resolved)
+      #|)
+    ),
+    args={ "alerts": Json::array(alerts) },
+  )
+}
+
+///|
+fn alert_claim_delivery() -> Json raise {
+  db(
+    (
+      #|with next as (
+      #|  select code from bridge.alert_deliveries
+      #|  where active and notified_at is null and attempts<6
+      #|  and due<=now() and (lease is null or lease<=now())
+      #|  order by due,first_seen limit 1 for update skip locked
+      #|)
+      #|update bridge.alert_deliveries d
+      #|set attempts=d.attempts+1,lease=now()+interval '30 seconds'
+      #|from next where d.code=next.code
+      #|returning jsonb_build_object('code',d.code,'episode',d.episode::text,'severity',d.severity,'attempt',d.attempts,'payload',d.payload)
+    ),
+  )
+}
+
+///|
+fn alert_finish_delivery(delivery : Json, ok : Bool) -> Json raise {
+  let attempt = n(delivery, "attempt")
+  let exhausted = !ok && attempt >= ALERT_WEBHOOK_MAX_ATTEMPTS
+  let delay = alert_retry_delay_seconds(attempt)
+  db(
+    (
+      #|update bridge.alert_deliveries set
+      #|lease=null,
+      #|notified_at=case when ($1::jsonb->>'ok')::boolean then now() else notified_at end,
+      #|last_error=case when ($1::jsonb->>'ok')::boolean then null else $1::jsonb->>'error' end,
+      #|due=case when ($1::jsonb->>'ok')::boolean then due else now()+make_interval(secs=>($1::jsonb->>'delay')::int) end
+      #|where code=$1::jsonb->>'code' and attempts=($1::jsonb->>'attempt')::int
+      #|returning jsonb_build_object('code',code,'notified',notified_at is not null,'attempts',attempts,'lastError',last_error)
+    ),
+    args={
+      "code": s(delivery, "code"),
+      "attempt": attempt,
+      "ok": ok,
+      "error": if exhausted { "DELIVERY_EXHAUSTED" } else { "DELIVERY_FAILED" },
+      "delay": delay,
+    },
+  )
+}
+
+///|
+fn alert_delivery_summary() -> Json raise {
+  db(
+    (
+      #|select jsonb_build_object(
+      #|  'active',count(*) filter (where active),
+      #|  'pending',count(*) filter (where active and notified_at is null and attempts<6),
+      #|  'delivered',count(*) filter (where active and notified_at is not null),
+      #|  'exhausted',count(*) filter (where active and notified_at is null and attempts>=6)
+      #|) from bridge.alert_deliveries
+    ),
+  )
+}
+
+///|
+async fn alert_dispatch_tick() -> Unit {
+  let config = alert_webhook_config()
+  if config.url.is_empty() {
+    return
+  }
+  let thresholds = alert_thresholds()
+  let snapshot = metrics_snapshot()
+  let alerts = evaluate_alerts(snapshot, thresholds)
+  ignore(alert_sync_deliveries(alerts))
+  let mut delivered = 0
+  while delivered < 7 {
+    let delivery = alert_claim_delivery()
+    if delivery == @json.null {
+      break
+    }
+    let code = s(delivery, "code")
+    let attempt = n(delivery, "attempt")
+    let payload = alert_delivery_payload(
+      get(delivery, "payload"),
+      s(delivery, "episode"),
+      attempt,
+    )
+    let ok = alert_webhook_post(config, payload)
+    ignore(alert_finish_delivery(delivery, ok))
+    if ok {
+      log_event("alert.notified", code)
+    } else if attempt >= ALERT_WEBHOOK_MAX_ATTEMPTS {
+      log_event("alert.delivery.exhausted", code)
+    } else {
+      log_event("alert.delivery.retry", code)
+    }
+    delivered += 1
+  }
+}

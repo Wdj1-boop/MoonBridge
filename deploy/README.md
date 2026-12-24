@@ -106,6 +106,7 @@ COMMIT;
 | MB_EVENTS_URL、MB_EVENTS_TOKEN | 可选 HTTPS 事件接收端，需 JSON 回传同一 eventId。关闭时事件仍落库，需监控存储增长。令牌最少 24 字符 |
 | MB_WORKER_ID | 可选 Worker 稳定实例标识，用于心跳监控。副本之间必须不同，未配置时自动生成 |
 | MB_EXPECT_DATABASE、MB_AUDIT_ARCHIVE_DIR | 审计归档防误连校验和绝对归档目录。目录位于加密受控存储，执行 node deploy/audit-archive.mjs 后生成本地 JSONL、SHA-256 和数据库清单；离线校验、保留策略评估与到期清理使用发布包内的 audit-verify（Windows 为 audit-verify.exe），见下文“审计归档离线校验与保留清理” |
+| MB_ALERT_WEBHOOK_URL、MB_ALERT_WEBHOOK_TOKEN | 可选外部告警 Webhook（仅 Worker 使用）。URL 须为 HTTPS 且拒绝 userinfo、查询串/片段、回环、链路本地与云元数据地址（test 模式允许显式端口的回环 HTTP 夹具）；Token 至少 24 字符并作为 Bearer 头发送。配置后 Worker 每 30 秒复算与 `/api/v1/metrics` 一致的告警，每个 firing 告警活动期仅发送一次，失败按 30/60/120/240/480 秒退避重试 5 次，解除后再次触发生成新的 `notificationId`。非法配置使 Worker 启动失败并返回 `ALERT_WEBHOOK_CONFIG_INVALID` |
 
 ## 四、启动
 
@@ -131,7 +132,7 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 
 ## 五、监控和应急
 
-- /health 用于进程检查，/ready 检查数据库，授权的 /api/v1/metrics 返回任务状态、未知单最早时间、死信、写入开关、队列与未决时长（`oldestQueuedAgeSeconds`、`oldestUnknownAgeSeconds`），并附带运行告警评估结果（`alerts`、`alertSummary`、`alertThresholds`）。监控数据库存储、队列延迟、最早未决时间和 Worker 存活。告警阈值通过 `MB_ALERT_*` 配置（默认：staleWorkers=1、outboxBacklog=100、deadLetters=1、unresolved=5、queueAgeSeconds=300、unknownAgeSeconds=900、auditArchiveFailures=1），任何非正整数或越界值都会以 `ALERT_CONFIG_INVALID` 失败关闭。响应头 `traceparent` 按 W3C Trace Context 生成或沿用上游 trace-id，便于接入 OpenTelemetry 采集器。运行日志输出事件名与追踪标识，数据库失败只打印 SQLSTATE。23505 表示唯一约束冲突，需结合业务事件判断是否重复提交。生产禁止输出原始 token、完整 ERP 响应或包含参数的数据库日志。
+- /health 用于进程检查，/ready 检查数据库，授权的 /api/v1/metrics 返回任务状态、未知单最早时间、死信、写入开关、队列与未决时长（`oldestQueuedAgeSeconds`、`oldestUnknownAgeSeconds`），并附带运行告警评估结果（`alerts`、`alertSummary`、`alertThresholds`）与告警投递状态（`alertDeliveries` 的 active/pending/delivered/exhausted 计数）。监控数据库存储、队列延迟、最早未决时间和 Worker 存活。告警阈值通过 `MB_ALERT_*` 配置（默认：staleWorkers=1、outboxBacklog=100、deadLetters=1、unresolved=5、queueAgeSeconds=300、unknownAgeSeconds=900、auditArchiveFailures=1），任何非正整数或越界值都会以 `ALERT_CONFIG_INVALID` 失败关闭。配置 `MB_ALERT_WEBHOOK_URL` 与 `MB_ALERT_WEBHOOK_TOKEN` 后 Worker 通过持久化表 `bridge.alert_deliveries`（迁移 033）向外部告警通道推送 `moonbridge-alert-notification/1` JSON，按告警活动期去重并带 `notificationId` 与有界重试；配置非法时 Worker 以 `ALERT_WEBHOOK_CONFIG_INVALID` 失败关闭。响应头 `traceparent` 按 W3C Trace Context 生成或沿用上游 trace-id，便于接入 OpenTelemetry 采集器。运行日志输出事件名与追踪标识，数据库失败只打印 SQLSTATE。23505 表示唯一约束冲突，需结合业务事件判断是否重复提交。生产禁止输出原始 token、完整 ERP 响应或包含参数的数据库日志。
 - 任务领取使用 75 秒租约、递增 fence 和行版本。普通外部操作设置 30 秒上限，知识、编排和模型规划上限为 60 秒，因此不会在租约内被另一 Worker 重复领取。写入失联后只查证。预检 10 分钟后失效，计划有效期 5 分钟且只能执行一次。若发生连接池或数据库瓶颈需压测后分进程扩容。
 - 需要停写时先在运行监控关闭开关或由管理员执行 UPDATE bridge.settings SET writes=false,revision=revision+1。已发送的命令仍要查证。切勿直接删除未知单、变更命令号或用另一张申请替代未决命令。暂停时保持只读查证凭证有效。
 - 事件发件箱按 eventId 去重，最多八次投递。未认领与超时工单按最近更新时间阈值 15 分钟、60 分钟产生事件。另行将死信、未决时长和归档失败接入企业告警。发件箱在 Worker 空闲时处理，持续高负载下要监控积压。

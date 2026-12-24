@@ -58,7 +58,7 @@ try {
     assert.equal(ledger.rows[0].count, 0);
     db.query = original;
     const result = await applyMigrations(db, { runtimeRole: role });
-    assert.equal(result.applied.length, 32);
+    assert.equal(result.applied.length, 33);
     await db.end();
     pass("first migration rollback and retry");
   }
@@ -77,7 +77,7 @@ try {
     const check = new pg.Client({ database: name });
     await check.connect();
     const count = await check.query("select count(*)::int as count from public.moonbridge_migrations");
-    assert.equal(count.rows[0].count, 32);
+    assert.equal(count.rows[0].count, 33);
     await check.end();
     pass("controlled baseline repair");
   }

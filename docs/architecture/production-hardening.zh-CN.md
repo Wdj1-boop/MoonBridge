@@ -51,7 +51,8 @@
 - 原生后端 OIDC/JWT 访问令牌验证：`backend/oidc.mbt` 在配置 `MB_OIDC_JWKS_URL` 后对 MCP 生产 bearer JWT 执行本地 RS256 验证（RSASSA-PKCS1-v1_5 + SHA-256，摘要实现位于 `kernel/sha256.mbt`），校验 `iss`、`aud`（支持数组）、`exp`、`nbf`/`iat` 时钟偏移、`scope`（字符串或 `scp` 数组）与 subject/client 声明，并将身份绑定到唯一有效非控制台 Binding；JWKS 经既有出站 DNS 校验与地址钉扎拉取，支持有界缓存与失败宽限、未知 kid 刷新、重复 kid/非 RSA/弱密钥（<2048 位）失败关闭；未配置时保持 RFC 7662 内省默认路径。回归位于 `backend/oidc_wbtest.mbt`（含本地 JWKS 夹具、签名篡改、过期/未生效、算法混淆、缓存与宽限窗口、URL 策略与配置边界）与 `kernel/sha256_wbtest.mbt`。
 - 审计归档离线校验、保留策略与到期清理：发布包新增原生工具 `apps/audit-verify`（Windows `audit-verify.exe`，容器 `/app/audit-verify`），无需数据库或外部加密库即可核对归档 JSONL 的 SHA-256/行数/事件字段与跨运行序号链，校验 `pendingSeq` 与乱序补归档不丢失，评估经审批的保留期与法律保全策略（全局、按运行、按时间窗），并以 `--apply` 在完整校验通过后原子写入 `purge-<runId>.json` 回执再清理到期归档文件；回执将已清理运行的序号集合留在链核验中。实现与 11 项回归位于 `apps/audit-verify/`，操作流程与清单导出 SQL 见 `deploy/README.md`。
 - 运行告警与容量评估、W3C Trace Context 传播：授权的原生 `/api/v1/metrics` 在原有指标上新增 `oldestQueuedAgeSeconds`/`oldestUnknownAgeSeconds`、`alerts`、`alertSummary` 与 `alertThresholds`，按死信、未决时长、审计归档失败（critical）以及陈旧 Worker、outbox 积压、未决数量、队列时长（warning）进行确定性评估；七项阈值经 `MB_ALERT_*` 配置并要求正整数且在边界内，非法配置以 `ALERT_CONFIG_INVALID` 失败关闭而非静默放宽。所有 API 响应新增 W3C `traceparent`：合法上游上下文沿用 trace-id 与采样标志并签发新 span-id，非法或缺失输入生成新的非零 root 上下文。回归位于 `backend/alerts_wbtest.mbt` 与 `backend/trace_context_wbtest.mbt`。
-- 当前 MoonBit 自动化回归：`moon test --target wasm kernel` 40 项、`moon test --target native kernel backend` 103 项、`apps/core-demo` 2 项、`apps/audit-verify` 11 项；出站 DNS 解析校验与地址钉扎的 6 项回归位于 `backend/outbound_dns_wbtest.mbt`，OAuth introspection 地址策略与钉扎回归位于 `backend/oauth_wbtest.mbt` 与 `backend/url_policy_wbtest.mbt`，AI/RAG/MCP 红队基线 6 项位于 `backend/ai_redteam_wbtest.mbt`，运行告警与 traceparent 回归 8 项位于 `backend/alerts_wbtest.mbt` 与 `backend/trace_context_wbtest.mbt`。
+- 外部告警 Webhook 通道：配置 `MB_ALERT_WEBHOOK_URL` 与 `MB_ALERT_WEBHOOK_TOKEN` 后，Worker 每 30 秒复用同一份指标快照与阈值评估，将 firing 告警通过既有出站 DNS 校验与地址钉扎的 HTTPS 传输推送至企业告警通道（test 模式允许显式端口回环 HTTP 夹具）；状态持久化在 `bridge.alert_deliveries`（迁移 `033`），按告警活动期用 `notificationId` 去重，失败按 30/60/120/240/480 秒有界退避重试 5 次，解除后再次触发生成新的通知 ID，`/api/v1/metrics` 返回 `alertDeliveries` 投递计数。地址、Token 或查询串/片段/回环/链路本地/元数据目标非法时 Worker 启动失败 `ALERT_WEBHOOK_CONFIG_INVALID`。回归位于 `backend/alert_dispatch_wbtest.mbt`。
+- 当前 MoonBit 自动化回归：`moon test --target wasm kernel` 40 项、`moon test --target native kernel backend` 106 项、`apps/core-demo` 2 项、`apps/audit-verify` 11 项；出站 DNS 解析校验与地址钉扎的 6 项回归位于 `backend/outbound_dns_wbtest.mbt`，OAuth introspection 地址策略与钉扎回归位于 `backend/oauth_wbtest.mbt` 与 `backend/url_policy_wbtest.mbt`，AI/RAG/MCP 红队基线 6 项位于 `backend/ai_redteam_wbtest.mbt`，运行告警与 traceparent 回归 8 项位于 `backend/alerts_wbtest.mbt` 与 `backend/trace_context_wbtest.mbt`，外部告警 Webhook 配置、载荷、退避与投递回归 3 项位于 `backend/alert_dispatch_wbtest.mbt`。
 
 ### 尚未完成，不得视为生产能力
 
@@ -59,7 +60,7 @@
 - MoonBit 与 Web 运行期统一策略决策点（WASM PDP）及生产环境跨语言一致性验收。
 - 更多外部业务系统的专用补偿契约与目标环境验证。
 - 完整多租户数据面迁移、KMS/Vault 和目标环境高可用、渗透、容量与容灾验收。
-- 通用语义规划器、KMS/Vault、审计防篡改、完整可观测性（已落地运行告警阈值评估、容量年龄指标与 W3C traceparent 传播，缺 OTel SDK/导出与外部告警通道）和生产部署验收。
+- 通用语义规划器、KMS/Vault、审计防篡改、完整可观测性（已落地运行告警阈值评估、容量年龄指标、W3C traceparent 传播与外部告警 Webhook，缺 OTel SDK/导出、容量压测与备份恢复自动演练）和生产部署验收。
 
 ## 1. 设计原则
 
@@ -495,7 +496,7 @@ GET  /api/runs/:id/timeline
 - [x] DNS/IP 网络策略：出站 URL 静态主机/IP 分类（云元数据、回环、链路本地、私网/保留地址拦截）加上 DNS 解析结果校验与地址钉扎（`backend/outbound_dns.mbt`）：连接前解析 A/AAAA，全部地址都必须落在该目标类别允许的暴露面内，并以自定义 tunnel 直连已验证地址防止 DNS 重绑定，解析失败、混合答案与超时均失败关闭。OAuth introspection 仍为运维环境变量未纳入。
 - [x] 审计哈希链与在线完整性验证。
 - [x] 审计归档、保留策略与离线校验：`deploy/audit-archive.mjs` 负责增量归档与乱序补归档；`apps/audit-verify` 离线核对归档文件摘要、事件字段与跨运行序号链（含清理回执），执行经审批的保留期/法律保全策略评估，并在校验通过后以回执方式清理到期归档文件。源库审计行保留并在在线完整性验证中覆盖。
-- [ ] OpenTelemetry、告警、容量、备份恢复。运行告警阈值评估（`/api/v1/metrics` 的 `alerts`/`alertSummary`/`alertThresholds`）、队列与未决时长指标和 W3C `traceparent` 传播已落地；OTel SDK/导出、外部告警通道、容量压测与备份恢复自动演练仍待完成。
+- [ ] OpenTelemetry、告警、容量、备份恢复。运行告警阈值评估（`/api/v1/metrics` 的 `alerts`/`alertSummary`/`alertThresholds`）、队列与未决时长指标、W3C `traceparent` 传播、外部告警 Webhook（持久化去重、有界重试、失败关闭配置与 `alertDeliveries` 指标）已落地；OTel SDK/导出、容量压测与备份恢复自动演练仍待完成。
 - [ ] AI/RAG/MCP 专项评测与红队测试（本地不可信上下文隔离、提示词注入、计划越权、MCP 权限裁剪与分片完整性红队基线已纳入回归；真实模型供应商与外部 MCP 客户端评测待补）。
 
 ### 阶段 D：规模化与产品化

@@ -219,6 +219,8 @@ pub async fn worker() -> Unit {
     503,
     "MODE_REQUIRED",
   )
+  ignore(alert_thresholds())
+  ignore(alert_webhook_config())
   check(
     env("MB_MODE") != "production" || connector_url_valid(env("MB_ERP_URL")),
     503,
@@ -246,28 +248,41 @@ pub async fn worker() -> Unit {
   }
   log_event("worker.start", s(settings(), "installation"))
   let workerId = env("MB_WORKER_ID", fallback="worker-" + uuid())
-  let mut lastHeartbeat = 0UL
-  let mut last_notify = 0UL
-  while true {
-    if @env.now() - lastHeartbeat > 5000UL {
-      ignore(db("insert into bridge.worker_heartbeats(id,version,seen_at) values($1::jsonb->>'id',$1::jsonb->>'version',now()) on conflict(id) do update set version=excluded.version,seen_at=now()", args={ "id": workerId, "version": env("MB_BUILD_VERSION", fallback="1.0.0") }))
-      lastHeartbeat = @env.now()
-    }
-    if @env.now() - last_notify > 30000UL {
-      notify_overdue() catch {
-        _ => log_event("notify.failed", "store")
+  @async.with_task_group(group => {
+    // Alert delivery runs independently so a slow webhook endpoint cannot
+    // delay task claiming or lease heartbeats.
+    group.spawn_bg(no_wait=true, () => {
+      while true {
+        alert_dispatch_tick() catch {
+          Reject(_, code) => log_event("alert.dispatch.error", code)
+          _ => log_event("alert.dispatch.error", "INTERNAL")
+        }
+        @async.sleep(30000)
       }
-      last_notify = @env.now()
-    }
-    tick() catch {
-      Reject(_, code) => {
-        log_event("worker.error", code)
-        @async.sleep(500)
+    })
+    let mut lastHeartbeat = 0UL
+    let mut last_notify = 0UL
+    while true {
+      if @env.now() - lastHeartbeat > 5000UL {
+        ignore(db("insert into bridge.worker_heartbeats(id,version,seen_at) values($1::jsonb->>'id',$1::jsonb->>'version',now()) on conflict(id) do update set version=excluded.version,seen_at=now()", args={ "id": workerId, "version": env("MB_BUILD_VERSION", fallback="1.0.0") }))
+        lastHeartbeat = @env.now()
       }
-      _ => {
-        log_event("worker.error", "INTERNAL")
-        @async.sleep(1000)
+      if @env.now() - last_notify > 30000UL {
+        notify_overdue() catch {
+          _ => log_event("notify.failed", "store")
+        }
+        last_notify = @env.now()
+      }
+      tick() catch {
+        Reject(_, code) => {
+          log_event("worker.error", code)
+          @async.sleep(500)
+        }
+        _ => {
+          log_event("worker.error", "INTERNAL")
+          @async.sleep(1000)
+        }
       }
     }
-  }
+  })
 }
