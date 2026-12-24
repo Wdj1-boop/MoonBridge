@@ -58,12 +58,24 @@
 
 四个开关互相独立，可在同一次请求中提交任意字段组合；状态保存在 `bridge.settings`（迁移 `032`），每次变更都会写入审计事件。
 
+## 备份恢复自动演练
+
+`apps/backup-drill`（发布包内为 `backup-drill` / `backup-drill.exe`）提供跨平台、隔离的备份恢复自动演练：要求 `PGHOST` 为回环地址，创建两个随机临时库，对源库连续迁移两次并核对幂等，注册 reviewer 并开启写入，生成 custom 格式备份并校验 `PGDMP` 头与 SHA-256，验证归档可读后以单事务还原并核对 `bindings`、`events`、`definitions`、迁移台账与 `writes=false`，最后始终尝试删除临时库和临时备份文件。
+
+```powershell
+$env:PGHOST='127.0.0.1'
+# 设置 PGPORT/PGUSER，并通过受保护的 PGPASSFILE 或进程环境提供密码
+backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enroll.sql
+```
+
+工具只输出一行 `moonbridge-backup-drill-report/1` JSON 报告，报告与失败摘要不包含密码等已知秘密值；`verify=PASS` 且退出码 0 表示演练与清理均成功，清理失败也视为失败。每个命令步骤默认 600 秒超时，可用 `--step-timeout-seconds`（30–3600）调整。该工具用于在隔离测试集群或 CI 定期执行并留存证据，不能替代生产环境的加密备份、WAL 归档、异地保存与 RPO/RTO 验收。
+
 ## 运行注意事项
 
 - outbox 是至少一次投递，消费者按 `eventId` 去重。
 - dead_letter 必须人工处理，不能直接清空或直接改库：先用 `GET /api/v1/outbox?status=dead` 核对，再在修复下游后通过 `POST /api/v1/outbox/{eid}/retry` 重放，并保留 `outbox.view`/`outbox.retry` 审计。
 - 审计链验证失败时停止依赖相关证据自动决策。
-- 上线前还需 IdP/JWKS 故障演练、KMS 密钥轮换、数据库与队列高可用、备份恢复、容量压测、SSRF/提示词注入测试，以及完整多租户隔离验收。
+- 上线前还需 IdP/JWKS 故障演练、KMS 密钥轮换、数据库与队列高可用、在目标环境按计划执行 `apps/backup-drill` 备份恢复演练并记录 RTO/RPO、容量压测、SSRF/提示词注入测试，以及完整多租户隔离验收。
 
 
 组织层级、岗位角色、批量授权和审批的操作说明见[工业级组织与权限模型](industrial-iam.zh-CN.md)。生产旧版敏感授权接口会返回 `IAM_APPROVAL_REQUIRED`，必须使用新审批流程。

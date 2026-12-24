@@ -40,6 +40,7 @@ moon test --target wasm kernel
 moon test --target wasm apps/core-demo
 moon test --target native kernel backend
 moon test --target native apps/core-demo
+moon test --target native apps/backup-drill
 moon build --target native --release apps/api apps/worker
 npm --prefix apps/console ci
 npm --prefix apps/console run build
@@ -146,7 +147,7 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 - 需要停写时先在运行监控关闭开关或由管理员执行 UPDATE bridge.settings SET writes=false,revision=revision+1。已发送的命令仍要查证。切勿直接删除未知单、变更命令号或用另一张申请替代未决命令。暂停时保持只读查证凭证有效。
 - 事件发件箱按 eventId 去重，最多八次投递。未认领与超时工单按最近更新时间阈值 15 分钟、60 分钟产生事件。另行将死信、未决时长和归档失败接入企业告警。发件箱在 Worker 空闲时处理，持续高负载下要监控积压。
 - 修复接收端后使用运维接口处置死信：`GET /api/v1/outbox?status=dead`（需要 console 身份与 `operate` 权限，支持 `status=dead|pending|delivered`、`before` 序号游标与 `limit` 1–200，默认 dead/50）核对事件与尝试次数，再以 `POST /api/v1/outbox/{eid}/retry`（空对象请求体与幂等键）重放单个已核实的死信；接口只重置 `dead=false`、`attempts=0`、`lease=null`、`due=now()`，保留事件本体并记录 `outbox.retry` 审计事件，已投递返回 `OUTBOX_ALREADY_DELIVERED`（409）、非死信返回 `OUTBOX_NOT_DEAD`（409）、不存在返回 404，读取记录 `outbox.view` 审计事件。重发事件不能用于重发 ERP 命令。证据归档与保留按客户审批的期限执行。没有独立归档时本地审计不能抵御数据库特权管理员篡改。
-- 用 deploy/backup.ps1 -Destination 新文件路径生成逻辑备份并校验目录。正式备份还需企业配置 WAL 归档、异地加密和恢复点监控。恢复时先隔离 Worker，在新空库执行 pg_restore --single-transaction --exit-on-error --no-owner，恢复授权角色，先停写，再按 ERP 流水对比恢复点前后命令。无法核实的范围继续冻结。不要在执行进程运行时覆盖业务库。
+- 用 deploy/backup.ps1 -Destination 新文件路径生成逻辑备份并校验目录。正式备份还需企业配置 WAL 归档、异地加密和恢复点监控。恢复时先隔离 Worker，在新空库执行 pg_restore --single-transaction --exit-on-error --no-owner，恢复授权角色，先停写，再按 ERP 流水对比恢复点前后命令。无法核实的范围继续冻结。不要在执行进程运行时覆盖业务库。跨平台自动演练可使用发布包内的 `backup-drill`（见下文“备份恢复自动演练”），它只允许回环测试集群并自动清理临时数据库与备份文件。
 - 发布失败时停写、停止新 Worker，回到上一个已验证的 API、Worker 和配套页面。检查数据库前后兼容性与未决流水，不能只回滚二进制就重新提交。旧版演示库与新库不能互相代替。
 
 
@@ -211,6 +212,24 @@ select jsonb_build_object(
 
 > 注意：归档目录必须由单写者串行运行 `deploy/audit-archive.mjs`，与工具假定的一致序号链匹配；本地摘要链与离线校验只能证明一致性与可审计性，不能抵御对归档存储有写权限的管理员篡改，生产仍需只写/异地存储与独立校验。源库 `bridge.events` 审计行不在本工具中删除，在线完整性验证继续覆盖它们。
 
+## 备份恢复自动演练
+
+`backup-drill` 是发布包内经 CI 构建与单测的跨平台原生演练工具（Windows 为 `backup-drill.exe`）。它只面向回环测试集群：要求 `PGHOST` 为 `127.0.0.1`、`localhost` 或 `::1`，拒绝其他任何主机；只会创建并在结束时删除两个随机命名的临时数据库（`mb_drill_<random>`、`mb_restore_<random>`），不会连接或修改既有数据库。运行需要 `psql`、`pg_dump`、`pg_restore` 与 `node` 在 `PATH` 上，以及对应测试库的创建/删除权限。
+
+```powershell
+$env:PGHOST='127.0.0.1'
+$env:PGPORT='5432'
+$env:PGUSER='postgres'
+# 由受保护的 PGPASSFILE 或进程环境提供测试数据库密码
+.\backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enroll.sql
+# 或从仓库直接运行：
+moon run --target native apps/backup-drill -- --root .
+```
+
+每个步骤都有独立超时（`--step-timeout-seconds`，默认 600，范围 30–3600）。演练流程：创建两个临时库 → 对源库连续执行两次正式迁移并核对首次全量应用、第二次 0 应用（幂等） → 注册 reviewer 身份并开启写入 → `pg_dump --format=custom` 备份并核对 `PGDMP` 头、字节数与 SHA-256 → `pg_restore --list` 验证归档可读 → `--single-transaction --exit-on-error` 还原到第二个临时库并记录耗时 → 关闭写入并核对 `bridge.bindings=1`、`bridge.events=1`、`definitions>=5`、迁移台账条数等于本地迁移文件数且 `writes=false`。无论成功或失败都会尽力删除两个临时库及临时备份文件；清理失败同样使演练失败。
+
+工具只向标准输出打印一行 JSON 报告（`moonbridge-backup-drill-report/1`），`verify` 为 `PASS` 且退出码 0 才表示备份恢复与清理均成功；失败时包含 `failedStep`、`errors` 与 `cleanup.errors`，错误摘要会去掉控制字符、截断并替换环境中的密码/令牌等已知秘密值，不输出 `PGPASSWORD` 等凭据。演练结果可作为变更或发布审批证据保存；真实生产备份仍必须使用企业加密备份、WAL 归档与异地存储并按计划执行。
+
 ## 定义迁移与离线契约兼容检查
 
 `definition-migrate` 是发布包内经 CI 构建与单测的原生离线工具，不连接数据库、不读取业务凭据，只处理导出的定义 JSON 文件；导入与发布仍必须走现有的 `POST /api/v1/definitions` 草稿、校验、独立审核和发布流程（至少需要独立审核人，工具不会替人批准，也不会自动发布）。
@@ -225,4 +244,4 @@ select jsonb_build_object(
 - 官方 `remote-worker` 镜像默认不启用 SQL*Plus。`t100_metadata` 实时 Oracle 扫描只应在自定义安装并明确启用 SQL*Plus 的 Worker 中使用（`MB_T100_SQLPLUS_ENABLED=1`）；官方容器请使用元数据 JSON、WSDL 或 T100 适配器。连接参数和密码禁止换行及其他控制字符，错误摘要会脱敏。
 - 迁移 SQL 与迁移台账在同一事务中提交。若历史部署在首次迁移阶段中断，可在明确确认数据库后使用 `MB_MIGRATE_REPAIR=1` 和匹配的 `MB_MIGRATE_EXPECT_DATABASE` 执行受控修复；远程数据库还必须显式设置 `MB_MIGRATE_ALLOW_REMOTE=yes`。
 - 审计归档同时保存最大序号和未归档序号集合。乱序提交的事务会留在待归档集合中，后续运行继续补归档，不会因最大序号提前推进而静默丢失。
-- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe`、`definition-migrate.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。
+- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe`、`definition-migrate.exe`、`backup-drill.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。

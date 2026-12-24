@@ -1,0 +1,14 @@
+import {
+  "moonbridge/core/kernel",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "moonbitlang/core/random",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")
