@@ -1159,7 +1159,18 @@ paths:
           application/json:
             schema:
               type: object
-              additionalProperties: true
+              additionalProperties: false
+              properties:
+                writes:
+                  type: boolean
+                stopNewTasks:
+                  type: boolean
+                stopNewDryrun:
+                  type: boolean
+                capabilityWriteKills:
+                  type: array
+                  items:
+                    type: string
   /api/v1/rag/documents/delete:
     post:
       responses:

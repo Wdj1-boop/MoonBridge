@@ -374,6 +374,16 @@ async function main() {
     css = index.match(/href="(\/assets\/[\w-]+\.css)"/)?.[1];
   if (!js || !css) throw Error("Missing console build assets");
   const { tokens, dbPassword } = await provision();
+  // Each isolated smoke phase is an independent acceptance suite. Do not let the
+  // preceding suite consume the next suite's per-minute request budget.
+  const resetIsolatedSmokeLimits = async () => {
+    if (!isolated) return;
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ host, port: pgPort, database, user: "mbtest", password: secret("dbpass"), ssl: false });
+    await client.connect();
+    try { await client.query("delete from bridge.limits"); }
+    finally { await client.end(); }
+  };
   const shared = {
     ...env,
     PGHOST: host,
@@ -448,7 +458,9 @@ async function main() {
         const { smoke, modelSmoke } = await import("./local-smoke.mjs");
         const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
         await smoke(origin);
+        await resetIsolatedSmokeLimits();
         await modelSmoke(origin);
+        await resetIsolatedSmokeLimits();
         await enterpriseSmoke(origin);
         stop();
       }

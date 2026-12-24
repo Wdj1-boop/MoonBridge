@@ -169,10 +169,31 @@ fn save_middleware(a : Json, b : Json) -> Json raise {
   check(!url.contains("@") && !url.contains("#") && !url.contains("\u0000"), 422, "MIDDLEWARE_URL_INVALID")
   if kind == "embedding" {
     check(valid_model_url(url, "openai-compatible"), 422, "MIDDLEWARE_URL_INVALID")
-  } else if env("MB_MODE") == "production" {
-    check(url.has_prefix("https://") || url.has_prefix("rediss://") || url.has_prefix("amqps://"), 422, "MIDDLEWARE_TLS_REQUIRED")
+  } else {
+    let schemes = match kind {
+      "postgresql" => ["postgresql://", "postgres://"]
+      "mysql" => ["mysql://"]
+      "mongodb" => ["mongodb://"]
+      "redis" => ["redis://", "rediss://"]
+      "rabbitmq" => ["amqp://", "amqps://"]
+      "kafka" => ["kafka://"]
+      "zookeeper" => ["zookeeper://"]
+      "etcd" => ["etcd://", "http://", "https://"]
+      _ => ["http://", "https://"]
+    }
+    check(schemes.iter().any(scheme => url.has_prefix(scheme)), 422, "MIDDLEWARE_URL_INVALID")
+    if env("MB_MODE") == "production" {
+      let secure = match kind {
+        "redis" => url.has_prefix("rediss://")
+        "rabbitmq" => url.has_prefix("amqps://")
+        "etcd" => url.has_prefix("https://") || url.has_prefix("etcd://")
+        _ => url.has_prefix("https://") || !url.has_prefix("http://")
+      }
+      check(secure, 422, "MIDDLEWARE_TLS_REQUIRED")
+    }
   }
   if kind == "embedding" { ignore(required(b, "model", limit=190)) }
+  check(get(b, "settings") is Object(_), 422, "MIDDLEWARE_SETTINGS_INVALID")
   check(get(b, "enabled") is True || get(b, "enabled") is False, 422, "INVALID_CONTROL")
   let id = if s(b, "id").is_empty() { kind + "-" + uuid() } else { s(b, "id") }
   let old = if s(b, "id").is_empty() { @json.null } else { db("select to_jsonb(m) from bridge.middleware_configs m where id=$1::jsonb->>'id'", args={ "id": id }) }
@@ -217,14 +238,14 @@ fn embedding_config() -> Json raise {
 }
 
 ///|
-fn tcp_endpoint(url : String, defaultPort : Int32) -> (String, Int32) raise {
+fn tcp_endpoint(url : String, defaultPort : Int32) -> (String, String, Int32) raise {
   let scheme = url.split("://").to_array()
   check(scheme.length() == 2, 422, "MIDDLEWARE_URL_INVALID")
   let path = scheme[1].split("/").to_array()
   let hostPort = path[0].split(":").to_array()
   check(!hostPort[0].is_empty(), 422, "MIDDLEWARE_URL_INVALID")
   let port = if hostPort.length() > 1 { @string.parse_int(hostPort[1]) } else { defaultPort }
-  (hostPort[0].to_owned(), port)
+  (scheme[0].to_owned(), hostPort[0].to_owned(), port)
 }
 
 ///|
@@ -244,16 +265,36 @@ async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
   let kind = s(config, "kind")
   let healthy = try {
     @async.with_timeout(6000, () => {
-      if kind == "redis" || kind == "rabbitmq" {
-        let endpoint = tcp_endpoint(s(config, "url"), if kind == "redis" { 6379 } else { 5672 })
-        let conn = @socket.Tcp::connect_to_host(endpoint.0, port=endpoint.1.to_uint16())
-        conn.close()
+      if ["redis", "rabbitmq", "postgresql", "mysql", "mongodb", "kafka", "zookeeper", "etcd"].contains(kind) {
+        let defaultPort = match kind {
+          "redis" => 6379
+          "rabbitmq" => 5672
+          "postgresql" => 5432
+          "mysql" => 3306
+          "mongodb" => 27017
+          "kafka" => 9092
+          "zookeeper" => 2181
+          "etcd" => 2379
+          _ => 0
+        }
+        let (scheme, host, port) = tcp_endpoint(s(config, "url"), defaultPort)
+        let candidates = resolve_outbound_candidates(OutboundService, secured_scheme(scheme), host, port.to_uint16())
+        let mut connected = false
+        for addr in candidates {
+          let conn = @socket.Tcp::connect(addr) catch { _ => continue }
+          conn.close()
+          connected = true
+          break
+        }
+        check(connected, 502, "OUTBOUND_CONNECT_FAILED")
         true
       } else if kind == "embedding" {
-        let conn = @http.post_stream(embedding_endpoint(s(config, "url")), headers={
+        let url = embedding_endpoint(s(config, "url"))
+        let proxy = outbound_proxy(OutboundModel, url)
+        let conn = @http.post_stream(url, headers={
           "Content-Type": "application/json",
           "Authorization": "Bearer " + s(config, "token"),
-        })
+        }, proxy~)
         defer conn.close()
         conn.write(@utf8.encode(({ "model": s(config, "model"), "input": ["health"] } : Json).stringify()))
         let response = conn.end_request()
@@ -263,7 +304,9 @@ async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
         !arr(get(payload, "data")).is_empty()
       } else {
         let suffix = if kind == "qdrant" { "/collections" } else if kind == "nacos" { "/nacos/v1/console/health/readiness" } else { "/" }
-        let (response, body) = @http.get(s(config, "url") + suffix)
+        let url = s(config, "url") + suffix
+        let proxy = outbound_proxy(OutboundService, url)
+        let (response, body) = @http.get(url, proxy~)
         ignore(body)
         if kind == "minio" { response.code < 500 } else { response.code == 200 }
       }

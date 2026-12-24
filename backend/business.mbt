@@ -175,6 +175,7 @@ fn preview(
   let code = required(b, "capability")
   check(code == "crm.customer_note_update", 422, "UNSUPPORTED_WRITE")
   need(a, code)
+  enforce_control(settings(), "dryrun", code)
   let d = definition(code)
   let input = get(b, "input")
   exact(input, ["customerId", "note"])
@@ -244,8 +245,9 @@ fn validate_commit(r : Json) -> Unit raise {
   verify_saved_preview(r)
   ignore(authorized(r))
   let cfg = settings()
+  enforce_control(cfg, "commit", s(r, "capability"))
   check(
-    flag(cfg, "writes") && env("MB_WRITE_CONTRACT") == "verified",
+    env("MB_WRITE_CONTRACT") == "verified",
     409,
     "WRITE_PAUSED",
   )

@@ -15,6 +15,7 @@ import { ContextService } from './domain/conversations/context-service.mjs';
 import { ToolService } from './domain/tools/tool-service.mjs';
 import { ConversationService } from './domain/conversations/conversation-service.mjs';
 import { AccessControlService } from './domain/identity/access-control.mjs';
+import { SecurityFacade } from './domain/identity/security-facade.mjs';
 import { IamService } from './domain/identity/iam-service.mjs';
 import { IndustrialIamService } from './domain/identity/industrial-iam-service.mjs';
 import { AgentRoutingService } from './domain/agents/agent-routing-service.mjs';
@@ -49,30 +50,33 @@ export async function createApplication(options = {}) {
   const middleware = new MiddlewareManager(config, store);
   try { await middleware.init(); } catch (error) { await store.close(); throw error; }
   const access = new AccessControlService(store); await access.init();
-  const iam = new IamService(store, access);
   const permissions = new PermissionService(store);
-  const industrial = new IndustrialIamService(store, access, permissions, iam); access.industrial = industrial; permissions.industrial = industrial; await industrial.init();
-  const interfaceAdmin = new InterfaceAdminService(store, permissions, config, access);
+  const security = new SecurityFacade({ store, access, permissions, tenantId: config.security.tenantId ?? 'default' });
+  // All management and data-plane authorization goes through the canonical facade;
+  // domain services receive it in place of the raw policy engines.
+  const iam = new IamService(store, security);
+  const industrial = new IndustrialIamService(store, security, security, iam); security.industrial = industrial; await industrial.init();
+  const interfaceAdmin = new InterfaceAdminService(store, security, config, security);
   const auth = new AuthService(store, middleware.cache, { ...config.auth, tenantMode: config.security.tenantMode, tenantId: config.security.tenantId });
   const vector = new VectorService(store, middleware);
-  const gateway = new GatewayService(store, permissions, vector, config);
+  const gateway = new GatewayService(store, security, vector, config);
   const providerRegistry = new ModelProviderService(store, config);
   await providerRegistry.ensureConfiguredProvider(config.agentModel);
-  const knowledge = new KnowledgeService(store, middleware, providerRegistry, config, access);
+  const knowledge = new KnowledgeService(store, middleware, providerRegistry, config, security);
   const models = new AgentModelService(config, middleware, store, providerRegistry);
-  const tools = new ToolService(store, gateway, config, access);
+  const tools = new ToolService(store, gateway, config, security);
   const context = new ContextService(store, config, models);
   const importer = new InterfaceImportService(store, config);
   const registry = new AgentRegistry(store, models);
-  const operations = new WriteOperationService(store, gateway, registry, access, config.operations);
+  const operations = new WriteOperationService(store, gateway, registry, security, config.operations);
   const orchestrator = new TaskOrchestrator(store, gateway, middleware, registry, models, config.orchestration.worker);
-  const router = new AgentRoutingService(store, knowledge, access, config.orchestration);
-  const mcp = new McpService(config, access);
-  const capabilities = new CapabilityService(store, access, permissions, knowledge, mcp, tools, models);
+  const router = new AgentRoutingService(store, knowledge, security, config.orchestration);
+  const mcp = new McpService(config, security);
+  const capabilities = new CapabilityService(store, security, security, knowledge, mcp, tools, models);
   const integrationAuth = new IntegrationAuthService(store, providerRegistry, config); await integrationAuth.init();
-  const integrations = new IntegrationService(store, gateway, integrationAuth, access, router, models, config);
+  const integrations = new IntegrationService(store, gateway, integrationAuth, security, router, models, config);
   const setupProgress = new SetupProgressService(store, middleware, databaseStatus);
-  const conversation = new ConversationService(store, knowledge, context, tools, registry, models, gateway, config, access, router, mcp, capabilities, integrations);
+  const conversation = new ConversationService(store, knowledge, context, tools, registry, models, gateway, config, security, router, mcp, capabilities, integrations);
   const logs = [];
   const log = (entry) => { logs.push({ at: now(), ...entry }); if (logs.length > 100) logs.shift(); if (!options.silent) console.log(`[moonbridge] ${entry.message}`, entry.detail ?? ''); };
   orchestrator.onError = error => log({ message: 'Durable worker execution failed', detail: error.message });
@@ -85,7 +89,7 @@ export async function createApplication(options = {}) {
   try { await vector.indexAll(); } catch (error) { log({ message: 'Vector index initialization degraded', detail: error.message }); databaseStatus.vectorIndexError = error.message; }
   await orchestrator.init();
 
-  const api = createApiRouter({ config, store, middleware, access, iam, industrial, permissions, auth, gateway, operations, providerRegistry, knowledge, models, tools, context, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs, setupProgress });
+  const api = createApiRouter({ config, store, middleware, access: security, iam, industrial, permissions: security, security, auth, gateway, operations, providerRegistry, knowledge, models, tools, context, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs, setupProgress });
 
   const publicRoot = path.join(projectRoot, 'apps', 'web', 'public');
   const server = http.createServer(async (request, response) => {
@@ -112,7 +116,7 @@ export async function createApplication(options = {}) {
     }
   });
   return {
-    server, config, runtimeConfig, store, middleware, permissions, interfaceAdmin, access, iam, industrial, gateway, operations, registry, orchestrator, knowledge, conversation, tools, router, mcp, capabilities, integrations, integrationAuth, databaseStatus, setupProgress,
+    server, config, runtimeConfig, store, middleware, security, permissions: security, interfaceAdmin, access: security, iam, industrial, gateway, operations, registry, orchestrator, knowledge, conversation, tools, router, mcp, capabilities, integrations, integrationAuth, databaseStatus, setupProgress,
     async start() { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(config.server.port, config.server.host, resolve); }); return server.address(); },
     async close() { await new Promise(resolve => server.listening ? server.close(resolve) : resolve()); await orchestrator.close(); await conversation.close(); await knowledge.close(); await middleware.close(); await store.close(); },
   };

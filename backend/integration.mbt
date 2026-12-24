@@ -338,10 +338,11 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
   let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
   let token = s(row, "credential")
+  let proxy = outbound_proxy(OutboundService, url)
   let conn = if s(row, "auth_type") == "bearer" {
-    @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token })
+    @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
   } else {
-    @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json" })
+    @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json" }, proxy~)
   }
   defer conn.close()
   if s(row, "method") == "POST" { conn.write(@utf8.encode(transportBody.stringify())) }

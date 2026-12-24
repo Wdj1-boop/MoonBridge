@@ -24,8 +24,7 @@ async fn introspect(req : @http.RequestHeader) -> Json {
   let issuer = env("MB_ISSUER")
   check(
     issuer.has_prefix("https://") &&
-    url.has_prefix("https://") &&
-    !url.contains("@") &&
+    oauth_introspect_url_valid(url) &&
     env("MB_INTROSPECT_SECRET").length() >= 16,
     503,
     "OAUTH_UNAVAILABLE",
@@ -39,10 +38,11 @@ async fn introspect(req : @http.RequestHeader) -> Json {
   )
   let info = try {
     @async.with_timeout(4000, () => {
+    let proxy = outbound_proxy(OutboundService, url)
     let conn = @http.post_stream(url, headers={
       "Authorization": "Basic " + basic,
       "Content-Type": "application/x-www-form-urlencoded",
-    })
+    }, proxy~)
     defer conn.close()
     conn.write(@utf8.encode("token=" + @percent.encode(h[7:])))
     let response = conn.end_request()

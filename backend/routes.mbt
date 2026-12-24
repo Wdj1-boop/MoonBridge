@@ -82,6 +82,7 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
         ") identities",
         args={ "subject": s(a, "subject") },
       )
+      let cfg = settings()
       {
         "name": s(a, "subject"),
         "client": s(a, "client"),
@@ -90,8 +91,9 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
         "rights": rights.filter(x => allowed(a, x)),
         "capabilities": catalog(a),
         "model": model_config_view(a, false),
-        "writes": flag(settings(), "writes") &&
+        "writes": flag(cfg, "writes") &&
         env("MB_WRITE_CONTRACT") == "verified",
+        "controls": control_view(cfg),
         "setupRequired": allowed(a, "catalog") && !setup_complete(),
       }
     }
@@ -115,7 +117,7 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
       console_only(a)
       need(a, "operate")
       db(
-        "select jsonb_build_object('states',(select jsonb_object_agg(state,c) from(select state,count(*) c from bridge.resources group by state)t),'deadLetters',(select count(*) from bridge.outbox where dead),'oldestQueued',(select min(created) from bridge.resources where state='QUEUED'),'oldestUnknown',(select min(updated) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'unresolved',(select count(*) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'outboxBacklog',(select count(*) from bridge.outbox where delivered is null and not dead),'workers',(select coalesce(jsonb_agg(to_jsonb(w) order by id),'[]') from bridge.worker_heartbeats w),'staleWorkers',(select count(*) from bridge.worker_heartbeats where seen_at<now()-interval '15 seconds'),'auditArchiveFailures',(select count(*) from bridge.audit_archive_runs where status='FAILED' and finished>now()-interval '24 hours'),'lastAuditArchive',(select to_jsonb(a) from bridge.audit_archive_runs a order by started desc limit 1),'writes',(select writes from bridge.settings))",
+        "select jsonb_build_object('states',(select jsonb_object_agg(state,c) from(select state,count(*) c from bridge.resources group by state)t),'deadLetters',(select count(*) from bridge.outbox where dead),'oldestQueued',(select min(created) from bridge.resources where state='QUEUED'),'oldestUnknown',(select min(updated) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'unresolved',(select count(*) from bridge.resources where state in ('UNKNOWN','MANUAL_REQUIRED')),'outboxBacklog',(select count(*) from bridge.outbox where delivered is null and not dead),'workers',(select coalesce(jsonb_agg(to_jsonb(w) order by id),'[]') from bridge.worker_heartbeats w),'staleWorkers',(select count(*) from bridge.worker_heartbeats where seen_at<now()-interval '15 seconds'),'auditArchiveFailures',(select count(*) from bridge.audit_archive_runs where status='FAILED' and finished>now()-interval '24 hours'),'lastAuditArchive',(select to_jsonb(a) from bridge.audit_archive_runs a order by started desc limit 1),'writes',(select writes from bridge.settings),'controls',(select jsonb_build_object('writes',writes,'stopNewTasks',stop_new_tasks,'stopNewDryrun',stop_new_dryrun,'capabilityWriteKills',capability_write_kills,'revision',revision) from bridge.settings))",
       )
     }
     ["history"] => {
@@ -237,12 +239,8 @@ fn command(
     ["controls"] => {
       console_only(a)
       need(a, "operate")
-      check(
-        get(b, "writes") is True || get(b, "writes") is False,
-        422,
-        "INVALID_CONTROL",
-      )
-      if flag(b, "writes") {
+      let update = control_update(b)
+      if flag(update, "writes") {
         check(
           env("MB_WRITE_CONTRACT") == "verified",
           409,
@@ -250,11 +248,20 @@ fn command(
         )
       }
       let cfg = db(
-        "update bridge.settings set writes=($1::jsonb->>'writes')::boolean,revision=revision+1 returning jsonb_build_object('writes',writes,'revision',revision)",
-        args=b,
+        (
+          #|update bridge.settings set
+          #|writes=coalesce(($1::jsonb->>'writes')::boolean,writes),
+          #|stop_new_tasks=coalesce(($1::jsonb->>'stopNewTasks')::boolean,stop_new_tasks),
+          #|stop_new_dryrun=coalesce(($1::jsonb->>'stopNewDryrun')::boolean,stop_new_dryrun),
+          #|capability_write_kills=coalesce($1::jsonb->'capabilityWriteKills',capability_write_kills),
+          #|revision=revision+1
+          #|returning to_jsonb(settings)
+        ),
+        args=update,
       )
-      event(s(a, "subject"), "settings", "writes", details=cfg)
-      cfg
+      let view = control_view(cfg)
+      event(s(a, "subject"), "settings", "writes", details=view)
+      view
     }
     [kind, id, action] => {
       let r = row(id)

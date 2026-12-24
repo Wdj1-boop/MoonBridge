@@ -1,22 +1,16 @@
 ///|
 async fn post(url : String, token : String, body : Json) -> Json {
   check(
-    (
-      url.has_prefix("https://") ||
-      (env("MB_MODE") == "test" && url.has_prefix("http://127.0.0.1:"))
-    ) &&
-    !url.contains("@") &&
-    !url.contains("#") &&
-    !url.contains("?") &&
-    token.length() >= 24,
+    connector_url_valid(url) && token.length() >= 24,
     503,
     "CONNECTOR_CONFIGURATION",
   )
   @async.with_timeout(6000, () => {
+    let proxy = outbound_proxy(OutboundConnector, url)
     let conn = @http.post_stream(url, headers={
       "Content-Type": "application/json",
       "Authorization": "Bearer " + token,
-    })
+    }, proxy~)
     defer conn.close()
     conn.write(@utf8.encode(body.stringify()))
     let res = conn.end_request()
@@ -427,10 +421,11 @@ async fn post_model(config : Json, body : Json) -> Json {
     "MODEL_CONFIGURATION",
   )
   @async.with_timeout(60000, () => {
+    let proxy = outbound_proxy(OutboundModel, url)
     let conn = if token.is_empty() {
-      @http.post_stream(url, headers={ "Content-Type": "application/json" })
+      @http.post_stream(url, headers={ "Content-Type": "application/json" }, proxy~)
     } else {
-      @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token })
+      @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
     }
     defer conn.close()
     conn.write(@utf8.encode(body.stringify()))
@@ -463,10 +458,11 @@ async fn post_model_stream(
     "MODEL_CONFIGURATION",
   )
   @async.with_timeout(120000, () => {
+    let proxy = outbound_proxy(OutboundModel, url)
     let conn = if token.is_empty() {
-      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream" })
+      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream" }, proxy~)
     } else {
-      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + token })
+      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + token }, proxy~)
     }
     defer conn.close()
     conn.write(@utf8.encode(join(body, { "stream": true }).stringify()))

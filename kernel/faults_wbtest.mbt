@@ -382,3 +382,88 @@ test "status query reauthorizes and audit replay remains strictly read-only" {
   expect_response_ok(ok_status)
   assert_true(adapter.status_calls == 0)
 }
+
+///|
+test "crash after downstream response before save reconciles with exactly one write" {
+  let store = make_store()
+  let adapter = make_adapter()
+  let id_gen = SeqIdGen::new()
+  let setup = setup_approved(store, adapter, id_gen, "idem-response-crash-0001", 1500L)
+  let envelope = commit_envelope(
+    "req-response-crash",
+    "idem-response-crash-0001",
+    refund_params(1500L),
+    setup.dry_run_id,
+    setup.base_version,
+    setup.params_hash,
+    Some(setup.approval_id),
+  )
+  let identity = fresh_identity("response-crash-commit")
+  let req = commit_request(
+    setup,
+    identity,
+    "idem-response-crash-0001",
+    1500L,
+    commit_now_ms(),
+  )
+  let receipt = match ok_value(StorePort::commit_transaction(store, req)) {
+    Committed(value) => value
+    Existing(_, _) => {
+      assert_true(false)
+      abort("unreachable")
+    }
+  }
+  let http_req = commit_http_request(setup, envelope, identity, receipt.fence_token)
+  let reply = ok_value(HttpPort::call(adapter, http_req))
+  assert_true(reply.status == 200)
+  assert_true(adapter.commit_calls == 1)
+  assert_true(adapter.business_writes == 1)
+  // The gateway process dies after receiving the APPLIED reply but before it
+  // persists the observation. Only the upstream side effect exists.
+  let crashed = ok_value(StorePort::get_operation(store, setup.operation_id))
+  assert_true(crashed.state == COMMITTING)
+  assert_true(!crashed.original_write_observed)
+  assert_true(crashed.result_json is None)
+  assert_true(crashed.upstream_record_id is None)
+  // A replacement worker reconciles through a read-only status query.
+  let reconciled = reconcile_operation(
+    store,
+    adapter,
+    setup.operation_id,
+    "recovery-after-response",
+    5000L,
+    commit_now_ms() + 1000L,
+    "req-response-reconcile",
+    "trace-response-reconcile",
+  )
+  expect_response_ok(reconciled)
+  assert_true(response_data_string(reconciled, "operationStatus") == "SUCCEEDED")
+  assert_true(adapter.commit_calls == 1)
+  assert_true(adapter.status_calls == 1)
+  assert_true(adapter.business_writes == 1)
+  let succeeded = ok_value(StorePort::get_operation(store, setup.operation_id))
+  assert_true(succeeded.state == SUCCEEDED)
+  assert_true(succeeded.original_write_observed)
+  assert_true(succeeded.upstream_record_id == Some("rf_" + setup.operation_id))
+  assert_true(succeeded.recovery_attempts == 1L)
+  match store.quota_for_operation(setup.operation_id) {
+    Some(quota) => assert_true(quota.state == Settled)
+    None => assert_true(false)
+  }
+  // A stale token from the crashed process cannot overwrite the outcome.
+  expect_result_error(
+    StorePort::record_commit_result(
+      store,
+      {
+        operation_id: setup.operation_id,
+        fence_token: receipt.fence_token,
+        observation: Applied("rf_stale", "{\"status\":\"REFUNDED\"}"),
+        now_ms: commit_now_ms() + 2000L,
+      },
+    ),
+    PRECONDITION_FAILED,
+  )
+  assert_true(adapter.commit_calls == 1)
+  assert_true(adapter.business_writes == 1)
+  assert_true(ok_value(StorePort::verify_audit(store)) == ())
+}

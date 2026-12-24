@@ -77,13 +77,43 @@ const scopeLabel = (me: Actor, code: string) => me.capabilities.find(cap => cap.
 const subjectLabel = (id: string) => ({ admin: "系统管理员", sales: "业务员", finance: "审批员" } as Record<string, string>)[id] || id;
 const departmentLabel = (id: string) => ({ "sales-east": "华东销售部", "finance-only": "财务隔离部门" } as Record<string, string>)[id] || id;
 const middlewareKindLabel = (kind: string) => ({
-  embedding: "向量模型",
+  embedding: "Embedding 向量模型",
   qdrant: "Qdrant 向量库",
   redis: "Redis 缓存",
   minio: "MinIO 对象存储",
   rabbitmq: "RabbitMQ 消息队列",
   nacos: "Nacos 注册中心",
+  postgresql: "PostgreSQL 数据库",
+  mysql: "MySQL 数据库",
+  mongodb: "MongoDB 数据库",
+  elasticsearch: "Elasticsearch 检索服务",
+  kafka: "Kafka 消息队列",
+  clickhouse: "ClickHouse 数据库",
+  zookeeper: "ZooKeeper 协调服务",
+  etcd: "etcd 配置中心",
+  custom: "自定义组件",
 } as Record<string, string>)[kind] || kind;
+const middlewareKindMeta: Record<string, any> = {
+  embedding: { provider: "openai-compatible", model: "bge-m3", resourceLabel: "模型名称", secretLabel: "API Key", urlPlaceholder: "https://api.example.com/v1 或 http://127.0.0.1:11434/v1", description: "配置文本向量模型，供知识库向量化与检索使用。", settings: {} },
+  postgresql: { provider: "postgresql", model: "", resourceLabel: "数据库名称", secretLabel: "数据库密码", urlPlaceholder: "postgresql://db.example.com:5432/moonbridge", description: "配置 PostgreSQL 数据库连接、数据库名和账号密码。", settings: { ssl: true } },
+  mysql: { provider: "mysql", model: "", resourceLabel: "数据库名称", secretLabel: "数据库密码", urlPlaceholder: "mysql://db.example.com:3306/moonbridge", description: "配置 MySQL 数据库连接、数据库名和账号密码。", settings: { ssl: true } },
+  mongodb: { provider: "mongodb", model: "", resourceLabel: "数据库名称", secretLabel: "数据库密码", urlPlaceholder: "mongodb://db.example.com:27017/moonbridge", description: "配置 MongoDB 数据库连接、数据库名和账号密码。", settings: { tls: true } },
+  redis: { provider: "redis", model: "0", resourceLabel: "缓存数据库索引", secretLabel: "Redis 密码（可选）", urlPlaceholder: "redis://cache.example.com:6379/0", description: "配置 Redis 缓存地址、数据库索引和可选密码。", settings: { tls: false } },
+  qdrant: { provider: "qdrant", model: "knowledge", resourceLabel: "集合名称", secretLabel: "API Key（可选）", urlPlaceholder: "https://vector.example.com", description: "配置 Qdrant 向量库地址、集合名称和可选 API Key。", settings: {} },
+  minio: { provider: "minio", model: "moonbridge", resourceLabel: "存储桶名称", secretLabel: "Secret Access Key", urlPlaceholder: "https://minio.example.com", description: "配置 MinIO 对象存储地址、存储桶和访问密钥。", settings: {} },
+  rabbitmq: { provider: "rabbitmq", model: "/", resourceLabel: "虚拟主机（VHost）", secretLabel: "RabbitMQ 密码", urlPlaceholder: "amqp://mq.example.com:5672/", description: "配置 RabbitMQ 地址、虚拟主机和账号密码。", settings: { tls: false } },
+  nacos: { provider: "nacos", model: "public", resourceLabel: "命名空间", secretLabel: "Nacos 密码（可选）", urlPlaceholder: "https://nacos.example.com", description: "配置 Nacos 注册中心地址、命名空间和可选账号密码。", settings: {} },
+  elasticsearch: { provider: "elasticsearch", model: "moonbridge", resourceLabel: "索引前缀", secretLabel: "API Key（可选）", urlPlaceholder: "https://search.example.com", description: "配置 Elasticsearch 地址、索引前缀和可选 API Key。", settings: {} },
+  kafka: { provider: "kafka", model: "moonbridge-events", resourceLabel: "主题名称", secretLabel: "Kafka 密码（可选）", urlPlaceholder: "kafka://mq.example.com:9092", description: "配置 Kafka 地址、主题名称和可选账号密码。", settings: { tls: false } },
+  clickhouse: { provider: "clickhouse", model: "moonbridge", resourceLabel: "数据库名称", secretLabel: "ClickHouse 密码（可选）", urlPlaceholder: "https://clickhouse.example.com:8123", description: "配置 ClickHouse 地址、数据库名称和可选账号密码。", settings: {} },
+  zookeeper: { provider: "zookeeper", model: "/moonbridge", resourceLabel: "节点路径", secretLabel: "ZooKeeper 密码（可选）", urlPlaceholder: "zookeeper://coordination.example.com:2181", description: "配置 ZooKeeper 地址、节点路径和可选账号密码。", settings: { tls: false } },
+  etcd: { provider: "etcd", model: "/moonbridge/", resourceLabel: "配置前缀", secretLabel: "etcd 密码（可选）", urlPlaceholder: "https://etcd.example.com:2379", description: "配置 etcd 地址、配置前缀和可选账号密码。", settings: {} },
+  custom: { provider: "custom", model: "", resourceLabel: "资源名称（可选）", secretLabel: "密钥／密码（可选）", urlPlaceholder: "https://middleware.example.com", description: "自定义组件类型、连接地址和健康检查方式。", settings: {} },
+};
+const makeMiddlewareEditor = (kind = "postgresql", previous: any = {}) => {
+  const meta = middlewareKindMeta[kind] || middlewareKindMeta.custom;
+  return { id: previous.id || "", kind, provider: meta.provider, url: previous.url || "", model: previous.model ?? meta.model, username: previous.username || "", secret: "", settings: previous.settings ?? meta.settings, enabled: previous.enabled ?? true, secretConfigured: previous.secretConfigured };
+};
 const agentRoleLabel = (role: string) => ({ coordinator: "任务编排", executor: "业务执行", summarizer: "结果汇总" } as Record<string, string>)[role] || role;
 
 function PageActions({ action }: { action?: ReactNode }) {
@@ -341,7 +371,13 @@ function MiddlewarePage({ api }: { api: Api }) {
     try { setItems(await api("middleware")); }
     finally { setInitialLoading(false); }
   };
-  const newEditor = () => setEditor({ id: "", kind: "embedding", provider: "openai-compatible", url: "", model: "bge-m3", username: "", secret: "", settings: {}, enabled: true });
+  const newEditor = () => setEditor(makeMiddlewareEditor("postgresql"));
+  const changeMiddlewareKind = (kind: string) => setEditor((current: any) => {
+    const next = makeMiddlewareEditor(kind, current);
+    next.model = middlewareKindMeta[kind]?.model ?? "";
+    next.provider = middlewareKindMeta[kind]?.provider ?? "custom";
+    return next;
+  });
   useEffect(() => { void load().catch(e => setError(e)); }, []);
   return <div className="enterprise-page">
     <PageActions action={items.length ? <button onClick={newEditor}><Plus />新增配置</button> : undefined} />
@@ -349,7 +385,7 @@ function MiddlewarePage({ api }: { api: Api }) {
     <section className="enterprise-grid">{items.map(row => <article className="enterprise-card" key={row.id}><div className="entity-head"><span className="entity-icon">{row.kind === "embedding" ? <BrainCircuit /> : <Database />}</span><div><strong>{middlewareKindLabel(row.kind)} · {row.provider}</strong><small>{row.url}{row.model && ` · ${row.model}`}</small></div><span className={"badge " + (row.enabled ? "green" : "grey")}>{row.enabled ? "已启用" : "已停用"}</span></div><div className="entity-meta"><span>{row.health === "ready" ? "连接正常" : row.health === "error" ? "连接失败" : row.health === "configured" ? "配置校验通过" : row.health === "unknown" ? "尚未测试" : row.health}</span><span>{row.secretConfigured ? "密钥已加密" : "无密钥"}</span><span>{fmt(row.updated)}</span></div><div className="entity-actions"><button onClick={() => run(async () => { const result = await api("middleware/test", { id: row.id }); if (!result.healthy) throw Error("连接或响应校验失败"); await load(); })}><Activity />测试连接</button><button onClick={() => setEditor({ ...row, secret: "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除组件配置", "删除后，该组件配置及其密钥引用将被移除，相关业务功能可能无法继续使用。", async () => { await api("middleware/delete", { id: row.id }); await load(); })}>删除</button></div></article>)}</section>
     {initialLoading && <LoadingPanel text="正在加载组件配置…" />}
     {!initialLoading && !items.length && <Empty title="尚未配置基础组件">可配置常见基础组件，也可自定义 Elasticsearch、Kafka、ClickHouse 等其他组件。<br /><button className="primary" onClick={newEditor}><Plus />新增配置</button></Empty>}
-    {editor && <Modal title={editor.id ? "编辑基础组件" : "新增基础组件"} close={() => setEditor(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("middleware/save", { ...editor, settings: typeof editor.settings === "string" ? parse(editor.settings) : editor.settings }); setEditor(undefined); await load(); }); }}><div className="form-grid"><label>组件类型（可自定义）<input list="middleware-kind-options" required value={editor.kind} onChange={e => setEditor({ ...editor, kind: e.target.value })} placeholder="输入类型，如 elasticsearch、kafka、clickhouse" /><datalist id="middleware-kind-options">{["embedding", "qdrant", "redis", "minio", "rabbitmq", "nacos", "elasticsearch", "kafka", "clickhouse", "mongodb", "mysql", "postgresql", "elasticsearch", "zookeeper", "etcd"].map(kind => <option key={kind} value={kind} />)}</datalist><small className="permission-help">可选择常见类型，也可输入其他组件类型和自定义健康检查地址。</small></label><label>供应商类型<input required value={editor.provider} onChange={e => setEditor({ ...editor, provider: e.target.value })} /></label></div><label>连接地址<input type="url" required value={editor.url} onChange={e => setEditor({ ...editor, url: e.target.value })} placeholder={editor.kind === "embedding" ? "https://api.example.com/v1 或 http://127.0.0.1:11434/v1" : "https://middleware.example.com"} /></label><div className="form-grid"><label>模型／资源名称<input value={editor.model} onChange={e => setEditor({ ...editor, model: e.target.value })} placeholder={editor.kind === "embedding" ? "bge-m3" : "可选"} /></label><label>用户名<input value={editor.username} onChange={e => setEditor({ ...editor, username: e.target.value })} /></label></div><label>密钥／密码<input type="password" value={editor.secret} onChange={e => setEditor({ ...editor, secret: e.target.value })} placeholder={editor.secretConfigured ? "已保存，留空保持不变" : "按组件要求填写"} /></label><label>扩展设置 JSON<textarea className="code-input" rows={5} value={typeof editor.settings === "string" ? editor.settings : pretty(editor.settings)} onChange={e => setEditor({ ...editor, settings: e.target.value })} /></label><label className="check"><input type="checkbox" checked={editor.enabled} onChange={e => setEditor({ ...editor, enabled: e.target.checked })} />启用此配置</label><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setEditor(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存配置"}</button></div></form></Modal>}
+    {editor && <Modal title={editor.id ? "编辑基础组件" : "新增基础组件"} close={() => setEditor(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("middleware/save", { ...editor, settings: typeof editor.settings === "string" ? parse(editor.settings) : editor.settings }); setEditor(undefined); await load(); }); }}><div className="form-grid"><label htmlFor="middleware-kind">组件类型<select id="middleware-kind" aria-label="组件类型" value={editor.kind} onChange={e => changeMiddlewareKind(e.target.value)}><optgroup label="数据库"><option value="postgresql">PostgreSQL 数据库</option><option value="mysql">MySQL 数据库</option><option value="mongodb">MongoDB 数据库</option><option value="clickhouse">ClickHouse 数据库</option></optgroup><optgroup label="缓存与消息"><option value="redis">Redis 缓存</option><option value="rabbitmq">RabbitMQ 消息队列</option><option value="kafka">Kafka 消息队列</option></optgroup><optgroup label="AI 与检索"><option value="embedding">Embedding 向量模型</option><option value="qdrant">Qdrant 向量库</option><option value="elasticsearch">Elasticsearch 检索服务</option></optgroup><optgroup label="存储与注册"><option value="minio">MinIO 对象存储</option><option value="nacos">Nacos 注册中心</option><option value="zookeeper">ZooKeeper 协调服务</option><option value="etcd">etcd 配置中心</option></optgroup><option value="custom">自定义组件</option></select><small className="permission-help">{middlewareKindMeta[editor.kind]?.description || middlewareKindMeta.custom.description}</small></label><label htmlFor="middleware-provider">供应商／驱动类型<input id="middleware-provider" required value={editor.provider} onChange={e => setEditor({ ...editor, provider: e.target.value })} /></label></div><label>连接地址<input type="url" required value={editor.url} onChange={e => setEditor({ ...editor, url: e.target.value })} placeholder={middlewareKindMeta[editor.kind]?.urlPlaceholder || middlewareKindMeta.custom.urlPlaceholder} /></label><div className="form-grid"><label>{middlewareKindMeta[editor.kind]?.resourceLabel || "资源名称"}<input value={editor.model} onChange={e => setEditor({ ...editor, model: e.target.value })} placeholder={editor.kind === "embedding" ? "bge-m3" : "可选"} /></label><label>用户名<input value={editor.username} onChange={e => setEditor({ ...editor, username: e.target.value })} /></label></div><label>{middlewareKindMeta[editor.kind]?.secretLabel || "密钥／密码"}<input type="password" value={editor.secret} onChange={e => setEditor({ ...editor, secret: e.target.value })} placeholder={editor.secretConfigured ? "已保存，留空保持不变" : "按组件要求填写"} /></label><label>扩展设置 JSON<textarea className="code-input" rows={5} value={typeof editor.settings === "string" ? editor.settings : pretty(editor.settings)} onChange={e => setEditor({ ...editor, settings: e.target.value })} /></label><label className="check"><input type="checkbox" checked={editor.enabled} onChange={e => setEditor({ ...editor, enabled: e.target.checked })} />启用此配置</label><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setEditor(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存配置"}</button></div></form></Modal>}
   </div>;
 }
 

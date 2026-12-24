@@ -25,20 +25,46 @@ export async function verify(base, users) {
       page.on("pageerror", (err) => errs.push(err.message));
       page.setDefaultTimeout(45000);
       page.setDefaultNavigationTimeout(60000);
+      const openNavigation = async () => {
+        if (width >= 680) return;
+        const drawer = page.getByRole("dialog", { name: "工作台导航" });
+        if (await drawer.isVisible().catch(() => false)) return;
+        const menu = page.getByRole("button", { name: "展开导航", exact: true });
+        await menu.waitFor();
+        await menu.click();
+        await drawer.waitFor();
+      };
       console.log("Native browser check", width, "opening");
       await page.goto("http://127.0.0.1:17173", { timeout: 60000 });
       const tokenInput = page.locator("input[type=password]");
       await tokenInput.waitFor();
       await tokenInput.fill(users.sales);
       await page.getByText("连接测试服务").click();
-      console.log("Native browser check", width, "opening business page");
-      if (width < 680) {
-        const menu = page.getByRole("button", { name: "展开导航", exact: true });
-        await menu.waitFor();
-        await menu.click();
-        await page.getByRole("dialog", { name: "工作台导航" }).waitFor();
-      }
+      console.log("Native browser check", width, "opening middleware page");
+      await openNavigation();
+      await page.getByRole("button", { name: "基础组件", exact: true }).click();
+      await page.getByRole("button", { name: "新增配置", exact: true }).click();
+      const kindSelect = page.locator("#middleware-kind");
+      await kindSelect.waitFor({ state: "visible" });
+      await kindSelect.selectOption("postgresql");
+      assert.equal(await page.getByLabel("数据库名称", { exact: true }).count(), 1);
+      assert.equal(await page.getByLabel("供应商／驱动类型", { exact: true }).inputValue(), "postgresql");
+      await kindSelect.selectOption("redis");
+      assert.equal(await page.getByLabel("缓存数据库索引", { exact: true }).count(), 1);
+      await kindSelect.selectOption("minio");
+      assert.equal(await page.getByLabel("存储桶名称", { exact: true }).count(), 1);
+      await kindSelect.selectOption("rabbitmq");
+      assert.equal(await page.getByLabel("虚拟主机（VHost）", { exact: true }).count(), 1);
+      await kindSelect.selectOption("embedding");
+      assert.equal(await page.getByLabel("模型名称", { exact: true }).count(), 1);
+      await page.getByRole("button", { name: "取消", exact: true }).click();
+      const discard = page.getByRole("button", { name: "放弃修改", exact: true });
+      if (await discard.count()) await discard.click();
+      await page.getByRole("dialog", { name: "新增基础组件", exact: true }).waitFor({ state: "hidden" });
+      console.log("Middleware component form passed", width);
+      await openNavigation();
       await page.getByRole("button", { name: "业务办理", exact: true }).click();
+      console.log("Native browser check", width, "opening business page");
       try {
         await page.getByLabel("已发布能力").selectOption("sales.customer_month");
       } catch (error) {

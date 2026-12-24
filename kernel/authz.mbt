@@ -29,6 +29,36 @@ pub fn effective_scopes(
 }
 
 ///|
+/// Intersect field whitelists across user, Agent, task and interface grants.
+/// An empty array means "unrestricted"; restrictions intersect in the order
+/// of the first restricted list. A non-empty set of restrictions with an
+/// empty intersection is denied, never treated as unrestricted.
+pub fn effective_fields(restrictions : Array[Array[String]]) -> (Bool, Array[String]) {
+  let active : Array[Array[String]] = []
+  for set in restrictions {
+    if !set.is_empty() {
+      active.push(set)
+    }
+  }
+  if active.is_empty() {
+    return (true, [])
+  }
+  let output : Array[String] = []
+  for field in active[0] {
+    let mut allowed = true
+    for i in 1..<active.length() {
+      if !scope_in(active[i], field) {
+        allowed = false
+      }
+    }
+    if allowed && !scope_in(output, field) {
+      output.push(field)
+    }
+  }
+  (!output.is_empty(), output)
+}
+
+///|
 pub fn scope_granted(identity : TrustedIdentity, required_scope : String) -> Bool {
   let effective = effective_scopes(
     identity.user_scopes,

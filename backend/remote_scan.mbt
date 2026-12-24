@@ -108,13 +108,12 @@ fn remote_root_path_valid(value : String, source_type : String) -> Bool {
 
 ///|
 fn remote_endpoint_valid(value : String) -> Bool {
-  (value.has_prefix("https://") ||
-  (env("MB_MODE") == "test" && local_model_url(value))) &&
   control_free(value) &&
   !value.contains(" ") &&
   !value.contains("@") &&
   !value.contains("#") &&
-  !value.contains("?")
+  !value.contains("?") &&
+  connector_url_valid(value)
 }
 
 ///|
@@ -246,11 +245,12 @@ fn delete_remote_source(a : Json, input : Json) -> Json raise {
 async fn remote_worker(path : String, input : Json) -> Json {
   let base = env("MB_REMOTE_WORKER_URL", fallback="http://127.0.0.1:3211")
   let token = env("MB_REMOTE_WORKER_TOKEN")
-  let internal = base.has_prefix("http://remote-worker:") || base.has_prefix("http://127.0.0.1:") || base.has_prefix("http://localhost:")
-  check(token.length() >= 32 && (base.has_prefix("https://") || internal || (env("MB_MODE") == "test" && local_model_url(base))), 503, "REMOTE_WORKER_CONFIGURATION")
+  check(token.length() >= 32 && remote_worker_url_valid(base), 503, "REMOTE_WORKER_CONFIGURATION")
   try {
     @async.with_timeout(240000, () => {
-      let conn = @http.post_stream(base + path, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token })
+      let url = base + path
+      let proxy = outbound_proxy(OutboundWorker, url)
+      let conn = @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
       defer conn.close()
       conn.write(@utf8.encode(input.stringify()))
       let response = conn.end_request()

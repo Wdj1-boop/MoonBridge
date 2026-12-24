@@ -15,6 +15,20 @@ export function intersectFieldRestrictions(first = [], second = []) {
   return [...new Set(first.filter(field => allowed.has(field)))];
 }
 
+// Empty lists mean unrestricted. Non-empty restrictions intersect; if the
+// intersection of non-empty restrictions is empty the request must be denied
+// rather than silently treated as unrestricted.
+export function effectiveFieldRestrictions(...sets) {
+  const restricted = sets.filter(set => Array.isArray(set) && set.length);
+  if (!restricted.length) return { allowed: true, fields: [] };
+  let fields = [...new Set(restricted[0])];
+  for (const set of restricted.slice(1)) {
+    const allowed = new Set(set);
+    fields = fields.filter(field => allowed.has(field));
+  }
+  return fields.length ? { allowed: true, fields } : { allowed: false, fields: [] };
+}
+
 export class AuthService {
   assertTenant(user) { assert(this.config.tenantMode !== 'single' || user.tenant_id === (this.config.tenantId ?? 'default'), 401, 'TENANT_SCOPE_DENIED', '身份不属于当前部署支持的租户'); }
   constructor(store, cache, config) { this.store = store; this.cache = cache; this.config = config; this.oidc = config.oidc?.enabled ? new OidcService(config.oidc) : null; }
@@ -127,8 +141,9 @@ export class PermissionService {
     }
     const scopes = [userDecision.scope, ...(agentDecision ? [agentDecision.scope] : [])];
     const scope = scopes.reduce((narrowest, value) => scopeRank[value] < scopeRank[narrowest] ? value : narrowest, 'tenant');
-    const fields = intersectFieldRestrictions(userDecision.fields, agentDecision?.fields ?? []);
-    if (userDecision.fields?.length && agentDecision?.fields?.length && !fields.length) {
+    const fieldDecision = effectiveFieldRestrictions(userDecision.fields, agentDecision?.fields ?? []);
+    const fields = fieldDecision.fields;
+    if (!fieldDecision.allowed) {
       return { allowed: false, reason: 'FIELD_PERMISSION_DENIED', detail: '人员与 Agent 没有共同的字段权限', interfaceCode, userDecision, agentDecision, fields };
     }
     return { allowed: true, reason: 'ALLOW', interfaceCode, interface: iface, scope, userDecision, agentDecision, fields };

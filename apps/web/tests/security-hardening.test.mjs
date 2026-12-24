@@ -78,6 +78,25 @@ test('Gateway applies effective field permissions instead of only the interface 
   assert.deepEqual(result.record, { title: '客户名称' });
 });
 
+test('Gateway denies disjoint user and interface field whitelists instead of returning unrestricted data', async () => {
+  const record = {
+    id: 'CUS-001', tenant_id: 'default', resource_type: 'customer', title: '客户名称', content: '敏感内容',
+    department_id: 'dept-sales', status: 'active', owner: '林悦', version: 1, created_by: user.id,
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(), deleted_at: null,
+  };
+  const gateway = new GatewayService(
+    { record: async () => record },
+    { checkRecord: async () => ({ allowed: true }) },
+    null,
+    { legacy: {} },
+  );
+  const registered = { ...iface, resource_type: 'customer', action: 'read', fields_json: JSON.stringify(['id', 'content']) };
+  await assert.rejects(
+    gateway.internal({ iface: registered, input: { id: record.id }, user, agent: null, base: { fields: ['title', 'owner'] }, operationId: null }),
+    error => error.code === 'FIELD_PERMISSION_DENIED' && error.status === 403,
+  );
+});
+
 test('permission decisions fail closed for cross-tenant data, cross-tenant Agents and invalid scopes', async () => {
   const allowed = permissionService([rule('user', user.id)]);
   const base = await allowed.baseCheck(user, iface.code);

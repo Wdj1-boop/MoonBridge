@@ -427,3 +427,115 @@ test "remote endpoints reject malformed identifiers with not-found errors" {
   }
   assert_eq(deleteSource, "REMOTE_SOURCE_NOT_FOUND")
 }
+///|
+fn control_update_value(b : Json) -> Json {
+  try {
+    control_update(b)
+  } catch {
+    _ => @json.null
+  }
+}
+
+///|
+fn control_update_code(b : Json) -> String {
+  try {
+    ignore(control_update(b))
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "UNEXPECTED"
+  }
+}
+
+///|
+test "granular kill switches block only their own action" {
+  let open : Json = {
+    "writes": true,
+    "stop_new_tasks": false,
+    "stop_new_dryrun": false,
+    "capability_write_kills": Json::array([]),
+    "revision": 3,
+  }
+  assert_eq(control_block(open, "task", "crm.customer_note_update"), "")
+  assert_eq(control_block(open, "dryrun", "crm.customer_note_update"), "")
+  assert_eq(control_block(open, "commit", "crm.customer_note_update"), "")
+  let tasks = join(open, { "stop_new_tasks": true })
+  assert_eq(control_block(tasks, "task", ""), "TASKS_PAUSED")
+  assert_eq(control_block(tasks, "dryrun", "crm.customer_note_update"), "")
+  assert_eq(control_block(tasks, "commit", "crm.customer_note_update"), "")
+  let dryrun = join(open, { "stop_new_dryrun": true })
+  assert_eq(control_block(dryrun, "task", ""), "")
+  assert_eq(
+    control_block(dryrun, "dryrun", "crm.customer_note_update"),
+    "DRYRUN_PAUSED",
+  )
+  assert_eq(control_block(dryrun, "commit", "crm.customer_note_update"), "")
+  let paused = join(open, { "writes": false })
+  assert_eq(control_block(paused, "dryrun", "crm.customer_note_update"), "")
+  assert_eq(control_block(paused, "commit", "crm.customer_note_update"), "WRITE_PAUSED")
+  let killed = join(paused, {
+    "capability_write_kills": Json::array([Json::string("crm.customer_note_update")]),
+  })
+  assert_eq(
+    control_block(killed, "dryrun", "crm.customer_note_update"),
+    "CAPABILITY_PAUSED",
+  )
+  assert_eq(
+    control_block(killed, "commit", "crm.customer_note_update"),
+    "CAPABILITY_PAUSED",
+  )
+  assert_eq(control_block(killed, "dryrun", "sales.customer_month"), "")
+  assert_eq(control_block(killed, "commit", "sales.customer_month"), "WRITE_PAUSED")
+  assert_eq(control_block(open, "unknown", "crm.customer_note_update"), "")
+  let refused = try {
+    enforce_control(killed, "commit", "crm.customer_note_update")
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "UNEXPECTED"
+  }
+  assert_eq(refused, "CAPABILITY_PAUSED")
+  let allowed = try {
+    enforce_control(open, "task", "")
+    "OK"
+  } catch {
+    _ => "UNEXPECTED"
+  }
+  assert_eq(allowed, "OK")
+}
+
+///|
+test "control view and partial updates are validated and normalized" {
+  let cfg : Json = {
+    "writes": true,
+    "stop_new_tasks": true,
+    "stop_new_dryrun": false,
+    "capability_write_kills": Json::array([Json::string("crm.customer_note_update")]),
+    "revision": 7,
+  }
+  let view = control_view(cfg)
+  assert_true(flag(view, "writes"))
+  assert_true(flag(view, "stopNewTasks"))
+  assert_false(flag(view, "stopNewDryrun"))
+  assert_eq(strings(get(view, "capabilityWriteKills")), ["crm.customer_note_update"])
+  assert_eq(n(view, "revision"), 7)
+  let update = control_update_value({
+    "stopNewDryrun": true,
+    "capabilityWriteKills": Json::array([
+      Json::string("b.capability"),
+      Json::string("a.capability"),
+      Json::string("b.capability"),
+    ]),
+  })
+  assert_eq(get(update, "stopNewDryrun"), Json::boolean(true))
+  assert_eq(strings(get(update, "capabilityWriteKills")), ["b.capability", "a.capability"])
+  assert_false(obj(update).contains("writes"))
+  assert_eq(control_update_code({ "writes": true }), "")
+  assert_eq(control_update_code({}), "INVALID_CONTROL")
+  assert_eq(control_update_code({ "writes": "yes" }), "INVALID_CONTROL")
+  assert_eq(control_update_code({ "unknownSwitch": true }), "INVALID_CONTROL")
+  assert_eq(control_update_code({ "capabilityWriteKills": "crm.customer_note_update" }), "INVALID_CONTROL")
+  assert_eq(control_update_code({ "capabilityWriteKills": Json::array([Json::string("bad code")]) }), "INVALID_CONTROL")
+  assert_eq(control_update_code({ "capabilityWriteKills": Json::array([Json::boolean(true)]) }), "INVALID_CONTROL")
+  assert_eq(control_update_code({ "capabilityWriteKills": Json::array([]) }), "")
+}

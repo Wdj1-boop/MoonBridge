@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import pg from "pg";
@@ -18,6 +19,7 @@ const login = database + "_login",
   runtime = database + "_runtime",
   password = randomUUID();
 const children = [];
+let primaryFailure;
 const sample = YAML.parse(
   fs.readFileSync("docs/design/erp-pilot.yaml", "utf8"),
 );
@@ -510,6 +512,11 @@ try {
     },
   });
   console.log("query, policy, MCP, pagination, supplier passed");
+  await api("controls", { stopNewTasks: true });
+  const pausedPlan = await api("plans", query, "sales", 201);
+  const pausedRun = await api("runs", { planId: pausedPlan.id }, "sales", 409);
+  assert.equal(pausedRun.code, "TASKS_PAUSED");
+  await api("controls", { stopNewTasks: false });
   await api("controls", { writes: true });
   await api(
     "mcp",
@@ -646,6 +653,16 @@ try {
   const blocked = await ready(await api("operations", change, "sales", 202));
   await api("controls", { writes: false });
   await api(blocked.op + "/commit", blocked.submit, "sales", 409, 3);
+  assert.equal(calls, 4);
+  await api("controls", { stopNewDryrun: true });
+  const pausedDryrun = await api("operations", change, "sales", 409);
+  assert.equal(pausedDryrun.code, "DRYRUN_PAUSED");
+  await api("controls", { stopNewDryrun: false, capabilityWriteKills: [write] });
+  const pausedCapability = await api(blocked.op + "/commit", blocked.submit, "sales", 409, 3);
+  assert.equal(pausedCapability.code, "CAPABILITY_PAUSED");
+  const pausedCapabilityDryrun = await api("operations", change, "sales", 409);
+  assert.equal(pausedCapabilityDryrun.code, "CAPABILITY_PAUSED");
+  await api("controls", { capabilityWriteKills: [] });
   assert.equal(calls, 4);
   console.log(
     "approval, compensation, conflict, manual review, kill switch passed",
@@ -790,8 +807,19 @@ try {
     MB_INTROSPECT_SECRET: "qa-introspection-secret",
     MB_ISSUER: "https://issuer.example.invalid",
   };
-  launch("api");
-  await wait(450);
+  const productionServer = launch("api");
+  let productionReady = false;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    if (productionServer.exitCode !== null) throw Error("production startup " + productionServer.exitCode);
+    try {
+      if ((await fetch("http://127.0.0.1:" + prodPort + "/ready")).ok) {
+        productionReady = true;
+        break;
+      }
+    } catch {}
+    await wait(100);
+  }
+  if (!productionReady) throw Error("production readiness timeout");
   const prod = "http://127.0.0.1:" + prodPort + "/api/v1/me";
   assert.equal(
     (await fetch(prod, { headers: { Authorization: "Bearer " + users.sales } }))
@@ -848,8 +876,12 @@ try {
   console.log(
     "Runtime DB permissions, revoked reviewer and production identity boundary passed",
   );
+} catch (error) {
+  primaryFailure = error;
+  throw error;
 } finally {
-  // QA protocol and validation regression coverage.
+  // QA protocol and validation regression coverage runs only after the main flow passes.
+  if (!primaryFailure) {
   await api("me?foo=bar");
   await api("conversations/not-a-uuid/messages", null, "sales", 404);
   await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
@@ -872,9 +904,39 @@ try {
     request.end();
   });
   assert.equal(slowStatus, 408);
+  const tcpCases = [
+    ["postgresql", 5432], ["mysql", 3306], ["mongodb", 27017], ["redis", 6379],
+    ["rabbitmq", 5672], ["kafka", 9092], ["zookeeper", 2181], ["etcd", 2379],
+  ];
+  for (const [kind, defaultPort] of tcpCases) {
+    const server = net.createServer();
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const id = `qa-${kind}-${Date.now()}`;
+    const scheme = kind === "postgresql" ? "postgresql" : kind === "mysql" ? "mysql" : kind === "mongodb" ? "mongodb" : kind === "redis" ? "redis" : kind === "rabbitmq" ? "amqp" : kind === "kafka" ? "kafka" : kind === "zookeeper" ? "zookeeper" : "etcd";
+    await api("middleware/save", { id, kind, provider: kind, url: `${scheme}://127.0.0.1:${port}/moonbridge`, model: "moonbridge", username: "qa", secret: "qa-secret", settings: {}, enabled: true }, "sales");
+    const tested = await api("middleware/test", { id }, "sales");
+    assert.equal(tested.healthy, true, `${kind} TCP health check`);
+    await api("middleware/delete", { id }, "sales");
+    await new Promise(resolve => server.close(resolve));
+    console.log("QA middleware TCP", kind, defaultPort);
+  }
+  const httpCases = ["qdrant", "minio", "nacos", "elasticsearch", "clickhouse"];
+  const httpServer = http.createServer((req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{}"); });
+  await new Promise(resolve => httpServer.listen(0, "127.0.0.1", resolve));
+  for (const kind of httpCases) {
+    const id = `qa-${kind}-${Date.now()}`;
+    await api("middleware/save", { id, kind, provider: kind, url: `http://127.0.0.1:${httpServer.address().port}`, model: "moonbridge", username: "qa", secret: "qa-secret", settings: {}, enabled: true }, "sales");
+    const tested = await api("middleware/test", { id }, "sales");
+    assert.equal(tested.healthy, true, `${kind} HTTP health check`);
+    await api("middleware/delete", { id }, "sales");
+  }
+  await new Promise(resolve => httpServer.close(resolve));
+  console.log("QA middleware database, cache, storage and registry checks passed");
   const oauthFailure = await fetch("http://127.0.0.1:" + (port + 1) + "/mcp", { method: "POST", headers: { Authorization: "Bearer " + users.sales, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
   assert.equal(oauthFailure.status, 503);
   console.log("QA HTTP, SQLPlus validation and OAuth error semantics passed");
+  }
   for (const p of children) p.kill();
   erp.closeAllConnections();
   erp.close();

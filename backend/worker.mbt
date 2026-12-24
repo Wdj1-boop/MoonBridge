@@ -220,7 +220,7 @@ pub async fn worker() -> Unit {
     "MODE_REQUIRED",
   )
   check(
-    env("MB_MODE") != "production" || env("MB_ERP_URL").has_prefix("https://"),
+    env("MB_MODE") != "production" || connector_url_valid(env("MB_ERP_URL")),
     503,
     "ERP_HTTPS_REQUIRED",
   )

@@ -53,7 +53,7 @@ fn vector_dot(a : Json, b : Json) -> Int64 {
 fn fixed_chunks(text : String) -> Array[String] {
   let output : Array[String] = []
   let mut start = 0
-  while start < text.length() && output.length() < 500 {
+  while start < text.length() {
     let end = if start + 900 < text.length() { start + 900 } else { text.length() }
     let part = text[start:end].trim().to_owned()
     if !part.is_empty() { output.push(part) }
@@ -153,10 +153,11 @@ async fn embed_texts(texts : Array[String]) -> Json {
       let token = s(config, "token")
       let url = embedding_endpoint(s(config, "url"))
       check(valid_model_url(url, "openai-compatible"), 503, "EMBEDDING_CONFIGURATION")
+      let proxy = outbound_proxy(OutboundModel, url)
       let conn = @http.post_stream(url, headers={
         "Content-Type": "application/json",
         "Authorization": "Bearer " + token,
-      })
+      }, proxy~)
       defer conn.close()
       conn.write(@utf8.encode(({ "model": s(config, "model"), "input": texts } : Json).stringify()))
       let response = conn.end_request()
@@ -404,6 +405,11 @@ fn delete_rag_document(a : Json, b : Json) -> Json raise {
 }
 
 ///|
+fn validate_chunk_count(chunks : Array[String]) -> Unit raise {
+  check(!chunks.is_empty() && chunks.length() <= 500, 422, "CHUNK_LIMIT")
+}
+
+///|
 async fn execute_rag_import(r : Json) -> Json {
   ignore(authorized(r))
   let input = get(get(r, "data"), "input")
@@ -418,7 +424,7 @@ async fn execute_rag_import(r : Json) -> Json {
   let parts = strings(db("select coalesce(jsonb_agg(c.content order by c.seq),'[]') from bridge.rag_upload_chunks c where upload_id=($1::jsonb->>'id')::uuid", args={ "id": uploadId }))
   check(parts.length() == n(upload, "total_chunks"), 422, "UPLOAD_INCOMPLETE")
   let chunks = split_chunks(parts.join("\n"), s(upload, "split_method"))
-  check(!chunks.is_empty() && chunks.length() <= 500, 422, "CHUNK_LIMIT")
+  validate_chunk_count(chunks)
   let embedded = embed_texts(chunks)
   let vectors = arr(get(embedded, "vectors"))
   check(vectors.length() == chunks.length(), 502, "EMBEDDING_COUNT")

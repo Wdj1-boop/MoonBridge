@@ -5,7 +5,8 @@ import { readBody, tokenFrom, send, listResult, includesQuery, decisionPublic } 
 import { ApiError, assert, id, json, now, publicAgent, publicBaseData, publicInterface, publicPermission, publicUser, redact, safeJson, text } from '../../common/utils.mjs';
 
 export function createApiRouter(services) {
-  const { config, store, middleware, access, iam, industrial, permissions, auth, gateway, operations, providerRegistry, knowledge, models, tools, context: conversationContext, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs, setupProgress } = services;
+  const { config, store, middleware, access, security, iam, industrial, permissions, auth, gateway, operations, providerRegistry, knowledge, models, tools, context: conversationContext, importer, registry, orchestrator, router, mcp, capabilities, integrations, integrationAuth, conversation, runtimeConfig, databaseStatus, interfaceAdmin, logs, setupProgress } = services;
+  const guard = security ?? access;
   const context = conversationContext;
 
   async function api(request, response, url, requestId) {
@@ -22,12 +23,11 @@ export function createApiRouter(services) {
       return send(response, 200, { ok: true, data: result, requestId });
     }
     const user = await auth.me(tokenFrom(request));
-    if (pathname === '/api/setup/progress' && request.method === 'GET') { await access.require(user, 'guide.read'); return send(response, 200, { ok: true, data: await setupProgress.get(user), requestId }); }
-    const permit = (permissionCode, target = {}) => access.require(user, permissionCode, target);
+    if (pathname === '/api/setup/progress' && request.method === 'GET') { await guard.requireCapability(user, 'guide.read'); return send(response, 200, { ok: true, data: await setupProgress.get(user), requestId }); }
+    const permit = (permissionCode, target = {}) => guard.requireCapability(user, permissionCode, target);
     const accessView = async () => {
-      const view = await access.access(user);
-      view.effectiveInterfaces = (await permissions.effective(user)).filter(item => item.effect === 'allow').map(item => item.interfaceCode);
-      return view;
+      const effective = await guard.effectivePermissions(user);
+      return effective.allowed ? effective.access : { roles: [], permissions: [], visibleMenus: [], departmentIds: [], isDepartmentManager: false, effectiveInterfaces: [] };
     };
 
     const assertPermissionSubject = async input => {
@@ -53,7 +53,7 @@ export function createApiRouter(services) {
 
     const baseDataScope = pathname === '/api/bootstrap' && request.method === 'GET' ? await interfaceAdmin.scopedBaseData(user) : null;
     if (pathname === '/api/bootstrap' && request.method === 'GET') return send(response, 200, { ok: true, data: { user, departments: await store.departments(), users: (await store.users()).map(publicUser), interfaces: (await store.interfaces()).map(publicInterface), agents: await registry.list(), modelProviders: models.catalog(), providerConfigs: (await access.authorize(user, 'model.provider.read')).allowed ? await providerRegistry.list(await access.systemAdmin(user)) : [], services: await interfaceAdmin.serviceCatalog(), baseData: baseDataScope.items, baseDataScope: baseDataScope.kind, demoMode: config.auth.demoMode, setup: await setupProgress.get(user), access: await accessView() }, requestId });
-    if (pathname === '/api/overview' && request.method === 'GET') return send(response, 200, { ok: true, data: { stats: await store.overview(), database: databaseStatus, middleware: middleware.status(), recentAudits: (await store.audits({ limit: 8 })).filter(row => user.role === 'admin' || row.actor_id === user.id), effective: (await permissions.effective(user)).filter(item => item.effect === 'allow').length }, requestId });
+    if (pathname === '/api/overview' && request.method === 'GET') { await permit('workspace.overview.read'); return send(response, 200, { ok: true, data: { stats: await store.overview(), database: databaseStatus, middleware: middleware.status(), recentAudits: (await store.audits({ limit: 8 })).filter(row => user.role === 'admin' || row.actor_id === user.id), effective: (await permissions.effective(user)).filter(item => item.effect === 'allow').length }, requestId }); }
     if (pathname === '/api/middleware' && request.method === 'GET') { await permit('middleware.read'); return send(response, 200, { ok: true, data: { database: { ...databaseStatus, health: await store.health() }, components: await middleware.health(), config: redact(config), configSchema: MIDDLEWARE_CONFIG_SCHEMAS, runtime: runtimeConfig.status(), logs }, requestId }); }
 
     const middlewareConfigMatch = pathname.match(/^\/api\/middleware\/([^/]+)$/);
@@ -99,8 +99,9 @@ export function createApiRouter(services) {
     if (effectiveMatch && request.method === 'GET') { await permit('iam.permission.read'); assert(effectiveMatch[1] === user.id || await access.systemAdmin(user), 403, 'ACCESS_DENIED', '只能查询本人有效权限'); return send(response, 200, { ok: true, data: await industrial.effective(effectiveMatch[1]), requestId }); }
 
     if (pathname === '/api/iam/evaluate' && request.method === 'POST') {
+      await permit('iam.permission.read');
       const checked = body.userId && user.role === 'admin' ? publicUser(await store.user(body.userId)) : user;
-      return send(response, 200, { ok: true, data: await access.authorize(checked, body.permission, body.target ?? {}), requestId });
+      return send(response, 200, { ok: true, data: await guard.authorizeCapability(checked, body.permission, body.target ?? {}), requestId });
     }
 
     if (pathname === '/api/model-providers' && request.method === 'GET') { await permit('model.provider.read'); const query = url.searchParams.get('query')?.toLowerCase(); const status = url.searchParams.get('status'); const result = listResult(await providerRegistry.list(await access.systemAdmin(user)), url, item => includesQuery(item, query, ['name', 'id', 'providerType', 'defaultModel', 'baseUrl']) && (!status || status === 'all' || item.status === status || item.healthStatus === status || status === 'default' && item.isDefault)); return send(response, 200, { ok: true, data: result, requestId }); }
@@ -113,7 +114,7 @@ export function createApiRouter(services) {
     if (modelProviderMatch && request.method === 'PATCH') { await permit('model.provider.manage'); return send(response, 200, { ok: true, data: await providerRegistry.update(modelProviderMatch[1], body), requestId }); }
     if (modelProviderMatch && request.method === 'DELETE') { await permit('model.provider.manage'); return send(response, 200, { ok: true, data: await providerRegistry.remove(modelProviderMatch[1]), requestId }); }
 
-    if (pathname === '/api/knowledge-embedding-profiles' && request.method === 'GET') return send(response, 200, { ok: true, data: { items: await knowledge.profiles() }, requestId });
+    if (pathname === '/api/knowledge-embedding-profiles' && request.method === 'GET') { await permit('knowledge.base.read'); return send(response, 200, { ok: true, data: { items: await knowledge.profiles() }, requestId }); }
     if (pathname === '/api/knowledge-bases' && request.method === 'GET') { const query = url.searchParams.get('query')?.toLowerCase(); const status = url.searchParams.get('status'); const result = listResult(await knowledge.list(user), url, item => includesQuery(item, query, ['name', 'description', 'id']) && (!status || status === 'all' || status === 'running' && item.runningJobs > 0 || status === 'ready' && item.chunkCount > 0 && !item.runningJobs || status === 'empty' && !item.chunkCount && !item.runningJobs)); return send(response, 200, { ok: true, data: result, requestId }); }
     if (pathname === '/api/knowledge-bases' && request.method === 'POST') { await permit('knowledge.base.manage', { departmentId: body.departmentId }); return send(response, 201, { ok: true, data: await knowledge.create(user, body), requestId }); }
     const knowledgeBaseMatch = pathname.match(/^\/api\/knowledge-bases\/([^/]+)(?:\/(chunk-preview|ingest-jobs|search))?$/);
@@ -303,13 +304,14 @@ export function createApiRouter(services) {
       const checkedRaw = body.userId ? await store.user(body.userId) : null; if (body.userId) await permit('iam.permission.read', { departmentId: checkedRaw?.department_id, targetUserId: body.userId }); const checkedUser = body.userId ? publicUser(checkedRaw) : user;
       assert(checkedUser, 404, 'USER_NOT_FOUND', '人员不存在');
       const agent = body.agentId ? publicAgent(await store.agent(body.agentId)) : null;
-      let decision = await permissions.baseCheck(checkedUser, body.interfaceCode, agent);
-      if (decision.allowed && body.recordId) { const record = await store.record(body.recordId); if (record) decision = await permissions.checkRecord(checkedUser, body.interfaceCode, record, agent, decision); }
+      let decision = await guard.authorizeInterface(checkedUser, body.interfaceCode, { agent });
+      if (decision.allowed && body.recordId) { const record = await store.record(body.recordId); if (record) decision = await guard.authorizeInterface(checkedUser, body.interfaceCode, { agent, record }); }
       return send(response, 200, { ok: true, data: decisionPublic(decision), requestId });
     }
     if (pathname === '/api/permissions/effective' && request.method === 'GET') {
+      await permit('iam.permission.read');
       const agent = url.searchParams.get('agentId') ? publicAgent(await store.agent(url.searchParams.get('agentId'))) : null;
-      return send(response, 200, { ok: true, data: { items: await permissions.effective(user, agent) }, requestId });
+      return send(response, 200, { ok: true, data: { items: await guard.effective(user, agent) }, requestId });
     }
 
     if (pathname === '/api/agents' && request.method === 'GET') { const query = url.searchParams.get('query')?.toLowerCase(); const role = url.searchParams.get('role'); const department = url.searchParams.get('department'); const status = url.searchParams.get('status'); const result = listResult(await registry.list(), url, item => includesQuery(item, query, ['name', 'id', 'description', 'role']) && (!role || role === 'all' || item.role === role) && (!department || department === 'all' || item.departmentId === department) && (!status || status === 'all' || item.status === status)); return send(response, 200, { ok: true, data: result, requestId }); }

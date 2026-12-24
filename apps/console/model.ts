@@ -46,6 +46,13 @@ export type Actor = {
   capabilities: Cap[];
   rights: string[];
   writes: boolean;
+  controls?: {
+    writes: boolean;
+    stopNewTasks: boolean;
+    stopNewDryrun: boolean;
+    capabilityWriteKills: string[];
+    revision: number;
+  };
   setupRequired?: boolean;
   departments?: DepartmentIdentity[];
   model: ModelConfig;
@@ -242,6 +249,10 @@ const titles: Record<string, string> = {
   REMOTE_RESULT_NOT_FOUND: "远程扫描结果不存在或不在当前部门",
   REMOTE_RESULT_ACTION_INVALID: "扫描结果仅支持启用或停用操作",
   WRITE_PAUSED: "写入已暂停",
+  DRYRUN_PAUSED: "新的 Dry Run 已停止，请稍后再试或联系管理员",
+  TASKS_PAUSED: "新的查询与执行任务已停止，请稍后再试或联系管理员",
+  CAPABILITY_PAUSED: "该能力的预检与提交已被停写，请联系管理员",
+  INVALID_CONTROL: "控制参数无效，请检查开关或能力编码",
   KEY_CONFLICT: "请求与已有操作冲突",
   CONFLICT: "操作冲突，请刷新后重试",
   REQUEST_FAILED: "请求未完成，请稍后重试",

@@ -30,6 +30,8 @@ pub fn capability_spec(String) -> CapabilitySpec?
 
 pub fn discover_capabilities(TrustedIdentity) -> Array[CapabilitySpec]
 
+pub fn effective_fields(Array[Array[String]]) -> (Bool, Array[String])
+
 pub fn effective_scopes(Array[String], Array[String], Array[String], Array[String]) -> Array[String]
 
 pub fn[S : StorePort, H : HttpPort, N : NormalizerPort, D : Hasher] execute_commit(S, H, N, D, TrustedIdentity, ParsedEnvelope, Int64) -> ApiResponse

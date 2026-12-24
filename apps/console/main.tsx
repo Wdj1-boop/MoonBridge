@@ -408,6 +408,7 @@ function App() {
   const [historyPage, setHistoryPage] = useState(() => readUrlState().taskpage);
   const [success, notify] = useState(""),
     [confirming, confirmWith] = useState<Confirmation>();
+  const [killCode, setKillCode] = useState("");
   const [msg, setMsgState] = useState(""),
     [msgDetail, setMsgDetail] = useState("");
   const setMsg = (text: string, detail = "") => {
@@ -1132,6 +1133,13 @@ function App() {
         }}
       />
     );
+  const controls = me.controls ?? {
+    writes: me.writes,
+    stopNewTasks: false,
+    stopNewDryrun: false,
+    capabilityWriteKills: [] as string[],
+    revision: 0,
+  };
   const mine = item?.owner_name === me.name;
   const bound = { expectedDigest: item?.digest };
   const op = item?.kind === "operations",
@@ -2110,7 +2118,7 @@ function App() {
                 <p>切换开关会使旧预检失效，审批和版本校验仍会生效。</p>
               </div>
               <button
-                className={me.writes ? "danger" : "primary"}
+                className={"write-toggle " + (me.writes ? "danger" : "primary")}
                 onClick={() =>
                   task(async () => {
                     const action = me.writes ? "暂停写入" : "开放写入";
@@ -2130,6 +2138,131 @@ function App() {
               >
                 {me.writes ? "暂停写入" : "开放写入"}
               </button>
+            </article>
+            <article className="row controls">
+              <div>
+                <h2>
+                  <ShieldCheck />
+                  分级停止
+                </h2>
+                <p>分别停止新任务或新的 Dry Run；已通过审批的提交仍受“写入控制”约束。</p>
+              </div>
+              <button
+                className={controls.stopNewTasks ? "primary" : "danger"}
+                onClick={() =>
+                  task(async () => {
+                    const next = !controls.stopNewTasks;
+                    if (
+                      await ask(
+                        next ? "停止新任务" : "恢复新任务",
+                        next
+                          ? "停止后，新的查询、索引与编排任务将无法启动；已运行的任务与审批流程不受影响。"
+                          : "恢复后，新的查询、索引与编排任务可以正常启动。",
+                        next,
+                      )
+                    ) {
+                      await request("controls", { stopNewTasks: next });
+                      await load(tab);
+                      notify(next ? "新任务已停止" : "新任务已恢复");
+                    }
+                  })
+                }
+              >
+                {controls.stopNewTasks ? "恢复新任务" : "停止新任务"}
+              </button>
+              <button
+                className={controls.stopNewDryrun ? "primary" : "danger"}
+                onClick={() =>
+                  task(async () => {
+                    const next = !controls.stopNewDryrun;
+                    if (
+                      await ask(
+                        next ? "停止 Dry Run" : "恢复 Dry Run",
+                        next
+                          ? "停止后，将无法创建新的变更预检；已审批的操作仍可提交。"
+                          : "恢复后，能力范围内的变更预检可以重新创建。",
+                        next,
+                      )
+                    ) {
+                      await request("controls", { stopNewDryrun: next });
+                      await load(tab);
+                      notify(next ? "Dry Run 已停止" : "Dry Run 已恢复");
+                    }
+                  })
+                }
+              >
+                {controls.stopNewDryrun ? "恢复 Dry Run" : "停止 Dry Run"}
+              </button>
+            </article>
+            <article className="row controls">
+              <div>
+                <h2>
+                  <LockKeyhole />
+                  指定能力停写
+                </h2>
+                <p>仅停止所列能力编码的新预检与提交，其余能力不受影响。当前已停写 {controls.capabilityWriteKills.length} 项。</p>
+              </div>
+              <input
+                aria-label="待停写的能力编码"
+                value={killCode}
+                onChange={event => setKillCode(event.target.value)}
+                placeholder="例如 crm.customer_note_update"
+              />
+              <button
+                className="danger"
+                disabled={!killCode.trim()}
+                onClick={() =>
+                  task(async () => {
+                    const code = killCode.trim();
+                    if (!code) return;
+                    if (controls.capabilityWriteKills.includes(code)) {
+                      notify("该能力已在停写列表中");
+                      return;
+                    }
+                    if (
+                      await ask(
+                        "停写指定能力",
+                        `确认停止能力“${code}”的新预检与提交？`,
+                        true,
+                      )
+                    ) {
+                      await request("controls", {
+                        capabilityWriteKills: [...controls.capabilityWriteKills, code],
+                      });
+                      setKillCode("");
+                      await load(tab);
+                      notify("已停写指定能力");
+                    }
+                  })
+                }
+              >
+                添加停写能力
+              </button>
+              {controls.capabilityWriteKills.map(code => (
+                <button
+                  key={code}
+                  className="ghost"
+                  onClick={() =>
+                    task(async () => {
+                      if (
+                        await ask(
+                          "解除能力停写",
+                          `确认恢复能力“${code}”的预检与提交？`,
+                          false,
+                        )
+                      ) {
+                        await request("controls", {
+                          capabilityWriteKills: controls.capabilityWriteKills.filter(item => item !== code),
+                        });
+                        await load(tab);
+                        notify("已解除能力停写");
+                      }
+                    })
+                  }
+                >
+                  恢复 {code}
+                </button>
+              ))}
             </article>
             {report && <Raw value={report} />}
           </>

@@ -16,7 +16,7 @@
     "test:console": "npm --prefix apps/console ci --no-audit --no-fund && node --test --test-concurrency=1 apps/console/migrations.test.mjs && node apps/console/qa-regression.mjs",
     "test:migrations": "node apps/console/migration-verify.mjs",
     "test:legacy-import": "node apps/console/legacy-import-verify.mjs",
-    "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js",
+    "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js && node scripts/permission-vectors.mjs",
     "test:browser": "node apps/web/tests/browser-smoke.mjs",
     "test:integration-browser": "node apps/web/tests/integration-browser-smoke.mjs",
     "test:operations-browser": "node apps/web/tests/operations-browser-smoke.mjs",

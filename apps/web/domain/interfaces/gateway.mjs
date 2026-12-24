@@ -1,6 +1,6 @@
 import { ApiError, assert, id, json, now, publicRecord, safeJson, sha256, text } from '../../common/utils.mjs';
 import { HttpLegacyConnector } from '../../infrastructure/connectors/http-legacy-connector.mjs';
-import { intersectFieldRestrictions } from '../identity/security.mjs';
+import { effectiveFieldRestrictions } from '../identity/security.mjs';
 import { validateJsonSchema, validateResponseSchema } from './json-schema.mjs';
 function project(value, fields) {
   if (value == null || !fields?.length) return value;
@@ -28,6 +28,7 @@ export class GatewayService {
       const iface = base.interface;
       validateJsonSchema(input, json(iface.request_schema_json, {}));
       action = iface.action;
+      const fields = action === 'permission' ? [] : this.outputFields(iface, base);
       const write = ['create', 'update', 'delete', 'restore'].includes(action);
       assert(!(write && !dryRun && !operationId && this.config.operations?.enforcePreparedWrites && ['R2', 'R3'].includes(iface.risk)), 409, 'APPROVAL_REQUIRED', '生产策略要求 R2/R3 写操作先完成 Dry Run 和审批，禁止直接提交');
       const requestHash = sha256(safeJson(input));
@@ -57,13 +58,12 @@ export class GatewayService {
             if (input.expectedVersion !== undefined) assert(Number(preview.baseVersion) === Number(input.expectedVersion), 409, 'DRY_RUN_VERSION_MISMATCH', 'Dry Run 返回版本与请求版本不一致');
             const before = preview.before ? await this.secureExternal(preview.before, { iface, input, user, agent, base }) : null;
             const after = await this.secureExternal(preview.after, { iface, input, user, agent, base });
-            const fields = this.outputFields(iface, base);
             validateResponseSchema(after, json(iface.response_schema_json, {}));
             result = { preview: { action, before: this.projectExternal(before, fields), after: this.projectExternal(after, fields) }, commitInput: input, baseVersion: Number(preview.baseVersion ?? input.expectedVersion), operationId: null };
           } else {
             const data = await this.http.invoke(iface, input, { requestId, scope: base.scope, user, agent, headers: options.headers ?? {} });
             const secured = await this.secureExternal(data, { iface, input, user, agent, base });
-            result = { data: this.projectExternal(secured, this.outputFields(iface, base)), operationId };
+            result = { data: this.projectExternal(secured, fields), operationId };
           }
         } catch (error) {
           if (String(error.code ?? '').startsWith('DRY_RUN_')) throw error;
@@ -116,7 +116,9 @@ export class GatewayService {
     return project(data, fields);
   }
   outputFields(iface, base) {
-    return intersectFieldRestrictions(base.fields ?? [], json(iface.fields_json, []));
+    const decision = effectiveFieldRestrictions(base.fields ?? [], json(iface.fields_json, []));
+    if (!decision.allowed) throw new ApiError(403, 'FIELD_PERMISSION_DENIED', '当前权限与接口字段范围没有交集');
+    return decision.fields;
   }
   denialMessage(decision) {
     if (decision.reason === 'AGENT_PERMISSION_DENIED') return `Agent 未被授予 ${decision.interfaceCode}，调用已在 Gateway 拦截`;
@@ -125,9 +127,9 @@ export class GatewayService {
   }
 
   async internal({ iface, input, user, agent, base, operationId, dryRun = false }) {
+    if (iface.action === 'permission') return { items: await this.permissions.effective(user, agent), operationId };
     const fields = this.outputFields(iface, base);
     const type = iface.resource_type;
-    if (iface.action === 'permission') return { items: await this.permissions.effective(user, agent), operationId };
     if (iface.action === 'read') {
       if (input.id) {
         const record = await this.store.record(input.id);

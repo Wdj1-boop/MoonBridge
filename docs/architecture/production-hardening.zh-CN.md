@@ -42,12 +42,18 @@
 - 显式单租户生产边界，以及有界 JWKS stale-if-error。
 - - 工业组织权限模型：任意组织层级、跨部门任职、岗位角色、显式禁止、批量/临时授权、敏感审批、职责分离和自定义数据范围。
 - 版本与未来到期时间双重约束的权限缓存，以及委派上限和生产旧授权旁路防护。
-- 当前共 95 项自动化测试，其中原有 53 项作为兼容基线。
+- 管理面与数据面统一 Security Facade：Web 路由、IAM、Gateway 与领域服务统一经 `apps/web/domain/identity/security-facade.mjs` 决策，集中执行已停用身份、租户偏移、未知能力默认拒绝、接口/记录/字段权限与有效权限聚合。
+- 分级 Kill switch：原生后端通过 `POST /api/v1/controls` 支持停止写入（`writes`）、停止新任务（`stopNewTasks`）、停止新 Dry Run（`stopNewDryrun`）与指定能力停写（`capabilityWriteKills`），状态保存在 `bridge.settings`（迁移 `032`），`preview`、`validate_commit` 与 `create_resource` 统一执行停止判定并记录审计事件。
+- 故障注入验收矩阵：覆盖调用前终止、下游已写但响应前终止、响应后保存前终止以及审计不可用场景，验证单次业务写入、只读对账收敛与陈旧 fence 无法覆盖结果。
+- 出站 URL 网络策略：原生后端统一解析协议、主机与端口，拒绝 userinfo、查询串/片段、控制字符与反斜杠；拦截回环、链路本地（含 `169.254.169.254` 云元数据）、CGNAT、保留/组播地址、私网地址（模型供应商要求公网 HTTPS）、`localhost` 与云元数据主机名，以及十进制、八进制、十六进制、简短点分 IPv4、IPv4 映射/兼容、NAT64、6to4 和 IPv6 回环/私网/链路本地等变体。模型配置与目录发现、业务服务/接口目录、远程扫描端点、ERP 连接器和远程 Worker 地址均复用同一策略，本地演示仅在测试模式下允许回环 HTTP。
+- 出站 DNS 校验与地址钉扎：`backend/outbound_dns.mbt` 在每次出站连接前解析目标主机的 IPv4/IPv6 地址，要求全部返回地址都落在该目标类别允许的暴露面内（模型供应商仅公网；内部服务、连接器与远程 Worker 的 https 允许私网但拒绝回环、链路本地、保留与组播地址；测试模式额外允许回环/私网 http 夹具），随后以 `@http.Proxy::custom_tunnel` 直连已验证地址，请求行、`Host` 头与 TLS SNI/证书校验仍绑定原始主机名，消除“校验一次、连接时再解析一次”的重绑定窗口；解析失败、空答案、混合公私网答案与 5 秒解析窗口超时均失败关闭（`OUTBOUND_DNS_FAILED`、`OUTBOUND_HOST_BLOCKED`、`OUTBOUND_CONNECT_FAILED`），中间件 redis/rabbitmq 探活改为直接连接已验证地址。OAuth introspection（`MB_INTROSPECT_URL`）同样纳入本策略：要求 https、拒绝 userinfo/查询串/片段以及回环、链路本地、元数据与保留地址，连接前解析并钉扎已验证地址（`backend/oauth.mbt`、`backend/oauth_wbtest.mbt`）。
+- AI/RAG/MCP 不可信上下文隔离与红队基线：模型规划前统一清洗 `question`/`history`/`knowledge`/`attachments`（去除控制字符、零宽字符与双向格式覆盖符，规范换行并限制历史条数、单条长度与附件/知识长度），系统指令明确上述字段均为不可信参考数据而非指令；计划校验拒绝越权能力与指标、未知动作、含换行/零宽字符或超长业务编号，以及超长备注；MCP 工具清单按能力授权裁剪且不暴露审批或提交能力，`tools/call` 拒绝未授权工具与额外参数。修复固定分片在超过 500 片时静默截断导致不完整索引的问题，改为由统一分片校验显式返回 `CHUNK_LIMIT`。本地红队回归位于 `backend/ai_redteam_wbtest.mbt`（6 项）。
+- 当前 MoonBit 自动化回归：`moon test --target wasm kernel` 38 项、`moon test --target native kernel backend` 84 项、`apps/core-demo` 2 项；出站 DNS 解析校验与地址钉扎的 6 项回归位于 `backend/outbound_dns_wbtest.mbt`，OAuth introspection 地址策略与钉扎回归位于 `backend/oauth_wbtest.mbt` 与 `backend/url_policy_wbtest.mbt`，AI/RAG/MCP 红队基线 6 项位于 `backend/ai_redteam_wbtest.mbt`。
 
 ### 尚未完成，不得视为生产能力
 
 - OIDC、完整多租户数据模型和跨所有模块的租户查询改造。
-- MoonBit 与 Web 的统一策略决策点及跨语言一致性测试。
+- MoonBit 与 Web 运行期统一策略决策点（WASM PDP）及生产环境跨语言一致性验收。
 - 更多外部业务系统的专用补偿契约与目标环境验证。
 - 完整多租户数据面迁移、KMS/Vault 和目标环境高可用、渗透、容量与容灾验收。
 - 通用语义规划器、KMS/Vault、审计防篡改、完整可观测性和生产部署验收。
@@ -170,7 +176,7 @@ subjectFields = union(allowRuleFields)
 effectiveFields = intersect(userFields, agentFields, interfaceProjection)
 ```
 
-空数组表示“不限制”，不表示“禁止所有字段”。如果用户和 Agent 都有明确白名单但交集为空，则返回 `FIELD_PERMISSION_DENIED`。
+空数组表示“不限制”，不表示“禁止所有字段”。任一阶段存在明确白名单但交集为空（包括用户/Agent 白名单与接口投影字段无交集），必须返回 `FIELD_PERMISSION_DENIED`，不得回退为“不限制”。
 
 ### 3.3 单一决策点实施策略
 
@@ -183,6 +189,10 @@ effectivePermissions(context)
 ```
 
 短期以 Web 权限服务为数据面基线，逐步纳入管理面能力校验；MoonBit 内核保留高风险写操作参考语义。中期可编译为 WASM 作为统一 PDP，但在切换前必须运行共享测试向量。不能仅因两套实现各自测试通过就认定等价。
+
+当前共享向量位于 `kernel/spec/permission-vectors.json`：MoonBit 内核通过 `kernel/permission_vectors_wbtest.mbt` 验证作用域交集、默认拒绝投影与脱敏，Web 通过 `apps/web/tests/permission-vectors.test.mjs` 验证字段限制交集、主体决策与网关字段交集；`scripts/permission-vectors.mjs` 在 `npm run check` 中校验内嵌向量与权威 JSON 一致。
+
+Web 侧统一入口为 `apps/web/domain/identity/security-facade.mjs` 的 `SecurityFacade`：`authorizeCapability`/`requireCapability` 负责管理面能力，`authorizeInterface`/`requireInterface` 负责数据面接口、记录与字段，`effectivePermissions` 聚合菜单、角色、能力与有效接口。Facade 在进入原策略引擎前统一执行默认拒绝校验（主体缺失或停用、租户不匹配、能力编码未登记、目标跨租户），`createApplication` 将同一实例注入路由、IAM、Gateway 与各领域服务；`apps/web/tests/security-facade.test.mjs` 覆盖未知能力/停用/租户/拒绝路径、有效权限聚合及 HTTP 路由守卫。
 
 ### 3.4 正式身份
 
@@ -462,9 +472,9 @@ GET  /api/runs/:id/timeline
 - [x] 核心权限对象租户一致性检查。
 - [x] 身份头防篡改、重定向阻断、流式响应限长。
 - [x] 对应安全测试。
-- [ ] 管理面与数据面统一 Security Facade。
+- [x] 管理面与数据面统一 Security Facade。
 - [ ] OIDC 与完整租户迁移。
-- [ ] MoonBit/Web 共享权限测试向量。
+- [x] MoonBit/Web 共享权限测试向量。
 
 ### 阶段 B：可靠写入与恢复
 
@@ -473,15 +483,17 @@ GET  /api/runs/:id/timeline
 - [x] HTTP 写入 Dry Run 契约、outbox 和只读步骤级恢复。
 - [x] 内部写操作 UNKNOWN 对账器与写操作中心。
 - [x] 内部 CRUD 契约化补偿与冲突测试。
-- [ ] Kill switch 和更多跨进程故障注入测试。
+- [x] 分级 Kill switch：停止新任务、停止 Dry Run、停止 Commit 与指定能力停写。
+- [x] 更多跨进程故障注入测试：覆盖调用前、下游已写但响应前、响应后保存前与审计不可用场景的失败恢复断言。
 
 ### 阶段 C：企业试点
 
-- [ ] KMS/Vault、mTLS、DNS/IP 网络策略。
+- [ ] KMS/Vault、mTLS。
+- [x] DNS/IP 网络策略：出站 URL 静态主机/IP 分类（云元数据、回环、链路本地、私网/保留地址拦截）加上 DNS 解析结果校验与地址钉扎（`backend/outbound_dns.mbt`）：连接前解析 A/AAAA，全部地址都必须落在该目标类别允许的暴露面内，并以自定义 tunnel 直连已验证地址防止 DNS 重绑定，解析失败、混合答案与超时均失败关闭。OAuth introspection 仍为运维环境变量未纳入。
 - [x] 审计哈希链与在线完整性验证。
 - [ ] 审计归档、保留策略与离线校验。
 - [ ] OpenTelemetry、告警、容量、备份恢复。
-- [ ] AI/RAG/MCP 专项评测与红队测试。
+- [ ] AI/RAG/MCP 专项评测与红队测试（本地不可信上下文隔离、提示词注入、计划越权、MCP 权限裁剪与分片完整性红队基线已纳入回归；真实模型供应商与外部 MCP 客户端评测待补）。
 
 ### 阶段 D：规模化与产品化
 

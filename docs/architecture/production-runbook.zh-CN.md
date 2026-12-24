@@ -30,6 +30,17 @@
 
 补偿通过原接口的 `connector.compensation` 契约创建新操作，不会直接反向改库。新增使用删除补偿，修改恢复预检前值，删除通过 restore 接口恢复。补偿仍需审批；记录已被后续操作改变时返回 `COMPENSATION_CONFLICT`。
 
+## 分级停写（Kill switch）
+
+原生控制台“运行监控 → 写入控制”或 `POST /api/v1/controls`（需要 `operate` 权限并携带幂等键）可分别控制：
+
+- `writes`：暂停或恢复提交（Commit），暂停时提交返回 `WRITE_PAUSED`。
+- `stopNewTasks`：停止创建新的查询、索引、编排与助手规划任务，返回 `TASKS_PAUSED`。
+- `stopNewDryrun`：停止创建新的变更预检（Dry Run），返回 `DRYRUN_PAUSED`。
+- `capabilityWriteKills`：按能力编码列表停写，仅阻止该能力的预检与提交，返回 `CAPABILITY_PAUSED`。
+
+四个开关互相独立，可在同一次请求中提交任意字段组合；状态保存在 `bridge.settings`（迁移 `032`），每次变更都会写入审计事件。
+
 ## 运行注意事项
 
 - outbox 是至少一次投递，消费者按 `eventId` 去重。

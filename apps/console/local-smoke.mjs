@@ -432,7 +432,7 @@ export async function smoke(origin) {
         await click("检查权限交集");
         await page.getByText("允许访问", { exact: true }).waitFor();
         await navigate("运行监控");
-        await page.locator(".controls button").click();
+        await page.locator(".controls button.write-toggle").click();
         await page.getByRole("dialog").waitFor();
         await page.keyboard.press("Escape");
         await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -695,7 +695,7 @@ export async function modelSmoke(origin) {
       assert.equal(modelRequests.filter(request => !request.payload.stream).length, 3);
       assert.equal(modelRequests.filter(request => request.payload.stream).length, 1);
       assert.equal(modelRequests[0].authorization, `Bearer ${secret}`);
-      assert.equal(modelRequests[0].input.knowledge.some(item => item.document_id && Number.isInteger(item.seq) && item.content.includes("备注")), true);
+      assert.equal(modelRequests[0].input.knowledge.some(item => typeof item.id === "string" && item.id.includes("#") && item.content.includes("备注") && item.trust === "untrusted"), true);
       assert.ok(modelRequests.at(-1).input.history.length >= 4);
       assert.equal(modelRequests.at(-1).payload.model, modelName);
       await page.screenshot({ path: "docs/screenshots/native-ai-continuous.png", fullPage: true });

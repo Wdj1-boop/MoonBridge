@@ -325,6 +325,9 @@ fn create_resource(
   digest~ : String = "",
   parent~ : String = "",
 ) -> Json raise {
+  if kind == "runs" {
+    enforce_control(settings(), "task", "")
+  }
   let p : Json = {
     "a": a,
     "code": s(d, "code"),

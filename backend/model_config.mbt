@@ -1,33 +1,27 @@
 ///|
-fn local_model_url(url : String) -> Bool {
-  url.has_prefix("http://127.0.0.1:") ||
-  url.has_prefix("http://localhost:") ||
-  url.has_prefix("http://[::1]:")
-}
-
-///|
-fn internal_service_url(url : String) -> Bool {
-  if url.has_prefix("https://") { return true }
-  if env("MB_MODE") != "test" { return false }
-  local_model_url(url) || url.has_prefix("http://192.168.") || url.has_prefix("http://10.") || url.has_prefix("http://172.")
-}
-
-///|
 fn supported_model_provider(provider : String) -> Bool {
   ["openai-compatible", "ollama"].contains(provider)
 }
 
 ///|
 fn valid_model_url(url : String, provider : String) -> Bool {
-  supported_model_provider(provider) &&
-  !url.contains("@") &&
-  !url.contains("#") &&
-  !url.contains("?") &&
-  (
-    (provider == "ollama" && local_model_url(url)) ||
-    (provider == "openai-compatible" && url.has_prefix("https://")) ||
-    (env("MB_MODE") == "test" && local_model_url(url))
-  )
+  if !supported_model_provider(provider) {
+    return false
+  }
+  if url.contains("@") || url.contains("#") || url.contains("?") {
+    return false
+  }
+  match parse_url_target(url) {
+    Some(target) =>
+      if provider == "ollama" {
+        target.scheme == "http" && local_model_url(url)
+      } else if target.scheme == "https" {
+        model_url_https_public(url)
+      } else {
+        env("MB_MODE") == "test" && local_model_url(url)
+      }
+    None => false
+  }
 }
 
 ///|
@@ -292,12 +286,16 @@ async fn model_catalog(config : Json, requireDefault~ : Bool = true) -> Json {
   }
   try {
     let url = model_catalog_url(config)
+    if !valid_model_url(url, provider) {
+      return { "healthy": false, "models": [], "error": "模型服务地址不符合出站安全策略，请使用公网 HTTPS 地址或本机 Ollama 回环地址" }
+    }
     let token = s(config, "apiKey")
     let (response, body) = @async.with_timeout(6000, () => {
+      let proxy = outbound_proxy(OutboundModel, url)
       if token.is_empty() {
-        @http.get(url)
+        @http.get(url, proxy~)
       } else {
-        @http.get(url, headers={ "Authorization": "Bearer " + token })
+        @http.get(url, headers={ "Authorization": "Bearer " + token }, proxy~)
       }
     })
     if response.code == 401 || response.code == 403 {
