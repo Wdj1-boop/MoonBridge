@@ -48,7 +48,8 @@
 - 出站 URL 网络策略：原生后端统一解析协议、主机与端口，拒绝 userinfo、查询串/片段、控制字符与反斜杠；拦截回环、链路本地（含 `169.254.169.254` 云元数据）、CGNAT、保留/组播地址、私网地址（模型供应商要求公网 HTTPS）、`localhost` 与云元数据主机名，以及十进制、八进制、十六进制、简短点分 IPv4、IPv4 映射/兼容、NAT64、6to4 和 IPv6 回环/私网/链路本地等变体。模型配置与目录发现、业务服务/接口目录、远程扫描端点、ERP 连接器和远程 Worker 地址均复用同一策略，本地演示仅在测试模式下允许回环 HTTP。
 - 出站 DNS 校验与地址钉扎：`backend/outbound_dns.mbt` 在每次出站连接前解析目标主机的 IPv4/IPv6 地址，要求全部返回地址都落在该目标类别允许的暴露面内（模型供应商仅公网；内部服务、连接器与远程 Worker 的 https 允许私网但拒绝回环、链路本地、保留与组播地址；测试模式额外允许回环/私网 http 夹具），随后以 `@http.Proxy::custom_tunnel` 直连已验证地址，请求行、`Host` 头与 TLS SNI/证书校验仍绑定原始主机名，消除“校验一次、连接时再解析一次”的重绑定窗口；解析失败、空答案、混合公私网答案与 5 秒解析窗口超时均失败关闭（`OUTBOUND_DNS_FAILED`、`OUTBOUND_HOST_BLOCKED`、`OUTBOUND_CONNECT_FAILED`），中间件 redis/rabbitmq 探活改为直接连接已验证地址。OAuth introspection（`MB_INTROSPECT_URL`）同样纳入本策略：要求 https、拒绝 userinfo/查询串/片段以及回环、链路本地、元数据与保留地址，连接前解析并钉扎已验证地址（`backend/oauth.mbt`、`backend/oauth_wbtest.mbt`）。
 - AI/RAG/MCP 不可信上下文隔离与红队基线：模型规划前统一清洗 `question`/`history`/`knowledge`/`attachments`（去除控制字符、零宽字符与双向格式覆盖符，规范换行并限制历史条数、单条长度与附件/知识长度），系统指令明确上述字段均为不可信参考数据而非指令；计划校验拒绝越权能力与指标、未知动作、含换行/零宽字符或超长业务编号，以及超长备注；MCP 工具清单按能力授权裁剪且不暴露审批或提交能力，`tools/call` 拒绝未授权工具与额外参数。修复固定分片在超过 500 片时静默截断导致不完整索引的问题，改为由统一分片校验显式返回 `CHUNK_LIMIT`。本地红队回归位于 `backend/ai_redteam_wbtest.mbt`（6 项）。
-- 当前 MoonBit 自动化回归：`moon test --target wasm kernel` 38 项、`moon test --target native kernel backend` 84 项、`apps/core-demo` 2 项；出站 DNS 解析校验与地址钉扎的 6 项回归位于 `backend/outbound_dns_wbtest.mbt`，OAuth introspection 地址策略与钉扎回归位于 `backend/oauth_wbtest.mbt` 与 `backend/url_policy_wbtest.mbt`，AI/RAG/MCP 红队基线 6 项位于 `backend/ai_redteam_wbtest.mbt`。
+- 审计归档离线校验、保留策略与到期清理：发布包新增原生工具 `apps/audit-verify`（Windows `audit-verify.exe`，容器 `/app/audit-verify`），无需数据库或外部加密库即可核对归档 JSONL 的 SHA-256/行数/事件字段与跨运行序号链，校验 `pendingSeq` 与乱序补归档不丢失，评估经审批的保留期与法律保全策略（全局、按运行、按时间窗），并以 `--apply` 在完整校验通过后原子写入 `purge-<runId>.json` 回执再清理到期归档文件；回执将已清理运行的序号集合留在链核验中。实现与 11 项回归位于 `apps/audit-verify/`，操作流程与清单导出 SQL 见 `deploy/README.md`。
+- 当前 MoonBit 自动化回归：`moon test --target wasm kernel` 38 项、`moon test --target native kernel backend` 84 项、`apps/core-demo` 2 项、`apps/audit-verify` 11 项；出站 DNS 解析校验与地址钉扎的 6 项回归位于 `backend/outbound_dns_wbtest.mbt`，OAuth introspection 地址策略与钉扎回归位于 `backend/oauth_wbtest.mbt` 与 `backend/url_policy_wbtest.mbt`，AI/RAG/MCP 红队基线 6 项位于 `backend/ai_redteam_wbtest.mbt`。
 
 ### 尚未完成，不得视为生产能力
 
@@ -491,7 +492,7 @@ GET  /api/runs/:id/timeline
 - [ ] KMS/Vault、mTLS。
 - [x] DNS/IP 网络策略：出站 URL 静态主机/IP 分类（云元数据、回环、链路本地、私网/保留地址拦截）加上 DNS 解析结果校验与地址钉扎（`backend/outbound_dns.mbt`）：连接前解析 A/AAAA，全部地址都必须落在该目标类别允许的暴露面内，并以自定义 tunnel 直连已验证地址防止 DNS 重绑定，解析失败、混合答案与超时均失败关闭。OAuth introspection 仍为运维环境变量未纳入。
 - [x] 审计哈希链与在线完整性验证。
-- [ ] 审计归档、保留策略与离线校验。
+- [x] 审计归档、保留策略与离线校验：`deploy/audit-archive.mjs` 负责增量归档与乱序补归档；`apps/audit-verify` 离线核对归档文件摘要、事件字段与跨运行序号链（含清理回执），执行经审批的保留期/法律保全策略评估，并在校验通过后以回执方式清理到期归档文件。源库审计行保留并在在线完整性验证中覆盖。
 - [ ] OpenTelemetry、告警、容量、备份恢复。
 - [ ] AI/RAG/MCP 专项评测与红队测试（本地不可信上下文隔离、提示词注入、计划越权、MCP 权限裁剪与分片完整性红队基线已纳入回归；真实模型供应商与外部 MCP 客户端评测待补）。
 

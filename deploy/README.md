@@ -104,7 +104,7 @@ COMMIT;
 | MB_MODEL_ENABLED、MB_MODEL_URL、MB_MODEL_NAME、MB_MODEL_TOKEN、MB_MODEL_CONFIG_KEY | 模型默认关闭。管理员可在「模型配置」维护多个 OpenAI 兼容远程 API 或回环 Ollama，执行启停、连接测试、默认切换和非默认项删除，密钥分别加密存入 PostgreSQL且不回显；生产必须配置至少 32 字符的随机 MB_MODEL_CONFIG_KEY。环境变量仅作为无页面配置时的回退，远程地址必须 HTTPS。模型只接收近期会话、脱敏问题、权限内能力及知识，服务端重新校验计划，写操作仍只能预检 |
 | MB_EVENTS_URL、MB_EVENTS_TOKEN | 可选 HTTPS 事件接收端，需 JSON 回传同一 eventId。关闭时事件仍落库，需监控存储增长。令牌最少 24 字符 |
 | MB_WORKER_ID | 可选 Worker 稳定实例标识，用于心跳监控。副本之间必须不同，未配置时自动生成 |
-| MB_EXPECT_DATABASE、MB_AUDIT_ARCHIVE_DIR | 审计归档防误连校验和绝对归档目录。目录位于加密受控存储，执行 node deploy/audit-archive.mjs 后生成本地 JSONL、SHA-256 和数据库清单 |
+| MB_EXPECT_DATABASE、MB_AUDIT_ARCHIVE_DIR | 审计归档防误连校验和绝对归档目录。目录位于加密受控存储，执行 node deploy/audit-archive.mjs 后生成本地 JSONL、SHA-256 和数据库清单；离线校验、保留策略评估与到期清理使用发布包内的 audit-verify（Windows 为 audit-verify.exe），见下文“审计归档离线校验与保留清理” |
 
 ## 四、启动
 
@@ -139,9 +139,70 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 - 发布失败时停写、停止新 Worker，回到上一个已验证的 API、Worker 和配套页面。检查数据库前后兼容性与未决流水，不能只回滚二进制就重新提交。旧版演示库与新库不能互相代替。
 
 
+## 审计归档离线校验与保留清理
+
+`audit-verify` 是发布包内经 CI 构建与单测的原生离线工具，不连接数据库、不读取业务凭据，只处理归档目录与导出的清单/策略文件；任何不符预期的输入都以退出码 1 拒绝。
+
+1. **导出清单**（只读查询，保留 `bridge.audit_archive_runs` 行以便回执持续匹配）：
+
+```powershell
+$sql = @"
+select jsonb_build_object(
+  'format','moonbridge-audit-archive-manifest/1',
+  'database', current_database(),
+  'exportedAt', to_char(now() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  'runs', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'runId', id, 'status', status,
+      'started', to_char(started at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'finished', case when finished is null then null else to_char(finished at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end,
+      'firstSeq', first_seq, 'lastSeq', last_seq, 'itemCount', item_count,
+      'digest', digest, 'artifact', artifact, 'pendingSeq', pending_seq
+    ) order by started, id)
+    from bridge.audit_archive_runs
+  ), '[]'::jsonb)
+)::text
+"@
+```
+
+使用 `psql -At -c $sql > manifest.json` 导出单个 JSON 对象（工具只接受上述字段，未知字段会被拒绝）。
+
+2. **离线校验**：`audit-verify verify manifest.json <归档目录>`。核对每个清单项的 `<runId>.jsonl`：文件必须为普通文件、内容 SHA-256 与 digest 一致、行数与 itemCount 一致、事件字段完整且 `seq`/`eid` 唯一；并按归档运行顺序重建序号链，要求每个前缀满足“已归档序号 ∪ pendingSeq = 1..lastSeq”。已清理运行以其 `purge-<runId>.json` 回执记录的序号集合参与链核验，同时要求对应归档文件已不存在。任一失败输出 `verify: FAIL` 并退出 1。
+
+3. **保留策略**：策略文件为离线审批产物，字段严格限定：
+
+```json
+{
+  "format": "moonbridge-audit-retention-policy/1",
+  "retentionDays": 30,
+  "approvedBy": "data-owner@example",
+  "approvedAt": "2026-12-01T00:00:00Z",
+  "legalHolds": [
+    { "id": "H1", "reason": "litigation-2026", "runIds": ["<runId>"] },
+    { "id": "H2", "reason": "audit", "from": "2026-11-01T00:00:00Z" }
+  ]
+}
+```
+
+`approvedBy`/`approvedAt` 必填，`retentionDays` 为 1–3650，每条法律保全必须由 `all: true`、`runIds` 或 `from`/`to` 时间窗限定，冲突或空约束会被拒绝。决策函数是确定性的：命中法律保全的保留（`LEGAL_HOLD`+保全 ID/原因）；`finished < now - retentionDays` 的到期（`EXPIRE`）；窗口内、空归档与已清理运行不复删。
+
+4. **保留期评估与执行**：
+
+```powershell
+# 仅输出决策，不改文件
+& .\audit-verify.exe retention-plan manifest.json policy.json D:\audit-archive --now 2027-01-01T00:00:00Z
+# 默认仍为演练；显式 --apply 才删除到期归档
+& .\audit-verify.exe purge manifest.json policy.json D:\audit-archive --now 2027-01-01T00:00:00Z
+& .\audit-verify.exe purge manifest.json policy.json D:\audit-archive --now 2027-01-01T00:00:00Z --apply
+```
+
+`--apply` 前先完整重跑离线校验并对每个待删文件重新计算 SHA-256；随后将文件原子改名为临时名、独占创建写入 `purge-<runId>.json` 回执（含 runId、artifact、digest、itemCount、已归档 seqs、bytes、deletedAt、policyDigest、approvedBy、approvedAt）、再删除归档文件。写入回执失败会尽力恢复归档文件并报错退出；崩溃后若存在 `.tmp`/`.deleting` 残留，后续校验与清理都会失败关闭，需人工确认后恢复或清理。回执创建后同 runId 不会再次到期删除。
+
+> 注意：归档目录必须由单写者串行运行 `deploy/audit-archive.mjs`，与工具假定的一致序号链匹配；本地摘要链与离线校验只能证明一致性与可审计性，不能抵御对归档存储有写权限的管理员篡改，生产仍需只写/异地存储与独立校验。源库 `bridge.events` 审计行不在本工具中删除，在线完整性验证继续覆盖它们。
+
 ## 本次交付边界与恢复说明
 
 - 官方 `remote-worker` 镜像默认不启用 SQL*Plus。`t100_metadata` 实时 Oracle 扫描只应在自定义安装并明确启用 SQL*Plus 的 Worker 中使用（`MB_T100_SQLPLUS_ENABLED=1`）；官方容器请使用元数据 JSON、WSDL 或 T100 适配器。连接参数和密码禁止换行及其他控制字符，错误摘要会脱敏。
 - 迁移 SQL 与迁移台账在同一事务中提交。若历史部署在首次迁移阶段中断，可在明确确认数据库后使用 `MB_MIGRATE_REPAIR=1` 和匹配的 `MB_MIGRATE_EXPECT_DATABASE` 执行受控修复；远程数据库还必须显式设置 `MB_MIGRATE_ALLOW_REMOTE=yes`。
 - 审计归档同时保存最大序号和未归档序号集合。乱序提交的事务会留在待归档集合中，后续运行继续补归档，不会因最大序号提前推进而静默丢失。
-- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `RELEASE-CHECKS.md`，不依赖实施过程记录。
+- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。

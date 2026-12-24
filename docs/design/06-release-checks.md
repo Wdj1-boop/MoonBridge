@@ -91,7 +91,8 @@ moon test --target wasm kernel
 moon test --target wasm apps/core-demo
 moon test --target native kernel backend
 moon test --target native apps/core-demo
-moon build --target native --release apps/api apps/worker
+moon test --target native apps/audit-verify
+moon build --target native --release apps/api apps/worker apps/audit-verify
 npm --prefix apps/console run build
 ```
 
