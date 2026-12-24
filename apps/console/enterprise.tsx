@@ -428,26 +428,58 @@ function MiddlewarePage({ api }: { api: Api }) {
 function SetupPage({ api, navigate }: { api: Api; navigate: (tab: string) => void }) {
   const [data, setData] = useState<any>({ steps: [], ready: false, completed: false });
   const [initialLoading, setInitialLoading] = useState(true);
+  const [selectedStepId, setSelectedStepId] = useState("");
   const { error, notice, busy, run, setError } = useFeedback();
   const load = async () => {
     try { setData(await api("setup")); }
     finally { setInitialLoading(false); }
   };
   useEffect(() => { void load().catch(e => setError(e)); }, []);
-  return <div className="enterprise-page">
+  useEffect(() => {
+    if (!data.steps.length) return;
+    setSelectedStepId(current => data.steps.some((step: any) => step.id === current) ? current : data.steps.find((step: any) => !step.done)?.id || data.steps[0].id);
+  }, [data.steps]);
+  const selectedStep = data.steps.find((step: any) => step.id === selectedStepId) || data.steps[0];
+  const doneCount = data.steps.filter((step: any) => step.done).length;
+  const progress = data.steps.length ? Math.round((doneCount / data.steps.length) * 100) : 0;
+  const stepCopy = (index: number) => [
+    "建立企业身份与首批用户，确定后续权限归属。",
+    "配置部门、角色和授权范围，确保员工只看到允许的内容。",
+    "登记业务服务和接口，完成连接参数与健康检查。",
+    "发布能力契约，让 Agent 能识别可调用的业务动作。",
+    "执行一次真实任务，核对结果、证据和审计记录。",
+  ][index] || "完成当前阶段的配置并继续检查依赖。";
+  const stepIcon = (index: number) => [<Building2 />, <ShieldCheck />, <Network />, <Boxes />, <Play />][index] || <ListChecks />;
+  return <div className="enterprise-page setup-page">
     <FeedbackNotice error={error} notice={notice} busy={busy} />
     {initialLoading && <LoadingPanel text="正在检查接入依赖…" />}
     {!initialLoading && <>
-      <section className="setup-flow-summary" aria-label="接入进度"><div><span className="eyebrow">接入路径</span><strong>{data.steps.filter((step: any) => step.done).length} / {data.steps.length} 个阶段已完成</strong><p>按顺序完成身份、权限、连接、契约和执行验证，每一步都可以随时复核。</p></div><div className="setup-progress-track" role="progressbar" aria-label="接入完成比例" aria-valuemin={0} aria-valuemax={data.steps.length} aria-valuenow={data.steps.filter((step: any) => step.done).length}><span style={{ width: `${data.steps.length ? (data.steps.filter((step: any) => step.done).length / data.steps.length) * 100 : 0}%` }} /></div></section>
-      <ol className="setup-flow" aria-label="系统接入流程">
-        {data.steps.map((step: any, index: number) => {
-          const current = !step.done && data.steps.findIndex((item: any) => !item.done) === index;
-          return <li className={`setup-flow-step ${step.done ? "done" : "pending"} ${current ? "current" : ""}`} key={step.id}>
-            <div className="setup-flow-node" aria-hidden="true"><span>{step.done ? <ShieldCheck /> : index + 1}</span></div>
-            <article className="setup-flow-card"><div className="setup-flow-card-top"><div><small>阶段 {index + 1}</small><strong>{step.title}</strong><small>入口：{step.target}</small></div><span className={"badge " + (step.done ? "green" : "amber")}>{step.done ? "已满足" : current ? "当前待办" : "待完成"}</span></div><div className="setup-step-footer"><span>{step.done ? "配置已满足，可随时复核" : current ? "完成当前阶段后继续检查依赖" : "完成前置阶段后开放"}</span><button className="ghost" onClick={() => navigate(step.target)}>{step.done ? "查看配置" : "前往处理"}<ChevronRight /></button></div></article>
-          </li>;
-        })}
-      </ol>
+      <section className="setup-flow-summary" aria-label="接入进度">
+        <div className="setup-hero-copy"><span className="eyebrow">SETUP JOURNEY</span><strong>把企业系统接入，变成一条清晰的路径</strong><p>每一步都有明确目标和可复核的结果。选择左侧阶段查看详情，再前往对应页面完成配置。</p></div>
+        <div className="setup-hero-progress"><div className="setup-progress-ring" style={{ background: `conic-gradient(var(--mint) ${progress}%, rgba(255,255,255,.08) 0)` }} role="img" aria-label={`已完成 ${progress}%`}><div><strong>{progress}%</strong><small>{doneCount} / {data.steps.length} 阶段</small></div></div></div>
+        <div className="setup-progress-track" role="progressbar" aria-label="接入完成比例" aria-valuemin={0} aria-valuemax={data.steps.length} aria-valuenow={doneCount}><span style={{ width: `${progress}%` }} /></div>
+      </section>
+      <div className="setup-journey">
+        <ol className="setup-flow" aria-label="系统接入流程">
+          {data.steps.map((step: any, index: number) => {
+            const current = !step.done && data.steps.findIndex((item: any) => !item.done) === index;
+            const selected = selectedStep?.id === step.id;
+            return <li className={`setup-flow-step ${step.done ? "done" : "pending"} ${current ? "current" : ""}`} key={step.id}>
+              <button className={`setup-journey-item ${selected ? "selected" : ""}`} aria-current={selected ? "step" : undefined} onClick={() => setSelectedStepId(step.id)}>
+                <span className="setup-flow-node" aria-hidden="true">{step.done ? <ShieldCheck /> : stepIcon(index)}</span>
+                <span className="setup-journey-copy"><small>阶段 {String(index + 1).padStart(2, "0")}</small><strong>{step.title}</strong><small>{step.done ? "配置已满足，可随时复核" : current ? "当前待办阶段" : "完成前置阶段后开放"}</small></span>
+                <span className={"badge " + (step.done ? "green" : "amber")}>{step.done ? "已满足" : current ? "待办" : "待完成"}</span>
+              </button>
+            </li>;
+          })}
+        </ol>
+        {selectedStep && <section className="setup-stage-detail" data-stage={String(data.steps.findIndex((step: any) => step.id === selectedStep.id) + 1).padStart(2, "0")}>
+          <div className="setup-stage-kicker"><span className="setup-stage-icon">{stepIcon(data.steps.findIndex((step: any) => step.id === selectedStep.id))}</span><span className={"badge " + (selectedStep.done ? "green" : "amber")}>{selectedStep.done ? "阶段已完成" : "当前待办"}</span></div>
+          <div className="setup-stage-heading"><span className="eyebrow">阶段 {String(data.steps.findIndex((step: any) => step.id === selectedStep.id) + 1).padStart(2, "0")} / {String(data.steps.length).padStart(2, "0")}</span><h2>{selectedStep.title}</h2><p>{stepCopy(data.steps.findIndex((step: any) => step.id === selectedStep.id))}</p></div>
+          <div className="setup-stage-meta"><span>入口：{selectedStep.target}</span><span>{selectedStep.done ? "支持随时复核" : "完成后继续检查依赖"}</span></div>
+          <div className="setup-stage-actions"><button className="primary" onClick={() => navigate(selectedStep.target)}>{selectedStep.done ? "查看配置" : "前往处理"}<ChevronRight /></button><span className="setup-stage-note">{selectedStep.done ? "你可以返回此阶段复核，不会影响其他配置。" : "完成此阶段后，返回本页继续下一阶段。"}</span></div>
+        </section>}
+      </div>
     </>}
     <div className="actions end"><button disabled={busy} onClick={() => void run(load, "接入状态已更新")}><Activity />{busy ? "正在检查…" : "重新检查"}</button><button className="primary" disabled={busy || !data.ready || data.completed} onClick={() => void run(async () => { await api("setup/complete", {}); location.reload(); })}><ShieldCheck />{data.completed ? "接入已完成" : busy ? "正在完成…" : "确认接入完成"}</button></div>
   </div>;
