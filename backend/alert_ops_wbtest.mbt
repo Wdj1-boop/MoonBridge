@@ -1,0 +1,105 @@
+///|
+test "alert delivery code validation accepts only uppercase alert codes" {
+  for valid in ["DEAD_LETTERS", "QUEUE_AGE", "MODEL_BUDGET_EXCEEDED", "A1"] {
+    assert_true(alert_delivery_code_valid(valid))
+  }
+  for invalid in [
+    "",
+    "dead_letters",
+    "DEAD-LETTERS",
+    "DEAD LETTERS",
+    "1DEAD",
+    "_DEAD",
+    "DEAD.LETTERS",
+    "DEAD/LETTERS",
+    "DEAD\nLETTERS",
+    "A" + "B".repeat(64),
+  ] {
+    assert_false(alert_delivery_code_valid(invalid))
+  }
+}
+
+///|
+test "alert delivery state reflects lifecycle, retry budget and resolution" {
+  assert_eq(
+    alert_delivery_state({ "active": false, "attempts": 0 }),
+    "resolved",
+  )
+  assert_eq(
+    alert_delivery_state({
+      "active": true,
+      "attempts": 3,
+      "notifiedAt": "2026-12-25T00:00:00Z",
+    }),
+    "delivered",
+  )
+  assert_eq(
+    alert_delivery_state({
+      "active": true,
+      "attempts": ALERT_WEBHOOK_MAX_ATTEMPTS,
+      "notifiedAt": null,
+    }),
+    "exhausted",
+  )
+  assert_eq(
+    alert_delivery_state({
+      "active": true,
+      "attempts": ALERT_WEBHOOK_MAX_ATTEMPTS - 1,
+      "notifiedAt": null,
+    }),
+    "pending",
+  )
+  assert_eq(alert_delivery_state({ "active": true, "attempts": 0 }), "pending")
+}
+
+///|
+test "alert delivery requeue rejects missing, resolved and in-flight rows" {
+  assert_eq(alert_delivery_retry_error(@json.null), "NOT_FOUND")
+  assert_eq(
+    alert_delivery_retry_error({
+      "active": false,
+      "inFlight": false,
+    }),
+    "ALERT_DELIVERY_INACTIVE",
+  )
+  assert_eq(
+    alert_delivery_retry_error({
+      "active": true,
+      "inFlight": true,
+    }),
+    "ALERT_DELIVERY_IN_FLIGHT",
+  )
+  assert_eq(
+    alert_delivery_retry_error({
+      "active": true,
+      "inFlight": false,
+    }),
+    "",
+  )
+  // Missing fields fail closed as inactive instead of allowing a requeue.
+  assert_eq(alert_delivery_retry_error({}), "ALERT_DELIVERY_INACTIVE")
+}
+
+///|
+test "alert delivery failure codes distinguish status, reachability and exhaustion" {
+  assert_true(alert_webhook_success(200))
+  assert_true(alert_webhook_success(204))
+  assert_true(alert_webhook_success(299))
+  assert_false(alert_webhook_success(199))
+  assert_false(alert_webhook_success(300))
+  assert_false(alert_webhook_success(0))
+
+  assert_eq(alert_delivery_failure_code(200, 1), "")
+  assert_eq(alert_delivery_failure_code(503, 1), "DELIVERY_HTTP_503")
+  assert_eq(alert_delivery_failure_code(404, 2), "DELIVERY_HTTP_404")
+  assert_eq(alert_delivery_failure_code(0, 1), "DELIVERY_UNREACHABLE")
+  assert_eq(alert_delivery_failure_code(0, 5), "DELIVERY_UNREACHABLE")
+  assert_eq(
+    alert_delivery_failure_code(503, ALERT_WEBHOOK_MAX_ATTEMPTS),
+    "DELIVERY_EXHAUSTED",
+  )
+  assert_eq(
+    alert_delivery_failure_code(0, ALERT_WEBHOOK_MAX_ATTEMPTS),
+    "DELIVERY_EXHAUSTED",
+  )
+}

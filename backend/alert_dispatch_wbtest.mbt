@@ -186,22 +186,27 @@ async test "alert webhook posts the payload and treats non-success as failure" {
       "11111111-1111-1111-1111-111111111111",
       2,
     )
-    assert_true(alert_webhook_post(config, payload))
+    assert_eq(alert_webhook_status(config, payload), 200)
+    assert_true(alert_webhook_success(alert_webhook_status(config, payload)))
     assert_eq(paths[0], "/alerts")
     assert_eq(auths[0], "Bearer " + token)
     assert_eq(contentTypes[0], "application/json")
     assert_eq(bodies[0], payload.stringify())
 
     statuses[0] = 503
-    assert_false(alert_webhook_post(config, payload))
+    assert_eq(alert_webhook_status(config, payload), 503)
+    assert_false(
+      alert_webhook_success(alert_webhook_status(config, payload)),
+    )
     statuses[0] = 500
-    assert_false(alert_webhook_post(config, payload))
+    assert_eq(alert_webhook_status(config, payload), 500)
 
     // Link-local targets stay blocked by the pinned outbound transport.
     let blocked : AlertWebhookConfig = {
       url: "http://169.254.169.254/latest/meta-data",
       token: token,
     }
-    assert_false(alert_webhook_post(blocked, payload))
+    assert_eq(alert_webhook_status(blocked, payload), 0)
+    assert_false(alert_webhook_success(alert_webhook_status(blocked, payload)))
   })
 }

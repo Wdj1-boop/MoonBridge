@@ -99,10 +99,30 @@ fn alert_delivery_payload(alert : Json, episode : String, attempt : Int32) -> Js
 }
 
 ///|
-async fn alert_webhook_post(
+fn alert_webhook_success(status : Int32) -> Bool {
+  status >= 200 && status < 300
+}
+
+///|
+/// Failure reason persisted for operators: `0` means the webhook could not be
+/// reached or timed out, any other non-success status keeps the HTTP code.
+fn alert_delivery_failure_code(status : Int32, attempt : Int32) -> String {
+  if alert_webhook_success(status) {
+    ""
+  } else if attempt >= ALERT_WEBHOOK_MAX_ATTEMPTS {
+    "DELIVERY_EXHAUSTED"
+  } else if status == 0 {
+    "DELIVERY_UNREACHABLE"
+  } else {
+    "DELIVERY_HTTP_\{status}"
+  }
+}
+
+///|
+async fn alert_webhook_status(
   config : AlertWebhookConfig,
   payload : Json,
-) -> Bool {
+) -> Int32 {
   try {
     @async.with_timeout(5000, () => {
       let proxy = outbound_proxy(OutboundService, config.url)
@@ -120,10 +140,10 @@ async fn alert_webhook_post(
           break
         }
       }
-      response.code >= 200 && response.code < 300
+      response.code
     })
   } catch {
-    _ => false
+    _ => 0
   }
 }
 
@@ -149,7 +169,8 @@ fn alert_sync_deliveries(alerts : Array[Json]) -> Json raise {
       #|    due=case when d.active then d.due else now() end,
       #|    lease=case when d.active then d.lease else null end,
       #|    notified_at=case when d.active then d.notified_at else null end,
-      #|    last_error=case when d.active then d.last_error else null end
+      #|    last_error=case when d.active then d.last_error else null end,
+      #|    last_attempt_at=case when d.active then d.last_attempt_at else null end
       #|  returning 1
       #|),
       #|resolved as (
@@ -177,7 +198,7 @@ fn alert_claim_delivery() -> Json raise {
       #|  order by due,first_seen limit 1 for update skip locked
       #|)
       #|update bridge.alert_deliveries d
-      #|set attempts=d.attempts+1,lease=now()+interval '30 seconds'
+      #|set attempts=d.attempts+1,last_attempt_at=now(),lease=now()+interval '30 seconds'
       #|from next where d.code=next.code
       #|returning jsonb_build_object('code',d.code,'episode',d.episode::text,'severity',d.severity,'attempt',d.attempts,'payload',d.payload)
     ),
@@ -185,9 +206,8 @@ fn alert_claim_delivery() -> Json raise {
 }
 
 ///|
-fn alert_finish_delivery(delivery : Json, ok : Bool) -> Json raise {
+fn alert_finish_delivery(delivery : Json, ok : Bool, error : String) -> Json raise {
   let attempt = n(delivery, "attempt")
-  let exhausted = !ok && attempt >= ALERT_WEBHOOK_MAX_ATTEMPTS
   let delay = alert_retry_delay_seconds(attempt)
   db(
     (
@@ -203,7 +223,7 @@ fn alert_finish_delivery(delivery : Json, ok : Bool) -> Json raise {
       "code": s(delivery, "code"),
       "attempt": attempt,
       "ok": ok,
-      "error": if exhausted { "DELIVERY_EXHAUSTED" } else { "DELIVERY_FAILED" },
+      "error": error,
       "delay": delay,
     },
   )
@@ -246,8 +266,10 @@ async fn alert_dispatch_tick() -> Unit {
       s(delivery, "episode"),
       attempt,
     )
-    let ok = alert_webhook_post(config, payload)
-    ignore(alert_finish_delivery(delivery, ok))
+    let status = alert_webhook_status(config, payload)
+    let ok = alert_webhook_success(status)
+    let failure = alert_delivery_failure_code(status, attempt)
+    ignore(alert_finish_delivery(delivery, ok, failure))
     if ok {
       log_event("alert.notified", code)
     } else if attempt >= ALERT_WEBHOOK_MAX_ATTEMPTS {

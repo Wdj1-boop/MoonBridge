@@ -68,6 +68,8 @@ import {
   type RuntimeAlertSummary,
   type RuntimeAlertThresholds,
   type AlertDeliverySummary,
+  type AlertDeliveryItem,
+  type AlertDeliveryPage,
   type AssistantMessage,
   type ChatAttachment,
   type ErrorInfo,
@@ -80,6 +82,8 @@ import {
   actorLabel,
   departmentLabel,
   alertLabel,
+  alertDeliveryStateLabel,
+  alertDeliveryErrorLabel,
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
@@ -434,6 +438,11 @@ function App() {
   const [outboxLoading, setOutboxLoading] = useState(false);
   const [outboxError, setOutboxError] = useState<ErrorInfo>();
   const outboxSeq = useRef(0);
+  const [alertDeliveryItems, setAlertDeliveryItems] = useState<AlertDeliveryItem[]>([]);
+  const [alertDeliveryAttemptLimit, setAlertDeliveryAttemptLimit] = useState(6);
+  const [alertDeliveryLoading, setAlertDeliveryLoading] = useState(false);
+  const [alertDeliveryError, setAlertDeliveryError] = useState<ErrorInfo>();
+  const alertDeliverySeq = useRef(0);
   const metricsSeq = useRef(0);
   const [auditIntegrity, setAuditIntegrity] = useState<AuditIntegrityReport>();
   const [auditIntegrityLoading, setAuditIntegrityLoading] = useState(false);
@@ -967,6 +976,29 @@ function App() {
     notify("死信已重新入队");
     await Promise.all([fetchOutbox(outboxStatus), fetchMetrics()]);
   };
+  const fetchAlertDeliveries = async () => {
+    const seq = ++alertDeliverySeq.current;
+    setAlertDeliveryLoading(true);
+    try {
+      const page = await request<AlertDeliveryPage>("alerts/deliveries");
+      if (seq !== alertDeliverySeq.current) return;
+      setAlertDeliveryItems(page.items || []);
+      if (typeof page.attemptLimit === "number" && page.attemptLimit > 0) setAlertDeliveryAttemptLimit(page.attemptLimit);
+      setAlertDeliveryError(undefined);
+    } catch (e) {
+      if (seq !== alertDeliverySeq.current) return;
+      setAlertDeliveryError(errorInfo(e));
+    } finally {
+      if (seq === alertDeliverySeq.current) setAlertDeliveryLoading(false);
+    }
+  };
+  const retryAlertDelivery = async (item: AlertDeliveryItem) => {
+    const stateText = alertDeliveryStateLabel(item.state);
+    if (!(await ask("重新通知告警", `确认将告警「${alertLabel(item.code)}」（${stateText}，已尝试 ${item.attempts} 次）重新加入 Webhook 投递队列？将生成新的通知编号并重置重试次数。`, item.state !== "exhausted"))) return;
+    await request(`alerts/deliveries/${encodeURIComponent(item.code)}/retry`, {});
+    notify("告警投递已重新入队");
+    await Promise.all([fetchAlertDeliveries(), fetchMetrics()]);
+  };
   const load = async (t: string, pushHistory = false) => {
     const seq = ++loadSeq.current;
     setTab(t);
@@ -1027,7 +1059,7 @@ function App() {
       setBindings(nextBindings);
     }
     if (t === "运行监控") {
-      await Promise.all([fetchMetrics(), fetchOutbox(outboxStatus)]);
+      await Promise.all([fetchMetrics(), fetchOutbox(outboxStatus), fetchAlertDeliveries()]);
     }
     if (t === "审计中心") {
       await Promise.all([fetchAudit(auditApplied), verifyAuditIntegrity()]);
@@ -2505,6 +2537,44 @@ function App() {
                <div className="audit-more">
                  <button type="button" className="ghost" disabled={outboxLoading} onClick={() => void task(() => fetchOutbox(outboxStatus, outboxNextCursor, true), "outbox-more")}>{outboxLoading ? "加载中…" : "加载更多"}</button>
                </div>
+             )}
+           </article>
+           <article className="card monitor-deliveries-detail" aria-label="告警投递明细">
+             <div className="row">
+               <div>
+                 <h2><Send />告警投递明细</h2>
+                 <p>查看各告警活动时段的投递状态、尝试次数与最近错误。已解除的告警仅保留记录；重新通知会生成新的通知编号并重置重试次数。</p>
+               </div>
+               <button type="button" className="ghost" disabled={alertDeliveryLoading} onClick={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")}>{alertDeliveryLoading ? "加载中…" : "刷新告警投递"}</button>
+             </div>
+             {alertDeliveryError && alertDeliveryItems.length > 0 && <PanelWarning message="告警投递明细刷新失败，当前显示上次加载结果" detail={alertDeliveryError.detail} onRetry={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")} />}
+             {alertDeliveryError && !alertDeliveryItems.length && <PanelError title="告警投递明细加载失败" message={alertDeliveryError.message} detail={alertDeliveryError.detail} onRetry={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")} />}
+             {alertDeliveryLoading && !alertDeliveryItems.length && <LoadingPanel text="正在加载告警投递明细…" />}
+             {!alertDeliveryLoading && !alertDeliveryError && !alertDeliveryItems.length && (
+               <Empty title="暂无告警投递记录">配置告警 Webhook 且触发告警后，这里会显示每个活动时段的投递结果。</Empty>
+             )}
+             {alertDeliveryItems.length > 0 && (
+               <ol className="audit-list alert-delivery-list">
+                 {alertDeliveryItems.map(item => (
+                   <li key={item.code} className="audit-item alert-delivery-item">
+                     <div className="audit-item-head">
+                       <strong>{alertLabel(item.code)}</strong>
+                       <span className={"badge " + (item.state === "exhausted" ? "red" : item.state === "delivered" ? "green" : item.state === "pending" ? "blue" : "grey")}>{alertDeliveryStateLabel(item.state)}</span>
+                     </div>
+                     <small>告警码 {item.code} · 严重级别 {item.severity === "critical" ? "严重" : "警告"} · 尝试 {item.attempts}/{alertDeliveryAttemptLimit} 次</small>
+                     <small>活动时段 {fmt(item.firstSeen)} 至 {item.state === "resolved" ? fmt(item.lastSeen) : "进行中"} · 最后评估 {fmt(item.lastSeen)}</small>
+                     <small>最后尝试 {item.lastAttemptAt ? fmt(item.lastAttemptAt) : "尚未尝试"}{item.notifiedAt ? ` · 通知于 ${fmt(item.notifiedAt)}` : item.state === "pending" ? ` · 计划于 ${fmt(item.due)}` : ""} · 通知编号 {item.notificationId}</small>
+                     {item.lastError && <small>最近错误：{alertDeliveryErrorLabel(item.lastError)}（{item.lastError}）</small>}
+                     {item.active && (
+                       <div className="alert-delivery-foot">
+                         <button type="button" className="primary" disabled={item.inFlight || isPending(`alert-delivery-retry-${item.code}`)} onClick={() => void task(() => retryAlertDelivery(item), `alert-delivery-retry-${item.code}`)}>
+                           {isPending(`alert-delivery-retry-${item.code}`) ? "重新通知中…" : item.inFlight ? "投递中…" : "重新通知"}
+                         </button>
+                       </div>
+                     )}
+                   </li>
+                 ))}
+               </ol>
              )}
            </article>
             <article className="row controls">

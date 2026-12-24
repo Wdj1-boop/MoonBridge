@@ -1237,6 +1237,58 @@ try {
   assert.ok(monitor.oldestUnknown === null || typeof monitor.oldestUnknown === "string", "metrics oldestUnknown must be null or timestamp");
   await api("metrics", null, "agent", 403);
   console.log("QA metrics alerts, thresholds, queue durations and delivery summary passed");
+  const alertExhausted = "QA_ALERT_EXHAUSTED";
+  const alertResolved = "QA_ALERT_RESOLVED";
+  const alertInFlight = "QA_ALERT_INFLIGHT";
+  const alertCodes = [alertExhausted, alertResolved, alertInFlight];
+  await db.query("delete from bridge.alert_deliveries where code = any($1::text[])", [alertCodes]);
+  await db.query(
+    "insert into bridge.alert_deliveries(code,severity,active,payload,attempts,due,last_error,last_attempt_at,notified_at,lease) values" +
+      "($1,'critical',true,$4::jsonb,6,now(),'DELIVERY_EXHAUSTED',now(),null,null)," +
+      "($2,'warning',false,$4::jsonb,1,now(),null,now(),now(),null)," +
+      "($3,'critical',true,$4::jsonb,1,now(),'DELIVERY_HTTP_503',now(),null,now()+interval '30 seconds')",
+    [alertExhausted, alertResolved, alertInFlight, JSON.stringify({ code: alertExhausted, severity: "critical", metric: "deadLetters", value: 1, threshold: 1, message: "qa alert" })],
+  );
+  const alertDeliveries = await api("alerts/deliveries");
+  assert.equal(alertDeliveries.attemptLimit, 6);
+  assert.equal(alertDeliveries.maxItems, 200);
+  assert.ok(alertDeliveries.summary && typeof alertDeliveries.summary.active === "number", "alert delivery page summary");
+  const exhaustedDelivery = alertDeliveries.items.find(item => item.code === alertExhausted);
+  assert.ok(exhaustedDelivery, "exhausted alert delivery should be listed");
+  assert.equal(exhaustedDelivery.state, "exhausted");
+  assert.equal(exhaustedDelivery.attempts, 6);
+  assert.equal(exhaustedDelivery.active, true);
+  assert.equal(exhaustedDelivery.lastError, "DELIVERY_EXHAUSTED");
+  assert.equal(typeof exhaustedDelivery.lastAttemptAt, "string");
+  assert.equal(typeof exhaustedDelivery.notificationId, "string");
+  const resolvedDelivery = alertDeliveries.items.find(item => item.code === alertResolved);
+  assert.ok(resolvedDelivery, "resolved alert delivery should be listed as history");
+  assert.equal(resolvedDelivery.state, "resolved");
+  assert.equal(resolvedDelivery.active, false);
+  const inFlightDelivery = alertDeliveries.items.find(item => item.code === alertInFlight);
+  assert.ok(inFlightDelivery && inFlightDelivery.inFlight === true, "leased alert delivery should report inFlight");
+  const deniedAlertDeliveries = await api("alerts/deliveries", null, "agent", 403);
+  assert.equal(deniedAlertDeliveries.code, "INTERACTIVE_ONLY");
+  const previousNotificationId = exhaustedDelivery.notificationId;
+  const requeuedDelivery = await api("alerts/deliveries/" + alertExhausted + "/retry", {}, "sales", 202);
+  assert.equal(requeuedDelivery.requeued, true);
+  assert.equal(requeuedDelivery.code, alertExhausted);
+  assert.equal(requeuedDelivery.state, "pending");
+  assert.equal(requeuedDelivery.attempts, 0);
+  assert.notEqual(requeuedDelivery.notificationId, previousNotificationId);
+  const inactiveDeliveryRetry = await api("alerts/deliveries/" + alertResolved + "/retry", {}, "sales", 409);
+  assert.equal(inactiveDeliveryRetry.code, "ALERT_DELIVERY_INACTIVE");
+  const inFlightDeliveryRetry = await api("alerts/deliveries/" + alertInFlight + "/retry", {}, "sales", 409);
+  assert.equal(inFlightDeliveryRetry.code, "ALERT_DELIVERY_IN_FLIGHT");
+  const invalidAlertCode = await api("alerts/deliveries/not-a-code/retry", {}, "sales", 404);
+  assert.equal(invalidAlertCode.code, "NOT_FOUND");
+  const missingAlertCode = await api("alerts/deliveries/QA_MISSING_ALERT/retry", {}, "sales", 404);
+  assert.equal(missingAlertCode.code, "NOT_FOUND");
+  const alertAudit = await api("audit/events?action=alert.delivery.&limit=20");
+  assert.ok(alertAudit.events.some(item => item.action === "alert.delivery.requeue" && item.ref === alertExhausted), "alert delivery requeue must be audited");
+  assert.ok(alertAudit.events.some(item => item.action === "alert.delivery.view"), "alert delivery view must be audited");
+  await db.query("delete from bridge.alert_deliveries where code = any($1::text[])", [alertCodes]);
+  console.log("QA alert delivery detail, lifecycle and manual requeue passed");
   await api("conversations/not-a-uuid/messages", null, "sales", 404);
   await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
   const invalidRemote = await api("integration/remote-sources/save", {

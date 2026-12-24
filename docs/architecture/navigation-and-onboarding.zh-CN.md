@@ -18,6 +18,7 @@
 - 顶部展示运行告警：从 `GET /api/v1/metrics` 读取服务端按阈值评估的 `alerts` 与 `alertSummary`，显示正常/警告/严重状态、严重与警告数量，可按级别筛选并查看中文告警说明、当前指标值与阈值。
 - 展示队列与未决时长：任务排队数与最早等待时长、未决操作数与持续时长、发件箱积压、Worker 心跳与陈旧数量、近 24 小时审计归档失败及最近一次结果、审计链已封链与未封链数量及最早等待时长。
 - 展示告警 Webhook 投递摘要（活动、待投递、已通知、投递耗尽）与当前生效的告警阈值；刷新失败时保留上次结果并允许重试。
+- 告警投递明细通过 `GET /api/v1/alerts/deliveries`（需要 console 身份与 `operate` 权限）展示每个告警活动时段的严重级别、状态（待投递/已通知/投递耗尽/已解除）、尝试次数、活动时段、最后尝试时间、最近错误与通知编号；查看记录 `alert.delivery.view` 审计事件。活动告警经确认后可“重新通知”，调用 `POST /api/v1/alerts/deliveries/{code}/retry` 生成新的通知编号并重置重试次数，记录 `alert.delivery.requeue` 审计事件；投递中返回 409 `ALERT_DELIVERY_IN_FLIGHT`，已解除返回 409 `ALERT_DELIVERY_INACTIVE`，告警码非法或不存在返回 404。
 
 ## 审计中心
 

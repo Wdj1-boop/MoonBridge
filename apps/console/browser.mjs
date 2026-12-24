@@ -181,6 +181,54 @@ export async function verify(base, users) {
           }),
         });
       });
+      let alertRetryCount = 0;
+      const alertDeliveryItems = [
+        {
+          code: "DEAD_LETTERS", severity: "critical", active: true, state: "exhausted",
+          notificationId: "22222222-2222-4222-8222-222222222222",
+          firstSeen: new Date(Date.now() - 3600000).toISOString(), lastSeen: new Date().toISOString(),
+          attempts: 6, due: new Date().toISOString(), lease: null,
+          lastAttemptAt: new Date(Date.now() - 60000).toISOString(), notifiedAt: null,
+          lastError: "DELIVERY_EXHAUSTED", metric: "deadLetters", value: 1, threshold: 1, inFlight: false,
+        },
+        {
+          code: "QUEUE_AGE", severity: "warning", active: false, state: "resolved",
+          notificationId: "33333333-3333-4333-8333-333333333333",
+          firstSeen: new Date(Date.now() - 7200000).toISOString(), lastSeen: new Date(Date.now() - 1800000).toISOString(),
+          attempts: 1, due: new Date(Date.now() - 1800000).toISOString(), lease: null,
+          lastAttemptAt: new Date(Date.now() - 3600000).toISOString(), notifiedAt: new Date(Date.now() - 3600000).toISOString(),
+          lastError: null, metric: "oldestQueuedAgeSeconds", value: 421, threshold: 300, inFlight: false,
+        },
+      ];
+      await page.route("**/api/v1/alerts/deliveries**", route => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (req.method() === "POST") {
+          const parts = url.pathname.split("/");
+          const code = decodeURIComponent(parts[parts.length - 2] || "");
+          const target = alertDeliveryItems.find(item => item.code === code);
+          if (!target || !target.active) {
+            return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ code: target ? "ALERT_DELIVERY_INACTIVE" : "NOT_FOUND" }) });
+          }
+          alertRetryCount += 1;
+          target.state = "pending";
+          target.attempts = 0;
+          target.notifiedAt = null;
+          target.lastError = null;
+          target.lastAttemptAt = null;
+          target.notificationId = "44444444-4444-4444-8444-444444444444";
+          return route.fulfill({
+            status: 202,
+            contentType: "application/json",
+            body: JSON.stringify({ requeued: true, code, severity: target.severity, active: true, state: "pending", attempts: 0, due: target.due, notificationId: target.notificationId }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ items: alertDeliveryItems, summary: { active: 1, pending: 1, delivered: 0, exhausted: 0 }, attemptLimit: 6, maxItems: 200 }),
+        });
+      });
       const metricsPayload = {
         states: { QUEUED: 2, RUNNING: 1, UNKNOWN: 1, COMPLETED: 4 },
         deadLetters: 1,
@@ -224,6 +272,17 @@ export async function verify(base, users) {
       assert.ok((await deliveryPanel.innerText()).includes("已通知"));
       const thresholdPanel = page.locator(".monitor-thresholds");
       assert.ok((await thresholdPanel.innerText()).includes("5 分 0 秒"));
+      const deliveryDetail = page.locator(".monitor-deliveries-detail");
+      await deliveryDetail.locator(".alert-delivery-item").first().waitFor();
+      assert.ok((await deliveryDetail.innerText()).includes("投递耗尽"));
+      assert.ok((await deliveryDetail.innerText()).includes("达到最大重试次数"));
+      await deliveryDetail.getByRole("button", { name: "重新通知", exact: true }).click();
+      const alertDialog = page.getByRole("dialog", { name: "重新通知告警", exact: true });
+      await alertDialog.waitFor();
+      await alertDialog.getByRole("button", { name: "重新通知告警", exact: true }).click();
+      await page.getByText("告警投递已重新入队", { exact: true }).waitFor();
+      assert.equal(alertRetryCount, 1);
+      await deliveryDetail.getByText("待投递", { exact: true }).first().waitFor();
       if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/monitor-alerts-" + width + ".png" });
       await page.unroute("**/api/v1/metrics");
       const outboxPanel = page.locator(".outbox-panel");
@@ -241,6 +300,7 @@ export async function verify(base, users) {
       await outboxPanel.getByText("暂无已投递事件", { exact: true }).waitFor();
       assert.ok(outboxStatuses.includes("delivered"));
       await page.unroute("**/api/v1/outbox**");
+      await page.unroute("**/api/v1/alerts/deliveries**");
       await openNavigation();
       await page.getByRole("button", { name: "审计中心", exact: true }).click();
       const integrityPanel = page.locator(".integrity-panel");

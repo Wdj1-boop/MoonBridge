@@ -235,3 +235,18 @@ aside .brand span,
 @media (max-width: 480px) {
   .threshold-grid { grid-template-columns: 1fr; }
 }
+
+/* 运行监控：告警投递明细与重新通知 */
+.monitor-deliveries-detail { display: grid; gap: 14px; }
+.alert-delivery-list { margin-top: 2px; }
+.alert-delivery-item .audit-item-head { justify-content: flex-start; }
+.alert-delivery-item .audit-item-head strong { font-size: 14px; }
+.alert-delivery-item .audit-item-head .badge { color: var(--muted); }
+.alert-delivery-item .audit-item-head .badge.red { color: var(--red); }
+.alert-delivery-item .audit-item-head .badge.green { color: var(--mint); }
+.alert-delivery-item .audit-item-head .badge.blue { color: var(--blue); }
+.alert-delivery-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.alert-delivery-foot > button { margin-left: auto; }
+@media (max-width: 420px) {
+  .alert-delivery-foot > button { margin-left: 0; }
+}

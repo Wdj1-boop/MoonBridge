@@ -391,6 +391,8 @@ const titles: Record<string, string> = {
   UPSTREAM_LIMIT: "业务系统请求过于频繁，请稍后重试",
   METHOD_NOT_ALLOWED: "当前操作方式不受支持",
   REQUEST_TIMEOUT: "请求超时，请稍后重试",
+  ALERT_DELIVERY_INACTIVE: "该告警已解除，无法重新通知",
+  ALERT_DELIVERY_IN_FLIGHT: "该告警正在投递中，请稍后重试",
 };
 export const label = (k: string) => titles[k] || k;
 export const errorLabel = (k: string) => {
@@ -518,3 +520,37 @@ export const alertLabel = (code: string) =>
       MODEL_BUDGET_WARNING: "本月模型调用预算接近上限",
     } as Record<string, string>
   )[code] || "运行指标触发告警";
+export type AlertDeliveryItem = {
+  code: string;
+  severity: string;
+  active: boolean;
+  state: "pending" | "delivered" | "exhausted" | "resolved";
+  notificationId: string;
+  firstSeen: string;
+  lastSeen: string;
+  attempts: number;
+  due: string;
+  lease: string | null;
+  lastAttemptAt: string | null;
+  notifiedAt: string | null;
+  lastError: string | null;
+  metric?: string;
+  value?: number;
+  threshold?: number;
+  inFlight: boolean;
+};
+export type AlertDeliveryPage = {
+  items: AlertDeliveryItem[];
+  summary: AlertDeliverySummary;
+  attemptLimit: number;
+  maxItems: number;
+};
+export const alertDeliveryStateLabel = (state: string) =>
+  ({ pending: "待投递", delivered: "已通知", exhausted: "投递耗尽", resolved: "已解除" } as Record<string, string>)[state] || state;
+export const alertDeliveryErrorLabel = (error: string) => {
+  if (!error) return "";
+  if (error === "DELIVERY_EXHAUSTED") return "达到最大重试次数，自动投递已停止";
+  if (error === "DELIVERY_UNREACHABLE") return "Webhook 连接失败或超时";
+  if (error.startsWith("DELIVERY_HTTP_")) return `Webhook 返回 HTTP ${error.slice("DELIVERY_HTTP_".length)}`;
+  return "Webhook 返回非成功状态";
+};

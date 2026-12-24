@@ -81,6 +81,7 @@ fn read_route(
 ) -> Json raise {
   match path {
     ["outbox"] => outbox_events(a, query)
+    ["alerts", "deliveries"] => alert_deliveries(a)
     ["audit", "events"] => audit_events(a, query)
     ["audit", "integrity"] => audit_chain_integrity(a)
     ["org", "roles"] => org_roles(a)
@@ -221,6 +222,7 @@ fn command(
 ) -> Json raise {
   match path {
     ["outbox", id, "retry"] => retry_outbox(a, id, b)
+    ["alerts", "deliveries", id, "retry"] => retry_alert_delivery(a, id, b)
     ["rag", "documents", "delete"] => delete_rag_document(a, b)
     ["rag", "uploads"] => create_rag_upload(a, b)
     ["rag", "uploads", id, "chunks"] => save_rag_upload_chunk(a, id, b)

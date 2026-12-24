@@ -336,5 +336,16 @@
     "/api/v1/outbox/{id}/retry",
     "重放死信事件",
     true
+  ],
+  [
+    "get",
+    "/api/v1/alerts/deliveries",
+    "告警投递明细"
+  ],
+  [
+    "post",
+    "/api/v1/alerts/deliveries/{id}/retry",
+    "重新通知告警投递",
+    true
   ]
 ]
