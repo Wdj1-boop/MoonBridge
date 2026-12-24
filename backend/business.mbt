@@ -299,8 +299,11 @@ fn operate(a : Json, r : Json, action : String, b : Json) -> Json raise {
   let id = s(r, "id")
   let mine = who == s(r, "owner_name") && allowed(a, s(r, "scope"))
   check(s(a, "department") == s(r, "department"), 403, "OUT_OF_SCOPE")
-  if ["cancel", "reconcile", "compensations", "claim"].contains(action) {
+  if ["cancel", "reconcile", "compensations", "claim", "retry"].contains(action) {
     exact(b, [])
+  }
+  if action == "retry" {
+    return retry_run(a, r)
   }
   if action == "cancel" {
     check(

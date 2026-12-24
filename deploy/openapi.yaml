@@ -203,6 +203,38 @@ paths:
                 $ref: "#/components/schemas/Resource"
         "404":
           $ref: "#/components/responses/Error"
+  /api/v1/runs/{id}/timeline:
+    get:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 授权内任务资源及不可变事件时间线
+  /api/v1/runs/{id}/{action}:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - retry
+        - $ref: "#/components/parameters/idempotency"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"1"'
+      responses:
+        "202":
+          description: 重试任务已持久化，返回新 runId
+        "409":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
   /api/v1/operations:
     post:
       parameters:

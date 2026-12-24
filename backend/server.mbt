@@ -175,6 +175,7 @@ async fn dispatch(
     path.has_suffix("/commit") ||
     path.has_suffix("/compensations") ||
     path.has_suffix("/reconcile") ||
+    path.has_suffix("/retry") ||
     (path == "/mcp" && s(b, "method") == "notifications/initialized") {
     202
   } else {

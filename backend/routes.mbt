@@ -153,6 +153,12 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
       }
       Json::array(items)
     }
+    [kind, id, "timeline"] => {
+      let r = row(id)
+      accessible(a, r)
+      check(kind == s(r, "kind"), 404, "NOT_FOUND")
+      run_timeline(a, r)
+    }
     [kind, id] => {
       let r = row(id)
       accessible(a, r)
@@ -324,7 +330,7 @@ fn once(
       let current = row(s(res, "id"))
       accessible(a, current)
       return join(
-        select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable"]),
+        select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable", "retryOf"]),
         public_resource(current),
       )
     }
