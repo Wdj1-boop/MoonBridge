@@ -159,7 +159,7 @@ export async function verify(base, users) {
             outboxRetryCount += 1;
             outboxDead = false;
             return route.fulfill({
-              status: 200,
+              status: 202,
               contentType: "application/json",
               body: JSON.stringify({ redriven: true, status: "QUEUED", eventId: deadEventId, attempts: 0, due: new Date().toISOString(), dead: false, delivered: null }),
             });

@@ -1204,7 +1204,7 @@ try {
   assert.equal(invalidOutbox.code, "OUTBOX_QUERY_INVALID");
   const otherOutbox = await api("outbox", null, "agent", 403);
   assert.equal(otherOutbox.code, "INTERACTIVE_ONLY");
-  const redriven = await api("outbox/" + retryEid + "/retry", {});
+  const redriven = await api("outbox/" + retryEid + "/retry", {}, "sales", 202);
   assert.equal(redriven.redriven, true);
   assert.equal(redriven.status, "QUEUED");
   assert.equal(redriven.eventId, retryEid);
