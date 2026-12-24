@@ -74,6 +74,14 @@ export async function verify(base, users) {
       assert.equal(await page.locator(".setup-flow-step").count(), 5);
       assert.equal(await page.locator(".setup-progress-track").getAttribute("role"), "progressbar");
       if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/setup-flow-" + width + ".png" });
+      await openNavigation();
+      await page.getByRole("button", { name: "能力契约", exact: true }).click();
+      await page.locator(".definition-list").waitFor();
+      assert.ok((await page.locator(".definition-list .definition").count()) <= 8);
+      assert.equal(await page.locator(".definition-list").evaluate(element => getComputedStyle(element).overflowY), "auto");
+      await page.locator(".definition-pagination").waitFor();
+      assert.match(await page.locator(".definition-pagination").innerText(), /每页 8 条/);
+      if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/definition-pagination-" + width + ".png" });
       const hostScope = "192.168.10.250.getemployee";
       await page.route("**/api/v1/org/roles", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ roles: [{ id: "qa-host-role", name: "T100 测试角色", level: 10, parent_id: "", scopes: [hostScope], denied: [], status: "active" }], assignments: [] }) }));
       await page.route("**/api/v1/org/changes", route => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));

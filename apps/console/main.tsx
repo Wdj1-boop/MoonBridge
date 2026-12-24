@@ -1156,9 +1156,10 @@ function App() {
     const matchesText = !definitionFilter.trim() || `${definition.spec.name || ""} ${definition.code}`.toLowerCase().includes(definitionFilter.trim().toLowerCase());
     return matchesText && (!definitionStatus || definition.status === definitionStatus);
   });
-  const definitionPageCount = Math.max(1, Math.ceil(filteredDefs.length / 10));
+  const DEFINITION_PAGE_SIZE = 8;
+  const definitionPageCount = Math.max(1, Math.ceil(filteredDefs.length / DEFINITION_PAGE_SIZE));
   const currentDefinitionPage = Math.min(definitionPage, definitionPageCount);
-  const visibleDefs = filteredDefs.slice((currentDefinitionPage - 1) * 10, currentDefinitionPage * 10);
+  const visibleDefs = filteredDefs.slice((currentDefinitionPage - 1) * DEFINITION_PAGE_SIZE, currentDefinitionPage * DEFINITION_PAGE_SIZE);
   const pending = items.filter(
     (v) =>
       v.state === "PENDING_APPROVAL" &&
@@ -1862,7 +1863,8 @@ function App() {
                   {defs.length ? "调整搜索内容或发布状态后重试，或清除当前筛选条件。" : "使用编辑器创建第一份草稿"}
                 </Empty>
               )}
-              {visibleDefs.map((d) => (
+              {filteredDefs.length > 0 && <div className="definition-list" aria-label="能力定义列表">
+                {visibleDefs.map((d) => (
                 <section
                   key={d.code + d.version}
                   className={
@@ -1934,8 +1936,9 @@ function App() {
                     </div>
                   </div>
                 </section>
-              ))}
-              {!defsLoading && filteredDefs.length > 0 && <div className="run-pagination" aria-label="能力定义分页"><button disabled={currentDefinitionPage <= 1} onClick={() => setDefinitionPage(currentDefinitionPage - 1)}><ChevronLeft />上一页</button><span>{currentDefinitionPage} / {definitionPageCount}</span><button disabled={currentDefinitionPage >= definitionPageCount} onClick={() => setDefinitionPage(currentDefinitionPage + 1)}>下一页<ChevronRight /></button></div>}
+                ))}
+              </div>}
+              {!defsLoading && filteredDefs.length > 0 && <div className="run-pagination definition-pagination" aria-label="能力定义分页"><button disabled={currentDefinitionPage <= 1} onClick={() => setDefinitionPage(currentDefinitionPage - 1)}><ChevronLeft />上一页</button><span>每页 {DEFINITION_PAGE_SIZE} 条 · 第 {currentDefinitionPage} / {definitionPageCount} 页 · 共 {filteredDefs.length} 个版本</span><button disabled={currentDefinitionPage >= definitionPageCount} onClick={() => setDefinitionPage(currentDefinitionPage + 1)}>下一页<ChevronRight /></button></div>}
             </article>
             <article>
               <h2>

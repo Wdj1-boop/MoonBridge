@@ -49,6 +49,17 @@ small { font-size: 12px; }
 .empty small { display: grid; justify-items: center; gap: 10px; line-height: 1.7; }
 @keyframes loading-pulse { from { opacity: .45; } to { opacity: 1; } }
 
+
+.definition-list { height: min(66vh, 720px); min-height: 420px; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; scrollbar-gutter: stable; }
+.definition-list .definition:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.definition-pagination { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 12px; padding: 12px 0 0; background: var(--surface); border-top: 1px solid var(--line); }
+.definition-pagination span { flex: 1; color: var(--muted); text-align: center; }
+@media (max-width: 680px) {
+  .definition-list { height: min(62vh, 620px); min-height: 360px; }
+  .definition-pagination { flex-wrap: wrap; }
+  .definition-pagination span { order: -1; flex-basis: 100%; }
+}
+
 @media (min-width: 1200px) {
   #work:has(.enterprise-page-actions) .pageTitle { padding-right: min(46%, 520px); }
   .enterprise-page-actions { position: absolute; top: 28px; right: clamp(22px, 3vw, 55px); z-index: 2; justify-content: flex-end; max-width: 52%; }
