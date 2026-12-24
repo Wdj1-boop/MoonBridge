@@ -471,3 +471,50 @@ export const actorLabel = (id: string) => ({
   sales: "业务员",
   finance: "审批员",
 } as Record<string, string>)[id] || id;
+
+export type RuntimeAlert = {
+  code: string;
+  severity: string;
+  metric: string;
+  value: number;
+  threshold: number;
+  message: string;
+};
+export type RuntimeAlertSummary = {
+  status: string;
+  critical: number;
+  warning: number;
+  total: number;
+};
+export type RuntimeAlertThresholds = {
+  staleWorkers: number;
+  outboxBacklog: number;
+  deadLetters: number;
+  unresolved: number;
+  queueAgeSeconds: number;
+  unknownAgeSeconds: number;
+  auditArchiveFailures: number;
+  auditChainLagSeconds: number;
+  modelMonthlyBudgetMicros: number;
+};
+export type AlertDeliverySummary = {
+  active: number;
+  pending: number;
+  delivered: number;
+  exhausted: number;
+};
+export const alertLabel = (code: string) =>
+  (
+    {
+      DEAD_LETTERS: "发件箱存在未处理死信",
+      UNKNOWN_AGE: "待核对操作超过时限",
+      AUDIT_ARCHIVE_FAILURES: "近 24 小时存在审计归档失败",
+      MODEL_BUDGET_EXCEEDED: "本月模型调用预算已用尽",
+      STALE_WORKERS: "Worker 心跳超时",
+      OUTBOX_BACKLOG: "发件箱待投递积压",
+      UNRESOLVED_OPERATIONS: "未决操作数量过多",
+      QUEUE_AGE: "最早排队任务等待超时",
+      AUDIT_CHAIN_LAG: "审计事件封链延迟",
+      MODEL_BUDGET_WARNING: "本月模型调用预算接近上限",
+    } as Record<string, string>
+  )[code] || "运行指标触发告警";

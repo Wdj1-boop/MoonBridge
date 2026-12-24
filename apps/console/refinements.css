@@ -213,3 +213,25 @@ aside .brand span,
 .tenant small,
 .identity-trigger-copy small,
 .identity-options small { font-size: 12px; }
+
+/* 运行监控：告警、队列/未决时长、告警投递与阈值 */
+.monitor-alerts,
+.monitor-queues,
+.monitor-deliveries,
+.monitor-thresholds { display: grid; gap: 14px; }
+.alert-summary,
+.alert-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.alert-item .audit-item-head { justify-content: flex-start; }
+.alert-item .audit-item-head strong { font-size: 14px; }
+.alert-item .badge { color: var(--muted); }
+.alert-item .badge.red { color: var(--red); }
+.alert-item .badge.amber { color: var(--amber); }
+.alert-item .badge.green { color: var(--mint); }
+.integrity-grid > div > span { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.threshold-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 900px) {
+  .threshold-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .threshold-grid { grid-template-columns: 1fr; }
+}

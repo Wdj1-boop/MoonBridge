@@ -1220,6 +1220,23 @@ try {
   assert.ok(outboxAudit.events.some(item => item.action === "outbox.retry" && item.ref === retryEid), "outbox retry must be audited");
   assert.ok(outboxAudit.events.some(item => item.action === "outbox.view"), "outbox view must be audited");
   console.log("QA outbox dead-letter inspection, pagination filters and replay passed");
+  const monitor = await api("metrics");
+  assert.ok(Array.isArray(monitor.alerts), "metrics alerts must be an array");
+  assert.ok(monitor.alertSummary && typeof monitor.alertSummary.total === "number", "metrics alert summary must be present");
+  assert.equal(monitor.alertSummary.total, monitor.alerts.length);
+  assert.equal(monitor.alertSummary.critical + monitor.alertSummary.warning, monitor.alertSummary.total);
+  assert.equal(monitor.alertSummary.status, monitor.alertSummary.critical > 0 ? "critical" : monitor.alertSummary.warning > 0 ? "warning" : "ok");
+  assert.ok(monitor.alerts.some(item => item.code === "DEAD_LETTERS" && item.severity === "critical"), "dead-letter alert must be evaluated: " + JSON.stringify(monitor.alerts));
+  assert.ok(monitor.alerts.every(item => typeof item.code === "string" && typeof item.metric === "string" && typeof item.value === "number" && typeof item.threshold === "number"), "alert entries must expose code, metric, value and threshold");
+  assert.ok(monitor.alertThresholds && monitor.alertThresholds.deadLetters >= 1 && monitor.alertThresholds.queueAgeSeconds >= 1 && monitor.alertThresholds.unknownAgeSeconds >= 1 && monitor.alertThresholds.auditArchiveFailures >= 1 && monitor.alertThresholds.auditChainLagSeconds >= 1, "alert thresholds must be present");
+  assert.ok(monitor.alertDeliveries && typeof monitor.alertDeliveries.active === "number" && typeof monitor.alertDeliveries.pending === "number" && typeof monitor.alertDeliveries.delivered === "number" && typeof monitor.alertDeliveries.exhausted === "number", "alert delivery summary must be present");
+  for (const key of ["oldestQueuedAgeSeconds", "oldestUnknownAgeSeconds", "unresolved", "outboxBacklog", "staleWorkers", "auditArchiveFailures", "auditChainEntries", "auditChainUnsealed", "auditChainOldestUnsealedAgeSeconds"]) {
+    assert.equal(typeof monitor[key], "number", "metrics " + key + " must be numeric");
+  }
+  assert.ok(monitor.oldestQueued === null || typeof monitor.oldestQueued === "string", "metrics oldestQueued must be null or timestamp");
+  assert.ok(monitor.oldestUnknown === null || typeof monitor.oldestUnknown === "string", "metrics oldestUnknown must be null or timestamp");
+  await api("metrics", null, "agent", 403);
+  console.log("QA metrics alerts, thresholds, queue durations and delivery summary passed");
   await api("conversations/not-a-uuid/messages", null, "sales", 404);
   await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
   const invalidRemote = await api("integration/remote-sources/save", {

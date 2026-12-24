@@ -64,6 +64,10 @@ import {
   type OutboxStatus,
   type OutboxSummary,
   type AuditIntegrityReport,
+  type RuntimeAlert,
+  type RuntimeAlertSummary,
+  type RuntimeAlertThresholds,
+  type AlertDeliverySummary,
   type AssistantMessage,
   type ChatAttachment,
   type ErrorInfo,
@@ -75,6 +79,7 @@ import {
   fmt,
   actorLabel,
   departmentLabel,
+  alertLabel,
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
@@ -3055,6 +3060,172 @@ function Evaluation({ value }: { value: string }) {
     </>
   );
 }
+const formatMonitorAge = (seconds: unknown) => {
+  const n = typeof seconds === "number" && Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  if (n < 60) return n + " 秒";
+  if (n < 3600) return Math.floor(n / 60) + " 分 " + (n % 60) + " 秒";
+  if (n < 86400) return Math.floor(n / 3600) + " 小时 " + Math.floor((n % 3600) / 60) + " 分";
+  return Math.floor(n / 86400) + " 天 " + Math.floor((n % 86400) / 3600) + " 小时";
+};
+const formatAlertMetric = (metric: string, value: unknown) => {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : 0;
+  if (metric === "modelMonthlyCostMicros") return (n / 1e6).toFixed(4) + " USD";
+  if (metric.endsWith("Seconds")) return formatMonitorAge(n);
+  return String(n);
+};
+function MonitorAlerts({ data }: { data: any }) {
+  const alerts: RuntimeAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
+  const summary: RuntimeAlertSummary = data.alertSummary || {
+    status: alerts.some((a) => a.severity === "critical") ? "critical" : alerts.length ? "warning" : "ok",
+    critical: alerts.filter((a) => a.severity === "critical").length,
+    warning: alerts.filter((a) => a.severity !== "critical").length,
+    total: alerts.length,
+  };
+  const [filter, setFilter] = useState<"all" | "critical" | "warning">("all");
+  const visible = filter === "all" ? alerts : alerts.filter((a) => (filter === "critical" ? a.severity === "critical" : a.severity !== "critical"));
+  return (
+    <article className="card monitor-alerts" aria-label="运行告警">
+      <div className="row">
+        <div>
+          <h2>
+            <TriangleAlert />
+            运行告警
+          </h2>
+          <p>按服务端当前阈值评估运行指标；严重告警需立即处理，警告告警需尽快关注。</p>
+        </div>
+        <span className={"badge " + (summary.status === "critical" ? "red" : summary.status === "warning" ? "amber" : "green")}>
+          {summary.status === "critical" ? "严重" : summary.status === "warning" ? "警告" : "正常"}
+        </span>
+      </div>
+      <div className="alert-summary" aria-label="告警摘要">
+        <span className="badge red">严重 {summary.critical}</span>
+        <span className="badge amber">警告 {summary.warning}</span>
+        <span className="badge blue">合计 {summary.total}</span>
+      </div>
+      <div className="alert-filters" role="group" aria-label="告警级别筛选">
+        <button type="button" className={filter === "all" ? "primary" : "ghost"} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>全部 {summary.total}</button>
+        <button type="button" className={filter === "critical" ? "primary" : "ghost"} aria-pressed={filter === "critical"} onClick={() => setFilter("critical")}>严重 {summary.critical}</button>
+        <button type="button" className={filter === "warning" ? "primary" : "ghost"} aria-pressed={filter === "warning"} onClick={() => setFilter("warning")}>警告 {summary.warning}</button>
+      </div>
+      {visible.length > 0 ? (
+        <ol className="audit-list alert-list">
+          {visible.map((alert) => (
+            <li key={alert.code} className={"audit-item alert-item alert-" + alert.severity}>
+              <div className="audit-item-head">
+                <span className={"badge " + (alert.severity === "critical" ? "red" : "amber")}>
+                  {alert.severity === "critical" ? "严重" : "警告"}
+                </span>
+                <strong>{alertLabel(alert.code)}</strong>
+              </div>
+              <small>
+                指标 {alert.metric} · 当前 {formatAlertMetric(alert.metric, alert.value)} · 阈值 {formatAlertMetric(alert.metric, alert.threshold)} · 告警码 {alert.code}
+              </small>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <Empty title={filter === "all" ? "当前没有运行告警" : "该级别暂无告警"}>
+          {filter === "all" ? "所有运行指标均在配置阈值范围内。" : "可切换其他级别查看。"}
+        </Empty>
+      )}
+    </article>
+  );
+}
+function MonitorWorkload({ data }: { data: any }) {
+  const thresholds: RuntimeAlertThresholds | undefined = data.alertThresholds;
+  const deliveries: AlertDeliverySummary = data.alertDeliveries || { active: 0, pending: 0, delivered: 0, exhausted: 0 };
+  const workerCount = Array.isArray(data.workers) ? data.workers.length : 0;
+  const lastArchive = data.lastAuditArchive;
+  const archiveStatus = lastArchive?.status === "SUCCEEDED" ? "成功" : lastArchive?.status === "FAILED" ? "失败" : lastArchive?.status === "RUNNING" ? "运行中" : "";
+  return (
+    <>
+      <article className="card monitor-queues" aria-label="队列与未决时长">
+        <div className="row">
+          <div>
+            <h2>
+              <Activity />
+              队列与未决时长
+            </h2>
+            <p>展示排队任务、待核对操作、发件箱与审计链的实时积压和等待时长。</p>
+          </div>
+        </div>
+        <div className="integrity-grid">
+          <div>
+            <small>任务排队</small>
+            <strong>{data.states?.QUEUED ?? 0}</strong>
+            <span>{data.oldestQueued ? `最早 ${fmt(data.oldestQueued)} · 已等待 ${formatMonitorAge(data.oldestQueuedAgeSeconds)}` : "暂无排队任务"}</span>
+          </div>
+          <div>
+            <small>未决操作</small>
+            <strong>{data.unresolved ?? 0}</strong>
+            <span>{data.oldestUnknown ? `最早 ${fmt(data.oldestUnknown)} · 已持续 ${formatMonitorAge(data.oldestUnknownAgeSeconds)}` : "暂无待核对记录"}</span>
+          </div>
+          <div>
+            <small>发件箱积压</small>
+            <strong>{data.outboxBacklog ?? 0}</strong>
+            <span>待投递事件（不含死信）</span>
+          </div>
+          <div>
+            <small>Worker 心跳</small>
+            <strong>{data.staleWorkers ?? 0}</strong>
+            <span>陈旧 Worker 数 · 共 {workerCount} 个心跳记录</span>
+          </div>
+          <div>
+            <small>审计归档失败</small>
+            <strong>{data.auditArchiveFailures ?? 0}</strong>
+            <span>{archiveStatus ? `最近一次${archiveStatus} · ${fmt(lastArchive.finished || lastArchive.started || "")}` : "暂无归档记录"}</span>
+          </div>
+          <div>
+            <small>审计链未封链</small>
+            <strong>{data.auditChainUnsealed ?? 0}</strong>
+            <span>已封链 {data.auditChainEntries ?? 0} 条 · 最早未封链已等待 {formatMonitorAge(data.auditChainOldestUnsealedAgeSeconds)}</span>
+          </div>
+        </div>
+      </article>
+      <article className="card monitor-deliveries" aria-label="告警投递">
+        <div className="row">
+          <div>
+            <h2>
+              <Send />
+              告警投递
+            </h2>
+            <p>Worker 通过告警 Webhook 推送告警；同一活动时段最多通知一次，失败按退避重试直至耗尽。</p>
+          </div>
+        </div>
+        <div className="integrity-grid">
+          <div><small>活动告警</small><strong>{deliveries.active}</strong><span>当前活动时段</span></div>
+          <div><small>待投递</small><strong>{deliveries.pending}</strong><span>等待 Webhook 确认</span></div>
+          <div><small>已通知</small><strong>{deliveries.delivered}</strong><span>已成功送达</span></div>
+          <div><small>投递耗尽</small><strong>{deliveries.exhausted}</strong><span>达到最大重试次数，需人工处理</span></div>
+        </div>
+      </article>
+      {thresholds && (
+        <article className="card monitor-thresholds" aria-label="告警阈值">
+          <div className="row">
+            <div>
+              <h2>
+                <ShieldCheck />
+                告警阈值
+              </h2>
+              <p>当前生效的服务端阈值配置，达到或超过阈值时触发对应告警。</p>
+            </div>
+          </div>
+          <div className="integrity-grid threshold-grid">
+            <div><small>陈旧 Worker</small><strong>{thresholds.staleWorkers}</strong><span>心跳超时数量阈值</span></div>
+            <div><small>发件箱积压</small><strong>{thresholds.outboxBacklog}</strong><span>待投递事件数量上限</span></div>
+            <div><small>死信数量</small><strong>{thresholds.deadLetters}</strong><span>告警触发数量</span></div>
+            <div><small>未决操作</small><strong>{thresholds.unresolved}</strong><span>待核对与人工处理数量上限</span></div>
+            <div><small>任务排队超时</small><strong>{formatMonitorAge(thresholds.queueAgeSeconds)}</strong><span>最早排队任务等待上限</span></div>
+            <div><small>待核对超时</small><strong>{formatMonitorAge(thresholds.unknownAgeSeconds)}</strong><span>未决操作持续时长上限</span></div>
+            <div><small>审计归档失败</small><strong>{thresholds.auditArchiveFailures}</strong><span>近 24 小时失败次数</span></div>
+            <div><small>审计链封链延迟</small><strong>{formatMonitorAge(thresholds.auditChainLagSeconds)}</strong><span>最早已封链事件等待上限</span></div>
+            <div><small>模型月度预算</small><strong>{thresholds.modelMonthlyBudgetMicros > 0 ? `${(thresholds.modelMonthlyBudgetMicros / 1e6).toFixed(2)} USD` : "未配置"}</strong><span>成本告警阈值</span></div>
+          </div>
+        </article>
+      )}
+    </>
+  );
+}
 function Monitor({ value }: { value: string }) {
   const data = JSON.parse(value),
     states: Record<string, number> = data.states || {},
@@ -3077,6 +3248,7 @@ function Monitor({ value }: { value: string }) {
   ];
   return (
     <>
+      <MonitorAlerts data={data} />
       <div className="stats">
         {stats.map(({ icon: Icon, name, n }) => (
           <article key={name}>
@@ -3088,6 +3260,7 @@ function Monitor({ value }: { value: string }) {
           </article>
         ))}
       </div>
+      <MonitorWorkload data={data} />
       {data.modelCost && (
         <article>
           <div className="row">

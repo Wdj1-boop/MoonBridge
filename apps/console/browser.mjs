@@ -181,8 +181,51 @@ export async function verify(base, users) {
           }),
         });
       });
+      const metricsPayload = {
+        states: { QUEUED: 2, RUNNING: 1, UNKNOWN: 1, COMPLETED: 4 },
+        deadLetters: 1,
+        outboxBacklog: 3,
+        oldestQueued: new Date().toISOString(),
+        oldestQueuedAgeSeconds: 421,
+        oldestUnknown: new Date().toISOString(),
+        oldestUnknownAgeSeconds: 1200,
+        unresolved: 1,
+        workers: [{ id: "qa-worker", seen_at: new Date().toISOString() }],
+        staleWorkers: 0,
+        auditArchiveFailures: 0,
+        lastAuditArchive: { status: "SUCCEEDED", started: new Date().toISOString(), finished: new Date().toISOString() },
+        auditChainEntries: 10,
+        auditChainUnsealed: 2,
+        auditChainOldestUnsealedAgeSeconds: 45,
+        alerts: [
+          { code: "DEAD_LETTERS", severity: "critical", metric: "deadLetters", value: 1, threshold: 1, message: "Dead-letter outbox events require manual handling" },
+          { code: "QUEUE_AGE", severity: "warning", metric: "oldestQueuedAgeSeconds", value: 421, threshold: 300, message: "Oldest queued task exceeds the allowed age" },
+        ],
+        alertSummary: { status: "critical", critical: 1, warning: 1, total: 2 },
+        alertThresholds: { staleWorkers: 1, outboxBacklog: 100, deadLetters: 1, unresolved: 5, queueAgeSeconds: 300, unknownAgeSeconds: 900, auditArchiveFailures: 1, auditChainLagSeconds: 300, modelMonthlyBudgetMicros: 0 },
+        alertDeliveries: { active: 2, pending: 1, delivered: 1, exhausted: 0 },
+      };
+      await page.route("**/api/v1/metrics", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(metricsPayload) }));
       await openNavigation();
       await page.getByRole("button", { name: "运行监控", exact: true }).click();
+      const alertPanel = page.locator(".monitor-alerts");
+      await alertPanel.waitFor();
+      assert.ok((await alertPanel.innerText()).includes("发件箱存在未处理死信"));
+      assert.ok((await alertPanel.locator(".alert-summary").innerText()).includes("严重 1"));
+      await alertPanel.getByRole("button", { name: "警告 1", exact: true }).click();
+      assert.equal(await alertPanel.getByText("发件箱存在未处理死信", { exact: true }).count(), 0);
+      await alertPanel.getByText("最早排队任务等待超时", { exact: true }).waitFor();
+      await alertPanel.getByRole("button", { name: "全部 2", exact: true }).click();
+      const workloadPanel = page.locator(".monitor-queues");
+      await workloadPanel.waitFor();
+      assert.ok((await workloadPanel.innerText()).includes("已等待 7 分 1 秒"));
+      assert.ok((await workloadPanel.innerText()).includes("未决操作"));
+      const deliveryPanel = page.locator(".monitor-deliveries");
+      assert.ok((await deliveryPanel.innerText()).includes("已通知"));
+      const thresholdPanel = page.locator(".monitor-thresholds");
+      assert.ok((await thresholdPanel.innerText()).includes("5 分 0 秒"));
+      if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/monitor-alerts-" + width + ".png" });
+      await page.unroute("**/api/v1/metrics");
       const outboxPanel = page.locator(".outbox-panel");
       await outboxPanel.locator(".outbox-item").waitFor();
       assert.ok((await outboxPanel.locator(".outbox-summary").innerText()).includes("死信 1"));
