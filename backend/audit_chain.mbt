@@ -148,7 +148,7 @@ fn seal_audit_chain_batch(max_batch~ : Int32 = 500) -> Json raise {
     if !records.is_empty() {
       ignore(
         db(
-          "insert into bridge.audit_chain_entries(chain_seq,event_seq,event_eid,prev_hash,entry_hash) select (value->>'chainSeq')::bigint,(value->>'eventSeq')::bigint,(value->>'eventEid')::uuid,value->>'prevHash',value->>'entryHash' from jsonb_array_elements($1::jsonb) as e(value)",
+          "insert into bridge.audit_chain_entries(chain_seq,event_seq,event_eid,prev_hash,entry_hash) select (value->>'chainSeq')::bigint,(value->>'eventSeq')::bigint,(value->>'eventEid')::uuid,value->>'prevHash',value->>'entryHash' from jsonb_array_elements($1::jsonb->'records') as e(value)",
           args={ "records": Json::array(records) },
         ),
       )
