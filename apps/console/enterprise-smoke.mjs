@@ -269,12 +269,14 @@ export async function enterpriseSmoke(origin) {
     await page.getByText("没有匹配的任务", { exact: true }).waitFor();
     await page.getByLabel("搜索任务").fill("");
     await page.getByRole("tab", { name: /Agent 管理/ }).click();
-    await page.getByText("客户月度经营核对", { exact: true }).first().waitFor();
+    await page.getByRole("button", { name: "查看业务权限明细", exact: true }).first().click();
+    await page.getByText("外部订单", { exact: true }).first().waitFor();
+    await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
     await page.getByRole("tab", { name: "任务记录", exact: true }).click();
     await click("组织与授权");
     await page.locator(".enterprise-card strong").getByText("企业业务员", { exact: true }).waitFor();
-    await page.getByText("组织授权管理", { exact: true }).waitFor();
-    await page.getByText("审批处理", { exact: true }).waitFor();
+    await page.getByRole("tab", { name: /角色管理/ }).waitFor();
+    await page.getByRole("tab", { name: /变更记录/ }).waitFor();
     await page.getByRole("tab", { name: /成员授权/ }).click();
     await page.getByText("保存授权", { exact: true }).waitFor();
     await page.getByRole("tab", { name: /变更记录/ }).click();

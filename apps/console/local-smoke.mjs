@@ -54,7 +54,9 @@ export async function smoke(origin) {
   const financeMe = await (await api("me", adminToken, undefined, "finance-only")).json();
   assert.equal(financeMe.name, "admin");
   assert.equal(financeMe.department, "finance-only");
-  assert.equal(financeMe.rights.includes("catalog"), false);
+  assert.equal(financeMe.rights.includes("catalog"), true);
+  const salesMe = await (await api("me", salesToken)).json();
+  assert.equal(salesMe.rights.includes("catalog"), false);
   assert.equal((await api("me", adminToken, undefined, "not-assigned")).status, 401);
   const isolated = await api("conversations", adminToken, {
     title: "权限隔离验证",
@@ -358,7 +360,7 @@ export async function smoke(origin) {
       await page.getByRole("button", { name: /^当前身份：系统管理员，复核审批员，财务隔离部门/ }).waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       assert.equal(await page.evaluate(() => sessionStorage.getItem("moonbridge.native.department")), "finance-only");
-      assert.equal(await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).count(), 1);
       const financeIdentityConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       assert.notEqual(financeIdentityConversation, adminHomeConversation);
       await identityTrigger.click();

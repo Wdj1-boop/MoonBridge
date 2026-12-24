@@ -39,7 +39,7 @@ fn refresh_assigned_bindings() -> Int32 raise {
   for assignment in assignments {
     let closure = role_closure(roles, s(assignment, "role_id"))
     let changed = db(
-      "with updated as (update bridge.bindings set person_scopes=array(select distinct scope from (select unnest(client_scopes) as scope union select jsonb_array_elements_text($1::jsonb->'scopes')) x where scope<>'org.manage'),denied=array(select jsonb_array_elements_text($1::jsonb->'denied')) where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department' returning id) select coalesce(jsonb_agg(id),'[]') from updated",
+      "with updated as (update bridge.bindings set person_scopes=array(select distinct scope from (select scope from unnest(client_scopes) as scope where scope<>'org.manage' union select jsonb_array_elements_text($1::jsonb->'scopes')) x),denied=array(select jsonb_array_elements_text($1::jsonb->'denied')) where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department' returning id) select coalesce(jsonb_agg(id),'[]') from updated",
       args=join(closure, { "subject": s(assignment, "subject"), "department": s(assignment, "department") }),
     )
     affected += arr(changed).length()
@@ -118,7 +118,7 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
     args=join(b, { "actor": s(a, "subject") }),
   ))
   ignore(db(
-    "update bridge.bindings set person_scopes=array(select distinct scope from (select unnest(client_scopes) as scope union select jsonb_array_elements_text($1::jsonb->'scopes')) x where scope<>'org.manage'),denied=array(select jsonb_array_elements_text($1::jsonb->'denied')) where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'",
+    "update bridge.bindings set person_scopes=array(select distinct scope from (select scope from unnest(client_scopes) as scope where scope<>'org.manage' union select jsonb_array_elements_text($1::jsonb->'scopes')) x),denied=array(select jsonb_array_elements_text($1::jsonb->'denied')) where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'",
     args=join(closure, { "subject": subject, "department": department }),
   ))
   event(s(a, "subject"), s(target, "id"), "org.assignment.save", details={ "roleId": roleId, "department": department })

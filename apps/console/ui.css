@@ -2346,7 +2346,7 @@ dialog.drawer:has(nav) nav button { margin: 0; }
 @media (max-height: 820px) and (min-width: 1001px) {
   .tenant { display: none; }
 }
-@media (max-height: 820px) {
+@media (max-height: 860px) {
   dialog.drawer:has(nav) .tenant { display: none; }
 }
 @media (max-height: 760px) and (min-width: 1001px) {
