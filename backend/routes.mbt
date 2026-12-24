@@ -48,8 +48,13 @@ fn accessible(a : Json, r : Json) -> Unit raise {
 }
 
 ///|
-fn read_route(a : Json, path : Array[String]) -> Json raise {
+fn read_route(
+  a : Json,
+  path : Array[String],
+  query~ : String = "",
+) -> Json raise {
   match path {
+    ["audit", "events"] => audit_events(a, query)
     ["org", "roles"] => org_roles(a)
     ["org", "changes"] => org_changes(a)
     ["middleware"] => middleware_list(a)

@@ -31,6 +31,7 @@ import {
   Network,
   Database,
   ListChecks,
+  History,
 } from "lucide-react";
 import { Brand, Bridge } from "./Brand";
 import { actorLabel, departmentLabel, type DepartmentIdentity } from "./model";
@@ -556,6 +557,7 @@ const icons: Record<string, typeof Shield> = {
   业务办理: LayoutDashboard,
   审批与异常: ClipboardCheck,
   运行监控: ChartNoAxesCombined,
+  审计中心: History,
   授权诊断: Shield,
   能力契约: Boxes,
   模型服务: BrainCircuit,
@@ -572,6 +574,7 @@ const summaries: Record<string, string> = {
   业务办理: "选择业务能力，核对条件后发起查询或变更。",
   审批与异常: "核对变更差异、处理审批和需要人工确认的任务。",
   运行监控: "查看任务状态、事件投递和写入开关。",
+  审计中心: "按动作、账号和资源检索审计事件并核对操作轨迹。",
   授权诊断: "核验人员、客户端和代理共同拥有的权限。",
   能力契约: "查看业务定义，管理草稿、审核和发布。",
   模型服务: "配置员工 AI 助手统一使用的远程或本地默认模型。",

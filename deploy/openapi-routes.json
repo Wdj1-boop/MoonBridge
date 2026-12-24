@@ -315,5 +315,10 @@
     "/api/v1/assistant/chat-stream",
     "流式助手消息与任务入口",
     true
+  ],
+  [
+    "get",
+    "/api/v1/audit/events",
+    "审计事件查询"
   ]
 ]

@@ -103,6 +103,21 @@ export type Definition = {
   spec: Record<string, unknown>;
   author: string;
 };
+export type AuditEvent = {
+  seq: number;
+  cursor?: string;
+  at: string;
+  actor: string;
+  ref: string;
+  action: string;
+  details?: unknown;
+};
+export type AuditPage = {
+  events: AuditEvent[];
+  nextCursor: string;
+  hasMore: boolean;
+  limit: number;
+};
 const titles: Record<string, string> = {
   DRAFT: "草稿",
   VALIDATED: "已校验",
@@ -295,6 +310,7 @@ const titles: Record<string, string> = {
   MODEL_UPSTREAM_LIMIT: "模型服务请求过于频繁，请稍后重试",
   MODEL_BUDGET_EXCEEDED: "本月模型调用预算已用尽，已切换为本地能力或请稍后重试",
   COST_CONFIG_INVALID: "模型成本治理配置无效，请联系管理员",
+  AUDIT_QUERY_INVALID: "审计查询条件无效，请检查筛选内容（仅支持字母、数字和 . _ - @）",
   SOURCE_UNAVAILABLE: "业务系统暂不可用，请稍后重试",
   CONNECTOR_CONFIGURATION: "业务系统连接配置不完整，请联系管理员",
   UPSTREAM_STATUS: "业务系统返回异常状态，请稍后重试",

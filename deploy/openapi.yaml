@@ -1600,3 +1600,50 @@ paths:
           description: 会话已撤销并清除 Cookie
         "403":
           $ref: "#/components/responses/Error"
+  /api/v1/audit/events:
+    get:
+      parameters:
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 80
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+        - name: ref
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 19
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: 按序号倒序返回审计事件与下一页游标
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 审计事件查询

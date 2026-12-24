@@ -57,6 +57,8 @@ import {
   type ModelConfig,
   type ModelProvider,
   type ConversationSummary,
+  type AuditEvent,
+  type AuditPage,
   type AssistantMessage,
   type ChatAttachment,
   type ErrorInfo,
@@ -71,7 +73,7 @@ import {
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
-import { allowedTabs, isCatalogTab, isOperateTab, pageNames } from "./navigation";
+import { allowedTabs, isAuditTab, isCatalogTab, isOperateTab, pageNames } from "./navigation";
 import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
 import "./ui.css";
 import "./refinements.css";
@@ -134,7 +136,13 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
 const tabFromLocation = () => readUrlState().tab;
 const canOpenTab = (tab: string, actor: Actor) =>
   pageNames.includes(tab) &&
-  (isCatalogTab(tab) ? actor.rights.includes("catalog") : isOperateTab(tab) ? actor.rights.includes("operate") : true);
+  (isCatalogTab(tab)
+    ? actor.rights.includes("catalog")
+    : isOperateTab(tab)
+      ? actor.rights.includes("operate")
+      : isAuditTab(tab)
+        ? actor.rights.includes("audit")
+        : true);
 type ApiFailure = Error & { code?: string; traceId?: string; status?: number };
 const statusFailureMessage = (status: number) =>
   status === 401
@@ -400,6 +408,15 @@ function App() {
     [report, setReport] = useState(""),
     [reportError, setReportError] = useState<ErrorInfo>(),
     [scope, setScope] = useState("");
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [auditNextCursor, setAuditNextCursor] = useState("");
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<ErrorInfo>();
+  const [auditAction, setAuditAction] = useState("");
+  const [auditActor, setAuditActor] = useState("");
+  const [auditRef, setAuditRef] = useState("");
+  const [auditApplied, setAuditApplied] = useState({ action: "", actor: "", ref: "" });
+  const auditSeq = useRef(0);
   const [definitionFilter, setDefinitionFilter] = useState(() => readUrlState().defq);
   const [definitionStatus, setDefinitionStatus] = useState(() => readUrlState().defstatus);
   const [definitionPage, setDefinitionPage] = useState(() => readUrlState().defpage);
@@ -815,6 +832,48 @@ function App() {
     if (metric.amounts) return Object.entries(metric.amounts).map(([currency, value]) => `${value} ${currency}`).join(" / ");
     return `${metric.value ?? "—"}${metric.unit || ""}`;
   };
+  const auditQuery = (filter: { action: string; actor: string; ref: string }, before = "") => {
+    const params = new URLSearchParams();
+    if (filter.action) params.set("action", filter.action);
+    if (filter.actor) params.set("actor", filter.actor);
+    if (filter.ref) params.set("ref", filter.ref);
+    if (before) params.set("before", before);
+    const query = params.toString();
+    return query ? `audit/events?${query}` : "audit/events";
+  };
+  const fetchAudit = async (
+    filter: { action: string; actor: string; ref: string },
+    before = "",
+    append = false,
+  ) => {
+    const seq = ++auditSeq.current;
+    setAuditLoading(true);
+    setAuditError(undefined);
+    try {
+      const page = await request<AuditPage>(auditQuery(filter, before));
+      if (seq !== auditSeq.current) return;
+      setAuditEvents(prev => (append ? [...prev, ...page.events] : page.events));
+      setAuditNextCursor(page.nextCursor || "");
+    } catch (e) {
+      if (seq !== auditSeq.current) return;
+      setAuditError(errorInfo(e));
+      if (!append) {
+        setAuditEvents([]);
+        setAuditNextCursor("");
+      }
+    } finally {
+      if (seq === auditSeq.current) setAuditLoading(false);
+    }
+  };
+  const searchAudit = async () => {
+    const filter = { action: auditAction.trim(), actor: auditActor.trim(), ref: auditRef.trim() };
+    setAuditApplied(filter);
+    await fetchAudit(filter);
+  };
+  const moreAudit = async () => {
+    if (!auditNextCursor) return;
+    await fetchAudit(auditApplied, auditNextCursor, true);
+  };
   const load = async (t: string, pushHistory = false) => {
     const seq = ++loadSeq.current;
     setTab(t);
@@ -840,7 +899,9 @@ function App() {
           ? "需要“目录与配置”管理权限（catalog）"
           : isOperateTab(t)
             ? "需要“运行与操作”权限（operate）"
-            : "当前角色没有访问该页面的权限",
+            : isAuditTab(t)
+              ? "需要“审计查看”权限（audit）"
+              : "当前角色没有访问该页面的权限",
       });
       return;
     }
@@ -882,6 +943,9 @@ function App() {
         if (seq !== loadSeq.current) return;
         setReportError(errorInfo(e));
       }
+    }
+    if (t === "审计中心") {
+      await fetchAudit(auditApplied);
     }
   };
   useEffect(() => trackUnsavedEdits(), []);
@@ -1145,7 +1209,7 @@ function App() {
   const op = item?.kind === "operations",
     manual = op || item?.kind === "tickets";
   const state = item?.state;
-  const tabs = allowedTabs(right("catalog"), right("operate"));
+  const tabs = allowedTabs(right("catalog"), right("operate"), right("audit"));
   const records = items.filter((i) =>
     tab === "审批与异常"
       ? ["operations", "tickets"].includes(i.kind)
@@ -2269,6 +2333,53 @@ function App() {
             </article>
             {report && <Raw value={report} />}
           </>
+        )}
+        {tab === "审计中心" && (
+          <section className="stack">
+            <article className="card audit-panel">
+              <div className="row">
+                <div>
+                  <h2><History />审计事件</h2>
+                  <p>按动作前缀、操作账号或关联资源检索最近审计事件；翻页使用序号游标，不会因新事件插入而重复。</p>
+                </div>
+                <button type="button" className="ghost" disabled={auditLoading} onClick={() => void task(searchAudit, "audit-search")}>刷新</button>
+              </div>
+              <form className="audit-filters" onSubmit={event => { event.preventDefault(); void task(searchAudit, "audit-search"); }}>
+                <label>动作前缀<input value={auditAction} maxLength={80} placeholder="如 org. 或 retry" onChange={event => setAuditAction(event.target.value)} /></label>
+                <label>操作账号<input value={auditActor} maxLength={128} placeholder="如 admin 或 worker" onChange={event => setAuditActor(event.target.value)} /></label>
+                <label>关联资源<input value={auditRef} maxLength={128} placeholder="资源编号或 settings" onChange={event => setAuditRef(event.target.value)} /></label>
+                <button className="primary" disabled={auditLoading}>查询</button>
+              </form>
+              {auditError && <PanelError title="审计事件加载失败" message={auditError.message} detail={auditError.detail} onRetry={() => void task(searchAudit, "audit-search")} />}
+              {auditLoading && !auditEvents.length && <LoadingPanel />}
+              {!auditLoading && !auditError && !auditEvents.length && (
+                <Empty title="暂无审计事件">调整筛选条件，或等待系统产生新的审计记录。</Empty>
+              )}
+              {auditEvents.length > 0 && (
+                <ol className="audit-list">
+                  {auditEvents.map(event => (
+                    <li key={event.seq} className="audit-item">
+                      <div className="audit-item-head">
+                        <code>{event.action}</code>
+                        <span>{fmt(event.at)}</span>
+                      </div>
+                      <small>账号 {event.actor || "—"} · 关联 {event.ref || "—"} · 序号 {event.seq}</small>
+                      {event.details != null && (
+                        <p>{typeof event.details === "string" ? event.details : JSON.stringify(event.details)}</p>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {auditNextCursor && (
+                <div className="audit-more">
+                  <button type="button" className="ghost" disabled={auditLoading} onClick={() => void task(moreAudit, "audit-more")}>
+                    {auditLoading ? "加载中…" : "加载更多"}
+                  </button>
+                </div>
+              )}
+            </article>
+          </section>
         )}
       </fieldset>
       )}

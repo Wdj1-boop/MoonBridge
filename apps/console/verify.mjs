@@ -996,6 +996,33 @@ try {
   // QA protocol and validation regression coverage runs only after the main flow passes.
   if (!primaryFailure) {
   await api("me?foo=bar");
+  const auditPage = await api("audit/events?limit=2");
+  assert.ok(Array.isArray(auditPage.events), "audit events must be an array");
+  assert.ok(auditPage.events.length <= 2);
+  assert.equal(auditPage.hasMore, Boolean(auditPage.nextCursor));
+  if (auditPage.events.length === 2) assert.ok(auditPage.events[0].seq > auditPage.events[1].seq);
+  for (const item of auditPage.events) {
+    assert.equal(typeof item.seq, "number");
+    assert.equal(typeof item.action, "string");
+    assert.equal(typeof item.actor, "string");
+    assert.equal(typeof item.ref, "string");
+  }
+  const auditFiltered = await api("audit/events?action=audit.view&limit=5");
+  assert.ok(auditFiltered.events.length >= 1, "audit.view must be self-recorded");
+  assert.ok(auditFiltered.events.every(item => item.action.startsWith("audit.view")));
+  if (auditPage.events.length > 0 && auditPage.nextCursor) {
+    const nextAudit = await api("audit/events?limit=2&before=" + auditPage.nextCursor);
+    if (nextAudit.events.length > 0) {
+      assert.ok(nextAudit.events[0].seq < auditPage.events[auditPage.events.length - 1].seq);
+    }
+  }
+  const auditEncodedActor = await api("audit/events?actor=" + encodeURIComponent("admin@example.com"));
+  assert.ok(Array.isArray(auditEncodedActor.events));
+  await api("audit/events?limit=0", null, "sales", 422);
+  await api("audit/events?unknown=1", null, "sales", 422);
+  await api("audit/events?actor=%E4%B8%AD", null, "sales", 422);
+  await api("audit/events", null, "agent", 403);
+  console.log("QA audit event query and console authorization passed");
   await api("conversations/not-a-uuid/messages", null, "sales", 404);
   await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
   const invalidRemote = await api("integration/remote-sources/save", {

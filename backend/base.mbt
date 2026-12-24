@@ -66,6 +66,21 @@ fn api_path(req : @http.RequestHeader) -> String {
 }
 
 ///|
+fn api_query(req : @http.RequestHeader) -> String {
+  let chars = req.path.to_array()
+  let result : Array[Char] = []
+  let mut seen = false
+  for c in chars {
+    if seen {
+      result.push(c)
+    } else if c == '?' {
+      seen = true
+    }
+  }
+  String::from_array(result)
+}
+
+///|
 fn valid_uuid(value : String) -> Bool {
   if value.length() != 36 { return false }
   let chars = value.to_array()

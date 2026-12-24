@@ -31,6 +31,7 @@
 - 模型成本治理：配置 `MB_MODEL_COST_INPUT_MICROS_PER_MILLION`、`MB_MODEL_COST_OUTPUT_MICROS_PER_MILLION`（微美元/百万 token）与 `MB_MODEL_MONTHLY_BUDGET_MICROS`（微美元，0 不限制）后，模型调用写入 `bridge.model_usage`（迁移 `035`），`/api/v1/metrics` 返回 `modelCost` 与 `modelMonthly*`，达到 80% 产生 `MODEL_BUDGET_WARNING`，达到/超过预算产生 `MODEL_BUDGET_EXCEEDED` 并阻断新模型调用（调用方自动回退本地规划或静态草稿）；非法配置使 API/Worker 启动失败 `COST_CONFIG_INVALID`。成本按配置单价估算，供应商未返回 `usage` 时标记 `estimated`，不保存任何提示词或回答内容。
 - API 响应头 `traceparent` 按 W3C Trace Context 传播：合法上游上下文沿用 trace-id 并签发新 span-id，非法或缺失时生成新的 root 上下文，供 OpenTelemetry 兼容采集器串联。
 - 配置 `MB_OTLP_ENDPOINT` 后，API 将每个已完成 JSON 请求的 SERVER span 导出至 `<endpoint>/v1/traces`，Worker 按 `MB_OTLP_INTERVAL_SECONDS`（默认 60 秒）将运行指标与告警评估以 OTLP gauge 导出至 `<endpoint>/v1/metrics`；可选 `MB_OTLP_TOKEN` 作为 Bearer 头发送，`MB_OTLP_SERVICE_NAME` 默认 `moonbridge`。地址须 HTTPS 且经出站 DNS 校验与地址钉扎，非法配置使进程启动失败 `OTLP_CONFIG_INVALID`。
+- `GET /api/v1/audit/events`：按序号倒序返回审计事件，需要 console 身份与 `audit` 权限；可选查询参数 `action`（动作前缀）、`actor`（操作账号）、`ref`（关联资源）、`before`（上一页最后一条序号游标）与 `limit`（1–200，默认 50），查询串先按 `application/x-www-form-urlencoded` 解码再校验，过滤值仅允许 `A-Za-z0-9._-`（账号与关联资源可含 `@`），非法编码或参数返回 `AUDIT_QUERY_INVALID`（422）。每次读取会记录 `audit.view` 事件（仅含筛选条件与返回条数），Native 控制台“审计中心”页签提供同一查询与“加载更多”翻页。审计数据仍通过归档与 `apps/audit-verify` 做离线完整性校验。
 - `GET /api/audit/verify`：审计链完整性，需要 `audit.read`。
 
 写操作必须在“写操作中心”完成 Dry Run、审批和提交。R2 单审批，R3 双审批且禁止自审。UNKNOWN 只能只读对账；NOT_EXECUTED 需要重新预检；MANUAL_REQUIRED 必须人工核对，禁止重放。

@@ -152,7 +152,7 @@ async fn dispatch(
           command(a, components, b, etag)
         })
       } else {
-        read_route(a, components)
+        read_route(a, components, query=api_query(req))
       }
     }
     if post_request {
