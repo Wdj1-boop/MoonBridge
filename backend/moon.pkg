@@ -20,4 +20,7 @@ supported_targets = "-all+native"
 
 options(
   "native-stub": [ "postgres.c" ],
+  // Async tests share process environment variables (MB_MODE, *_FILE) and
+  // loopback fixtures, so they must not interleave within this package.
+  "max-concurrent-tests": 1,
 )
