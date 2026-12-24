@@ -339,22 +339,24 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
   let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
   let token = s(row, "credential")
-  let proxy = outbound_proxy(OutboundService, url)
-  let conn = if s(row, "auth_type") == "bearer" {
-    @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
-  } else {
-    @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json" }, proxy~)
-  }
-  defer conn.close()
-  if s(row, "method") == "POST" { conn.write(@utf8.encode(transportBody.stringify())) }
-  let response = conn.end_request()
-  check(response.code >= 200 && response.code < 300, 502, "INTERFACE_HTTP_STATUS")
-  let buf = @buffer.Buffer()
-  while conn.read() is Some(part) {
-    check(buf.length() + part.length() <= 1048576, 502, "INTERFACE_RESPONSE_LIMIT")
-    buf.write_bytesview(part)
-  }
-  let output = @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+  let output = outbound_guarded("service", url, async fn() {
+    let proxy = outbound_proxy(OutboundService, url)
+    let conn = if s(row, "auth_type") == "bearer" {
+      @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
+    } else {
+      @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json" }, proxy~)
+    }
+    defer conn.close()
+    if s(row, "method") == "POST" { conn.write(@utf8.encode(transportBody.stringify())) }
+    let response = conn.end_request()
+    check(response.code >= 200 && response.code < 300, 502, "INTERFACE_HTTP_STATUS")
+    let buf = @buffer.Buffer()
+    while conn.read() is Some(part) {
+      check(buf.length() + part.length() <= 1048576, 502, "INTERFACE_RESPONSE_LIMIT")
+      buf.write_bytesview(part)
+    }
+    @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+  })
   let departmentField = s(get(row, "response_mapping"), "departmentField")
   if !departmentField.is_empty() {
     let items = if get(output, "items") is Array(_) { arr(get(output, "items")) } else { arr(output) }

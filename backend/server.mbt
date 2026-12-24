@@ -213,6 +213,7 @@ pub async fn serve() -> Unit {
   vault_load_secrets()
   credential_key_load()
   ignore(cost_config())
+  ignore(outbound_guard_config())
   check(
     env("MB_WRITE_CONTRACT") != "verified" || env("MB_ERP_ID") != "",
     503,

@@ -247,24 +247,26 @@ async fn remote_worker(path : String, input : Json) -> Json {
   let token = env_secret("MB_REMOTE_WORKER_TOKEN", "REMOTE_WORKER_CONFIGURATION")
   check(token.length() >= 32 && remote_worker_url_valid(base), 503, "REMOTE_WORKER_CONFIGURATION")
   try {
-    @async.with_timeout(240000, () => {
-      let url = base + path
-      let proxy = outbound_proxy(OutboundWorker, url)
-      let conn = @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
-      defer conn.close()
-      conn.write(@utf8.encode(input.stringify()))
-      let response = conn.end_request()
-      let buffer = @buffer.Buffer()
-      while conn.read() is Some(chunk) {
-        check(buffer.length() + chunk.length() <= 4194304, 502, "REMOTE_WORKER_RESPONSE_LIMIT")
-        buffer.write_bytesview(chunk)
-      }
-      let payload = @json.parse(@utf8.decode(buffer.to_bytes()), reject_duplicate_keys=true)
-      if response.code != 200 {
-        let reason = s(payload, "error")
-        check(false, 422, if reason.is_empty() { "REMOTE_WORKER_FAILED" } else { reason })
-      }
-      payload
+    outbound_guarded("worker", base, async fn() {
+      @async.with_timeout(240000, () => {
+        let url = base + path
+        let proxy = outbound_proxy(OutboundWorker, url)
+        let conn = @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
+        defer conn.close()
+        conn.write(@utf8.encode(input.stringify()))
+        let response = conn.end_request()
+        let buffer = @buffer.Buffer()
+        while conn.read() is Some(chunk) {
+          check(buffer.length() + chunk.length() <= 4194304, 502, "REMOTE_WORKER_RESPONSE_LIMIT")
+          buffer.write_bytesview(chunk)
+        }
+        let payload = @json.parse(@utf8.decode(buffer.to_bytes()), reject_duplicate_keys=true)
+        if response.code != 200 {
+          let reason = s(payload, "error")
+          check(false, 422, if reason.is_empty() { "REMOTE_WORKER_FAILED" } else { reason })
+        }
+        payload
+      })
     })
   } catch {
     Reject(code, reason) => raise Reject(code, reason)

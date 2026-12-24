@@ -5,22 +5,24 @@ async fn post(url : String, token : String, body : Json) -> Json {
     503,
     "CONNECTOR_CONFIGURATION",
   )
-  @async.with_timeout(6000, () => {
-    let proxy = outbound_proxy(OutboundConnector, url)
-    let conn = @http.post_stream(url, headers={
-      "Content-Type": "application/json",
-      "Authorization": "Bearer " + token,
-    }, proxy~)
-    defer conn.close()
-    conn.write(@utf8.encode(body.stringify()))
-    let res = conn.end_request()
-    check(res.code == 200, 502, "UPSTREAM_STATUS")
-    let buf = @buffer.Buffer()
-    while conn.read() is Some(part) {
-      check(buf.length() + part.length() <= 1048576, 502, "UPSTREAM_LIMIT")
-      buf.write_bytesview(part)
-    }
-    @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+  outbound_guarded("connector", url, async fn() {
+    @async.with_timeout(6000, () => {
+      let proxy = outbound_proxy(OutboundConnector, url)
+      let conn = @http.post_stream(url, headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token,
+      }, proxy~)
+      defer conn.close()
+      conn.write(@utf8.encode(body.stringify()))
+      let res = conn.end_request()
+      check(res.code == 200, 502, "UPSTREAM_STATUS")
+      let buf = @buffer.Buffer()
+      while conn.read() is Some(part) {
+        check(buf.length() + part.length() <= 1048576, 502, "UPSTREAM_LIMIT")
+        buf.write_bytesview(part)
+      }
+      @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+    })
   })
 }
 
@@ -434,23 +436,25 @@ async fn post_model(
     "MODEL_CONFIGURATION",
   )
   model_budget_check()
-  let response = @async.with_timeout(60000, () => {
-    let proxy = outbound_proxy(OutboundModel, url)
-    let conn = if token.is_empty() {
-      @http.post_stream(url, headers={ "Content-Type": "application/json" }, proxy~)
-    } else {
-      @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
-    }
-    defer conn.close()
-    conn.write(@utf8.encode(body.stringify()))
-    let res = conn.end_request()
-    check(res.code == 200, 502, "MODEL_UPSTREAM_STATUS")
-    let buf = @buffer.Buffer()
-    while conn.read() is Some(part) {
-      check(buf.length() + part.length() <= 1048576, 502, "MODEL_UPSTREAM_LIMIT")
-      buf.write_bytesview(part)
-    }
-    @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+  let response = outbound_guarded("model", url, async fn() {
+    @async.with_timeout(60000, () => {
+      let proxy = outbound_proxy(OutboundModel, url)
+      let conn = if token.is_empty() {
+        @http.post_stream(url, headers={ "Content-Type": "application/json" }, proxy~)
+      } else {
+        @http.post_stream(url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
+      }
+      defer conn.close()
+      conn.write(@utf8.encode(body.stringify()))
+      let res = conn.end_request()
+      check(res.code == 200, 502, "MODEL_UPSTREAM_STATUS")
+      let buf = @buffer.Buffer()
+      while conn.read() is Some(part) {
+        check(buf.length() + part.length() <= 1048576, 502, "MODEL_UPSTREAM_LIMIT")
+        buf.write_bytesview(part)
+      }
+      @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+    })
   })
   record_model_usage(a, config, body, response, "", call_kind)
   response
@@ -480,38 +484,43 @@ async fn post_model_stream(
     "MODEL_CONFIGURATION",
   )
   model_budget_check()
-  @async.with_timeout(120000, () => {
-    let proxy = outbound_proxy(OutboundModel, url)
-    let conn = if token.is_empty() {
-      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream" }, proxy~)
-    } else {
-      @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + token }, proxy~)
-    }
-    defer conn.close()
-    conn.write(@utf8.encode(join(body, { "stream": true }).stringify()))
-    let res = conn.end_request()
-    check(res.code == 200, 502, "MODEL_UPSTREAM_STATUS")
-    let mut answer = ""
-    let mut usage_event : Json = @json.null
-    while conn.text.read_line() is Some(line) {
-      let trimmed = line.trim().to_owned()
-      if !trimmed.has_prefix("data:") { continue }
-      let payload = trimmed[5:].trim().to_owned()
-      if payload.is_empty() { continue }
-      if payload == "[DONE]" { break }
-      let event = @json.parse(payload, reject_duplicate_keys=true)
-      if get(event, "usage") != @json.null { usage_event = event }
-      let choices = arr(get(event, "choices"))
-      if choices.is_empty() { continue }
-      let delta = get(choices[0], "delta")
-      let message = get(choices[0], "message")
-      let content = if !s(delta, "content").is_empty() { s(delta, "content") } else { s(message, "content") }
-      if !content.is_empty() {
-        answer = answer + content
-        on_delta(content)
+  let streamed = outbound_guarded("model", url, async fn() {
+    @async.with_timeout(120000, () => {
+      let proxy = outbound_proxy(OutboundModel, url)
+      let conn = if token.is_empty() {
+        @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream" }, proxy~)
+      } else {
+        @http.post_stream(url, headers={ "Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + token }, proxy~)
       }
-    }
-    record_model_usage(a, config, body, usage_event, answer, call_kind)
-    answer
+      defer conn.close()
+      conn.write(@utf8.encode(join(body, { "stream": true }).stringify()))
+      let res = conn.end_request()
+      check(res.code == 200, 502, "MODEL_UPSTREAM_STATUS")
+      let mut answer = ""
+      let mut usage_event : Json = @json.null
+      while conn.text.read_line() is Some(line) {
+        let trimmed = line.trim().to_owned()
+        if !trimmed.has_prefix("data:") { continue }
+        let payload = trimmed[5:].trim().to_owned()
+        if payload.is_empty() { continue }
+        if payload == "[DONE]" { break }
+        let event = @json.parse(payload, reject_duplicate_keys=true)
+        if get(event, "usage") != @json.null { usage_event = event }
+        let choices = arr(get(event, "choices"))
+        if choices.is_empty() { continue }
+        let delta = get(choices[0], "delta")
+        let message = get(choices[0], "message")
+        let content = if !s(delta, "content").is_empty() { s(delta, "content") } else { s(message, "content") }
+        if !content.is_empty() {
+          answer = answer + content
+          on_delta(content)
+        }
+      }
+      (answer, usage_event)
+    })
   })
+  let answer = streamed.0
+  let usage_event = streamed.1
+  record_model_usage(a, config, body, usage_event, answer, call_kind)
+  answer
 }
