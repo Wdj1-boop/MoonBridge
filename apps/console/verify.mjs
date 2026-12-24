@@ -1,6 +1,6 @@
 // Run from repo root. Creates a disposable, randomly named database on loopback only.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -198,13 +198,15 @@ const rights = [
 const port = Number(process.env.TEST_PORT || 18321),
   base = "http://127.0.0.1:" + port;
 let env;
-function launch(name) {
+function executable(name) {
   const profile = process.env.PROFILE || "release";
   const base = "_build/native/" + profile + "/build/apps/" + name + "/" + name;
   // Current MoonBit releases may emit .exe on Linux as well. Select the
   // artifact that actually exists instead of inferring it from the host OS.
-  const file = [base + ".exe", base].find(candidate => fs.existsSync(candidate)) || base + ".exe";
-  const p = spawn(file, [], {
+  return [base + ".exe", base].find(candidate => fs.existsSync(candidate)) || base + ".exe";
+}
+function launch(name) {
+  const p = spawn(executable(name), [], {
     env,
     windowsHide: true,
     stdio: ["ignore", process.env.VERBOSE ? "inherit" : "ignore", "inherit"],
@@ -343,6 +345,96 @@ try {
     MB_EVENTS_URL: env.MB_ERP_URL + "/events",
     MB_EVENTS_TOKEN: randomUUID(),
   });
+  // Offline credential DEK rotation re-encrypts every encrypted table
+  // atomically, supports dry-run, and fails closed on wrong or retired keys.
+  {
+    const oldKey = "o".repeat(32), newKey = "n".repeat(32), wrongKey = "w".repeat(32);
+    const remoteId = randomUUID();
+    const rotationEnv = {
+      ...env,
+      MB_MODEL_CONFIG_KEY: oldKey,
+      MB_MODEL_CONFIG_KEY_FILE: "",
+      MB_MODEL_CONFIG_KEY_NEXT: newKey,
+      MB_MODEL_CONFIG_KEY_NEXT_FILE: "",
+      MB_MODEL_CONFIG_KEY_WRAPPED: "",
+      MB_MODEL_CONFIG_KEY_WRAPPED_FILE: "",
+      MB_VAULT_TRANSIT_KEY: "",
+      MB_VAULT_ADDR: "",
+      MB_VAULT_SECRET_PATH: "",
+    };
+    const rotate = (overrides = {}, args = []) =>
+      spawnSync(executable("api"), ["credential-reencrypt", ...args], {
+        env: { ...rotationEnv, ...overrides },
+        encoding: "utf8",
+        timeout: 30000,
+      });
+    const resultJson = result => {
+      assert.notEqual(result.status, 0, result.stderr || result.stdout);
+      const payload = JSON.parse(String(result.stdout).trim());
+      assert.equal(payload.ok, false);
+      return payload;
+    };
+    try {
+      await db.query("insert into bridge.model_providers(id,name,provider_type,base_url,default_model,api_key_encrypted,status) values($1,$2,$3,$4,$5,public.pgp_sym_encrypt($6,$7),'active')", ["qa-rotate-provider", "QA rotation", "openai-compatible", "https://model.example.invalid", "qa-model", "qa-provider-secret", oldKey]);
+      await db.query("insert into bridge.model_configs(id,provider_type,base_url,default_model,api_key_encrypted,updated_by) values(true,$1,$2,$3,public.pgp_sym_encrypt($4,$5),'qa')", ["openai-compatible", "https://model.example.invalid", "qa-model", "qa-legacy-secret", oldKey]);
+      await db.query("insert into bridge.middleware_configs(id,kind,provider,url,model,username,secret_encrypted,enabled) values($1,$2,$3,$4,$5,$6,public.pgp_sym_encrypt($7,$8),false)", ["qa-rotate-middleware", "embedding", "qa", "http://127.0.0.1:1/moonbridge", "qa-model", "qa", "qa-middleware-secret", oldKey]);
+      await db.query("insert into bridge.service_catalog(id,name,base_url,auth_type,credential_encrypted,status) values($1,$2,$3,'bearer',public.pgp_sym_encrypt($4,$5),'active')", ["qa-rotate-service", "QA rotation service", "https://service.example.invalid", "qa-service-secret", oldKey]);
+      await db.query("insert into bridge.remote_source_configs(id,department,name,source_type,host,username,root_path,base_url,secret_encrypted,config_key) values($1,$2,$3,'sftp','127.0.0.1','qa','/tmp/qa','https://remote.example.invalid',public.pgp_sym_encrypt($4,$5),$6)", [remoteId, "qa-rotation", "QA rotation remote", "qa-remote-secret", oldKey, "qa-rotation-" + remoteId]);
+
+      let result = rotate({ MB_MODEL_CONFIG_KEY: wrongKey });
+      assert.equal(resultJson(result).error, "CREDENTIAL_REENCRYPT_FAILED");
+      const stillOld = await db.query("select count(*)::int as count from bridge.model_providers where id='qa-rotate-provider' and public.pgp_sym_decrypt(api_key_encrypted,$1)=$2", [oldKey, "qa-provider-secret"]);
+      assert.equal(stillOld.rows[0].count, 1);
+
+      result = rotate({ MB_MODEL_CONFIG_KEY_NEXT: oldKey });
+      assert.equal(resultJson(result).error, "CREDENTIAL_ROTATION_CONFIG_INVALID");
+
+      result = rotate({}, ["--dry-run"]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      let payload = JSON.parse(String(result.stdout).trim());
+      assert.deepEqual(payload, {
+        tables: { model_providers: 1, model_configs: 1, middleware_configs: 1, service_catalog: 1, remote_source_configs: 1 },
+        total: 5,
+        dryRun: true,
+        ok: true,
+      });
+      const previewOld = await db.query("select count(*)::int as count from bridge.remote_source_configs where id=$1 and public.pgp_sym_decrypt(secret_encrypted,$2)=$3", [remoteId, oldKey, "qa-remote-secret"]);
+      assert.equal(previewOld.rows[0].count, 1);
+
+      result = rotate();
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      payload = JSON.parse(String(result.stdout).trim());
+      assert.deepEqual(payload, {
+        tables: { model_providers: 1, model_configs: 1, middleware_configs: 1, service_catalog: 1, remote_source_configs: 1 },
+        total: 5,
+        dryRun: false,
+        ok: true,
+      });
+      for (const [table, column, secret, where] of [
+        ["bridge.model_providers", "api_key_encrypted", "qa-provider-secret", "id='qa-rotate-provider'"],
+        ["bridge.model_configs", "api_key_encrypted", "qa-legacy-secret", "id=true"],
+        ["bridge.middleware_configs", "secret_encrypted", "qa-middleware-secret", "id='qa-rotate-middleware'"],
+        ["bridge.service_catalog", "credential_encrypted", "qa-service-secret", "id='qa-rotate-service'"],
+        ["bridge.remote_source_configs", "secret_encrypted", "qa-remote-secret", "id='" + remoteId + "'"],
+      ]) {
+        const ok = await db.query(`select count(*)::int as count from ${table} where ${where} and public.pgp_sym_decrypt(${column},$1)=$2`, [newKey, secret]);
+        assert.equal(ok.rows[0].count, 1, table);
+        await assert.rejects(db.query(`select public.pgp_sym_decrypt(${column},$1) from ${table} where ${where}`, [oldKey]));
+      }
+
+      result = rotate();
+      assert.equal(resultJson(result).error, "CREDENTIAL_REENCRYPT_FAILED");
+      const stillNew = await db.query("select count(*)::int as count from bridge.service_catalog where id='qa-rotate-service' and public.pgp_sym_decrypt(credential_encrypted,$1)=$2", [newKey, "qa-service-secret"]);
+      assert.equal(stillNew.rows[0].count, 1);
+      console.log("Offline credential DEK rotation rollback and dry-run verification passed");
+    } finally {
+      await db.query("delete from bridge.remote_source_configs where id=$1", [remoteId]);
+      await db.query("delete from bridge.service_catalog where id='qa-rotate-service'");
+      await db.query("delete from bridge.middleware_configs where id='qa-rotate-middleware'");
+      await db.query("delete from bridge.model_configs where id=true");
+      await db.query("delete from bridge.model_providers where id='qa-rotate-provider'");
+    }
+  }
   const server = launch("api");
   for (let i = 0; i < 50; i++) {
     if (server.exitCode !== null) throw Error("startup " + server.exitCode);
