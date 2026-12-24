@@ -41,7 +41,8 @@ moon test --target wasm apps/core-demo
 moon test --target native kernel backend
 moon test --target native apps/core-demo
 moon test --target native apps/backup-drill
-moon build --target native --release apps/api apps/worker
+moon test --target native connector apps/connector-sdk
+moon build --target native --release apps/api apps/worker apps/connector-sdk
 npm --prefix apps/console ci
 npm --prefix apps/console run build
 ```
@@ -239,9 +240,22 @@ moon run --target native apps/backup-drill -- --root .
 3. **生成迁移计划**：`definition-migrate plan bundle.json target-export.json [--allow-breaking]`。工具复用与后端发布接口相同的规格校验和契约兼容分类：未发布的能力给出 `create`，规格一致的能力给出 `skip`，仅展示名变化的兼容升级给出 `upgrade`，其他破坏性变更（公式、时间字段、过滤条件、主键、来源、主体、副作用、指标增删或未知字段）默认给出 `blocked` 并使报告 `verify: FAIL`、退出码 1；只有显式传入 `--allow-breaking` 才会转为 `upgrade` 并在报告中保留 `breaking: true` 与完整兼容差异。逐项 `nextVersion` 基于目标环境该编码现有最大版本计算，计划顺序稳定可复核，目标环境独有的能力列在 `targetOnly` 中不删除。
 4. **执行导入**：对计划中 `create`/`upgrade` 项的 `draftRequest` 调用现有发布接口创建草稿（`{"code":...,"action":"draft","spec":...}`），再按既有流程完成校验、独立审核和发布。迁移包与计划报告可保存为变更审批证据，不应包含任何凭据或业务数据。
 
+## 连接器 SDK 离线契约校验
+
+`connector-sdk` 是发布包内经 CI 构建与单测的原生离线工具，用同一契约规则校验 `moonbridge.service-import/v1` 连接器/接口导入文档，不连接数据库、网络或模型，也不读取业务凭据。它复用 `catalog/` 的接口语义规划校验，并镜像后端导入与接口登记检查（服务字段、鉴权类型、接口数量与重复 id、方法/路径/动作/scope、requestSchema 结构、required 映射、响应部门字段、accessPolicy、编排步骤引用与 inputTemplate）。
+
+```powershell
+.\connector-sdk.exe validate .\service-import.json [--mode production|test]
+```
+
+- 工具只向标准输出打印一行 JSON 报告（`moonbridge-connector-sdk-report/1`），包含 `verify`（`PASS`/`FAIL`）、`sourceDigest`、服务/接口/编排摘要、`summary` 与带 `path`/`code`/`message` 的 `errors`/`warnings`；退出码 0 表示通过，1 表示存在阻断错误或输入非法。
+- 默认 `production` 模式要求服务 `baseUrl` 为不含账号密码、查询串或片段的 HTTPS 地址，并拒绝回环、链路本地与云元数据目标；`--mode test` 额外允许带显式端口的回环 HTTP 夹具。该静态校验是后端出站 DNS 解析与地址钉扎的前置检查，最终网络策略仍以后端执行为准。
+- 结构问题使用与后端导入/接口登记一致的错误码（如 `IMPORT_SCHEMA_VERSION`、`SERVICE_URL_INVALID`、`SERVICE_AUTH_INVALID`、`IMPORT_INTERFACE_LIMIT`、`IMPORT_INTERFACE_DUPLICATE`、`METHOD_INVALID`、`INTERFACE_PATH_INVALID`、`ACTION_INVALID`、`IMPORT_SCOPE_INVALID`、`CONTRACT_INVALID`、`CONTRACT_REQUIRED_MAPPING`、`IMPORT_ROLE_INVALID`、`IMPORT_STEP_LIMIT`、`IMPORT_STEP_INVALID`、`UNEXPECTED_FIELDS` 与 `SEMANTIC_*`）；SDK 额外对未知引用、重复策略、缺失字段、无效 Schema 关键字与深度超过 12 层的请求 Schema 失败关闭。警告（如 `ADDITIONAL_PROPERTIES_IGNORED`、`EMPTY_ROLE_POLICY`、`INPUT_TEMPLATE_UNKNOWN_FIELD`、`INPUT_TEMPLATE_MISSING_REQUIRED`、`INPUT_TEMPLATE_TYPE_MISMATCH`）不阻断，但应在上传前修复。
+- 工具不会自动创建或发布服务。校验通过后仍需在管理员控制台按现有导入预览、复核与发布流程提交，并遵守 mock/测试环境的真实接入验收要求。该 CLI 是连接器 SDK 的离线契约校验部分，脚手架生成与真实环境端到端迁移验收仍需在目标环境完成。
+
 ## 本次交付边界与恢复说明
 
 - 官方 `remote-worker` 镜像默认不启用 SQL*Plus。`t100_metadata` 实时 Oracle 扫描只应在自定义安装并明确启用 SQL*Plus 的 Worker 中使用（`MB_T100_SQLPLUS_ENABLED=1`）；官方容器请使用元数据 JSON、WSDL 或 T100 适配器。连接参数和密码禁止换行及其他控制字符，错误摘要会脱敏。
 - 迁移 SQL 与迁移台账在同一事务中提交。若历史部署在首次迁移阶段中断，可在明确确认数据库后使用 `MB_MIGRATE_REPAIR=1` 和匹配的 `MB_MIGRATE_EXPECT_DATABASE` 执行受控修复；远程数据库还必须显式设置 `MB_MIGRATE_ALLOW_REMOTE=yes`。
 - 审计归档同时保存最大序号和未归档序号集合。乱序提交的事务会留在待归档集合中，后续运行继续补归档，不会因最大序号提前推进而静默丢失。
-- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe`、`definition-migrate.exe`、`backup-drill.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。
+- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe`、`definition-migrate.exe`、`backup-drill.exe`、`connector-sdk.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。

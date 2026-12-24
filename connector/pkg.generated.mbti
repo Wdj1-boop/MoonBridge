@@ -1,0 +1,19 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "moonbridge/core/connector"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn connector_report_format() -> String
+
+pub fn validate_service_import(@json.Json, mode? : String, source_digest? : String) -> @json.Json
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

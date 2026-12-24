@@ -91,9 +91,10 @@ moon test --target wasm kernel
 moon test --target wasm apps/core-demo
 moon test --target native kernel backend
 moon test --target native catalog apps/definition-migrate
+moon test --target native connector apps/connector-sdk
 moon test --target native apps/core-demo
 moon test --target native apps/audit-verify
-moon build --target native --release apps/api apps/worker apps/audit-verify apps/definition-migrate
+moon build --target native --release apps/api apps/worker apps/audit-verify apps/definition-migrate apps/connector-sdk
 npm --prefix apps/console run build
 ```
 

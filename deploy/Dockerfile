@@ -13,12 +13,15 @@ WORKDIR /src
 COPY moon.mod moon.pkg ./
 COPY kernel/ kernel/
 COPY catalog/ catalog/
+COPY connector/ connector/
 COPY backend/ backend/
 COPY apps/api/ apps/api/
 COPY apps/worker/ apps/worker/
 COPY apps/audit-verify/ apps/audit-verify/
 COPY apps/definition-migrate/ apps/definition-migrate/
-RUN moon check --target native --deny-warn && moon test --target native kernel backend && moon test --target native catalog apps/definition-migrate && moon test --target native apps/audit-verify && moon build --release --target native apps/api apps/worker apps/audit-verify apps/definition-migrate && mkdir /out && for target in api worker audit-verify definition-migrate; do cp _build/native/release/build/apps/$target/$target.exe /out/$target; done
+COPY apps/backup-drill/ apps/backup-drill/
+COPY apps/connector-sdk/ apps/connector-sdk/
+RUN moon check --target native --deny-warn && moon test --target native kernel backend && moon test --target native catalog apps/definition-migrate && moon test --target native connector apps/connector-sdk && moon test --target native apps/audit-verify apps/backup-drill && moon build --release --target native apps/api apps/worker apps/audit-verify apps/definition-migrate apps/backup-drill apps/connector-sdk && mkdir /out && for target in api worker audit-verify definition-migrate backup-drill connector-sdk; do cp _build/native/release/build/apps/$target/$target.exe /out/$target; done
 FROM ${DEBIAN_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=compiler /out/ /app/

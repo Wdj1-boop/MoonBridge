@@ -47,6 +47,10 @@
 
 跨系统写入预检使用同一 `responseMapping.semantic`：写接口（`action:"write"`）配置 `keywords`（写入意图匹配词，至少一个命中目标文本）、可选 `targetField`/`relations` 与 `valueFields`（每项 `{field, keywords, maxLength?}`，从目标文本中最早命中的关键词后截取到句末标点作为写入输入，缺值/超长/含控制字符返回 `NEEDS_INPUT`/`VALUE_REQUIRED`，`maxLength` 1–500 默认 200）。规划器 `plan_write_preview_dag` 先匹配唯一写接口（未匹配 `NO_WRITE_INTENT`、多个匹配 `AMBIGUOUS_WRITE`），复用只读步骤推导与绑定后生成终端写预检步骤（`previewOnly:true`）；写接口不得配置指标、不得被其他读步骤依赖，值字段不得与目标或绑定字段冲突（`WRITE_METRICS`/`WRITE_DEPENDENCY`/`VALUE_FIELD_CONFLICT`）。写入预检步骤在 Worker 中只返回 `PREVIEW_REQUIRED` 与解析后的输入，不执行任何外部写入；实际写入仍须在写操作中心按 R2/R3 预检、审批和提交流程完成。
 
+## 连接器 SDK 离线校验
+
+在导入或升级连接器接口文档前，可用发布包内的 `connector-sdk validate <service-import.json> [--mode production|test]` 离线检查 `moonbridge.service-import/v1` 文档：复用 `catalog/` 语义规划校验并镜像后端服务/接口/导入规则，报告包含 `sourceDigest`、摘要与带路径的 `errors`/`warnings`，通过退出 0、失败退出 1。默认 `production` 要求 HTTPS 且拒绝回环/链路本地/云元数据地址；`--mode test` 仅额外允许带显式端口的回环 HTTP 夹具。工具不连接数据库或网络，校验通过后仍需在管理员控制台按导入预览、复核和发布流程提交，真实环境端到端迁移验收仍需在目标环境完成。
+
 ## 分级停写（Kill switch）
 
 原生控制台“运行监控 → 写入控制”或 `POST /api/v1/controls`（需要 `operate` 权限并携带幂等键）可分别控制：

@@ -28,7 +28,8 @@ try {
   Invoke-CheckedCommand moon @('test','--target','native','apps/audit-verify')
   Invoke-CheckedCommand moon @('test','--target','native','apps/backup-drill')
   Invoke-CheckedCommand moon @('test','--target','native','catalog','apps/definition-migrate')
-  Invoke-CheckedCommand moon @('build','--target','native','--release','apps/api','apps/worker','apps/audit-verify','apps/definition-migrate','apps/backup-drill')
+  Invoke-CheckedCommand moon @('test','--target','native','connector','apps/connector-sdk')
+  Invoke-CheckedCommand moon @('build','--target','native','--release','apps/api','apps/worker','apps/audit-verify','apps/definition-migrate','apps/backup-drill','apps/connector-sdk')
   Invoke-CheckedCommand npm @('--prefix','apps/console','ci','--no-audit','--no-fund')
   Invoke-CheckedCommand npm @('--prefix','apps/console','run','build')
   if ($Verify -or $Browser) {
@@ -41,7 +42,7 @@ try {
     $releaseParent=Split-Path -Parent $releasePath
     if (-not (Test-Path -LiteralPath $releaseParent)) { New-Item -ItemType Directory -Path $releaseParent -Force | Out-Null }
     New-Item -ItemType Directory -Path $staging | Out-Null
-    Copy-Item -Path _build/native/release/build/apps/api/api.exe,_build/native/release/build/apps/worker/worker.exe,_build/native/release/build/apps/audit-verify/audit-verify.exe,_build/native/release/build/apps/definition-migrate/definition-migrate.exe,_build/native/release/build/apps/backup-drill/backup-drill.exe -Destination $staging
+    Copy-Item -Path _build/native/release/build/apps/api/api.exe,_build/native/release/build/apps/worker/worker.exe,_build/native/release/build/apps/audit-verify/audit-verify.exe,_build/native/release/build/apps/definition-migrate/definition-migrate.exe,_build/native/release/build/apps/backup-drill/backup-drill.exe,_build/native/release/build/apps/connector-sdk/connector-sdk.exe -Destination $staging
     Copy-Item -LiteralPath 'apps/console/dist','migrations' -Recurse -Destination $staging
     $support=Join-Path $staging 'deploy'
     New-Item -Type Directory -Path $support|Out-Null
