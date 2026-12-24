@@ -133,7 +133,7 @@ fn oidc_login_config() -> OidcLoginConfig raise {
   let jwks_url = env("MB_OIDC_JWKS_URL").trim().to_owned()
   let issuer = oidc_env_or("MB_OIDC_ISSUER", env("MB_ISSUER"))
   let client_id = env("MB_OIDC_LOGIN_CLIENT_ID").trim().to_owned()
-  let client_secret = env("MB_OIDC_LOGIN_CLIENT_SECRET").trim().to_owned()
+  let client_secret = env_secret("MB_OIDC_LOGIN_CLIENT_SECRET", "OAUTH_CONFIG_INVALID").trim().to_owned()
   let scope = match @env.get_env_var("MB_OIDC_LOGIN_SCOPE") {
     Some(value) if !value.trim().is_empty() => value.trim().to_owned()
     _ => "openid profile email"

@@ -13,6 +13,48 @@ fn env(key : String, fallback~ : String = "") -> String {
 }
 
 ///|
+#borrow(path)
+extern "C" fn mb_read_secret_file(path : Bytes) -> Bytes = "mb_read_secret_file"
+
+///|
+/// Resolves a secret from a Docker/Kubernetes secret file (`<KEY>_FILE`) or the
+/// `<KEY>` environment variable. Setting both a non-empty `<KEY>` and
+/// `<KEY>_FILE` is ambiguous and fails closed, as do missing/unreadable files,
+/// empty files, embedded NUL bytes and values above 64 KiB. Trailing CR/LF
+/// characters are stripped from file content (secret files commonly end in a
+/// newline); environment variable values are returned unchanged. Returns
+/// `fallback` when neither source is configured.
+fn env_secret(
+  key : String,
+  error_code : String,
+  fallback~ : String = "",
+) -> String raise {
+  let direct = @env.get_env_var(key).unwrap_or("")
+  let file_path = @env.get_env_var(key + "_FILE").unwrap_or("")
+  if !direct.is_empty() && !file_path.is_empty() {
+    raise Reject(503, error_code)
+  }
+  if !file_path.is_empty() {
+    let raw = @utf8.decode(
+      mb_read_secret_file(@utf8.encode(file_path + "\u0000")),
+    ) catch {
+      _ => raise Reject(503, error_code)
+    }
+    match raw.get_char(0) {
+      Some('v') => raw[1:].to_owned()
+      _ => raise Reject(503, error_code)
+    }
+  } else if !direct.is_empty() {
+    if @utf8.encode(direct).length() > 65536 {
+      raise Reject(503, error_code)
+    }
+    direct
+  } else {
+    fallback
+  }
+}
+
+///|
 fn api_path(req : @http.RequestHeader) -> String {
   let chars = req.path.to_array()
   let result : Array[Char] = []

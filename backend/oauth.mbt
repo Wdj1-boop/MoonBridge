@@ -22,10 +22,11 @@ async fn introspect(req : @http.RequestHeader) -> Json {
   )
   let url = env("MB_INTROSPECT_URL")
   let issuer = env("MB_ISSUER")
+  let introspectSecret = env_secret("MB_INTROSPECT_SECRET", "OAUTH_UNAVAILABLE")
   check(
     issuer.has_prefix("https://") &&
     oauth_introspect_url_valid(url) &&
-    env("MB_INTROSPECT_SECRET").length() >= 16,
+    introspectSecret.length() >= 16,
     503,
     "OAUTH_UNAVAILABLE",
   )
@@ -33,7 +34,7 @@ async fn introspect(req : @http.RequestHeader) -> Json {
     @utf8.encode(
       @percent.encode(env("MB_INTROSPECT_ID")) +
       ":" +
-      @percent.encode(env("MB_INTROSPECT_SECRET")),
+      @percent.encode(introspectSecret),
     ),
   )
   let info = try {

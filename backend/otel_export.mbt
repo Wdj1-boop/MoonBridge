@@ -111,7 +111,7 @@ fn otel_env_int(key : String, fallback : Int32, minimum : Int32, maximum : Int32
 ///|
 fn otel_config() -> OtelConfig raise {
   let rawEndpoint = env("MB_OTLP_ENDPOINT").trim().to_owned()
-  let token = env("MB_OTLP_TOKEN").trim().to_owned()
+  let token = env_secret("MB_OTLP_TOKEN", "OTLP_CONFIG_INVALID").trim().to_owned()
   let rawService = env("MB_OTLP_SERVICE_NAME").trim().to_owned()
   let serviceName = if rawService.is_empty() { "moonbridge" } else { rawService }
   let intervalSeconds = otel_env_int("MB_OTLP_INTERVAL_SECONDS", 60, 5, 3600)

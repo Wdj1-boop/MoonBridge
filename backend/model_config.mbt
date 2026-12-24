@@ -4,6 +4,11 @@ fn supported_model_provider(provider : String) -> Bool {
 }
 
 ///|
+fn model_config_key() -> String raise {
+  env_secret("MB_MODEL_CONFIG_KEY", "MODEL_CONFIG_KEY_REQUIRED")
+}
+
+///|
 fn valid_model_url(url : String, provider : String) -> Bool {
   if !supported_model_provider(provider) {
     return false
@@ -92,7 +97,7 @@ fn model_config_view(a : Json, manage : Bool) -> Json raise {
     "defaultModel": env("MB_MODEL_NAME"),
     "allowedModels": [],
     "availableModels": [],
-    "apiKeyConfigured": !env("MB_MODEL_TOKEN").is_empty(),
+    "apiKeyConfigured": !env_secret("MB_MODEL_TOKEN", "MODEL_CONFIGURATION").is_empty(),
     "status": if env("MB_MODEL_ENABLED") == "true" { "active" } else { "disabled" },
     "isDefault": true,
     "healthStatus": "unknown",
@@ -120,7 +125,7 @@ fn model_runtime_config() -> Json raise {
   if model_providers_configured() {
     let row = db(
       "select jsonb_build_object('id',id,'name',name,'enabled',true,'providerType',provider_type,'baseUrl',base_url,'defaultModel',default_model,'apiKey',case when api_key_encrypted is null then '' else public.pgp_sym_decrypt(api_key_encrypted,$1::jsonb->>'key') end) from bridge.model_providers where status='active' order by is_default desc,created,id limit 1",
-      args={ "key": env("MB_MODEL_CONFIG_KEY") },
+      args={ "key": model_config_key() },
     )
     if row != @json.null {
       return row
@@ -135,7 +140,7 @@ fn model_runtime_config() -> Json raise {
     "providerType": if local_model_url(url) { "ollama" } else { "openai-compatible" },
     "baseUrl": url,
     "defaultModel": env("MB_MODEL_NAME"),
-    "apiKey": env("MB_MODEL_TOKEN"),
+    "apiKey": env_secret("MB_MODEL_TOKEN", "MODEL_CONFIGURATION"),
   }
 }
 
@@ -143,7 +148,7 @@ fn model_runtime_config() -> Json raise {
 fn model_runtime_config_by_id(id : String) -> Json raise {
   let row = db(
     "select jsonb_build_object('id',id,'name',name,'enabled',status='active','providerType',provider_type,'baseUrl',base_url,'defaultModel',default_model,'apiKey',case when api_key_encrypted is null then '' else public.pgp_sym_decrypt(api_key_encrypted,$1::jsonb->>'key') end) from bridge.model_providers where id=$1::jsonb->>'id'",
-    args={ "id": id, "key": env("MB_MODEL_CONFIG_KEY") },
+    args={ "id": id, "key": model_config_key() },
   )
   check(row != @json.null, 404, "MODEL_PROVIDER_NOT_FOUND")
   row
@@ -174,14 +179,15 @@ fn save_model_config(a : Json, b : Json) -> Json raise {
   let providerId = if id.is_empty() { "provider-" + uuid() } else { id }
   let keep = !flag(b, "clearApiKey") && token.is_empty() && get(existing, "api_key_encrypted") != @json.null
   check(provider == "ollama" || token.length() >= 24 || keep, 422, "MODEL_TOKEN_REQUIRED")
+  let configKey = model_config_key()
   if !token.is_empty() {
-    check(env("MB_MODEL_CONFIG_KEY").length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED")
+    check(configKey.length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED")
   }
   let makeDefault = flag(b, "isDefault") || !model_providers_configured()
   let args = join(b, {
     "providerId": providerId,
     "actor": s(a, "subject"),
-    "key": env("MB_MODEL_CONFIG_KEY"),
+    "key": configKey,
     "status": if flag(b, "enabled") { "active" } else { "disabled" },
     "default": makeDefault,
   })

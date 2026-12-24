@@ -52,10 +52,13 @@ fn alert_webhook_url_valid(url : String) -> Bool {
 ///|
 fn alert_webhook_config() -> AlertWebhookConfig raise {
   let url = env("MB_ALERT_WEBHOOK_URL").trim().to_owned()
-  let token = env("MB_ALERT_WEBHOOK_TOKEN").trim().to_owned()
   if url.is_empty() {
     return { url: "", token: "" }
   }
+  let token = env_secret(
+    "MB_ALERT_WEBHOOK_TOKEN",
+    "ALERT_WEBHOOK_CONFIG_INVALID",
+  ).trim().to_owned()
   check(
     alert_webhook_url_valid(url) && alert_webhook_token_valid(token),
     503,

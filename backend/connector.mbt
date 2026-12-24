@@ -42,7 +42,11 @@ async fn call_erp(action : String, r : Json, payload : Json) -> Json {
   let out = if local_demo() {
     local_erp(action, request)
   } else {
-    post(env("MB_ERP_URL") + "/" + action, env(key), request)
+    post(
+      env("MB_ERP_URL") + "/" + action,
+      env_secret(key, "CONNECTOR_CONFIGURATION"),
+      request,
+    )
   }
   check(
     s(out, "department") == s(r, "department") &&

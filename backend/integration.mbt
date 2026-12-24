@@ -27,8 +27,9 @@ fn save_service(a : Json, b : Json) -> Json raise {
   check(credential.length() <= 4096, 422, "CREDENTIAL_LIMIT")
   let keep = credential.is_empty() && get(old, "credential_encrypted") != @json.null
   check(s(b, "authType") == "none" || credential.length() >= 24 || keep, 422, "CREDENTIAL_REQUIRED")
-  if !credential.is_empty() { check(env("MB_MODEL_CONFIG_KEY").length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED") }
-  let args = join(b, { "id": id, "key": env("MB_MODEL_CONFIG_KEY") })
+  let configKey = model_config_key()
+  if !credential.is_empty() { check(configKey.length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED") }
+  let args = join(b, { "id": id, "key": configKey })
   if old != @json.null {
     let encrypted = if credential.is_empty() { "credential_encrypted" } else { "public.pgp_sym_encrypt($1::jsonb->>'credential',$1::jsonb->>'key')" }
     ignore(db("update bridge.service_catalog set name=$1::jsonb->>'name',base_url=$1::jsonb->>'baseUrl',auth_type=$1::jsonb->>'authType',credential_encrypted=" + encrypted + ",status=$1::jsonb->>'status',updated=now() where id=$1::jsonb->>'id'", args~))
@@ -311,7 +312,7 @@ fn project_interface_output(output : Json, mapping : Json) -> Json {
 async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json {
   let row = db(
     "select to_jsonb(i)||jsonb_build_object('base_url',s.base_url,'auth_type',s.auth_type,'credential',case when s.credential_encrypted is null then '' else public.pgp_sym_decrypt(s.credential_encrypted,$1::jsonb->>'key') end) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active'",
-    args={ "id": interfaceId, "key": env("MB_MODEL_CONFIG_KEY") },
+    args={ "id": interfaceId, "key": model_config_key() },
   )
   check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
   need(a, s(row, "scope"))

@@ -146,7 +146,7 @@ fn remote_source_secret(a : Json, id : String) -> Json raise {
   check(valid_uuid(id), 404, "REMOTE_SOURCE_NOT_FOUND")
   let row = db(
     "select to_jsonb(s)||jsonb_build_object('sourceType',source_type,'rootPath',root_path,'repoRef',repo_ref,'baseUrl',base_url,'authType',service_auth_type,'knownHosts',known_hosts,'includeRules',include_rules,'excludeRules',exclude_rules,'privateKey',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.remote_source_configs s where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'",
-    args={ "id": id, "department": s(a, "department"), "key": env("MB_MODEL_CONFIG_KEY") },
+    args={ "id": id, "department": s(a, "department"), "key": model_config_key() },
   )
   check(row != @json.null, 404, "REMOTE_SOURCE_NOT_FOUND")
   row
@@ -207,7 +207,7 @@ fn save_remote_source(a : Json, input : Json) -> Json raise {
   } else {
     check(duplicate == @json.null, 409, "REMOTE_CONFIG_EXISTS")
   }
-  let values = join(input, { "id": id, "department": s(a, "department"), "key": env("MB_MODEL_CONFIG_KEY"), "configKey": remote_config_key(input) })
+  let values = join(input, { "id": id, "department": s(a, "department"), "key": model_config_key(), "configKey": remote_config_key(input) })
   if old == @json.null {
     let encrypted = if privateKey.is_empty() { "null" } else { "public.pgp_sym_encrypt($1::jsonb->>'privateKey',$1::jsonb->>'key')" }
     ignore(db(
@@ -244,7 +244,7 @@ fn delete_remote_source(a : Json, input : Json) -> Json raise {
 ///|
 async fn remote_worker(path : String, input : Json) -> Json {
   let base = env("MB_REMOTE_WORKER_URL", fallback="http://127.0.0.1:3211")
-  let token = env("MB_REMOTE_WORKER_TOKEN")
+  let token = env_secret("MB_REMOTE_WORKER_TOKEN", "REMOTE_WORKER_CONFIGURATION")
   check(token.length() >= 32 && remote_worker_url_valid(base), 503, "REMOTE_WORKER_CONFIGURATION")
   try {
     @async.with_timeout(240000, () => {

@@ -89,6 +89,8 @@ COMMIT;
 
 复制 deploy/.env.example 到受限的 deploy/.env 或由部署系统注入。配置文件不能进入归档、镜像或日志。包含 $、# 等字符的值按 Compose 规则安全引用。环境变量可被有宿主权限的用户读取，须限制运维权限并定期轮换。不要在聊天或命令行参数中填写生产秘密。
 
+原生 API/Worker 对敏感配置同时支持 Docker/Kubernetes 的 `<NAME>_FILE` 秘密文件约定：设置 `<NAME>_FILE` 后从该文件读取秘密并去除末尾 CR/LF，环境变量保持原有语义且不做裁剪。同时设置非空 `<NAME>` 与 `<NAME>_FILE`、文件缺失/不可读、文件为空、包含 NUL 字节或超过 64 KiB 时按对应配置错误失败关闭；未配置时按原规则视为空值。适用变量：`MB_PROXY_SECRET`、`MB_INTROSPECT_SECRET`、`MB_OIDC_LOGIN_CLIENT_SECRET`、`MB_ERP_READ_TOKEN`、`MB_ERP_WRITE_TOKEN`、`MB_ERP_LOOKUP_TOKEN`、`MB_EVENTS_TOKEN`、`MB_MODEL_TOKEN`、`MB_MODEL_CONFIG_KEY`、`MB_REMOTE_WORKER_TOKEN`、`MB_ALERT_WEBHOOK_TOKEN`、`MB_OTLP_TOKEN`。Compose 默认只透传表中直接变量；使用文件注入时需在对应服务 `environment` 中显式透传 `_FILE` 变量，并将秘密文件只读挂载到运行账号可读的路径（容器内路径随挂载决定）。启动前仍会按原规则校验长度与格式。
+
 | 变量 | 用途与边界 |
 |---|---|
 | PGHOST、PGPORT、PGDATABASE、PGUSER、PGPASSWORD | libpq 使用的连接参数。远程库强制 PGSSLMODE=verify-full，PGSSLROOTCERT 指向可信 CA。Compose 的 PG_CA_FILE 为宿主机 CA 绝对路径 |

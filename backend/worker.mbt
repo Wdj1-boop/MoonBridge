@@ -159,7 +159,11 @@ async fn deliver() -> Unit {
     return
   }
   let ok = try {
-    let reply = post(url, env("MB_EVENTS_TOKEN"), ev)
+    let reply = post(
+      url,
+      env_secret("MB_EVENTS_TOKEN", "CONNECTOR_CONFIGURATION"),
+      ev,
+    )
     s(reply, "eventId") == s(ev, "eventId")
   } catch {
     _ => false
@@ -227,22 +231,31 @@ pub async fn worker() -> Unit {
     503,
     "ERP_HTTPS_REQUIRED",
   )
+  let erpReadToken = env_secret("MB_ERP_READ_TOKEN", "ERP_NOT_CONFIGURED")
   check(
     env("MB_ERP_ID") != "" &&
     (
       local_demo() ||
-      (env("MB_ERP_URL") != "" && env("MB_ERP_READ_TOKEN").length() >= 24)
+      (env("MB_ERP_URL") != "" && erpReadToken.length() >= 24)
     ),
     503,
     "ERP_NOT_CONFIGURED",
   )
   if env("MB_WRITE_CONTRACT") == "verified" && !local_demo() {
+    let erpWriteToken = env_secret(
+      "MB_ERP_WRITE_TOKEN",
+      "SEPARATE_WRITE_KEYS_REQUIRED",
+    )
+    let erpLookupToken = env_secret(
+      "MB_ERP_LOOKUP_TOKEN",
+      "SEPARATE_WRITE_KEYS_REQUIRED",
+    )
     check(
-      env("MB_ERP_WRITE_TOKEN").length() >= 24 &&
-      env("MB_ERP_LOOKUP_TOKEN").length() >= 24 &&
-      env("MB_ERP_WRITE_TOKEN") != env("MB_ERP_LOOKUP_TOKEN") &&
-      env("MB_ERP_WRITE_TOKEN") != env("MB_ERP_READ_TOKEN") &&
-      env("MB_ERP_READ_TOKEN") != env("MB_ERP_LOOKUP_TOKEN"),
+      erpWriteToken.length() >= 24 &&
+      erpLookupToken.length() >= 24 &&
+      erpWriteToken != erpLookupToken &&
+      erpWriteToken != erpReadToken &&
+      erpReadToken != erpLookupToken,
       503,
       "SEPARATE_WRITE_KEYS_REQUIRED",
     )

@@ -199,8 +199,9 @@ fn save_middleware(a : Json, b : Json) -> Json raise {
   let old = if s(b, "id").is_empty() { @json.null } else { db("select to_jsonb(m) from bridge.middleware_configs m where id=$1::jsonb->>'id'", args={ "id": id }) }
   let secret = s(b, "secret")
   check(secret.length() <= 4096, 422, "MIDDLEWARE_SECRET_LIMIT")
-  if !secret.is_empty() { check(env("MB_MODEL_CONFIG_KEY").length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED") }
-  let args = join(b, { "id": id, "key": env("MB_MODEL_CONFIG_KEY") })
+  let configKey = model_config_key()
+  if !secret.is_empty() { check(configKey.length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED") }
+  let args = join(b, { "id": id, "key": configKey })
   if old != @json.null {
     let encrypted = if !secret.is_empty() { "public.pgp_sym_encrypt($1::jsonb->>'secret',$1::jsonb->>'key')" } else { "secret_encrypted" }
     ignore(db(
@@ -232,7 +233,7 @@ fn delete_middleware(a : Json, b : Json) -> Json raise {
 fn embedding_config() -> Json raise {
   let row = db(
     "select jsonb_build_object('url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where kind='embedding' and enabled order by updated desc limit 1",
-    args={ "key": env("MB_MODEL_CONFIG_KEY") },
+    args={ "key": model_config_key() },
   )
   row
 }
@@ -259,7 +260,7 @@ async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
   }))
   let config = db(
     "select jsonb_build_object('kind',kind,'url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where id=$1::jsonb->>'id'",
-    args={ "id": id, "key": env("MB_MODEL_CONFIG_KEY") },
+    args={ "id": id, "key": model_config_key() },
   )
   check(config != @json.null, 404, "MIDDLEWARE_NOT_FOUND")
   let kind = s(config, "kind")

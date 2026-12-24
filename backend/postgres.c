@@ -75,3 +75,55 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mb_sql(moonbit_bytes_t sql,moonbit_bytes_t da
     clear(r);
     return out;
 }
+
+// Secret-file convention for container and Kubernetes deployments: the caller
+// resolves <NAME>_FILE and passes the path here. Returns a one-byte status
+// prefix followed by the secret bytes: 'v' value, 'm' unreadable, 'l' too large
+// (over 64 KiB), 'i' invalid content. Secret files may end in CR/LF
+// (stripped); empty files and embedded NUL bytes are rejected.
+#define MB_SECRET_FILE_MAX 65536
+static moonbit_bytes_t secret_bytes(char status, const char *value, size_t len) {
+    moonbit_bytes_t out = moonbit_make_bytes_raw((int32_t)(1 + len));
+    out[0] = (uint8_t)status;
+    if (len > 0) memcpy(out + 1, value, len);
+    return out;
+}
+MOONBIT_FFI_EXPORT moonbit_bytes_t mb_read_secret_file(moonbit_bytes_t path) {
+    FILE *f = fopen((const char *)path, "rb");
+    if (!f) return secret_bytes('m', NULL, 0);
+    char *buf = (char *)malloc(MB_SECRET_FILE_MAX + 1);
+    if (!buf) {
+        fclose(f);
+        return secret_bytes('m', NULL, 0);
+    }
+    size_t total = 0;
+    while (total <= MB_SECRET_FILE_MAX) {
+        size_t n = fread(buf + total, 1, MB_SECRET_FILE_MAX + 1 - total, f);
+        total += n;
+        if (n == 0) break;
+    }
+    int failed = ferror(f);
+    fclose(f);
+    if (failed) {
+        free(buf);
+        return secret_bytes('m', NULL, 0);
+    }
+    if (total > MB_SECRET_FILE_MAX) {
+        free(buf);
+        return secret_bytes('l', NULL, 0);
+    }
+    while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r')) total--;
+    if (total == 0) {
+        free(buf);
+        return secret_bytes('i', NULL, 0);
+    }
+    for (size_t i = 0; i < total; i++) {
+        if (buf[i] == '\0') {
+            free(buf);
+            return secret_bytes('i', NULL, 0);
+        }
+    }
+    moonbit_bytes_t out = secret_bytes('v', buf, total);
+    free(buf);
+    return out;
+}

@@ -27,7 +27,7 @@ fn authenticate(
     )
     person
   } else if subject != "" {
-    let secret = env("MB_PROXY_SECRET")
+    let secret = env_secret("MB_PROXY_SECRET", "INVALID_PROXY")
     if req.meth == Post {
       check(header(req, "Origin") == env("MB_ORIGIN"), 403, "ORIGIN_REQUIRED")
     }
@@ -218,7 +218,7 @@ pub async fn serve() -> Unit {
     env("MB_MODE") != "production" ||
     (
       env("MB_ORIGIN").has_prefix("https://") &&
-      env("MB_PROXY_SECRET").length() >= 32
+      env_secret("MB_PROXY_SECRET", "PROXY_CONFIGURATION_REQUIRED").length() >= 32
     ),
     503,
     "PROXY_CONFIGURATION_REQUIRED",
