@@ -11,6 +11,8 @@ pub fn contract_compat(@json.Json, @json.Json) -> @json.Json
 
 pub fn plan_query_dag(String, @json.Json) -> @json.Json
 
+pub fn plan_write_preview_dag(String, @json.Json) -> @json.Json
+
 pub fn resolve_query_binding(String, @json.Json) -> @json.Json?
 
 pub fn validate_definition_spec(@json.Json) -> String?

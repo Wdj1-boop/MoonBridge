@@ -375,3 +375,120 @@ test "orchestration step contract statically validates bindings, dependencies an
   assert_true(!valid_binding_template("{{steps.erp.supplier.search.output.}}"))
   assert_eq(binding_template_step_id("{{steps.erp.supplier.search.output.supplierId}}"), Some("erp.supplier.search"))
 }
+
+///|
+fn bq_supplier_note_write_interface() -> Json {
+  let props : Map[String, Json] = Map([])
+  props["supplierId"] = { "type": "string" }
+  props["note"] = { "type": "string" }
+  join(
+    bq_iface(
+      "erp.supplier.notePreview",
+      "供应商备注变更预检",
+      "erp.supplier.write",
+      bq_schema(props, ["supplierId", "note"]),
+      {
+        "entity": "supplierNote",
+        "operation": "updateNote",
+        "keywords": ["备注"],
+        "resultPath": "",
+        "valueFields": [
+          { "field": "note", "keywords": ["改为"], "maxLength": 80 },
+        ],
+        "relations": [
+          { "from": "supplierNote.supplierId", "to": "supplier.supplierId" },
+        ],
+      },
+    ),
+    { "action": Json::string("write") },
+  )
+}
+
+///|
+fn bq_write_agents() -> Array[Json] {
+  [
+    {
+      "id": "agent.executor",
+      "name": "执行 Agent",
+      "scopes": ["erp.read", "erp.supplier.write"],
+      "status": "active",
+    },
+  ]
+}
+
+///|
+test "write intent maps to a preview step with resolved bindings and value inputs" {
+  let interfaces = bq_supplier_interfaces()
+  let write_interface = bq_supplier_note_write_interface()
+  interfaces.push(write_interface)
+  let result = semantic_interface_plan(
+    "把 V-102 供应商备注改为每周三对账",
+    interfaces,
+    bq_write_agents(),
+  )
+  if result is { "handled": handled, "plan": plan, .. } {
+    assert_eq(handled, Json::boolean(true))
+    assert_eq(s(plan, "issue"), "")
+    assert_eq(s(plan, "matchedWrite"), "erp.supplier.notePreview")
+    let steps = arr(get(plan, "steps"))
+    assert_eq(steps.length(), 2)
+    assert_eq(s(steps[0], "interfaceId"), "erp.supplier.search")
+    let write = steps[1]
+    assert_eq(s(write, "interfaceId"), "erp.supplier.notePreview")
+    assert_eq(s(write, "agentId"), "agent.executor")
+    assert_eq(strings(get(write, "dependsOn")), ["erp.supplier.search"])
+    assert_eq(
+      s(get(write, "bindings"), "supplierId"),
+      "{{steps.erp.supplier.search.output.supplierId}}",
+    )
+    assert_eq(s(get(write, "input"), "note"), "每周三对账")
+    assert_eq(
+      bq_reject_code(() => {
+        validate_orchestration_step_contract(
+          get(write_interface, "request_schema"),
+          get(write, "input"),
+          get(write, "bindings"),
+          ["erp.supplier.search"],
+        )
+      }),
+      "",
+    )
+    let resolved = resolve_orchestration_step_input(
+      get(write, "input"),
+      {
+        "definitionVersion": 1,
+        "dependsOn": ["erp.supplier.search"],
+        "bindings": get(write, "bindings"),
+      },
+      { "0:erp.supplier.search": { "supplierId": "V-102" } },
+    )
+    assert_eq(s(resolved, "supplierId"), "V-102")
+    assert_eq(s(resolved, "note"), "每周三对账")
+  } else {
+    fail("write semantic plan result shape mismatch")
+  }
+
+  let missing_value = semantic_interface_plan(
+    "把 V-102 供应商备注整理一下",
+    interfaces,
+    bq_write_agents(),
+  )
+  assert_eq(get(missing_value, "handled"), Json::boolean(true))
+  let missing_plan = get(missing_value, "plan")
+  assert_eq(s(missing_plan, "issue"), "NEEDS_INPUT")
+  assert_eq(
+    s(missing_plan, "detail"),
+    "VALUE_REQUIRED:erp.supplier.notePreview.note",
+  )
+
+  let missing_agent = semantic_interface_plan(
+    "把 V-102 供应商备注改为每周三对账",
+    interfaces,
+    bq_agents(),
+  )
+  assert_eq(get(missing_agent, "handled"), Json::boolean(true))
+  let agent_plan = get(missing_agent, "plan")
+  assert_eq(s(agent_plan, "issue"), "AGENT_MISSING")
+  assert_eq(s(agent_plan, "detail"), "erp.supplier.notePreview")
+  assert_eq(s(agent_plan, "matchedWrite"), "erp.supplier.notePreview")
+}

@@ -179,6 +179,27 @@ fn dag_keywords_ok(value : Json, allow_empty : Bool) -> Bool {
 }
 
 ///|
+fn dag_value_length_ok(value : Json) -> Bool {
+  match value {
+    Json::Number(number, ..) => {
+      let n = number.to_int()
+      n >= 1 && n <= 500 && n.to_double() == number
+    }
+    _ => false
+  }
+}
+
+///|
+fn dag_cap_action(cap : Json) -> String {
+  let value = dag_s(cap, "action")
+  if value.is_empty() {
+    "read"
+  } else {
+    value
+  }
+}
+
+///|
 fn dag_field_ref(value : String) -> (String, String)? {
   let parts = value.split(".").to_array()
   if parts.length() != 2 {
@@ -197,7 +218,7 @@ fn dag_validate_semantic_inner(sem : Json) -> Unit raise DagSemanticError {
   dag_need(dag_is_obj(sem), "SEMANTIC_INVALID")
   let known = [
     "entity", "operation", "keywords", "root", "targetField", "resultPath",
-    "metrics", "relations",
+    "metrics", "relations", "valueFields",
   ]
   for key, _ in dag_obj(sem) {
     dag_need(known.contains(key), "SEMANTIC_UNKNOWN_FIELD")
@@ -277,6 +298,40 @@ fn dag_validate_semantic_inner(sem : Json) -> Unit raise DagSemanticError {
           kind is Json::String(_) &&
           ["count", "sum"].contains(dag_s(item, "kind")),
           "SEMANTIC_INVALID_METRIC_KIND",
+        )
+      }
+    }
+  }
+  let value_fields = dag_get(sem, "valueFields")
+  if value_fields != @json.null {
+    dag_need(value_fields is Json::Array(_), "SEMANTIC_INVALID_VALUE_FIELDS")
+    let items = dag_arr(value_fields)
+    dag_need(items.length() <= 8, "SEMANTIC_INVALID_VALUE_FIELDS")
+    let value_field_keys = ["field", "keywords", "maxLength"]
+    let fields : Array[String] = []
+    for item in items {
+      dag_need(dag_is_obj(item), "SEMANTIC_INVALID_VALUE_FIELDS")
+      for key, _ in dag_obj(item) {
+        dag_need(value_field_keys.contains(key), "SEMANTIC_UNKNOWN_VALUE_FIELD")
+      }
+      let field = dag_s(item, "field")
+      dag_need(
+        dag_entity_ok(field) && !fields.contains(field),
+        "SEMANTIC_INVALID_VALUE_FIELDS",
+      )
+      fields.push(field)
+      let keywords = dag_get(item, "keywords")
+      dag_need(
+        keywords is Json::Array(_) &&
+        dag_keywords_ok(keywords, false) &&
+        dag_arr(keywords).length() <= 8,
+        "SEMANTIC_INVALID_VALUE_KEYWORDS",
+      )
+      let max_length = dag_get(item, "maxLength")
+      if max_length != @json.null {
+        dag_need(
+          dag_value_length_ok(max_length),
+          "SEMANTIC_INVALID_VALUE_LENGTH",
         )
       }
     }
@@ -483,6 +538,7 @@ fn dag_failure(
   matched : Array[String],
   explanation : Array[String],
   root : Json,
+  matched_write~ : String = "",
 ) -> Json {
   explanation.push(
     if detail.is_empty() {
@@ -502,6 +558,8 @@ fn dag_failure(
     "steps": Json::array([]),
     "parallelGroups": Json::array([]),
     "matchedMetrics": matched_json,
+    "matchedWrite": matched_write,
+    "previewOnly": Json::boolean(!matched_write.is_empty()),
     "explanation": dag_json_strings(explanation),
     "summary": "无法生成查询 DAG：" + issue +
       (if detail.is_empty() { "" } else { "（" + detail + "）" }) +
@@ -622,14 +680,97 @@ fn dag_has_cycle(
 }
 
 ///|
-/// Deterministically derives a query DAG from configured capability semantics
-/// and relations. A goal selects metrics by configured keywords/labels, a root
-/// capability/entity is chosen, relation paths to every selected metric
-/// capability are derived with BFS, and every input is either resolved from the
-/// goal (target/month) or statically bound to an earlier step output. On any
-/// missing relation, ambiguous root, unresolved input or cardinality conflict
-/// it returns a structured explanation instead of guessing.
-pub fn plan_query_dag(goal : String, config : Json) -> Json {
+/// Extracts a single trimmed text value after the earliest configured keyword
+/// in the goal, stopping at sentence punctuation. Returns `None` for missing,
+/// empty, control-containing or overlong values.
+fn dag_extract_value(
+  goal : String,
+  keywords : Array[String],
+  max_len : Int32,
+) -> String? {
+  let chars = goal.to_array()
+  let len = chars.length()
+  let mut best_start = -1
+  let mut best_end = -1
+  for keyword in keywords {
+    if keyword.is_empty() {
+      continue
+    }
+    let kchars = keyword.to_array()
+    let klen = kchars.length()
+    if klen == 0 || klen > len {
+      continue
+    }
+    let mut i = 0
+    let mut found = -1
+    while i + klen <= len {
+      let mut same = true
+      let mut j = 0
+      while j < klen {
+        if chars[i + j] != kchars[j] {
+          same = false
+          break
+        }
+        j += 1
+      }
+      if same {
+        found = i
+        break
+      }
+      i += 1
+    }
+    if found >= 0 {
+      let end = found + klen
+      if best_start < 0 ||
+        found < best_start ||
+        (found == best_start && end > best_end) {
+        best_start = found
+        best_end = end
+      }
+    }
+  }
+  if best_start < 0 {
+    return None
+  }
+  let mut stop = len
+  let mut i = best_end
+  while i < len {
+    let c = chars[i]
+    if c == '。' ||
+      c == '；' ||
+      c == ';' ||
+      c == '，' ||
+      c == ',' ||
+      c == '！' ||
+      c == '!' ||
+      c == '？' ||
+      c == '?' ||
+      c == '\n' ||
+      c == '\r' {
+      stop = i
+      break
+    }
+    i += 1
+  }
+  let raw = String::from_array(chars[best_end:stop]).trim().to_owned()
+  if raw.is_empty() || raw.length() > max_len {
+    return None
+  }
+  for c in raw {
+    if c < ' ' || c.to_int() == 127 {
+      return None
+    }
+  }
+  Some(raw)
+}
+
+///|
+/// Deterministically derives a read-only capability DAG from configured
+/// capability semantics and relations. A goal selects metrics by configured
+/// keywords/labels, a root capability/entity is chosen, relation paths to every
+/// requested entity are derived with BFS, and every input is either resolved
+/// from the goal (target/month) or statically bound to an earlier step output.
+fn plan_dag_impl(goal : String, config : Json, write_mode : Bool) -> Json {
   let explanation : Array[String] = ["PLANNER:rules"]
   let target = dag_find_target(goal)
   let month = dag_normalize_month(goal)
@@ -649,6 +790,51 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
     )
   }
   let caps = raw_caps..sort_by((a, b) => dag_string_cmp(dag_s(a, "id"), dag_s(b, "id")))
+  let mut matched_write = ""
+  if write_mode {
+    let matched : Array[String] = []
+    for cap in caps {
+      if dag_cap_action(cap) == "write" {
+        let semantic = dag_get(cap, "semantic")
+        let keywords = dag_strings(dag_get(semantic, "keywords"))
+        if keywords.iter().any(keyword => !keyword.is_empty() && goal.contains(keyword)) {
+          matched.push(dag_s(cap, "id"))
+        }
+      }
+    }
+    if matched.is_empty() {
+      explanation.push("WRITE:no_match")
+      return {
+        "plannerMode": "rules",
+        "supported": false,
+        "issue": "NO_WRITE_INTENT",
+        "detail": "",
+        "goal": { "target": target, "month": month, "metrics": Json::array([]) },
+        "root": @json.null,
+        "steps": Json::array([]),
+        "parallelGroups": Json::array([]),
+        "matchedMetrics": Json::array([]),
+        "matchedWrite": "",
+        "previewOnly": Json::boolean(false),
+        "explanation": dag_json_strings(explanation),
+        "summary": "未匹配到配置的写入预览意图。",
+      }
+    }
+    if matched.length() > 1 {
+      explanation.push("WRITE:ambiguous:" + matched.join(","))
+      return dag_failure(
+        "AMBIGUOUS_WRITE",
+        "writes:" + matched.join(","),
+        target,
+        month,
+        [],
+        explanation,
+        @json.null,
+        matched_write=matched.join(","),
+      )
+    }
+    matched_write = matched[0]
+  }
   let cap_by_id : Map[String, Json] = Map([])
   let entity_cap : Map[String, String] = Map([])
   let cap_entity : Map[String, String] = Map([])
@@ -665,6 +851,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
         [],
         explanation,
         @json.null,
+        matched_write=matched_write,
       )
     }
     if !dag_is_obj(dag_get(cap, "requestSchema")) ||
@@ -677,6 +864,20 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
         [],
         explanation,
         @json.null,
+        matched_write=matched_write,
+      )
+    }
+    let action = dag_cap_action(cap)
+    if !["read", "write"].contains(action) {
+      return dag_failure(
+        "PLANNER_CONFIG_INVALID",
+        "ACTION:" + id,
+        target,
+        month,
+        [],
+        explanation,
+        @json.null,
+        matched_write=matched_write,
       )
     }
     let semantic = dag_get(cap, "semantic")
@@ -690,9 +891,22 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           [],
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       }
       None => ()
+    }
+    if action != "write" && !dag_arr(dag_get(semantic, "valueFields")).is_empty() {
+      return dag_failure(
+        "PLANNER_CONFIG_INVALID",
+        "VALUE_FIELDS_ON_READ:" + id,
+        target,
+        month,
+        [],
+        explanation,
+        @json.null,
+        matched_write=matched_write,
+      )
     }
     let entity = dag_s(semantic, "entity")
     if !dag_entity_ok(entity) {
@@ -704,6 +918,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
         [],
         explanation,
         @json.null,
+        matched_write=matched_write,
       )
     }
     if entity_cap.contains(entity) {
@@ -715,6 +930,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
         [],
         explanation,
         @json.null,
+        matched_write=matched_write,
       )
     }
     cap_by_id[id] = cap
@@ -747,6 +963,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
               [],
               explanation,
               @json.null,
+              matched_write=matched_write,
             )
           }
           relation_keys.push(key)
@@ -761,8 +978,29 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
             [],
             explanation,
             @json.null,
+            matched_write=matched_write,
           )
       }
+    }
+  }
+  let matched_write_entity = if matched_write.is_empty() {
+    ""
+  } else {
+    cap_entity[matched_write]
+  }
+  if write_mode && !matched_write_entity.is_empty() {
+    let write_cap = cap_by_id[matched_write]
+    if !dag_arr(dag_get(dag_get(write_cap, "semantic"), "metrics")).is_empty() {
+      return dag_failure(
+        "PLANNER_CONFIG_INVALID",
+        "WRITE_METRICS:" + matched_write,
+        target,
+        month,
+        [],
+        explanation,
+        @json.null,
+        matched_write=matched_write,
+      )
     }
   }
   for rel in relations {
@@ -778,6 +1016,21 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
         [],
         explanation,
         @json.null,
+        matched_write=matched_write,
+      )
+    }
+    if write_mode &&
+      !matched_write_entity.is_empty() &&
+      to_entity == matched_write_entity {
+      return dag_failure(
+        "WRITE_NOT_SUPPORTED",
+        "WRITE_DEPENDENCY:" + from_entity,
+        target,
+        month,
+        [],
+        explanation,
+        @json.null,
+        matched_write=matched_write,
       )
     }
   }
@@ -810,6 +1063,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
       [],
       explanation,
       @json.null,
+      matched_write=matched_write,
     )
   }
   let selected_by_cap : Map[String, Array[String]] = Map([])
@@ -817,6 +1071,9 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
   let matched_codes : Array[String] = []
   for cap in caps {
     let id = dag_s(cap, "id")
+    if write_mode && dag_cap_action(cap) != "read" {
+      continue
+    }
     let semantic = dag_get(cap, "semantic")
     let selected : Array[String] = []
     for metric in dag_arr(dag_get(semantic, "metrics")) {
@@ -840,6 +1097,9 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
     if aggregate {
       for cap in caps {
         let id = dag_s(cap, "id")
+        if write_mode && dag_cap_action(cap) != "read" {
+          continue
+        }
         let semantic = dag_get(cap, "semantic")
         let keywords = dag_strings(dag_get(semantic, "keywords"))
         if keywords.iter().any(keyword => !keyword.is_empty() && goal.contains(keyword)) {
@@ -860,7 +1120,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
       }
     }
   }
-  if metric_cap_ids.is_empty() {
+  if metric_cap_ids.is_empty() && matched_write.is_empty() {
     return dag_failure(
       "NEEDS_INPUT",
       "METRIC_REQUIRED",
@@ -869,6 +1129,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
       matched_codes,
       explanation,
       @json.null,
+      matched_write=matched_write,
     )
   }
   for cap_id in metric_cap_ids {
@@ -876,6 +1137,13 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
     for code in selected {
       explanation.push("METRIC:" + cap_id + "#" + code)
     }
+  }
+  if !matched_write.is_empty() {
+    let write_semantic = dag_get(cap_by_id[matched_write], "semantic")
+    explanation.push(
+      "WRITE:" + matched_write + ":" + matched_write_entity + ":" +
+      dag_s(write_semantic, "operation"),
+    )
   }
   if target.is_empty() {
     return dag_failure(
@@ -886,7 +1154,19 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
       matched_codes,
       explanation,
       @json.null,
+      matched_write=matched_write,
     )
+  }
+  let required_entities : Array[String] = []
+  for metric_id in metric_cap_ids {
+    let entity = cap_entity[metric_id]
+    if !required_entities.contains(entity) {
+      required_entities.push(entity)
+    }
+  }
+  if !matched_write_entity.is_empty() &&
+    !required_entities.contains(matched_write_entity) {
+    required_entities.push(matched_write_entity)
   }
 
   let explicit_roots : Array[String] = []
@@ -919,6 +1199,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
       matched_codes,
       explanation,
       @json.null,
+      matched_write=matched_write,
     )
   }
 
@@ -926,9 +1207,8 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
   for root_id in root_candidates {
     let root_entity = cap_entity[root_id]
     let mut reachable = true
-    for metric_id in metric_cap_ids {
-      let metric_entity = cap_entity[metric_id]
-      match dag_bfs_path(root_entity, metric_entity, adjacency) {
+    for required_entity in required_entities {
+      match dag_bfs_path(root_entity, required_entity, adjacency) {
         Some(_) => ()
         None => reachable = false
       }
@@ -944,8 +1224,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
     } else {
       cap_entity[root_candidates[0]]
     }
-    for metric_id in metric_cap_ids {
-      let entity = cap_entity[metric_id]
+    for entity in required_entities {
       let reachable = if reference_root.is_empty() {
         false
       } else {
@@ -966,6 +1245,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
       matched_codes,
       explanation,
       @json.null,
+      matched_write=matched_write,
     )
   }
   let mut root_id = reachable_roots[0]
@@ -1003,6 +1283,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
         matched_codes,
         explanation,
         @json.null,
+        matched_write=matched_write,
       )
     }
     root_id = best_ids[0]
@@ -1014,8 +1295,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
   let step_depth : Map[String, Int32] = Map([])
   let step_parent_rel : Map[String, Json] = Map([])
   step_depth[root_entity] = 0
-  for metric_id in metric_cap_ids {
-    let metric_entity = cap_entity[metric_id]
+  for metric_entity in required_entities {
     match dag_bfs_path(root_entity, metric_entity, adjacency) {
       None =>
         return dag_failure(
@@ -1026,6 +1306,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           matched_codes,
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       Some(path) => {
         for rel in path {
@@ -1047,6 +1328,11 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
     step_entities.push(entity)
   }
   step_entities.sort_by((a, b) => {
+    let a_write = !matched_write.is_empty() && entity_cap[a] == matched_write
+    let b_write = !matched_write.is_empty() && entity_cap[b] == matched_write
+    if a_write != b_write {
+      return if a_write { 1 } else { -1 }
+    }
     let depth_a = step_depth.get(a).unwrap_or(0)
     let depth_b = step_depth.get(b).unwrap_or(0)
     let c1 = depth_a.compare(depth_b)
@@ -1072,11 +1358,8 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
     let cap_id = entity_cap[entity]
     let cap = cap_by_id[cap_id]
     let semantic = dag_get(cap, "semantic")
-    let action = {
-      let value = dag_s(cap, "action")
-      if value.is_empty() { "read" } else { value }
-    }
-    if action != "read" {
+    let action = dag_cap_action(cap)
+    if action != "read" && (!write_mode || cap_id != matched_write) {
       return dag_failure(
         "WRITE_NOT_SUPPORTED",
         cap_id,
@@ -1085,6 +1368,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
         matched_codes,
         explanation,
         @json.null,
+        matched_write=matched_write,
       )
     }
     let schema = dag_get(cap, "requestSchema")
@@ -1111,6 +1395,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           matched_codes,
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       }
       root_target_field = target_field
@@ -1136,6 +1421,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           matched_codes,
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       }
       let prop_type = dag_s(props[input_field], "type")
@@ -1156,6 +1442,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
             matched_codes,
             explanation,
             @json.null,
+            matched_write=matched_write,
           )
         }
         "{{steps." + parent_id + ".output." + parent_field + "}}"
@@ -1168,12 +1455,83 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           matched_codes,
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       }
       bindings[input_field] = @json.to_json(template)
       depends.push(parent_id)
       explanation.push("RELATION:" + parent_entity + "->" + entity + ":" + dag_s(rel, "fromField"))
       explanation.push("BINDING:" + cap_id + "." + input_field + "=" + template)
+    }
+    if !matched_write.is_empty() && cap_id == matched_write {
+      for value_field in dag_arr(dag_get(semantic, "valueFields")) {
+        let field = dag_s(value_field, "field")
+        if !props.contains(field) {
+          return dag_failure(
+            "INPUT_FIELD_MISSING",
+            cap_id + "." + field,
+            target,
+            month,
+            matched_codes,
+            explanation,
+            @json.null,
+            matched_write=matched_write,
+          )
+        }
+        let prop = props[field]
+        if dag_s(prop, "type") != "string" {
+          return dag_failure(
+            "INPUT_TYPE_UNSUPPORTED",
+            cap_id + "." + field + ":" + dag_s(prop, "type"),
+            target,
+            month,
+            matched_codes,
+            explanation,
+            @json.null,
+            matched_write=matched_write,
+          )
+        }
+        if static_input.contains(field) || bindings.contains(field) {
+          return dag_failure(
+            "PLANNER_CONFIG_INVALID",
+            "VALUE_FIELD_CONFLICT:" + cap_id + "." + field,
+            target,
+            month,
+            matched_codes,
+            explanation,
+            @json.null,
+            matched_write=matched_write,
+          )
+        }
+        let max_len = {
+          let configured = dag_get(value_field, "maxLength")
+          match configured {
+            Json::Number(number, ..) => number.to_int()
+            _ => 200
+          }
+        }
+        match dag_extract_value(
+          goal,
+          dag_strings(dag_get(value_field, "keywords")),
+          max_len,
+        ) {
+          Some(value) => {
+            static_input[field] = @json.to_json(value)
+            explanation.push("VALUE:" + cap_id + "." + field)
+          }
+          None =>
+            return dag_failure(
+              "NEEDS_INPUT",
+              "VALUE_REQUIRED:" + cap_id + "." + field,
+              target,
+              month,
+              matched_codes,
+              explanation,
+              @json.null,
+              matched_write=matched_write,
+            )
+        }
+      }
     }
     if props.contains("month") {
       if !month.is_empty() {
@@ -1187,6 +1545,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           matched_codes,
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       }
     }
@@ -1200,6 +1559,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           matched_codes,
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       }
     }
@@ -1213,6 +1573,7 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
           matched_codes,
           explanation,
           @json.null,
+          matched_write=matched_write,
         )
       }
     }
@@ -1235,9 +1596,12 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
       "input": Json::object(static_input),
       "bindings": Json::object(bindings),
       "metrics": dag_json_strings(metric_codes),
-      "previewOnly": false,
+      "previewOnly": action != "read",
     }
     steps.push(step)
+    if action != "read" {
+      explanation.push("PREVIEW_ONLY:" + cap_id)
+    }
     explanation.push("STEP:" + depth.to_string() + ":" + cap_id + ":" + entity)
   }
 
@@ -1245,6 +1609,15 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
   let parallel_json : Json = Json::array(
     levels.map(level => dag_json_strings(level)),
   )
+  let summary = if !matched_write.is_empty() {
+    "按配置关键词匹配写入意图 " + matched_write + "；以 " + root_entity +
+    " 为根沿关系 " + step_summary + " 生成 " + steps.length().to_string() +
+    " 步链路，其中写操作仅生成预检、不会自动执行。"
+  } else {
+    "按配置关键词匹配指标 " + matched_codes.join("、") + "；以 " +
+      root_entity + " 为根沿关系 " + step_summary + " 生成 " +
+      steps.length().to_string() + " 步只读查询 DAG。"
+  }
   {
     "plannerMode": "rules",
     "supported": true,
@@ -1255,11 +1628,30 @@ pub fn plan_query_dag(goal : String, config : Json) -> Json {
     "steps": Json::array(steps),
     "parallelGroups": parallel_json,
     "matchedMetrics": dag_json_strings(matched_codes),
+    "matchedWrite": matched_write,
+    "previewOnly": Json::boolean(!matched_write.is_empty()),
     "explanation": dag_json_strings(explanation),
-    "summary": "按配置关键词匹配指标 " + matched_codes.join("、") + "；以 " +
-      root_entity + " 为根沿关系 " + step_summary + " 生成 " +
-      steps.length().to_string() + " 步只读查询 DAG。",
+    "summary": summary,
   }
+}
+
+///|
+/// Deterministically derives a read-only query DAG. Write capabilities are
+/// rejected with `WRITE_NOT_SUPPORTED`; use `plan_write_preview_dag` for the
+/// terminal write-preview flow.
+pub fn plan_query_dag(goal : String, config : Json) -> Json {
+  plan_dag_impl(goal, config, false)
+}
+
+///|
+/// Deterministically derives a read-only prerequisite DAG plus a single
+/// terminal write preview step selected by configured write keywords. The
+/// write step is always marked `previewOnly: true` and never executes; its
+/// inputs come from the parsed target, relation bindings from parent read
+/// steps and `valueFields` text extracted after configured keywords in the
+/// goal. Ambiguous or invalid write intents fail closed.
+pub fn plan_write_preview_dag(goal : String, config : Json) -> Json {
+  plan_dag_impl(goal, config, true)
 }
 
 ///|

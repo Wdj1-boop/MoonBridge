@@ -604,3 +604,330 @@ test "binding resolver preserves types, flattens wildcard arrays and fails close
     None,
   )
 }
+
+///|
+fn qd_supplier_note_write_capability() -> Json {
+  let props : Map[String, Json] = Map([])
+  props["supplierId"] = qd_string_prop()
+  props["note"] = qd_string_prop()
+  {
+    "id": "erp.supplier.notePreview",
+    "name": "供应商备注变更预检",
+    "action": "write",
+    "scope": "erp.supplier.write",
+    "requestSchema": qd_schema(props, ["supplierId", "note"]),
+    "semantic": {
+      "entity": "supplierNote",
+      "operation": "updateNote",
+      "keywords": ["备注"],
+      "resultPath": "",
+      "valueFields": [
+        { "field": "note", "keywords": ["改为"], "maxLength": 80 },
+      ],
+      "relations": [
+        { "from": "supplierNote.supplierId", "to": "supplier.supplierId" },
+      ],
+    },
+  }
+}
+
+///|
+fn qd_supplier_write_config() -> Json {
+  {
+    "capabilities": [
+      qd_supplier_capability(),
+      qd_purchase_capability(),
+      qd_receipt_capability(),
+      qd_supplier_note_write_capability(),
+    ],
+  }
+}
+
+///|
+test "write preview DAG plans read prerequisites and extracts configured values" {
+  let config = qd_supplier_write_config()
+  let plan = plan_write_preview_dag("把 V-102 供应商备注改为每周三对账", config)
+  assert_eq(dag_get(plan, "supported"), Json::boolean(true))
+  assert_eq(dag_s(plan, "issue"), "")
+  assert_eq(dag_s(plan, "matchedWrite"), "erp.supplier.notePreview")
+  assert_eq(dag_get(plan, "previewOnly"), Json::boolean(true))
+  let steps = dag_arr(dag_get(plan, "steps"))
+  assert_eq(steps.length(), 2)
+  assert_eq(dag_s(steps[0], "id"), "erp.supplier.search")
+  assert_eq(dag_get(steps[0], "previewOnly"), Json::boolean(false))
+  let write = steps[1]
+  assert_eq(dag_s(write, "id"), "erp.supplier.notePreview")
+  assert_eq(dag_get(write, "previewOnly"), Json::boolean(true))
+  assert_eq(qd_string_array(dag_get(write, "dependsOn")), [
+    "erp.supplier.search",
+  ])
+  assert_eq(
+    dag_s(dag_get(write, "bindings"), "supplierId"),
+    "{{steps.erp.supplier.search.output.supplierId}}",
+  )
+  assert_eq(dag_s(dag_get(write, "input"), "note"), "每周三对账")
+  assert_eq(dag_s(dag_get(write, "input"), "supplierId"), "")
+  let explanation = qd_string_array(dag_get(plan, "explanation"))
+  assert_true(
+    explanation.contains(
+      "WRITE:erp.supplier.notePreview:supplierNote:updateNote",
+    ),
+  )
+  assert_true(explanation.contains("VALUE:erp.supplier.notePreview.note"))
+  assert_true(explanation.contains("PREVIEW_ONLY:erp.supplier.notePreview"))
+  assert_true(dag_s(plan, "summary").contains("预检"))
+  assert_true(dag_s(plan, "summary").contains("不会自动执行"))
+
+  let terminated = plan_write_preview_dag(
+    "把 V-102 供应商备注改为每周三对账，谢谢",
+    config,
+  )
+  let terminated_steps = dag_arr(dag_get(terminated, "steps"))
+  assert_eq(
+    dag_s(dag_get(terminated_steps[1], "input"), "note"),
+    "每周三对账",
+  )
+  assert_eq(plan_write_preview_dag("把 V-102 供应商备注改为每周三对账", config), plan)
+  let combined = plan_write_preview_dag(
+    "查询 V-102 2026-11 供应商采购单并备注改为每周三对账",
+    config,
+  )
+  let combined_steps = dag_arr(dag_get(combined, "steps"))
+  assert_eq(combined_steps.length(), 3)
+  assert_eq(combined_steps.map(step => dag_s(step, "id")), [
+    "erp.supplier.search",
+    "erp.purchaseOrder.search",
+    "erp.supplier.notePreview",
+  ])
+  assert_eq(dag_get(combined_steps[2], "previewOnly"), Json::boolean(true))
+}
+
+///|
+test "write preview planner fails closed on missing values, ambiguity and write boundaries" {
+  let config = qd_supplier_write_config()
+  let missing = plan_write_preview_dag("把 V-102 供应商备注整理一下", config)
+  assert_eq(dag_get(missing, "supported"), Json::boolean(false))
+  assert_eq(dag_s(missing, "issue"), "NEEDS_INPUT")
+  assert_eq(
+    dag_s(missing, "detail"),
+    "VALUE_REQUIRED:erp.supplier.notePreview.note",
+  )
+  assert_eq(dag_s(missing, "matchedWrite"), "erp.supplier.notePreview")
+
+  let too_long = plan_write_preview_dag(
+    "把 V-102 供应商备注改为" + "很长的备注".repeat(30),
+    config,
+  )
+  assert_eq(dag_s(too_long, "issue"), "NEEDS_INPUT")
+  assert_eq(
+    dag_s(too_long, "detail"),
+    "VALUE_REQUIRED:erp.supplier.notePreview.note",
+  )
+
+  let no_intent = plan_write_preview_dag(
+    "查询 V-102 2026-11 供应商采购单",
+    config,
+  )
+  assert_eq(dag_get(no_intent, "supported"), Json::boolean(false))
+  assert_eq(dag_s(no_intent, "issue"), "NO_WRITE_INTENT")
+  assert_eq(dag_s(no_intent, "matchedWrite"), "")
+
+  let duplicate_write = qd_supplier_note_write_capability()
+  let duplicate : Json = {
+    "id": "erp.supplier.notePreview2",
+    "name": "供应商备注变更预检二",
+    "action": "write",
+    "scope": "erp.supplier.write",
+    "requestSchema": dag_get(duplicate_write, "requestSchema"),
+    "semantic": {
+      "entity": "supplierNote2",
+      "operation": "updateNote2",
+      "keywords": ["备注"],
+      "resultPath": "",
+      "valueFields": [
+        { "field": "note", "keywords": ["改为"], "maxLength": 80 },
+      ],
+      "relations": [
+        { "from": "supplierNote2.supplierId", "to": "supplier.supplierId" },
+      ],
+    },
+  }
+  let ambiguous = plan_write_preview_dag("把 V-102 供应商备注改为每周三对账", {
+    "capabilities": [
+      qd_supplier_capability(),
+      qd_supplier_note_write_capability(),
+      duplicate,
+    ],
+  })
+  assert_eq(dag_s(ambiguous, "issue"), "AMBIGUOUS_WRITE")
+  assert_eq(
+    dag_s(ambiguous, "detail"),
+    "writes:erp.supplier.notePreview,erp.supplier.notePreview2",
+  )
+  assert_true(!dag_s(ambiguous, "matchedWrite").is_empty())
+
+  let metrics_write = dag_obj(
+    dag_get(qd_supplier_note_write_capability(), "semantic"),
+  ).copy()
+  metrics_write["metrics"] = Json::array([
+    { "code": "note_count", "keywords": ["备注"] },
+  ])
+  let with_metrics : Json = {
+    "id": "erp.supplier.notePreview",
+    "name": "供应商备注变更预检",
+    "action": "write",
+    "scope": "erp.supplier.write",
+    "requestSchema": dag_get(qd_supplier_note_write_capability(), "requestSchema"),
+    "semantic": Json::object(metrics_write),
+  }
+  let metrics_plan = plan_write_preview_dag(
+    "把 V-102 供应商备注改为每周三对账",
+    {
+      "capabilities": [qd_supplier_capability(), with_metrics],
+    },
+  )
+  assert_eq(dag_s(metrics_plan, "issue"), "PLANNER_CONFIG_INVALID")
+  assert_eq(
+    dag_s(metrics_plan, "detail"),
+    "WRITE_METRICS:erp.supplier.notePreview",
+  )
+
+  let no_target = plan_write_preview_dag("把供应商备注改为每周三对账", config)
+  assert_eq(dag_s(no_target, "issue"), "NEEDS_INPUT")
+  assert_eq(dag_s(no_target, "detail"), "TARGET_REQUIRED")
+  assert_eq(dag_s(no_target, "matchedWrite"), "erp.supplier.notePreview")
+
+  let conflicting_semantic = dag_obj(
+    dag_get(qd_supplier_note_write_capability(), "semantic"),
+  ).copy()
+  conflicting_semantic["valueFields"] = Json::array([
+    { "field": "supplierId", "keywords": ["改为"] },
+  ])
+  let conflicting_write : Json = {
+    "id": "erp.supplier.notePreview",
+    "name": "供应商备注变更预检",
+    "action": "write",
+    "scope": "erp.supplier.write",
+    "requestSchema": dag_get(qd_supplier_note_write_capability(), "requestSchema"),
+    "semantic": Json::object(conflicting_semantic),
+  }
+  let conflict_plan = plan_write_preview_dag(
+    "把 V-102 供应商备注改为每周三对账",
+    {
+      "capabilities": [qd_supplier_capability(), conflicting_write],
+    },
+  )
+  assert_eq(dag_s(conflict_plan, "issue"), "PLANNER_CONFIG_INVALID")
+  assert_eq(
+    dag_s(conflict_plan, "detail"),
+    "VALUE_FIELD_CONFLICT:erp.supplier.notePreview.supplierId",
+  )
+
+  let dependent_read : Json = {
+    "id": "erp.note.audit",
+    "name": "备注审计",
+    "action": "read",
+    "scope": "erp.note.read",
+    "requestSchema": qd_schema({
+      "supplierNote": { "type": "object" },
+    }, ["supplierNote"]),
+    "semantic": {
+      "entity": "noteAudit",
+      "keywords": ["审计"],
+      "metrics": [{ "code": "audit_count", "keywords": ["审计"] }],
+      "relations": [
+        { "from": "noteAudit.supplierId", "to": "supplierNote.supplierId" },
+      ],
+    },
+  }
+  let dependency_plan = plan_write_preview_dag(
+    "把 V-102 供应商备注改为每周三对账",
+    {
+      "capabilities": [
+        qd_supplier_capability(),
+        qd_supplier_note_write_capability(),
+        dependent_read,
+      ],
+    },
+  )
+  assert_eq(dag_s(dependency_plan, "issue"), "WRITE_NOT_SUPPORTED")
+  assert_eq(
+    dag_s(dependency_plan, "detail"),
+    "WRITE_DEPENDENCY:noteAudit",
+  )
+}
+
+///|
+test "semantic validation constrains write value fields" {
+  let valid : Json = {
+    "entity": "supplierNote",
+    "operation": "updateNote",
+    "keywords": ["备注"],
+    "valueFields": [
+      { "field": "note", "keywords": ["改为"], "maxLength": 80 },
+    ],
+  }
+  assert_eq(validate_interface_semantic(valid), None)
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": { "field": "note" },
+    }),
+    Some("SEMANTIC_INVALID_VALUE_FIELDS"),
+  )
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": [{ "field": "note", "keywords": ["改为"], "extra": 1 }],
+    }),
+    Some("SEMANTIC_UNKNOWN_VALUE_FIELD"),
+  )
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": [
+        { "field": "note", "keywords": ["改为"] },
+        { "field": "note", "keywords": ["改成"] },
+      ],
+    }),
+    Some("SEMANTIC_INVALID_VALUE_FIELDS"),
+  )
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": [{ "field": "note", "keywords": [] }],
+    }),
+    Some("SEMANTIC_INVALID_VALUE_KEYWORDS"),
+  )
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": [{
+        "field": "note",
+        "keywords": ["a", "b", "c", "d", "e", "f", "g", "h", "i"],
+      }],
+    }),
+    Some("SEMANTIC_INVALID_VALUE_KEYWORDS"),
+  )
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": [{ "field": "note", "keywords": ["改为"], "maxLength": 0 }],
+    }),
+    Some("SEMANTIC_INVALID_VALUE_LENGTH"),
+  )
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": [{ "field": "note", "keywords": ["改为"], "maxLength": 1.5 }],
+    }),
+    Some("SEMANTIC_INVALID_VALUE_LENGTH"),
+  )
+  assert_eq(
+    validate_interface_semantic({
+      "entity": "supplierNote",
+      "valueFields": [{ "field": "note", "keywords": ["改为"], "maxLength": 501 }],
+    }),
+    Some("SEMANTIC_INVALID_VALUE_LENGTH"),
+  )
+}

@@ -51,10 +51,12 @@ fn semantic_plan_failure(
     "issue": issue,
     "detail": detail,
     "explanation": Json::array(explanation),
-    "summary": "无法生成查询 DAG：" + issue + "（" + detail + "）。",
+    "summary": "无法生成 DAG：" + issue + "（" + detail + "）。",
     "goal": get(plan, "goal"),
     "root": @json.null,
     "matchedMetrics": get(plan, "matchedMetrics"),
+    "matchedWrite": get(plan, "matchedWrite"),
+    "previewOnly": get(plan, "previewOnly"),
   }
 }
 
@@ -68,15 +70,22 @@ fn semantic_interface_plan(
   if capabilities.is_empty() {
     return { "handled": false, "plan": @json.null }
   }
-  let plan = @catalog.plan_query_dag(goal, { "capabilities": Json::array(capabilities) })
+  let config : Json = { "capabilities": Json::array(capabilities) }
+  let write_plan = @catalog.plan_write_preview_dag(goal, config)
+  let write_matched = !s(write_plan, "matchedWrite").is_empty()
+  let plan = if write_matched {
+    write_plan
+  } else {
+    @catalog.plan_query_dag(goal, config)
+  }
   let issue = s(plan, "issue")
-  let matched = arr(get(plan, "matchedMetrics")).length() > 0
+  let matched = arr(get(plan, "matchedMetrics")).length() > 0 || write_matched
   let handled = matched ||
-    ["AMBIGUOUS_ENTITY", "MISSING_RELATION", "UNRESOLVED_INPUT",
-      "CARDINALITY_UNSUPPORTED", "WRITE_NOT_SUPPORTED", "INPUT_FIELD_MISSING",
-      "INPUT_TYPE_UNSUPPORTED", "BINDING_CONFLICT", "CAPABILITY_ID",
-      "REQUEST_SCHEMA", "DUPLICATE_ENTITY", "RELATION", "NO_ROOT_CAPABILITY",
-      "PLANNER_CONFIG_INVALID"].contains(issue)
+    ["AMBIGUOUS_ENTITY", "AMBIGUOUS_WRITE", "MISSING_RELATION",
+      "UNRESOLVED_INPUT", "CARDINALITY_UNSUPPORTED", "WRITE_NOT_SUPPORTED",
+      "INPUT_FIELD_MISSING", "INPUT_TYPE_UNSUPPORTED", "BINDING_CONFLICT",
+      "CAPABILITY_ID", "REQUEST_SCHEMA", "DUPLICATE_ENTITY", "RELATION",
+      "NO_ROOT_CAPABILITY", "PLANNER_CONFIG_INVALID"].contains(issue)
   if !handled {
     return { "handled": false, "plan": @json.null }
   }
@@ -93,6 +102,8 @@ fn semantic_interface_plan(
         "goal": get(plan, "goal"),
         "root": @json.null,
         "matchedMetrics": get(plan, "matchedMetrics"),
+        "matchedWrite": get(plan, "matchedWrite"),
+        "previewOnly": get(plan, "previewOnly"),
       },
     }
   }
@@ -135,6 +146,8 @@ fn semantic_interface_plan(
       "goal": get(plan, "goal"),
       "root": get(plan, "root"),
       "matchedMetrics": get(plan, "matchedMetrics"),
+      "matchedWrite": get(plan, "matchedWrite"),
+      "previewOnly": get(plan, "previewOnly"),
     },
   }
 }
