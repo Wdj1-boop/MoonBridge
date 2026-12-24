@@ -111,6 +111,7 @@ export type Definition = {
   status: string;
   spec: Record<string, unknown>;
   author: string;
+  canary?: { departments?: string[] };
 };
 export type AuditEvent = {
   seq: number;
@@ -131,12 +132,15 @@ const titles: Record<string, string> = {
   DRAFT: "草稿",
   VALIDATED: "已校验",
   REVIEWED: "已审核",
+  CANARY: "灰度中",
   PUBLISHED: "已发布",
   SUSPENDED: "已停用",
   RETIRED: "已退役",
   validate: "校验",
   review: "审核",
   publish: "发布",
+  canary: "灰度发布",
+  promote: "转正发布",
   suspend: "停用",
   rollback: "回滚",
   submit: "送审",
@@ -159,6 +163,8 @@ const titles: Record<string, string> = {
   NOT_FOUND: "记录不存在或不可见",
   SESSION_EXPIRED: "会话已过期，请重新登录",
   POLICY_CHANGED: "权限或写入策略已变化，请重新预检",
+  CANARY_ACTIVE: "该能力已有灰度中的版本，请先转正或取消",
+  INVALID_DEPARTMENTS: "灰度部门无效，请填写 1 至 20 个不重复的部门标识",
   INTERFACE_CHANGED: "接口或服务配置已变化，请重新预检",
   INTERFACE_UNAVAILABLE: "接口或服务已停用，当前不能提交",
   TARGET_BUSY: "该业务对象有待核对或正在提交的写入，请先处理原申请",

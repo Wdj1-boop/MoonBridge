@@ -128,7 +128,7 @@ fn complete(job : Json, answer : Json) -> Json raise {
   let digest = preview_digest(join(r, { "expires": expiry }), intent, answer)
   let created = create_resource(
     a,
-    definition(s(r, "capability")),
+    definition(s(r, "capability"), department=s(r, "department")),
     "operations",
     "PREVIEWED",
     s(r, "target"),

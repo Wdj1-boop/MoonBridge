@@ -248,3 +248,46 @@ test "definition rollback only accepts a retired different version" {
   assert_false(definition_rollback_allowed(2, 1, "DRAFT"))
   assert_false(definition_rollback_allowed(2, 0, "RETIRED"))
 }
+
+///|
+test "definition canary departments validate allow-list" {
+  let valid = definition_canary_departments({
+    "departments": ["sales-east", "finance-only", "研发部"],
+  })
+  assert_eq(strings(valid), ["sales-east", "finance-only", "研发部"])
+
+  let invalid : Array[Json] = [
+    {},
+    { "departments": [] },
+    { "departments": "sales-east" },
+    { "departments": [""] },
+    { "departments": [" sales-east"] },
+    { "departments": ["sales-east "] },
+    { "departments": ["sales-east", "sales-east"] },
+    { "departments": [1] },
+    { "departments": ["bad\n"] },
+    { "departments": ["".repeat(65)] },
+  ]
+  for input in invalid {
+    let rejected = try {
+      ignore(definition_canary_departments(input))
+      false
+    } catch {
+      Reject(422, "INVALID_DEPARTMENTS") => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  let many : Array[Json] = []
+  for i in 0..<21 {
+    many.push(Json::string("dept-" + i.to_string()))
+  }
+  let rejected_many = try {
+    ignore(definition_canary_departments({ "departments": Json::array(many) }))
+    false
+  } catch {
+    Reject(422, "INVALID_DEPARTMENTS") => true
+    _ => false
+  }
+  assert_true(rejected_many)
+}

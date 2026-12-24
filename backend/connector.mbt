@@ -253,7 +253,10 @@ async fn metric(r : Json, m : Json, spec : Json, snapshot : String) -> Json {
 
 ///|
 async fn execute_query(r : Json) -> Json {
-  let spec = get(definition(s(r, "capability")), "spec")
+  let spec = get(
+    definition(s(r, "capability"), department=s(r, "department")),
+    "spec",
+  )
   let input = get(get(r, "data"), "input")
   if s(spec, "type") == "registered" {
     let a = authorized(r)

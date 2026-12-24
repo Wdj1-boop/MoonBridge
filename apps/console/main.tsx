@@ -420,6 +420,8 @@ function App() {
   const [definitionFilter, setDefinitionFilter] = useState(() => readUrlState().defq);
   const [definitionStatus, setDefinitionStatus] = useState(() => readUrlState().defstatus);
   const [definitionPage, setDefinitionPage] = useState(() => readUrlState().defpage);
+  const [canaryTarget, setCanaryTarget] = useState("");
+  const [canaryDepartments, setCanaryDepartments] = useState("");
   const [historySearch, setHistorySearch] = useState(() => readUrlState().taskq);
   const [historyFilter, setHistoryFilter] = useState(() => readUrlState().taskstate);
   const [historyPage, setHistoryPage] = useState(() => readUrlState().taskpage);
@@ -1942,7 +1944,7 @@ function App() {
               </div>
               <div className="definition-filters">
                 <label>搜索定义<input value={definitionFilter} onChange={event => { setDefinitionFilter(event.target.value); setDefinitionPage(1); }} placeholder="输入名称或能力编码" /></label>
-                <label>发布状态<select aria-label="发布状态" value={definitionStatus} onChange={event => { setDefinitionStatus(event.target.value); setDefinitionPage(1); }}><option value="">全部状态</option>{["DRAFT", "VALIDATED", "REVIEWED", "PUBLISHED", "SUSPENDED", "RETIRED"].map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>
+                <label>发布状态<select aria-label="发布状态" value={definitionStatus} onChange={event => { setDefinitionStatus(event.target.value); setDefinitionPage(1); }}><option value="">全部状态</option>{["DRAFT", "VALIDATED", "REVIEWED", "CANARY", "PUBLISHED", "SUSPENDED", "RETIRED"].map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>
               </div>
               {defsError && defs.length > 0 && <PanelWarning message="能力定义刷新失败，当前显示上次加载结果" detail={defsError.detail} onRetry={() => void task(() => load("能力契约"))} />}
               {defsLoading && !defs.length && <LoadingPanel text="正在加载能力定义…" />}
@@ -1970,6 +1972,9 @@ function App() {
                   <small className="mono">
                     版本 {d.version} · <span title={d.code}>能力编码</span>
                   </small>
+                  {d.status === "CANARY" && (
+                    <small>灰度部门 · {d.canary?.departments?.join("、") || "未配置"}</small>
+                  )}
                   <div className="row">
                     <small>创建人 · {actorLabel(d.author)}</small>
                     <div className="actions">
@@ -2025,6 +2030,76 @@ function App() {
                             </button>
                           ),
                       )}
+                      {d.status === "REVIEWED" && d.spec.type === "query" && (
+                        <button
+                          key={"canary-start-" + d.version}
+                          onClick={() => {
+                            setCanaryTarget(d.code + "@" + d.version);
+                            setCanaryDepartments(me.department);
+                          }}
+                        >
+                          {label("canary")}
+                        </button>
+                      )}
+                      {d.status === "CANARY" && d.spec.type === "query" && (
+                        <>
+                          <button
+                            key={"promote-" + d.version}
+                            className="primary"
+                            onClick={() =>
+                              task(async () => {
+                                if (
+                                  await ask(
+                                    label("promote"),
+                                    String(d.spec.name || d.code) +
+                                      " · 版本 " +
+                                      d.version +
+                                      "。转正后当前发布版本将退役，所有部门切换到该版本。",
+                                  )
+                                ) {
+                                  await request("definitions", {
+                                    code: d.code,
+                                    version: d.version,
+                                    action: "promote",
+                                  });
+                                  await load(tab);
+                                  notify("灰度版本已转正发布");
+                                }
+                              })
+                            }
+                          >
+                            {label("promote")}
+                          </button>
+                          <button
+                            key={"cancel-canary-" + d.version}
+                            className="danger"
+                            onClick={() =>
+                              task(async () => {
+                                if (
+                                  await ask(
+                                    "取消灰度",
+                                    String(d.spec.name || d.code) +
+                                      " · 版本 " +
+                                      d.version +
+                                      "。取消后该灰度版本退役，已列出的部门恢复使用当前发布版本。",
+                                    true,
+                                  )
+                                ) {
+                                  await request("definitions", {
+                                    code: d.code,
+                                    version: d.version,
+                                    action: "cancel",
+                                  });
+                                  await load(tab);
+                                  notify("已取消灰度发布");
+                                }
+                              })
+                            }
+                          >
+                            取消灰度
+                          </button>
+                        </>
+                      )}
                       {d.status === "RETIRED" && d.spec.type === "query" && (
                         <button
                           key={"rollback-" + d.version}
@@ -2056,6 +2131,60 @@ function App() {
                       )}
                     </div>
                   </div>
+                  {canaryTarget === d.code + "@" + d.version && (
+                    <form
+                      className="row"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void task(async () => {
+                          const departments = canaryDepartments
+                            .split(/[,，\s]+/)
+                            .map((item) => item.trim())
+                            .filter(Boolean);
+                          if (!departments.length) return;
+                          if (
+                            await ask(
+                              label("canary"),
+                              String(d.spec.name || d.code) +
+                                " · 版本 " +
+                                d.version +
+                                "。仅以下部门使用该版本：" +
+                                departments.join("、") +
+                                "；其他部门继续使用当前发布版本。",
+                            )
+                          ) {
+                            await request("definitions", {
+                              code: d.code,
+                              version: d.version,
+                              action: "canary",
+                              departments,
+                            });
+                            setCanaryTarget("");
+                            await load(tab);
+                            notify("已开始灰度发布");
+                          }
+                        });
+                      }}
+                    >
+                      <label>
+                        灰度部门
+                        <input
+                          aria-label="灰度部门"
+                          value={canaryDepartments}
+                          onChange={(event) => setCanaryDepartments(event.target.value)}
+                          placeholder="多个部门用逗号分隔，例如 sales-east,finance-only"
+                        />
+                      </label>
+                      <div className="actions">
+                        <button type="submit" className="primary" disabled={!canaryDepartments.trim()}>
+                          确认灰度
+                        </button>
+                        <button type="button" onClick={() => setCanaryTarget("")}>
+                          取消
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </section>
                 ))}
               </div>}

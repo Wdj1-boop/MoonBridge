@@ -11,7 +11,7 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
     need(a, permission_scope(s(input, "capability")))
   }
   let prompt = required(input, "question", limit=3000)
-  let d = definition(s(input, "capability"))
+  let d = definition(s(input, "capability"), department=s(a, "department"))
   let spec = get(d, "spec")
   let codes = metric_codes(spec).filter(code => {
     metric_allowed(a, s(d, "code"), code)
@@ -805,7 +805,7 @@ fn assistant_plan(req : @http.RequestHeader, input : Json) -> Json raise {
       if !conversation.is_empty() { ignore(conversation_row(a, conversation)) }
       let job = create_resource(
         a,
-        definition("assistant.plan"),
+        definition("assistant.plan", department=s(a, "department")),
         "runs",
         "QUEUED",
         if conversation.is_empty() { "assistant" } else { conversation },

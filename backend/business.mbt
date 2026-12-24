@@ -57,7 +57,7 @@ fn compile_plan(a : Json, b : Json) -> Json raise {
   exact(b, ["capability", "input"])
   let code = required(b, "capability")
   need(a, permission_scope(code))
-  let d = definition(code)
+  let d = definition(code, department=s(a, "department"))
   let spec = get(d, "spec")
   check(["query", "registered"].contains(s(spec, "type")), 422, "NOT_QUERY")
   let input = get(b, "input")
@@ -125,7 +125,8 @@ fn authorized(r : Json) -> Json raise {
     "AUTH_OR_EXPIRY_CHANGED",
   )
   check(
-    n(definition(s(r, "capability")), "version") == n(r, "version"),
+    n(definition(s(r, "capability"), department=s(r, "department")), "version") ==
+    n(r, "version"),
     409,
     "VERSION_CHANGED",
   )
@@ -145,7 +146,7 @@ fn run_plan(a : Json, b : Json) -> Json raise {
   ignore(authorized(p))
   let run = create_resource(
     a,
-    definition(s(p, "capability")),
+    definition(s(p, "capability"), department=s(p, "department")),
     "runs",
     "QUEUED",
     s(p, "target"),
@@ -189,7 +190,7 @@ fn preview(
   }
   need(a, code)
   enforce_control(settings(), "dryrun", code)
-  let d = definition(code)
+  let d = definition(code, department=s(a, "department"))
   let input = get(b, "input")
   exact(input, ["customerId", "note"])
   let target = id_field(input, "customerId")
@@ -562,12 +563,12 @@ fn publish(a : Json, b : Json) -> Json raise {
     let impact = contract_impact(code)
     ignore(
       db(
-        "update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'code' and status='PUBLISHED'",
+        "update bridge.definitions set status='RETIRED',canary='{}'::jsonb where code=$1::jsonb->>'code' and status in ('PUBLISHED','CANARY') and version<>($1::jsonb->>'version')::int",
         args=b,
       ),
     )
     let out = db(
-      "update bridge.definitions d set status='PUBLISHED' from (select $1::jsonb x)t where code=x->>'code' and version=(x->>'version')::int returning to_jsonb(d)",
+      "update bridge.definitions d set status='PUBLISHED',canary='{}'::jsonb from (select $1::jsonb x)t where code=x->>'code' and version=(x->>'version')::int returning to_jsonb(d)",
       args=b,
     )
     event(who, code, action, details=join(
@@ -582,7 +583,9 @@ fn publish(a : Json, b : Json) -> Json raise {
   }
   let compat = if s(v, "status") == "" {
     @json.null
-  } else if ["validate", "publish"].contains(action) {
+  } else if ["validate", "publish", "canary", "promote", "cancel"].contains(
+    action,
+  ) {
     definition_compat(code, get(v, "spec"))
   } else {
     @json.null
@@ -591,6 +594,22 @@ fn publish(a : Json, b : Json) -> Json raise {
     @json.null
   } else {
     contract_impact(code)
+  }
+  let canaryDepartments = if action == "canary" {
+    need(a, "publish")
+    definition_canary_departments(b)
+  } else {
+    @json.null
+  }
+  if action == "promote" || action == "cancel" {
+    need(a, "publish")
+  }
+  if action == "canary" {
+    let active = db(
+      "select to_jsonb(d) from bridge.definitions d where d.code=$1::jsonb->>'code' and d.status='CANARY' and d.version<>($1::jsonb->>'version')::int for update",
+      args=b,
+    )
+    check(active == @json.null, 409, "CANARY_ACTIVE")
   }
   let state = match (s(v, "status"), action) {
     ("DRAFT", "validate") => {
@@ -602,23 +621,56 @@ fn publish(a : Json, b : Json) -> Json raise {
       need(a, "publish")
       ignore(
         db(
-          "update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'code' and status='PUBLISHED'",
+          "update bridge.definitions set status='RETIRED',canary='{}'::jsonb where code=$1::jsonb->>'code' and status in ('PUBLISHED','CANARY') and version<>($1::jsonb->>'version')::int",
           args=b,
         ),
       )
       "PUBLISHED"
     }
+    ("REVIEWED", "canary") => "CANARY"
+    ("CANARY", "promote") => {
+      ignore(
+        db(
+          "update bridge.definitions set status='RETIRED',canary='{}'::jsonb where code=$1::jsonb->>'code' and status in ('PUBLISHED','CANARY') and version<>($1::jsonb->>'version')::int",
+          args=b,
+        ),
+      )
+      "PUBLISHED"
+    }
+    ("CANARY", "cancel") => "RETIRED"
     ("PUBLISHED", "suspend") => {
       need(a, "publish")
+      ignore(
+        db(
+          "update bridge.definitions set status='RETIRED',canary='{}'::jsonb where code=$1::jsonb->>'code' and status='CANARY' and version<>($1::jsonb->>'version')::int",
+          args=b,
+        ),
+      )
       "SUSPENDED"
     }
     _ => raise Reject(409, "REVIEW_OR_STATE_REQUIRED")
   }
+  let nextCanary : Json = if state == "CANARY" {
+    { "departments": canaryDepartments }
+  } else {
+    Json::empty_object()
+  }
   let out = db(
-    "update bridge.definitions d set status=x->>'status',reviewer=case when x->>'status'='REVIEWED' then x->>'who' else reviewer end from (select $1::jsonb x)t where code=x->>'code' and version=(x->>'version')::int returning to_jsonb(d)",
-    args=join(b, { "who": who, "status": state }),
+    "update bridge.definitions d set status=x->>'status',canary=case when x->>'status'='CANARY' then x->'canary' else '{}'::jsonb end,reviewer=case when x->>'status'='REVIEWED' then x->>'who' else reviewer end from (select $1::jsonb x)t where code=x->>'code' and version=(x->>'version')::int returning to_jsonb(d)",
+    args=join(b, { "who": who, "status": state, "canary": nextCanary }),
   )
-  event(who, code, action, details=definition_change_details(out, compat, impact))
+  let auditDetails = if action == "canary" {
+    join(definition_change_details(out, compat, impact), {
+      "departments": canaryDepartments,
+    })
+  } else if action == "promote" || action == "cancel" {
+    join(definition_change_details(out, compat, impact), {
+      "departments": get(get(v, "canary"), "departments"),
+    })
+  } else {
+    definition_change_details(out, compat, impact)
+  }
+  event(who, code, action, details=auditDetails)
   if compat == @json.null {
     out
   } else {

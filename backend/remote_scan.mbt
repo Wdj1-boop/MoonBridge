@@ -329,7 +329,7 @@ fn start_remote_scan(a : Json, input : Json) -> Json raise {
     "insert into bridge.remote_service_results(department,service_key,service_name,source_id,latest_job_id,result_status) values($1::jsonb->>'department',$1::jsonb->>'serviceKey',$1::jsonb->>'name',($1::jsonb->>'source')::uuid,($1::jsonb->>'job')::uuid,'empty') on conflict(department,service_key) do update set latest_job_id=excluded.latest_job_id,source_id=excluded.source_id,service_name=excluded.service_name,updated=now()",
     args={ "department": s(a, "department"), "serviceKey": serviceKey, "name": s(source, "name"), "source": sourceId, "job": jobId },
   ))
-  let execution = create_resource(a, definition("remote.scan"), "runs", "QUEUED", jobId, { "input": { "jobId": jobId, "sourceId": sourceId, "repoRef": repoRef } }, scope="catalog")
+  let execution = create_resource(a, definition("remote.scan", department=s(a, "department")), "runs", "QUEUED", jobId, { "input": { "jobId": jobId, "sourceId": sourceId, "repoRef": repoRef } }, scope="catalog")
   ignore(db("update bridge.remote_scan_jobs set execution_id=($1::jsonb->>'execution')::uuid where id=($1::jsonb->>'id')::uuid", args={ "execution": s(execution, "id"), "id": jobId }))
   event(s(a, "subject"), jobId, "integration.remote-scan.queued")
   join(public_resource(execution), { "jobId": jobId, "status": "queued" })

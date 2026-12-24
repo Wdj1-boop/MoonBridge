@@ -1,7 +1,16 @@
 ///|
 fn catalog(a : Json, planner~ : Bool = false) -> Json raise {
   let rows = db(
-    "select coalesce(jsonb_agg(to_jsonb(d) || jsonb_build_object('permissionScope',coalesce(i.scope,d.code)) order by d.code),'[]') from bridge.definitions d left join bridge.interface_catalog i on i.id=d.code where d.status='PUBLISHED'",
+    (
+      #|select coalesce(jsonb_agg(to_jsonb(d) || jsonb_build_object('permissionScope',coalesce(i.scope,d.code)) order by d.code),'[]')
+      #|from (
+      #|  select distinct on (d.code) d.* from bridge.definitions d
+      #|  where d.status='PUBLISHED'
+      #|     or (d.status='CANARY' and (d.canary->'departments') ? ($1::jsonb->>'department'))
+      #|  order by d.code, case when d.status='CANARY' then 0 else 1 end
+      #|) d left join bridge.interface_catalog i on i.id=d.code
+    ),
+    args={ "department": s(a, "department") },
   )
   Json::array(
     arr(rows)

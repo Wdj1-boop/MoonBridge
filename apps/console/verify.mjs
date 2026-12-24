@@ -519,7 +519,104 @@ try {
   assert.equal(versions.find((v) => v.version === ref.version).status, "PUBLISHED");
   assert.equal(versions.find((v) => v.version === ref2.version).status, "RETIRED");
   await api("definitions", { ...ref, action: "rollback" }, "sales", 409);
-  await api("definitions", { ...ref, action: "suspend" });
+  users.canary = randomUUID();
+  users.stable = randomUUID();
+  for (const [subject, department, token] of [
+    ["canary-user", "other", users.canary],
+    ["stable-user", "other2", users.stable],
+  ]) {
+    await db.query(
+      "insert into bridge.bindings(subject,department,client,agent,token_hash,person_scopes,client_scopes,agent_scopes,valid_until) values($1,$2,'console','',sha256(convert_to($3,'UTF8')),$4,$4,$4,now()+interval '2 hours')",
+      [subject, department, token, ["test.month"]],
+    );
+  }
+  const draft3 = await api("definitions", {
+    code: "test.month",
+    spec: definition.spec,
+    action: "draft",
+  }, "other");
+  const ref3 = { code: draft3.code, version: draft3.version };
+  await api("definitions", { ...ref3, action: "validate" }, "other");
+  await api("definitions", { ...ref3, action: "review" }, "reviewer");
+  await api("definitions", { ...ref3, action: "canary" }, "other", 422);
+  const canary = await api("definitions", {
+    ...ref3,
+    action: "canary",
+    departments: ["other"],
+  }, "other");
+  assert.equal(canary.status, "CANARY");
+  assert.deepEqual(canary.canary.departments, ["other"]);
+  const draft4 = await api("definitions", {
+    code: "test.month",
+    spec: definition.spec,
+    action: "draft",
+  }, "other");
+  const ref4 = { code: draft4.code, version: draft4.version };
+  await api("definitions", { ...ref4, action: "validate" }, "other");
+  await api("definitions", { ...ref4, action: "review" }, "reviewer");
+  await api("definitions", {
+    ...ref4,
+    action: "canary",
+    departments: ["other"],
+  }, "other", 409);
+  assert.equal(
+    (await api("capabilities", null, "canary")).find((v) => v.code === "test.month").version,
+    ref3.version,
+  );
+  assert.equal(
+    (await api("capabilities", null, "stable")).find((v) => v.code === "test.month").version,
+    ref.version,
+  );
+  const canaryPlan = await api("plans", {
+    capability: "test.month",
+    input: { customerId: "C-102", month: "2026-11", metrics: ["order_count"] },
+  }, "canary", 201);
+  assert.equal(canaryPlan.version, ref3.version);
+  const stablePlan = await api("plans", {
+    capability: "test.month",
+    input: { customerId: "C-102", month: "2026-11", metrics: ["order_count"] },
+  }, "stable", 201);
+  assert.equal(stablePlan.version, ref.version);
+  const promoted = await api("definitions", { ...ref3, action: "promote" }, "other");
+  assert.equal(promoted.status, "PUBLISHED");
+  assert.deepEqual(promoted.canary, {});
+  const promotedVersions = (await api("definitions", null, "other")).filter((v) => v.code === "test.month");
+  assert.equal(promotedVersions.find((v) => v.version === ref.version).status, "RETIRED");
+  assert.equal(promotedVersions.find((v) => v.version === ref3.version).status, "PUBLISHED");
+  assert.equal(
+    (await api("capabilities", null, "stable")).find((v) => v.code === "test.month").version,
+    ref3.version,
+  );
+  await api("definitions", {
+    ...ref4,
+    action: "canary",
+    departments: ["other"],
+  }, "other");
+  const cancelled = await api("definitions", { ...ref4, action: "cancel" }, "other");
+  assert.equal(cancelled.status, "RETIRED");
+  assert.equal(
+    (await api("capabilities", null, "canary")).find((v) => v.code === "test.month").version,
+    ref3.version,
+  );
+  const draft5 = await api("definitions", {
+    code: "test.month",
+    spec: definition.spec,
+    action: "draft",
+  }, "other");
+  const ref5 = { code: draft5.code, version: draft5.version };
+  await api("definitions", { ...ref5, action: "validate" }, "other");
+  await api("definitions", { ...ref5, action: "review" }, "reviewer");
+  await api("definitions", {
+    ...ref5,
+    action: "canary",
+    departments: ["other"],
+  }, "other");
+  const suspended = await api("definitions", { ...ref3, action: "suspend" }, "other");
+  assert.equal(suspended.status, "SUSPENDED");
+  const finalVersions = (await api("definitions", null, "other")).filter((v) => v.code === "test.month");
+  assert.equal(finalVersions.find((v) => v.version === ref3.version).status, "SUSPENDED");
+  assert.equal(finalVersions.find((v) => v.version === ref5.version).status, "RETIRED");
+  assert.ok(!(await api("capabilities", null, "canary")).some((v) => v.code === "test.month"));
   const start = performance.now();
   const timings = await Promise.all(
     Array.from({ length: 20 }, async () => {

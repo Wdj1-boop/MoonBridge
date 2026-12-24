@@ -324,11 +324,18 @@ fn console_only(a : Json) -> Unit raise {
 }
 
 ///|
-fn definition(code : String) -> Json raise {
-  let v = db(
-    "select to_jsonb(d) from bridge.definitions d where code=$1::jsonb->>'code' and status='PUBLISHED' for share",
-    args={ "code": code },
-  )
+fn definition(code : String, department~ : String = "") -> Json raise {
+  let v = if department.is_empty() {
+    db(
+      "select to_jsonb(d) from bridge.definitions d where code=$1::jsonb->>'code' and status='PUBLISHED' for share",
+      args={ "code": code },
+    )
+  } else {
+    db(
+      "select to_jsonb(d) from bridge.definitions d where d.code=$1::jsonb->>'code' and (d.status='PUBLISHED' or (d.status='CANARY' and (d.canary->'departments') ? ($1::jsonb->>'department'))) order by case when d.status='CANARY' then 0 else 1 end limit 1 for share",
+      args={ "code": code, "department": department },
+    )
+  }
   check(v != @json.null, 422, "CAPABILITY_UNAVAILABLE")
   v
 }

@@ -37,7 +37,7 @@ fn retry_run(a : Json, r : Json) -> Json raise {
   let who = s(a, "subject")
   check(run_retryable(s(r, "state")), 409, "CANNOT_RETRY")
   ignore(authorized(r))
-  let d = definition(s(r, "capability"))
+  let d = definition(s(r, "capability"), department=s(r, "department"))
   check(run_retry_type_supported(get(d, "spec")), 409, "RETRY_UNSUPPORTED")
   let next = create_resource(
     a,

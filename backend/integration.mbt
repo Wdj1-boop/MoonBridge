@@ -106,7 +106,7 @@ fn delete_interface(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
   exact(b, ["id"])
   let id = required(b, "id")
-  ignore(db("update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'id' and status='PUBLISHED'", args={ "id": id }))
+  ignore(db("update bridge.definitions set status='RETIRED',canary='{}'::jsonb where code=$1::jsonb->>'id' and status in ('PUBLISHED','CANARY')", args={ "id": id }))
   ignore(db("delete from bridge.interface_catalog where id=$1::jsonb->>'id'", args={ "id": id }))
   event(s(a, "subject"), id, "integration.interface.delete")
   integration_catalog(a)
@@ -117,7 +117,7 @@ fn sync_interface_definition(id : String, who : String) -> Unit raise {
   let row = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id'", args={ "id": id })
   check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
   if ["active", "disabled"].contains(s(row, "status")) {
-    ignore(db("update bridge.definitions set status='RETIRED' where code=$1::jsonb->>'id' and status='PUBLISHED'", args={ "id": id }))
+    ignore(db("update bridge.definitions set status='RETIRED',canary='{}'::jsonb where code=$1::jsonb->>'id' and status in ('PUBLISHED','CANARY')", args={ "id": id }))
   }
   if s(row, "status") == "active" {
     ignore(db(
@@ -395,7 +395,7 @@ fn invoke_interface(req : @http.RequestHeader, input : Json) -> Json raise {
       }
       let job = create_resource(
         a,
-        definition(id),
+        definition(id, department=s(a, "department")),
         "runs",
         "QUEUED",
         id,
@@ -545,7 +545,7 @@ fn queue_orchestration(req : @http.RequestHeader, input : Json) -> Json raise {
       if !conversation.is_empty() { ignore(conversation_row(a, conversation)) }
       let job = create_resource(
         a,
-        definition("orchestration.plan"),
+        definition("orchestration.plan", department=s(a, "department")),
         "runs",
         "QUEUED",
         if conversation.is_empty() { "orchestration" } else { conversation },
@@ -578,7 +578,7 @@ fn create_orchestration_from_plan(
     for i in 0..<steps.length() {
       let step = steps[i]
       let interfaceId = s(step, "interfaceId")
-      let version = n(definition(interfaceId), "version")
+      let version = n(definition(interfaceId, department=s(a, "department")), "version")
       let depends_on : Json = if get(step, "dependsOn") is Json::Array(_) {
         get(step, "dependsOn")
       } else {
@@ -601,7 +601,7 @@ fn create_orchestration_from_plan(
     }
     let execution = create_resource(
       a,
-      definition("orchestration.run"),
+      definition("orchestration.run", department=s(a, "department")),
       "runs",
       "QUEUED",
       runId,
@@ -712,7 +712,12 @@ async fn execute_orchestration(r : Json) -> Json {
       check(agent != @json.null && interface != @json.null, 422, "AGENT_OR_INTERFACE_DENIED")
       check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
       let checkpoint = get(step, "checkpoint")
-      check(n(definition(interfaceId), "version") == n(checkpoint, "definitionVersion"), 409, "VERSION_CHANGED")
+      check(
+        n(definition(interfaceId, department=s(r, "department")), "version") ==
+        n(checkpoint, "definitionVersion"),
+        409,
+        "VERSION_CHANGED",
+      )
       for dependency in strings(get(checkpoint, "dependsOn")) {
         check(completed_interface_ids.contains(dependency), 409, "DEPENDENCY_FAILED")
       }
@@ -886,7 +891,7 @@ fn create_generic_write_operation(
   }
   let cfg = settings()
   enforce_control(cfg, "dryrun", interfaceId)
-  let d = definition(interfaceId)
+  let d = definition(interfaceId, department=s(a, "department"))
   let target = interface_write_target(row, input)
   check(!generic_operation_busy(s(a, "department"), target, ""), 409, "TARGET_BUSY")
   let data : Json = {

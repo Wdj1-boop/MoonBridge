@@ -310,7 +310,7 @@ fn complete_rag_upload(a : Json, id : String, b : Json) -> Json raise {
   )
   let documentId = s(document, "id")
   ignore(db("update bridge.rag_uploads set state='QUEUED',document_id=($1::jsonb->>'document')::uuid where id=($1::jsonb->>'id')::uuid", args={ "id": id, "document": documentId }))
-  let execution = create_resource(a, definition("knowledge.index"), "runs", "QUEUED", documentId, { "input": { "uploadId": id, "documentId": documentId } }, scope=s(upload, "scope"))
+  let execution = create_resource(a, definition("knowledge.index", department=s(a, "department")), "runs", "QUEUED", documentId, { "input": { "uploadId": id, "documentId": documentId } }, scope=s(upload, "scope"))
   ignore(db("update bridge.rag_uploads set execution_id=($1::jsonb->>'execution')::uuid where id=($1::jsonb->>'id')::uuid", args={ "id": id, "execution": s(execution, "id") }))
   event(s(a, "subject"), documentId, "rag.document.queued", details={ "uploadId": id, "executionId": s(execution, "id") })
   join(public_resource(execution), { "runId": s(execution, "id"), "uploadId": id, "documentId": documentId })

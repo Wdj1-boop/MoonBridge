@@ -31,6 +31,35 @@ fn definition_rollback_allowed(
 }
 
 ///|
+/// Validates the department allow-list used by a canary definition version.
+/// A canary targets 1..20 explicitly named departments; entries must be
+/// non-empty, trimmed, control-free identifiers of at most 64 characters and
+/// unique. Returns the normalized JSON array.
+fn definition_canary_departments(input : Json) -> Json raise {
+  check(get(input, "departments") is Json::Array(_), 422, "INVALID_DEPARTMENTS")
+  let items = arr(get(input, "departments"))
+  check(items.length() > 0 && items.length() <= 20, 422, "INVALID_DEPARTMENTS")
+  let seen : Array[String] = []
+  let out : Array[Json] = []
+  for item in items {
+    check(item is Json::String(_), 422, "INVALID_DEPARTMENTS")
+    let department = str(item)
+    check(
+      !department.is_empty() &&
+      department.trim() == department &&
+      department.length() <= 64 &&
+      control_free(department),
+      422,
+      "INVALID_DEPARTMENTS",
+    )
+    check(!seen.contains(department), 422, "INVALID_DEPARTMENTS")
+    seen.push(department)
+    out.push(Json::string(department))
+  }
+  Json::array(out)
+}
+
+///|
 /// Compatibility of a candidate spec with the currently published definition
 /// of `code`, including the version it would replace.
 fn definition_compat(code : String, spec : Json) -> Json raise {
