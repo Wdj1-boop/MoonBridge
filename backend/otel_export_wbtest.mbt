@@ -253,6 +253,8 @@ test "otel metrics payload mirrors the runtime snapshot and alerts" {
     "unresolved": 4,
     "staleWorkers": 1,
     "auditArchiveFailures": 2,
+    "modelMonthlyCostMicros": 1234,
+    "modelMonthlyTotalTokens": 5678,
   }
   let alerts : Array[Json] = [
     { "severity": "critical", "code": "DEAD_LETTERS" },
@@ -276,7 +278,7 @@ test "otel metrics payload mirrors the runtime snapshot and alerts" {
     "moonbridge/worker",
   )
   let metrics = arr(get(scopeMetrics[0], "metrics"))
-  assert_eq(metrics.length(), 11)
+  assert_eq(metrics.length(), 13)
 
   assert_eq(
     otel_test_gauge_value(
@@ -319,6 +321,18 @@ test "otel metrics payload mirrors the runtime snapshot and alerts" {
       otel_test_metric(metrics, "moonbridge.audit.archive_failures"),
     ),
     2,
+  )
+  assert_eq(
+    otel_test_gauge_value(
+      otel_test_metric(metrics, "moonbridge.model.monthly_cost_micros"),
+    ),
+    1234,
+  )
+  assert_eq(
+    otel_test_gauge_value(
+      otel_test_metric(metrics, "moonbridge.model.monthly_tokens"),
+    ),
+    5678,
   )
   assert_eq(
     otel_test_gauge_value(

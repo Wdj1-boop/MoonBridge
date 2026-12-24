@@ -119,9 +119,9 @@ fn read_route(a : Json, path : Array[String]) -> Json raise {
       console_only(a)
       need(a, "operate")
       let thresholds = alert_thresholds()
-      let snapshot = join(metrics_snapshot(), {
+      let snapshot = join(join(metrics_snapshot(), {
         "alertDeliveries": alert_delivery_summary(),
-      })
+      }), model_cost_snapshot())
       metrics_view(snapshot, thresholds)
     }
     ["history"] => {

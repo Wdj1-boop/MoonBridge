@@ -19,6 +19,7 @@ fn alerts_test_thresholds() -> AlertThresholds {
     queue_age_seconds: 300,
     unknown_age_seconds: 900,
     audit_archive_failures: 1,
+    model_budget_micros: 0L,
   }
 }
 

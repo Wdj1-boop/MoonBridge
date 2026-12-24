@@ -230,7 +230,7 @@ async fn alert_dispatch_tick() -> Unit {
     return
   }
   let thresholds = alert_thresholds()
-  let snapshot = metrics_snapshot()
+  let snapshot = join(metrics_snapshot(), model_cost_snapshot())
   let alerts = evaluate_alerts(snapshot, thresholds)
   ignore(alert_sync_deliveries(alerts))
   let mut delivered = 0

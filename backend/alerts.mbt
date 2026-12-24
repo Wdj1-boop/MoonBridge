@@ -10,6 +10,7 @@ priv struct AlertThresholds {
   queue_age_seconds : Int32
   unknown_age_seconds : Int32
   audit_archive_failures : Int32
+  model_budget_micros : Int64
 }
 
 ///|
@@ -37,6 +38,7 @@ fn alert_env_int(key : String, fallback : Int32, maximum : Int32) -> Int32 raise
 fn alert_thresholds() -> AlertThresholds raise {
   let max_count = 1000000
   let max_age = 2592000
+  let cost = cost_config()
   let thresholds : AlertThresholds = {
     stale_workers: alert_env_int("MB_ALERT_STALE_WORKERS", 1, max_count),
     outbox_backlog: alert_env_int("MB_ALERT_OUTBOX_BACKLOG", 100, max_count),
@@ -57,6 +59,7 @@ fn alert_thresholds() -> AlertThresholds raise {
       1,
       max_count,
     ),
+    model_budget_micros: cost.monthly_budget_micros,
   }
   thresholds
 }
@@ -72,6 +75,9 @@ fn alert_thresholds_json(thresholds : AlertThresholds) -> Json {
     "unknownAgeSeconds": alert_number(thresholds.unknown_age_seconds.to_int64()),
     "auditArchiveFailures": alert_number(
       thresholds.audit_archive_failures.to_int64(),
+    ),
+    "modelMonthlyBudgetMicros": alert_number(
+      thresholds.model_budget_micros,
     ),
   }
 }
@@ -160,6 +166,20 @@ fn evaluate_alerts(snapshot : Json, thresholds : AlertThresholds) -> Array[Json]
     thresholds.audit_archive_failures,
     "Audit archive failures occurred in the last 24 hours",
   )
+  if thresholds.model_budget_micros > 0L {
+    let spent = alert_metric(snapshot, "modelMonthlyCostMicros")
+    if cost_budget_status(spent, thresholds.model_budget_micros) == "exceeded" {
+      push_alert(
+        alerts,
+        "critical",
+        "MODEL_BUDGET_EXCEEDED",
+        "modelMonthlyCostMicros",
+        spent,
+        thresholds.model_budget_micros,
+        "Monthly model budget exceeded",
+      )
+    }
+  }
   alert_if_reached(
     alerts,
     snapshot,
@@ -196,6 +216,20 @@ fn evaluate_alerts(snapshot : Json, thresholds : AlertThresholds) -> Array[Json]
     thresholds.queue_age_seconds,
     "Oldest queued task exceeds the allowed age",
   )
+  if thresholds.model_budget_micros > 0L {
+    let spent = alert_metric(snapshot, "modelMonthlyCostMicros")
+    if cost_budget_status(spent, thresholds.model_budget_micros) == "warning" {
+      push_alert(
+        alerts,
+        "warning",
+        "MODEL_BUDGET_WARNING",
+        "modelMonthlyCostMicros",
+        spent,
+        thresholds.model_budget_micros,
+        "Monthly model budget reached warning threshold",
+      )
+    }
+  }
   alerts
 }
 

@@ -2613,6 +2613,59 @@ function Monitor({ value }: { value: string }) {
           </article>
         ))}
       </div>
+      {data.modelCost && (
+        <article>
+          <div className="row">
+            <h2>
+              <Activity />
+              模型调用成本（本月）
+            </h2>
+            <small>
+              {data.modelCost.status === "exceeded"
+                ? "已超出月度预算，新模型调用已阻断"
+                : data.modelCost.status === "warning"
+                  ? "已达到月度预算 80%"
+                  : data.modelCost.budgetMicros > 0
+                    ? `预算 ${(data.modelCost.budgetMicros / 1e6).toFixed(2)} USD`
+                    : "未配置预算上限"}
+            </small>
+          </div>
+          <div className="stats">
+            <article>
+              <Activity />
+              <div>
+                <small>本月调用</small>
+                <strong>{data.modelCost.calls ?? 0}</strong>
+              </div>
+            </article>
+            <article>
+              <Activity />
+              <div>
+                <small>本月 token</small>
+                <strong>{data.modelCost.totalTokens ?? 0}</strong>
+              </div>
+            </article>
+            <article>
+              <Activity />
+              <div>
+                <small>估算成本（USD）</small>
+                <strong>{((data.modelCost.costMicros ?? 0) / 1e6).toFixed(4)}</strong>
+              </div>
+            </article>
+            <article>
+              <Activity />
+              <div>
+                <small>预算利用率</small>
+                <strong>
+                  {data.modelCost.budgetMicros > 0
+                    ? (data.modelCost.utilizationBasisPoints / 100).toFixed(1) + "%"
+                    : "—"}
+                </strong>
+              </div>
+            </article>
+          </div>
+        </article>
+      )}
       <article>
         <div className="row">
           <h2>

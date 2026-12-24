@@ -225,6 +225,7 @@ pub async fn worker() -> Unit {
   )
   vault_load_secrets()
   credential_key_load()
+  ignore(cost_config())
   ignore(alert_thresholds())
   ignore(alert_webhook_config())
   let otel = otel_config()

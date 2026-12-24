@@ -293,6 +293,8 @@ const titles: Record<string, string> = {
   MODEL_CONFIGURATION: "模型服务配置不完整，请联系管理员",
   MODEL_UPSTREAM_STATUS: "模型服务返回异常状态，请稍后重试",
   MODEL_UPSTREAM_LIMIT: "模型服务请求过于频繁，请稍后重试",
+  MODEL_BUDGET_EXCEEDED: "本月模型调用预算已用尽，已切换为本地能力或请稍后重试",
+  COST_CONFIG_INVALID: "模型成本治理配置无效，请联系管理员",
   SOURCE_UNAVAILABLE: "业务系统暂不可用，请稍后重试",
   CONNECTOR_CONFIGURATION: "业务系统连接配置不完整，请联系管理员",
   UPSTREAM_STATUS: "业务系统返回异常状态，请稍后重试",

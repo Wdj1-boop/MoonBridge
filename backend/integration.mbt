@@ -403,13 +403,13 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
   let config = try { model_runtime_config() } catch { _ => @json.null }
   if flag(config, "enabled") && allowed(a, "model") {
     try {
-      let response = post_model(config, {
+      let response = post_model(a, config, {
         "model": s(config, "defaultModel"), "temperature": 0, "max_tokens": 1800,
         "messages": [
           { "role": "system", "content": "你是权限受限的多Agent任务编排器。只输出JSON对象{steps:[{interfaceId,agentId,input}]}，最多8步。只能使用输入中的接口和Agent，input必须满足requestSchema。可优先参考applications中的服务级步骤，但仍需按当前目标生成合法参数。只读任务选择read接口；write只能生成预检步骤，不得声称已执行。不得输出额外文本。" },
           { "role": "user", "content": ({ "goal": goal, "interfaces": allowedInterfaces, "agents": agents, "applications": allowedApplications } : Json).stringify() },
         ],
-      })
+      }, kind="orchestration")
       let plan = @json.parse(s(get(arr(get(response, "choices"))[0], "message"), "content"), reject_duplicate_keys=true)
       if !arr(get(plan, "steps")).is_empty() { return plan }
     } catch {

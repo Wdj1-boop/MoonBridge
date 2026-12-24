@@ -413,7 +413,16 @@ async fn observe(r : Json) -> Json {
 }
 
 ///|
-async fn post_model(config : Json, body : Json) -> Json {
+async fn post_model(
+  a : Json,
+  config : Json,
+  body : Json,
+  kind? : String,
+) -> Json {
+  let call_kind = match kind {
+    Some(value) => value
+    None => "chat"
+  }
   let provider = s(config, "providerType")
   let token = s(config, "apiKey")
   let url = model_endpoint(config)
@@ -424,7 +433,8 @@ async fn post_model(config : Json, body : Json) -> Json {
     503,
     "MODEL_CONFIGURATION",
   )
-  @async.with_timeout(60000, () => {
+  model_budget_check()
+  let response = @async.with_timeout(60000, () => {
     let proxy = outbound_proxy(OutboundModel, url)
     let conn = if token.is_empty() {
       @http.post_stream(url, headers={ "Content-Type": "application/json" }, proxy~)
@@ -442,15 +452,23 @@ async fn post_model(config : Json, body : Json) -> Json {
     }
     @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
   })
+  record_model_usage(a, config, body, response, "", call_kind)
+  response
 }
 
 
 ///|
 async fn post_model_stream(
+  a : Json,
   config : Json,
   body : Json,
   on_delta : async (String) -> Unit,
+  kind? : String,
 ) -> String {
+  let call_kind = match kind {
+    Some(value) => value
+    None => "chat"
+  }
   let provider = s(config, "providerType")
   let token = s(config, "apiKey")
   let url = model_endpoint(config)
@@ -461,6 +479,7 @@ async fn post_model_stream(
     503,
     "MODEL_CONFIGURATION",
   )
+  model_budget_check()
   @async.with_timeout(120000, () => {
     let proxy = outbound_proxy(OutboundModel, url)
     let conn = if token.is_empty() {
@@ -473,6 +492,7 @@ async fn post_model_stream(
     let res = conn.end_request()
     check(res.code == 200, 502, "MODEL_UPSTREAM_STATUS")
     let mut answer = ""
+    let mut usage_event : Json = @json.null
     while conn.text.read_line() is Some(line) {
       let trimmed = line.trim().to_owned()
       if !trimmed.has_prefix("data:") { continue }
@@ -480,6 +500,7 @@ async fn post_model_stream(
       if payload.is_empty() { continue }
       if payload == "[DONE]" { break }
       let event = @json.parse(payload, reject_duplicate_keys=true)
+      if get(event, "usage") != @json.null { usage_event = event }
       let choices = arr(get(event, "choices"))
       if choices.is_empty() { continue }
       let delta = get(choices[0], "delta")
@@ -490,6 +511,7 @@ async fn post_model_stream(
         on_delta(content)
       }
     }
+    record_model_usage(a, config, body, usage_event, answer, call_kind)
     answer
   })
 }

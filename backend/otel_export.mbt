@@ -414,6 +414,26 @@ fn otel_metrics_payload(
       time_ms,
     ),
   )
+  metrics.push(
+    otel_snapshot_metric(
+      snapshot,
+      "modelMonthlyCostMicros",
+      "moonbridge.model.monthly_cost_micros",
+      "Estimated model spend for the current month in micro-USD",
+      "1",
+      time_ms,
+    ),
+  )
+  metrics.push(
+    otel_snapshot_metric(
+      snapshot,
+      "modelMonthlyTotalTokens",
+      "moonbridge.model.monthly_tokens",
+      "Model tokens used in the current month",
+      "1",
+      time_ms,
+    ),
+  )
   let mut critical = 0L
   let mut warning = 0L
   for alert in alerts {
@@ -532,7 +552,7 @@ async fn otel_metrics_tick(config : OtelConfig) -> Unit {
   if config.endpoint.is_empty() {
     return
   }
-  let snapshot = metrics_snapshot()
+  let snapshot = join(metrics_snapshot(), model_cost_snapshot())
   let alerts = evaluate_alerts(snapshot, alert_thresholds())
   let payload = otel_metrics_payload(
     config.service_name,

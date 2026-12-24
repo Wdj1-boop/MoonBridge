@@ -28,6 +28,7 @@
 - `GET /api/health`：基本信息。
 - `GET /api/ready`：数据库就绪。
 - `GET /api/metrics`：Worker、任务、写操作、outbox 和审计指标，需要 `middleware.read`。原生 `/api/v1/metrics` 同时返回容量年龄字段、`alerts`、`alertSummary`、`alertThresholds` 与告警投递状态 `alertDeliveries`；阈值通过 `MB_ALERT_STALE_WORKERS`、`MB_ALERT_OUTBOX_BACKLOG`、`MB_ALERT_DEAD_LETTERS`、`MB_ALERT_UNRESOLVED`、`MB_ALERT_QUEUE_AGE_SECONDS`、`MB_ALERT_UNKNOWN_AGE_SECONDS`、`MB_ALERT_AUDIT_ARCHIVE_FAILURES` 配置，非法值返回 `ALERT_CONFIG_INVALID` 且不静默放宽监控。配置 `MB_ALERT_WEBHOOK_URL` 与 `MB_ALERT_WEBHOOK_TOKEN` 后 Worker 通过持久化投递状态（迁移 `033`）向外部 Webhook 推送 firing 告警，按活动期去重并重试；地址/Token 非法使 Worker 启动失败 `ALERT_WEBHOOK_CONFIG_INVALID`。
+- 模型成本治理：配置 `MB_MODEL_COST_INPUT_MICROS_PER_MILLION`、`MB_MODEL_COST_OUTPUT_MICROS_PER_MILLION`（微美元/百万 token）与 `MB_MODEL_MONTHLY_BUDGET_MICROS`（微美元，0 不限制）后，模型调用写入 `bridge.model_usage`（迁移 `035`），`/api/v1/metrics` 返回 `modelCost` 与 `modelMonthly*`，达到 80% 产生 `MODEL_BUDGET_WARNING`，达到/超过预算产生 `MODEL_BUDGET_EXCEEDED` 并阻断新模型调用（调用方自动回退本地规划或静态草稿）；非法配置使 API/Worker 启动失败 `COST_CONFIG_INVALID`。成本按配置单价估算，供应商未返回 `usage` 时标记 `estimated`，不保存任何提示词或回答内容。
 - API 响应头 `traceparent` 按 W3C Trace Context 传播：合法上游上下文沿用 trace-id 并签发新 span-id，非法或缺失时生成新的 root 上下文，供 OpenTelemetry 兼容采集器串联。
 - 配置 `MB_OTLP_ENDPOINT` 后，API 将每个已完成 JSON 请求的 SERVER span 导出至 `<endpoint>/v1/traces`，Worker 按 `MB_OTLP_INTERVAL_SECONDS`（默认 60 秒）将运行指标与告警评估以 OTLP gauge 导出至 `<endpoint>/v1/metrics`；可选 `MB_OTLP_TOKEN` 作为 Bearer 头发送，`MB_OTLP_SERVICE_NAME` 默认 `moonbridge`。地址须 HTTPS 且经出站 DNS 校验与地址钉扎，非法配置使进程启动失败 `OTLP_CONFIG_INVALID`。
 - `GET /api/audit/verify`：审计链完整性，需要 `audit.read`。
