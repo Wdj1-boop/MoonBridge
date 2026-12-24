@@ -344,7 +344,7 @@ fn create_resource(
   let p : Json = {
     "a": a,
     "code": s(d, "code"),
-    "scope": if scope.is_empty() { s(d, "code") } else { scope },
+    "scope": if scope.is_empty() { permission_scope(s(d, "code")) } else { scope },
     "version": n(d, "version"),
     "kind": kind,
     "state": state,

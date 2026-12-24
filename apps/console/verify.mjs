@@ -742,6 +742,10 @@ try {
   await api("integration/interfaces/advance", { id: "review.orders", action: "publish" }, "reviewer");
   const publishedCapabilities = await api("capabilities");
   assert.ok(publishedCapabilities.some(item => item.code === "review.orders"), "Published interface must be visible through its permission scope");
+  const genericChat = await api("assistant/chat", { message: "查询订单", plan: { action: "query", capability: "review.orders", target: "", month: "", metrics: [], note: "", unsupported: false }, conversationId: "", attachments: [] }, "sales");
+  assert.ok(genericChat.runId);
+  await poll("runs/" + genericChat.runId, ["COMPLETED"]);
+  console.log("Generic no-parameter assistant execution passed");
   await db.query("delete from bridge.limits");
   const genericKey = randomUUID();
   const genericBody = { interfaceId: "review.orders", input: {} };

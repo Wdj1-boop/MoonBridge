@@ -59,11 +59,11 @@ fn compile_plan(a : Json, b : Json) -> Json raise {
   need(a, permission_scope(code))
   let d = definition(code)
   let spec = get(d, "spec")
-  check(s(spec, "type") == "query", 422, "NOT_QUERY")
+  check(["query", "registered"].contains(s(spec, "type")), 422, "NOT_QUERY")
   let input = get(b, "input")
   let field = s(spec, "subject")
   exact(input, [field, "month", "metrics"])
-  let target = id_field(input, field)
+  let target = if field == "interfaceId" && get(input, field) == @json.null { "" } else { id_field(input, field) }
   let month = s(input, "month")
   let requested = strings(get(input, "metrics"))
   let available = metric_codes(spec)
@@ -74,7 +74,9 @@ fn compile_plan(a : Json, b : Json) -> Json raise {
     check(metric_allowed(a, code, m), 403, "METRIC_DENIED")
     unique.push(m)
   }
-  let issue = if !valid_month(month) || requested.is_empty() {
+  let issue = if field == "interfaceId" && month.is_empty() && requested.is_empty() && target.is_empty() {
+    ""
+  } else if !valid_month(month) || requested.is_empty() {
     "NEEDS_INPUT"
   } else if !flag(spec, "period") {
     "UNSUPPORTED_FILTER"
