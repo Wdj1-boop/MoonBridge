@@ -24,8 +24,11 @@
 .permission-group-list { display: flex; flex-wrap: wrap; gap: 7px; }
 .permission-group-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 6px 9px; color: var(--soft); background: rgba(117, 104, 234, .09); border: 1px solid rgba(117, 104, 234, .18); border-radius: 7px; font-size: 11px; }
 .permission-group-chip b { color: var(--mint); font-weight: 600; }
-.permission-details, .permission-technical-details { padding-top: 10px; border-top: 1px solid var(--line); }
-.permission-details summary, .permission-technical-details summary { cursor: pointer; color: var(--soft); font-size: 11px; }
+.permission-overview-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.permission-overview-actions button { min-height: 32px; padding: 6px 10px; font-size: 11px; }
+.permission-modal { display: grid; gap: 16px; min-width: 0; }
+dialog:has(.permission-modal) { width: min(900px, 94vw); max-height: 90dvh; }
+.permission-modal-tabs { margin: 0; }
 .permission-group-details { display: grid; gap: 13px; margin-top: 12px; }
 .permission-group-details section { display: grid; gap: 6px; }
 .permission-group-details h4 { margin: 0; color: var(--text); font-size: 11px; font-weight: 600; }
