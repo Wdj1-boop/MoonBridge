@@ -19,6 +19,8 @@
 
 在 `auth.oidc` 配置 `enabled=true`、`issuer`、`audience`、`jwksUrl`、`usernameClaim=preferred_username`、`tenantClaim=tenant_id`。当前支持 RS256。用户必须预先登记，JWT 不自动创建账号或权限；租户与身份版本声明必须和本地一致。
 
+原生 API 另提供可选的 OIDC Authorization Code + PKCE 交互登录编排：配置 `MB_OIDC_AUTHORIZE_URL`、`MB_OIDC_TOKEN_URL`、`MB_OIDC_LOGIN_CLIENT_ID`（可选 `MB_OIDC_LOGIN_CLIENT_SECRET`）、`MB_OIDC_ISSUER` 与 `MB_OIDC_JWKS_URL` 后，`GET /api/v1/auth/oidc/login?redirect=/` 发起登录、`GET /api/v1/auth/oidc/callback` 消费一次性 state 并签发 HttpOnly `mb_session` 会话 Cookie，`POST /api/v1/auth/oidc/logout` 撤销会话并清除 Cookie。state、nonce 与 PKCE verifier 保存在 `bridge.oidc_login_states`（迁移 `034`），会话仅以哈希保存于 `bridge.oidc_sessions`；授权/令牌/JWKS 端点必须 HTTPS 且经出站 DNS 校验与地址钉扎，配置不完整或越界使 API 启动失败 `OAUTH_CONFIG_INVALID`，未配置时端点返回 `OAUTH_LOGIN_DISABLED`。默认 Compose 仍由 oauth2-proxy 保护入口；切换原生会话前须允许 `/api/v1/auth/oidc/*` 公开访问并向 API 透传 Cookie，并在目标环境验证真实 IdP 登录与退出。
+
 ## 探针与发布检查
 
 - `GET /api/health`：基本信息。

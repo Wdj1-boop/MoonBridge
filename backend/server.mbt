@@ -37,7 +37,7 @@ fn authenticate(
       "INVALID_PROXY",
     )
     actor("subject", subject, department=header(req, "X-MoonBridge-Department"))
-  } else {
+  } else if auth != "" {
     check(
       auth.has_prefix("Bearer ") && auth.length() >= 39 && auth.length() <= 512,
       401,
@@ -54,6 +54,24 @@ fn authenticate(
       "INTERACTIVE_LOGIN_REQUIRED",
     )
     principal
+  } else {
+    let token = match oidc_login_session_token(req) {
+      Some(value) => value
+      None => raise Reject(401, "LOGIN_REQUIRED")
+    }
+    if req.meth == Post {
+      check(
+        env("MB_ORIGIN") != "" && header(req, "Origin") == env("MB_ORIGIN"),
+        403,
+        "ORIGIN_REQUIRED",
+      )
+    }
+    let session_subject = oidc_login_session_subject(token)
+    actor(
+      "subject",
+      session_subject,
+      department=header(req, "X-MoonBridge-Department"),
+    )
   }
   let limited = db(
     (
@@ -205,6 +223,9 @@ pub async fn serve() -> Unit {
     503,
     "PROXY_CONFIGURATION_REQUIRED",
   )
+  if oidc_login_enabled() {
+    ignore(oidc_login_config())
+  }
   let otel = otel_config()
   let spanBuffer : OtelSpanBuffer = { spans: [] }
   let server = @http.Server(@socket.Addr::parse(listen))
@@ -236,6 +257,14 @@ pub async fn serve() -> Unit {
         if local_demo() {
           check(header(req, "Host") == env("MB_LISTEN"), 403, "HOST_DENIED")
           if local_page(req, conn) {
+            return
+          }
+        }
+        if routePath == "/api/v1/auth/oidc/login" ||
+          routePath == "/api/v1/auth/oidc/callback" ||
+          routePath == "/api/v1/auth/oidc/logout" {
+          let handled = oidc_login_route(req, conn, routePath, trace)
+          if handled {
             return
           }
         }
