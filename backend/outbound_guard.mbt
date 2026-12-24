@@ -12,7 +12,10 @@
 /// release. When `MB_OUTBOUND_SHARED_RATE_LIMIT` is enabled together with a
 /// per-minute quota, the quota window is stored in PostgreSQL
 /// (`bridge.outbound_rate_windows`) and shared atomically across API/Worker
-/// instances; bulkhead and breaker state remain per instance.
+/// instances. When `MB_OUTBOUND_SHARED_CIRCUIT` is enabled, breaker state and
+/// the single half-open probe lease are stored in PostgreSQL
+/// (`bridge.outbound_circuits`) so one open circuit protects every instance;
+/// bulkhead slots and statistics remain per instance.
 ///
 /// Failure policy:
 ///   - only upstream availability failures (status/code >= 500 and timeouts or
@@ -30,6 +33,10 @@
 ///     in shared mode the atomic quota store is consulted after circuit and
 ///     bulkhead admission, and any store failure rejects with
 ///     `OUTBOUND_GUARD_UNAVAILABLE` (503) instead of allowing the call;
+///   - with `MB_OUTBOUND_SHARED_CIRCUIT`, admission and outcome reporting use
+///     `bridge.outbound_circuits`; an unavailable store rejects with
+///     `OUTBOUND_GUARD_UNAVAILABLE` (503), and a failed outcome write is
+///     counted in `sharedWriteFailures` without discarding the call result;
 ///   - malformed configuration fails closed at API/Worker startup with
 ///     `OUTBOUND_CONFIG_INVALID` instead of silently disabling protection.
 const OUTBOUND_STATE_LIMIT : Int32 = 1024
@@ -47,6 +54,7 @@ priv struct OutboundGuardConfig {
   cooldown_ms : UInt64
   rate_limit_per_minute : Int32
   shared_rate_limit : Bool
+  shared_circuit : Bool
 }
 
 ///|
@@ -64,14 +72,28 @@ priv struct OutboundKeyState {
   mut bulkhead_rejections : UInt64
   mut rate_rejections : UInt64
   mut shared_unavailable : UInt64
+  mut shared_write_failures : UInt64
 }
 
 ///|
 priv struct OutboundTicket {
   key : String
+  store_key : String
   probe : Bool
   threshold : Int32
   cooldown_ms : UInt64
+  shared_circuit : Bool
+}
+
+///|
+/// Injectable stores used for shared quota and shared circuit state. Tests
+/// replace them with in-memory fakes; production uses the PostgreSQL
+/// implementations below.
+priv struct OutboundStores {
+  quota : (String, UInt64, Int32) -> String
+  circuit_admit : (String, UInt64) -> String
+  circuit_report : (String, Bool, Bool, Int32, UInt64) -> Bool
+  circuit_release : (String) -> Bool
 }
 
 ///|
@@ -145,12 +167,14 @@ fn outbound_guard_config() -> OutboundGuardConfig raise {
     "MB_OUTBOUND_SHARED_RATE_LIMIT",
     false,
   )
+  let shared_circuit = outbound_env_bool("MB_OUTBOUND_SHARED_CIRCUIT", false)
   {
     max_concurrency,
     failure_threshold,
     cooldown_ms: (cooldown_seconds * 1000).to_uint64(),
     rate_limit_per_minute,
     shared_rate_limit,
+    shared_circuit,
   }
 }
 
@@ -198,6 +222,7 @@ fn outbound_state(slot : String) -> OutboundKeyState {
         bulkhead_rejections: 0UL,
         rate_rejections: 0UL,
         shared_unavailable: 0UL,
+        shared_write_failures: 0UL,
       }
       outbound_states[slot] = state
       state
@@ -247,30 +272,182 @@ fn outbound_shared_acquire_code(
 }
 
 ///|
+/// Admit one call into the shared circuit state. Returns an empty string when
+/// the call may proceed, `"probe"` when this call owns the single half-open
+/// probe lease, `"OUTBOUND_CIRCUIT_OPEN"` when the circuit is open or another
+/// instance holds the probe, and `"OUTBOUND_GUARD_UNAVAILABLE"` on storage
+/// failure. The conditional upsert is atomic across API/Worker instances:
+/// closed circuits stay closed, an expired open circuit becomes probing with
+/// a lease equal to the cooldown, an expired probe lease is reclaimed, and an
+/// active open circuit or probe updates no row.
+fn outbound_shared_circuit_admit_code(
+  key : String,
+  lease_ms : UInt64,
+) -> String {
+  try {
+    let row = db(
+      (
+        #|with admit as (
+        #|  insert into bridge.outbound_circuits as c(guard_key,state,failures,open_until_ms,probe_until_ms,updated_at_ms)
+        #|  values($1::jsonb->>'key','closed',0,0,0,floor(extract(epoch from now())*1000)::bigint)
+        #|  on conflict(guard_key) do update set
+        #|    state = case when c.state='closed' then 'closed' else 'probing' end,
+        #|    probe_until_ms = case when c.state in ('open','probing')
+        #|      then floor(extract(epoch from now())*1000)::bigint + ($1::jsonb->>'leaseMs')::bigint
+        #|      else c.probe_until_ms end,
+        #|    open_until_ms = case when c.state='open' then 0 else c.open_until_ms end,
+        #|    updated_at_ms = floor(extract(epoch from now())*1000)::bigint
+        #|  where c.state='closed'
+        #|     or (c.state='open' and c.open_until_ms <= floor(extract(epoch from now())*1000)::bigint)
+        #|     or (c.state='probing' and c.probe_until_ms <= floor(extract(epoch from now())*1000)::bigint)
+        #|  returning case when state='probing' then 'probe' else 'allow' end as decision
+        #|)
+        #|select jsonb_build_object('decision',coalesce((select decision from admit),'open')) as result
+      ),
+      args={
+        "key": key,
+        "leaseMs": alert_number(lease_ms.reinterpret_as_int64()),
+      },
+    )
+    if row == @json.null {
+      "OUTBOUND_GUARD_UNAVAILABLE"
+    } else {
+      match s(row, "decision") {
+        "allow" => ""
+        "probe" => "probe"
+        "open" => "OUTBOUND_CIRCUIT_OPEN"
+        _ => "OUTBOUND_GUARD_UNAVAILABLE"
+      }
+    }
+  } catch {
+    _ => "OUTBOUND_GUARD_UNAVAILABLE"
+  }
+}
+
+///|
+/// Record one call outcome in the shared circuit state using the database
+/// clock. A success closes the circuit, a failed probe or reaching the
+/// failure threshold opens it for one cooldown, and a client rejection counts
+/// as a reachable upstream. Returns false when the storage update fails.
+fn outbound_shared_circuit_report(
+  key : String,
+  ok : Bool,
+  was_probe : Bool,
+  threshold : Int32,
+  cooldown_ms : UInt64,
+) -> Bool {
+  try {
+    let row = db(
+      (
+        #|with updated as (
+        #|  update bridge.outbound_circuits set
+        #|    state = case
+        #|      when ($1::jsonb->>'ok')::int = 1 then 'closed'
+        #|      when ($1::jsonb->>'probe')::int = 1 then 'open'
+        #|      when failures + 1 >= ($1::jsonb->>'threshold')::int then 'open'
+        #|      else state end,
+        #|    failures = case
+        #|      when ($1::jsonb->>'ok')::int = 1 then 0
+        #|      when ($1::jsonb->>'probe')::int = 1 then 0
+        #|      when failures + 1 >= ($1::jsonb->>'threshold')::int then 0
+        #|      else failures + 1 end,
+        #|    open_until_ms = case
+        #|      when ($1::jsonb->>'ok')::int = 1 then 0
+        #|      when ($1::jsonb->>'probe')::int = 1
+        #|        or failures + 1 >= ($1::jsonb->>'threshold')::int
+        #|        then floor(extract(epoch from now())*1000)::bigint + ($1::jsonb->>'cooldownMs')::bigint
+        #|      else open_until_ms end,
+        #|    probe_until_ms = case
+        #|      when ($1::jsonb->>'ok')::int = 1 then 0
+        #|      when ($1::jsonb->>'probe')::int = 1 then 0
+        #|      when failures + 1 >= ($1::jsonb->>'threshold')::int then 0
+        #|      else probe_until_ms end,
+        #|    updated_at_ms = floor(extract(epoch from now())*1000)::bigint
+        #|  where guard_key = $1::jsonb->>'key'
+        #|  returning 1
+        #|)
+        #|select jsonb_build_object('updated',(select count(*) from updated)) as result
+      ),
+      args={
+        "key": key,
+        "ok": alert_number(if ok { 1L } else { 0L }),
+        "probe": alert_number(if was_probe { 1L } else { 0L }),
+        "threshold": alert_number(threshold.to_int64()),
+        "cooldownMs": alert_number(cooldown_ms.reinterpret_as_int64()),
+      },
+    )
+    row != @json.null && n(row, "updated") == 1
+  } catch {
+    _ => false
+  }
+}
+
+///|
+/// Release an unused half-open probe lease after a local bulkhead or quota
+/// rejection prevented the probe from making a call. The lease expires on its
+/// own when the storage update fails.
+fn outbound_shared_circuit_release(key : String) -> Bool {
+  try {
+    let row = db(
+      (
+        #|with released as (
+        #|  update bridge.outbound_circuits
+        #|  set probe_until_ms = 0,
+        #|      updated_at_ms = floor(extract(epoch from now())*1000)::bigint
+        #|  where guard_key = $1::jsonb->>'key' and state = 'probing'
+        #|  returning 1
+        #|)
+        #|select jsonb_build_object('released',(select count(*) from released)) as result
+      ),
+      args={ "key": key },
+    )
+    row != @json.null
+  } catch {
+    _ => false
+  }
+}
+
+///|
 fn outbound_shared_cleanup() -> Unit raise {
   ignore(
     db(
       "delete from bridge.outbound_rate_windows where window_start_ms < floor(extract(epoch from now())/60)::bigint*60000 - 600000",
     ),
   )
+  ignore(
+    db(
+      "delete from bridge.outbound_circuits where updated_at_ms < floor(extract(epoch from now())*1000)::bigint - 86400000",
+    ),
+  )
 }
 
 ///|
-/// Admit one call at `now_ms` or reject it with a stable error code. `shared_quota`
-/// returns an empty string when the shared window admits the call, or an error
-/// code when it rejects or the shared store is unavailable. The returned ticket
-/// must be passed to `outbound_exit` exactly once.
-fn outbound_enter_with_shared(
+/// Admit one call at `now_ms` or reject it with a stable error code. Shared
+/// quota and circuit callbacks come from `stores`; the returned ticket must be
+/// passed to `outbound_exit_with_stores` (or `outbound_exit_at`) exactly once.
+fn outbound_enter_with_stores(
   key : String,
   now_ms : UInt64,
-  shared_quota : (String, UInt64, Int32) -> String,
+  stores : OutboundStores,
 ) -> OutboundTicket raise {
   let config = outbound_guard_config()
   let slot = outbound_state_slot(key)
   let state = outbound_state(slot)
-  let shared = config.shared_rate_limit && config.rate_limit_per_minute > 0
+  let shared_quota = config.shared_rate_limit && config.rate_limit_per_minute > 0
+  let shared_circuit = config.shared_circuit
   let mut probe = false
-  if state.open_until > 0UL {
+  if shared_circuit {
+    let decision = (stores.circuit_admit)(key, config.cooldown_ms)
+    if decision == "OUTBOUND_CIRCUIT_OPEN" {
+      state.circuit_rejections += 1UL
+      raise Reject(503, decision)
+    } else if decision == "probe" {
+      probe = true
+    } else if !decision.is_empty() {
+      state.shared_unavailable += 1UL
+      raise Reject(503, decision)
+    }
+  } else if state.open_until > 0UL {
     if now_ms < state.open_until || state.probe_in_flight {
       state.circuit_rejections += 1UL
       raise Reject(503, "OUTBOUND_CIRCUIT_OPEN")
@@ -278,16 +455,25 @@ fn outbound_enter_with_shared(
     probe = true
   }
   if state.in_flight >= config.max_concurrency {
+    if probe && shared_circuit {
+      ignore((stores.circuit_release)(key))
+    }
     state.bulkhead_rejections += 1UL
     raise Reject(503, "OUTBOUND_BULKHEAD_FULL")
   }
   if config.rate_limit_per_minute > 0 {
-    if shared {
-      let code = shared_quota(key, now_ms, config.rate_limit_per_minute)
+    if shared_quota {
+      let code = (stores.quota)(key, now_ms, config.rate_limit_per_minute)
       if code == "OUTBOUND_RATE_LIMITED" {
+        if probe && shared_circuit {
+          ignore((stores.circuit_release)(key))
+        }
         state.rate_rejections += 1UL
         raise Reject(429, code)
       } else if !code.is_empty() {
+        if probe && shared_circuit {
+          ignore((stores.circuit_release)(key))
+        }
         state.shared_unavailable += 1UL
         raise Reject(503, code)
       }
@@ -299,6 +485,9 @@ fn outbound_enter_with_shared(
         state.window_calls = 0
       }
       if state.window_calls >= config.rate_limit_per_minute {
+        if probe && shared_circuit {
+          ignore((stores.circuit_release)(key))
+        }
         state.rate_rejections += 1UL
         raise Reject(429, "OUTBOUND_RATE_LIMITED")
       }
@@ -311,28 +500,39 @@ fn outbound_enter_with_shared(
   }
   {
     key: slot,
+    store_key: key,
     probe,
     threshold: config.failure_threshold,
     cooldown_ms: config.cooldown_ms,
+    shared_circuit,
+  }
+}
+
+
+
+///|
+fn outbound_production_stores() -> OutboundStores {
+  {
+    quota: (key, now_ms, limit) => outbound_shared_acquire_code(key, now_ms, limit),
+    circuit_admit: (key, lease_ms) => outbound_shared_circuit_admit_code(key, lease_ms),
+    circuit_report: (key, ok, probe, threshold, cooldown_ms) =>
+      outbound_shared_circuit_report(key, ok, probe, threshold, cooldown_ms),
+    circuit_release: key => outbound_shared_circuit_release(key),
   }
 }
 
 ///|
 fn outbound_enter_at(key : String, now_ms : UInt64) -> OutboundTicket raise {
-  let config = outbound_guard_config()
-  if config.shared_rate_limit && config.rate_limit_per_minute > 0 {
-    outbound_enter_with_shared(
-      key,
-      now_ms,
-      (k, now, limit) => outbound_shared_acquire_code(k, now, limit),
-    )
-  } else {
-    outbound_enter_with_shared(key, now_ms, (_, _, _) => "")
-  }
+  outbound_enter_with_stores(key, now_ms, outbound_production_stores())
 }
 
 ///|
-fn outbound_exit_at(ticket : OutboundTicket, ok : Bool, now_ms : UInt64) -> Unit {
+fn outbound_exit_with_stores(
+  ticket : OutboundTicket,
+  ok : Bool,
+  now_ms : UInt64,
+  stores : OutboundStores,
+) -> Unit {
   let state = outbound_state(ticket.key)
   if state.in_flight > 0 {
     state.in_flight -= 1
@@ -340,7 +540,25 @@ fn outbound_exit_at(ticket : OutboundTicket, ok : Bool, now_ms : UInt64) -> Unit
   if ticket.probe {
     state.probe_in_flight = false
   }
-  if ok {
+  if ticket.shared_circuit {
+    if ok {
+      state.succeeded += 1UL
+    } else {
+      state.failed += 1UL
+      if ticket.probe {
+        state.opened += 1UL
+      }
+    }
+    if !(stores.circuit_report)(
+      ticket.store_key,
+      ok,
+      ticket.probe,
+      ticket.threshold,
+      ticket.cooldown_ms,
+    ) {
+      state.shared_write_failures += 1UL
+    }
+  } else if ok {
     state.failures = 0
     state.open_until = 0UL
     state.succeeded += 1UL
@@ -361,6 +579,11 @@ fn outbound_exit_at(ticket : OutboundTicket, ok : Bool, now_ms : UInt64) -> Unit
       }
     }
   }
+}
+
+///|
+fn outbound_exit_at(ticket : OutboundTicket, ok : Bool, now_ms : UInt64) -> Unit {
+  outbound_exit_with_stores(ticket, ok, now_ms, outbound_production_stores())
 }
 
 ///|
@@ -419,6 +642,7 @@ fn outbound_guard_snapshot() -> Json raise {
   let mut bulkhead_rejections = 0UL
   let mut rate_rejections = 0UL
   let mut shared_unavailable = 0UL
+  let mut shared_write_failures = 0UL
   for key in keys {
     match outbound_states.get(key) {
       Some(state) => {
@@ -437,6 +661,7 @@ fn outbound_guard_snapshot() -> Json raise {
         bulkhead_rejections += state.bulkhead_rejections
         rate_rejections += state.rate_rejections
         shared_unavailable += state.shared_unavailable
+        shared_write_failures += state.shared_write_failures
         if items.length() < OUTBOUND_SNAPSHOT_ITEM_LIMIT {
           items.push(
             ({
@@ -466,6 +691,7 @@ fn outbound_guard_snapshot() -> Json raise {
         config.rate_limit_per_minute.to_int64(),
       ),
       "sharedRateLimit": Json::boolean(config.shared_rate_limit),
+      "sharedCircuit": Json::boolean(config.shared_circuit),
     } : Json),
     "keys": alert_number(keys.length().to_int64()),
     "open": alert_number(open_count.to_int64()),
@@ -482,6 +708,9 @@ fn outbound_guard_snapshot() -> Json raise {
         shared_unavailable.reinterpret_as_int64(),
       ),
     } : Json),
+    "sharedWriteFailures": alert_number(
+      shared_write_failures.reinterpret_as_int64(),
+    ),
     "items": Json::array(items),
   }
 }

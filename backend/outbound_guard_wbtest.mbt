@@ -31,6 +31,7 @@ let outbound_guard_test_keys : Array[String] = [
   "MB_OUTBOUND_COOLDOWN_SECONDS",
   "MB_OUTBOUND_RATE_LIMIT_PER_MINUTE",
   "MB_OUTBOUND_SHARED_RATE_LIMIT",
+  "MB_OUTBOUND_SHARED_CIRCUIT",
 ]
 
 ///|
@@ -45,6 +46,7 @@ test "outbound guard configuration defaults and fails closed" {
   assert_eq(defaults.cooldown_ms, 30000UL)
   assert_eq(defaults.rate_limit_per_minute, 0)
   assert_true(!defaults.shared_rate_limit)
+  assert_true(!defaults.shared_circuit)
 
   let valid = [
     ("MB_OUTBOUND_MAX_CONCURRENCY", "4"),
@@ -52,6 +54,7 @@ test "outbound guard configuration defaults and fails closed" {
     ("MB_OUTBOUND_COOLDOWN_SECONDS", "10"),
     ("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "60"),
     ("MB_OUTBOUND_SHARED_RATE_LIMIT", "true"),
+    ("MB_OUTBOUND_SHARED_CIRCUIT", "true"),
   ]
   for (key, value) in valid {
     @env.set_env_var(key, value)
@@ -62,6 +65,7 @@ test "outbound guard configuration defaults and fails closed" {
   assert_eq(configured.cooldown_ms, 10000UL)
   assert_eq(configured.rate_limit_per_minute, 60)
   assert_true(configured.shared_rate_limit)
+  assert_true(configured.shared_circuit)
 
   let invalid = [
     ("MB_OUTBOUND_MAX_CONCURRENCY", ""),
@@ -77,6 +81,9 @@ test "outbound guard configuration defaults and fails closed" {
     ("MB_OUTBOUND_SHARED_RATE_LIMIT", ""),
     ("MB_OUTBOUND_SHARED_RATE_LIMIT", "yes"),
     ("MB_OUTBOUND_SHARED_RATE_LIMIT", "2"),
+    ("MB_OUTBOUND_SHARED_CIRCUIT", ""),
+    ("MB_OUTBOUND_SHARED_CIRCUIT", "yes"),
+    ("MB_OUTBOUND_SHARED_CIRCUIT", "2"),
   ]
   for (key, value) in invalid {
     for (base_key, base_value) in valid {
@@ -389,4 +396,277 @@ async test "outbound guarded calls count availability failures only" {
   assert_eq(recovered, "ok")
   outbound_states.clear()
   outbound_guard_test_restore(saved)
+}
+///|
+/// Fake shared circuit row used by the cross-instance coordinator tests.
+priv struct OutboundTestCircuitRow {
+  mut state : String
+  mut failures : Int32
+  mut open_until : UInt64
+  mut probe_until : UInt64
+}
+
+///|
+test "shared outbound circuit breaker coordinates instances" {
+  let saved = outbound_guard_test_save(outbound_guard_test_keys)
+  @env.set_env_var("MB_OUTBOUND_MAX_CONCURRENCY", "4")
+  @env.set_env_var("MB_OUTBOUND_FAILURE_THRESHOLD", "2")
+  @env.set_env_var("MB_OUTBOUND_COOLDOWN_SECONDS", "10")
+  @env.set_env_var("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "0")
+  @env.set_env_var("MB_OUTBOUND_SHARED_RATE_LIMIT", "false")
+  @env.set_env_var("MB_OUTBOUND_SHARED_CIRCUIT", "true")
+  outbound_states.clear()
+  let key = "service|https://circuit.example.test:443"
+  let nowRef = [5000000UL]
+  let rows : Map[String, OutboundTestCircuitRow] = Map([])
+  let releases = [0]
+  let admit : (String, UInt64) -> String = (k, lease) => {
+    let now = nowRef[0]
+    match rows.get(k) {
+      None => {
+        rows[k] = {
+          state: "closed",
+          failures: 0,
+          open_until: 0UL,
+          probe_until: 0UL,
+        }
+        ""
+      }
+      Some(row) => {
+        if row.state == "closed" {
+          ""
+        } else if row.state == "open" {
+          if row.open_until <= now {
+            row.state = "probing"
+            row.open_until = 0UL
+            row.probe_until = now + lease
+            "probe"
+          } else {
+            "OUTBOUND_CIRCUIT_OPEN"
+          }
+        } else if row.probe_until <= now {
+          row.probe_until = now + lease
+          "probe"
+        } else {
+          "OUTBOUND_CIRCUIT_OPEN"
+        }
+      }
+    }
+  }
+  let report : (String, Bool, Bool, Int32, UInt64) -> Bool = (
+    k,
+    ok,
+    was_probe,
+    threshold,
+    cooldown,
+  ) => {
+    match rows.get(k) {
+      None => false
+      Some(row) => {
+        let now = nowRef[0]
+        if ok {
+          row.state = "closed"
+          row.failures = 0
+          row.open_until = 0UL
+          row.probe_until = 0UL
+        } else if was_probe {
+          row.state = "open"
+          row.failures = 0
+          row.open_until = now + cooldown
+          row.probe_until = 0UL
+        } else if row.failures + 1 >= threshold {
+          row.state = "open"
+          row.failures = 0
+          row.open_until = now + cooldown
+          row.probe_until = 0UL
+        } else {
+          row.failures = row.failures + 1
+        }
+        true
+      }
+    }
+  }
+  let release : (String) -> Bool = k => {
+    releases[0] = releases[0] + 1
+    match rows.get(k) {
+      Some(row) =>
+        if row.state == "probing" {
+          row.probe_until = 0UL
+        }
+      None => ()
+    }
+    true
+  }
+  let stores : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: admit,
+    circuit_report: report,
+    circuit_release: release,
+  }
+  // Instance A records two failures and opens the shared circuit.
+  let first = outbound_enter_with_stores(key, nowRef[0], stores)
+  assert_true(!first.probe)
+  outbound_exit_with_stores(first, false, nowRef[0], stores)
+  let second = outbound_enter_with_stores(key, nowRef[0] + 1UL, stores)
+  assert_true(!second.probe)
+  outbound_exit_with_stores(second, false, nowRef[0] + 1UL, stores)
+  // Instance B has no local breaker state but sees the shared open circuit.
+  outbound_states.clear()
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, nowRef[0] + 2UL, stores))
+    }),
+    "OUTBOUND_CIRCUIT_OPEN",
+  )
+  // After the cooldown exactly one instance claims the probe lease.
+  nowRef[0] = 5010002UL
+  let probe = outbound_enter_with_stores(key, nowRef[0], stores)
+  assert_true(probe.probe)
+  outbound_states.clear()
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, nowRef[0] + 1UL, stores))
+    }),
+    "OUTBOUND_CIRCUIT_OPEN",
+  )
+  // A failed probe reopens the shared circuit for another cooldown.
+  outbound_exit_with_stores(probe, false, nowRef[0] + 1UL, stores)
+  nowRef[0] = 5010004UL
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, nowRef[0], stores))
+    }),
+    "OUTBOUND_CIRCUIT_OPEN",
+  )
+  // A probe whose instance crashed is reclaimed after its lease expires.
+  nowRef[0] = 5030005UL
+  let probe2 = outbound_enter_with_stores(key, nowRef[0], stores)
+  assert_true(probe2.probe)
+  nowRef[0] = 5035000UL
+  outbound_states.clear()
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, nowRef[0], stores))
+    }),
+    "OUTBOUND_CIRCUIT_OPEN",
+  )
+  nowRef[0] = 5040006UL
+  outbound_states.clear()
+  let probe3 = outbound_enter_with_stores(key, nowRef[0], stores)
+  assert_true(probe3.probe)
+  outbound_exit_with_stores(probe3, true, nowRef[0], stores)
+  // A successful probe closes the circuit for every instance.
+  outbound_states.clear()
+  let normal = outbound_enter_with_stores(key, nowRef[0] + 1UL, stores)
+  assert_true(!normal.probe)
+  outbound_exit_with_stores(normal, true, nowRef[0] + 1UL, stores)
+  match rows.get(key) {
+    Some(row) => {
+      assert_eq(row.state, "closed")
+      assert_eq(row.failures, 0)
+      assert_eq(row.open_until, 0UL)
+      assert_eq(row.probe_until, 0UL)
+    }
+    None => fail("expected shared circuit row")
+  }
+  assert_eq(releases[0], 0)
+  outbound_states.clear()
+  outbound_guard_test_restore(saved)
+}
+
+///|
+test "shared outbound circuit releases probes and fails closed on store errors" {
+  let saved = outbound_guard_test_save(outbound_guard_test_keys)
+  @env.set_env_var("MB_OUTBOUND_MAX_CONCURRENCY", "1")
+  @env.set_env_var("MB_OUTBOUND_FAILURE_THRESHOLD", "5")
+  @env.set_env_var("MB_OUTBOUND_COOLDOWN_SECONDS", "10")
+  @env.set_env_var("MB_OUTBOUND_RATE_LIMIT_PER_MINUTE", "0")
+  @env.set_env_var("MB_OUTBOUND_SHARED_RATE_LIMIT", "false")
+  @env.set_env_var("MB_OUTBOUND_SHARED_CIRCUIT", "true")
+  outbound_states.clear()
+  let key = "model|https://shared-circuit.example.test:443"
+  let releaseCalls = [0]
+  let stores : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: (_, _) => "probe",
+    circuit_report: (_, _, _, _, _) => true,
+    circuit_release: _ => {
+      releaseCalls[0] = releaseCalls[0] + 1
+      true
+    },
+  }
+  let state = outbound_state(outbound_state_slot(key))
+  state.in_flight = 1
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, 6000000UL, stores))
+    }),
+    "OUTBOUND_BULKHEAD_FULL",
+  )
+  assert_eq(releaseCalls[0], 1)
+  assert_eq(state.in_flight, 1)
+  state.in_flight = 0
+  // Shared circuit storage failure fails closed without consuming the bulkhead.
+  let down : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: (_, _) => "OUTBOUND_GUARD_UNAVAILABLE",
+    circuit_report: (_, _, _, _, _) => false,
+    circuit_release: _ => false,
+  }
+  assert_eq(
+    outbound_guard_test_error(() => {
+      ignore(outbound_enter_with_stores(key, 6000001UL, down))
+    }),
+    "OUTBOUND_GUARD_UNAVAILABLE",
+  )
+  match outbound_states.get(key) {
+    Some(row) => {
+      assert_eq(row.shared_unavailable, 1UL)
+      assert_eq(row.in_flight, 0)
+      assert_eq(row.failures, 0)
+      assert_eq(row.circuit_rejections, 0UL)
+    }
+    None => fail("expected shared circuit state")
+  }
+  // Report failures are counted locally without losing the call result.
+  let okStores : OutboundStores = {
+    quota: (_, _, _) => "",
+    circuit_admit: (_, _) => "",
+    circuit_report: (_, _, _, _, _) => false,
+    circuit_release: _ => true,
+  }
+  let ticket = outbound_enter_with_stores(key, 6000002UL, okStores)
+  outbound_exit_with_stores(ticket, true, 6000002UL, okStores)
+  match outbound_states.get(key) {
+    Some(row) => {
+      assert_eq(row.shared_write_failures, 1UL)
+      assert_eq(row.in_flight, 0)
+      assert_eq(row.succeeded, 1UL)
+    }
+    None => fail("expected shared write failure state")
+  }
+  let snapshot = outbound_guard_snapshot()
+  assert_true(flag(get(snapshot, "config"), "sharedCircuit"))
+  assert_eq(n(snapshot, "sharedWriteFailures"), 1)
+  outbound_states.clear()
+  outbound_guard_test_restore(saved)
+}
+///|
+/// Test-only entry helper that supplies a shared quota store and keeps the
+/// circuit stores inert (local circuit semantics remain in effect).
+fn outbound_enter_with_shared(
+  key : String,
+  now_ms : UInt64,
+  shared_quota : (String, UInt64, Int32) -> String,
+) -> OutboundTicket raise {
+  outbound_enter_with_stores(
+    key,
+    now_ms,
+    {
+      quota: shared_quota,
+      circuit_admit: (_, _) => "",
+      circuit_report: (_, _, _, _, _) => true,
+      circuit_release: _ => true,
+    },
+  )
 }
