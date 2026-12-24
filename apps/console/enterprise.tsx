@@ -320,19 +320,54 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
   </div>;
 }
 
+const hostLikeScope = (code: string) => /(?:\d{1,3}\.){3}\d{1,3}|:\d{2,5}(?:\.|\/|$)/.test(code);
+const safeScopeLabel = (me: Actor, code: string) => hostLikeScope(code) ? "T100 业务接口权限" : scopeLabel(me, code);
+
+function RolePermissionOverview({ row, me, catalog }: { row: any; me: Actor; catalog: { services: any[]; interfaces: any[] } }) {
+  const serviceNames = new Map(catalog.services.map((service: any) => [service.id, service.name]));
+  const interfaceMeta = new Map(catalog.interfaces.map((item: any) => [item.scope, { ...item, serviceName: serviceNames.get(item.service_id) || "业务服务" }]));
+  const describe = (code: string) => {
+    const meta: any = interfaceMeta.get(code);
+    return {
+      code,
+      name: meta?.name || safeScopeLabel(me, code),
+      serviceName: meta?.serviceName || (hostLikeScope(code) ? "T100 服务" : "平台通用能力"),
+      module: meta?.module || (hostLikeScope(code) ? "历史扫描接口" : "基础权限"),
+      action: meta?.action === "read" ? "只读" : meta?.action === "write" ? "写入预检" : "业务权限",
+    };
+  };
+  const items = row.scopes.map(describe);
+  const groups = Object.values(items.reduce((result: Record<string, any>, item: any) => {
+    const key = `${item.serviceName} / ${item.module}`;
+    if (!result[key]) result[key] = { serviceName: item.serviceName, module: item.module, items: [] };
+    result[key].items.push(item);
+    return result;
+  }, {}));
+  return <div className="role-permission-overview">
+    <div className="permission-summary-line"><span><strong>{items.length}</strong> 项允许权限</span><span>{groups.length} 个业务分组</span>{row.denied.length > 0 && <span className="permission-denied-summary">显式拒绝 {row.denied.length} 项</span>}</div>
+    <div className="permission-group-list">{groups.slice(0, 4).map((group: any) => <span className="permission-group-chip" key={`${group.serviceName}-${group.module}`}><span>{group.serviceName} · {group.module}</span><b>{group.items.length}</b></span>)}{groups.length > 4 && <span className="permission-group-chip">+ {groups.length - 4} 个分组</span>}</div>
+    <details className="permission-details"><summary>查看业务权限明细</summary><div className="permission-group-details">{groups.map((group: any) => <section key={`${group.serviceName}-${group.module}`}><h4>{group.serviceName}<small>{group.module}</small></h4>{group.items.map((item: any) => <div className="permission-item" key={item.code}><span>{item.name}</span><small>{item.action}</small></div>)}</section>)}</div></details>
+    <details className="permission-technical-details"><summary>技术编码（高级）</summary><div className="permission-technical-list">{items.map((item: any) => <code key={item.code}>{item.code}</code>)}{row.denied.map((code: string) => <code key={`denied-${code}`}>拒绝：{code}</code>)}</div></details>
+  </div>;
+}
+
 function OrgPage({ api, me }: { api: Api; me: Actor }) {
   const [data, setData] = useState<any>({ roles: [], assignments: [] });
+  const [catalog, setCatalog] = useState<any>({ services: [], interfaces: [] });
   const [changes, setChanges] = useState<any[]>([]);
   const [section, setSection] = useState<"roles" | "members" | "changes">("roles");
   const [role, setRole] = useState<any>();
   const [assignment, setAssignment] = useState<any>({ subject: "sales", department: me.department, roleId: "" });
   const { error, notice, busy, run, setError } = useFeedback();
   const { confirmation, confirmAction, closeConfirmation } = useConfirmation(run);
-  const scopeName = (code: string) => scopeLabel(me, code);
   const load = async () => {
     const [roleData, changeRows] = await Promise.all([api("org/roles"), api("org/changes")]);
     setData(roleData);
     setChanges(changeRows);
+    if (me.rights.includes("catalog")) {
+      try { setCatalog(await api("integration/catalog")); }
+      catch { setCatalog({ services: [], interfaces: [] }); }
+    }
   };
   useEffect(() => { void load().catch(e => setError(e)); }, []);
   const changeLabel = (action: string) => ({
@@ -349,7 +384,7 @@ function OrgPage({ api, me }: { api: Api; me: Actor }) {
       <button role="tab" tabIndex={section === "changes" ? 0 : -1} aria-selected={section === "changes"} className={section === "changes" ? "active" : ""} onClick={() => setSection("changes")}><Clock3 />变更记录 <span>{changes.length}</span></button>
     </div>
     <FeedbackNotice error={role ? "" : error} notice={notice} busy={busy} />
-    {section === "roles" && <section className="enterprise-grid">{data.roles.map((row: any) => <article className="enterprise-card" key={row.id}><div className="entity-head"><span className="entity-icon"><Building2 /></span><div><strong>{row.name}</strong><small title={row.id}>角色层级 {row.level}{row.parent_id ? ` · 继承 ${data.roles.find((parent: any) => parent.id === row.parent_id)?.name || row.parent_id}` : " · 基础角色"}</small></div><span className="badge green">{label(row.status)}</span></div><div className="entity-meta">{row.scopes.map((scope: string) => <span className="scope-chip" key={scope}>{scopeName(scope)}</span>)}</div>{row.denied.length > 0 && <p>显式拒绝：{row.denied.map(scopeName).join("、")}</p>}<div className="entity-actions"><button onClick={() => setRole({ ...row, parentId: row.parent_id || "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除角色", "仅当没有成员或其他角色引用时才允许删除。相关授权版本会同步更新。", async () => { await api("org/roles/delete", { id: row.id }); await load(); })}>删除</button></div></article>)}</section>}
+    {section === "roles" && <section className="enterprise-grid">{data.roles.map((row: any) => <article className="enterprise-card role-card" key={row.id}><div className="entity-head"><span className="entity-icon"><Building2 /></span><div><strong>{row.name}</strong><small title={row.id}>角色层级 {row.level}{row.parent_id ? ` · 继承 ${data.roles.find((parent: any) => parent.id === row.parent_id)?.name || row.parent_id}` : " · 基础角色"}</small></div><span className="badge green">{label(row.status)}</span></div><RolePermissionOverview row={row} me={me} catalog={catalog} /><div className="entity-actions"><button onClick={() => setRole({ ...row, parentId: row.parent_id || "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除角色", "仅当没有成员或其他角色引用时才允许删除。相关授权版本会同步更新。", async () => { await api("org/roles/delete", { id: row.id }); await load(); })}>删除</button></div></article>)}</section>}
     {section === "members" && <>
       <div className="model-security-note"><ShieldCheck /><span>部门负责人只能调整本部门成员，且只能授予自身被允许委派的权限。</span></div>
       <section className="assignment-panel"><h3>部门人员授权</h3><div className="form-grid three"><label>人员<select value={assignment.subject} onChange={e => setAssignment({ ...assignment, subject: e.target.value })}><option value="sales">业务员（sales）</option><option value="finance">审批员（finance）</option><option value="admin">系统管理员（admin）</option></select></label><label>部门<select value={assignment.department} onChange={e => setAssignment({ ...assignment, department: e.target.value })}><option value="sales-east">华东销售部（sales-east）</option>{assignment.department !== "sales-east" && <option value={assignment.department}>{assignment.department}</option>}</select></label><label>角色<select value={assignment.roleId} onChange={e => setAssignment({ ...assignment, roleId: e.target.value })}><option value="">请选择</option>{data.roles.map((row: any) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label></div><button className="primary" disabled={!assignment.roleId} onClick={() => run(async () => { await api("org/assignments/save", assignment); await load(); })}><Save />保存授权</button></section>

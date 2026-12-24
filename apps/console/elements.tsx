@@ -407,23 +407,25 @@ export function Modal({
         </div>
         {children}
         {pendingClose && (
-          <div className="modalConfirm" role="alertdialog" aria-modal="true" aria-labelledby="modal-confirm-title">
-            <h3 id="modal-confirm-title">放弃未保存的修改？</h3>
-            <p>当前表单有未保存内容，关闭后将无法恢复。</p>
-            <div className="actions end">
-              <button ref={continueRef} type="button" onClick={() => setPendingClose(false)}>
-                继续编辑
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() => {
-                  setPendingClose(false);
-                  close();
-                }}
-              >
-                放弃修改
-              </button>
+          <div className="unsaved-confirm-backdrop">
+            <div className="modalConfirm" role="alertdialog" aria-modal="true" aria-labelledby="modal-confirm-title">
+              <h3 id="modal-confirm-title">放弃未保存的修改？</h3>
+              <p>当前表单有未保存内容，关闭后将无法恢复。</p>
+              <div className="actions end">
+                <button ref={continueRef} type="button" onClick={() => setPendingClose(false)}>
+                  继续编辑
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    setPendingClose(false);
+                    close();
+                  }}
+                >
+                  放弃修改
+                </button>
+              </div>
             </div>
           </div>
         )}

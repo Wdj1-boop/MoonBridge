@@ -524,7 +524,19 @@ fn chat(a : Json, conversationId : String, b : Json) -> Json raise {
   } else if !attachments.is_empty() && plannerMode == "rules" {
     "已接收并保存本次附件，文档文本也已完成解析；但当前没有可用模型完成附件语义分析或图片理解。请联系系统管理员启用支持相应内容的默认模型后重试。"
   } else if !knowledge.is_empty() {
-    "当前未调用大模型，以下仅为权限内知识检索结果：" + knowledge.map(document => "【" + s(document, "title") + "】" + s(document, "content")).join("；")
+    let configured = if modelQuestion {
+      flag(modelStatus, "enabled")
+    } else {
+      try { flag(model_config_view(a, false), "enabled") } catch { _ => false }
+    }
+    let reason = if !allowed(a, "model") {
+      "当前账号没有模型调用权限，请联系部门负责人或系统管理员授权。"
+    } else if configured {
+      "本次模型服务未能返回有效任务计划，已降级为本地知识检索。请稍后重试；若连续出现，请联系部门负责人或系统管理员检查模型服务。"
+    } else {
+      "当前未启用大模型，以下仅为权限内知识检索结果。请联系系统管理员启用默认模型。"
+    }
+    reason + knowledge.map(document => "【" + s(document, "title") + "】" + s(document, "content")).join("；")
   } else {
     "请补充完整的业务对象和查询条件，例如客户编号、统计月份以及订单、出货或毛利指标。需要自由对话时，请联系系统管理员配置默认模型。"
   }

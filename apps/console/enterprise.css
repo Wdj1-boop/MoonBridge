@@ -15,6 +15,29 @@
 .entity-actions svg { width: 14px; }
 .entity-meta { display: flex; flex-wrap: wrap; gap: 7px 12px; margin-top: 13px; color: var(--muted); font-size: 10px; }
 .scope-chip { display: inline-flex; padding: 4px 7px; color: #b8c5ff; background: rgba(117, 104, 234, .11); border-radius: 6px; font-size: 10px; }
+
+.role-card { align-self: start; }
+.role-permission-overview { display: grid; gap: 12px; margin-top: 14px; }
+.permission-summary-line { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 14px; color: var(--muted); font-size: 11px; }
+.permission-summary-line strong { color: var(--text); font-size: 18px; font-weight: 650; }
+.permission-denied-summary { color: #f2c178; }
+.permission-group-list { display: flex; flex-wrap: wrap; gap: 7px; }
+.permission-group-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 6px 9px; color: var(--soft); background: rgba(117, 104, 234, .09); border: 1px solid rgba(117, 104, 234, .18); border-radius: 7px; font-size: 11px; }
+.permission-group-chip b { color: var(--mint); font-weight: 600; }
+.permission-details, .permission-technical-details { padding-top: 10px; border-top: 1px solid var(--line); }
+.permission-details summary, .permission-technical-details summary { cursor: pointer; color: var(--soft); font-size: 11px; }
+.permission-group-details { display: grid; gap: 13px; margin-top: 12px; }
+.permission-group-details section { display: grid; gap: 6px; }
+.permission-group-details h4 { margin: 0; color: var(--text); font-size: 11px; font-weight: 600; }
+.permission-group-details h4 small { margin-left: 8px; color: var(--muted); font-weight: 400; }
+.permission-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 8px; background: rgba(255, 255, 255, .025); border-radius: 6px; color: var(--soft); font-size: 11px; }
+.permission-item small { flex: none; color: var(--muted); }
+.permission-technical-list { display: grid; gap: 5px; margin-top: 10px; }
+.permission-technical-list code { display: block; overflow-wrap: anywhere; color: var(--muted); font-size: 10px; }
+@media (max-width: 680px) {
+  .permission-item { align-items: flex-start; flex-direction: column; gap: 3px; }
+}
+
 .compact-list { display: grid; gap: 0; margin-top: 14px; }
 .compact-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
 .compact-row > div:first-child { display: grid; gap: 5px; min-width: 0; }

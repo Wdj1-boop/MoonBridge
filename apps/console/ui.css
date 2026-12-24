@@ -2248,9 +2248,17 @@ dialog.drawer:has(.attachment-preview.document) { inset: 0 0 0 auto; width: min(
 }
 
 /* Phase 1 UI review fixes: unsaved modal guard, chat draft recovery, mobile assistant layout */
-.modalConfirm { position: sticky; bottom: 0; display: grid; gap: 10px; margin: 18px -22px -22px; padding: 16px 22px; background: var(--surface-raised); border-top: 1px solid rgba(242, 189, 102, .35); z-index: 3; }
-.modalConfirm h3 { margin: 0; font-size: 15px; }
-.modalConfirm p { margin: 0; color: var(--muted); font-size: 12px; }
+.unsaved-confirm-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgba(3, 9, 20, .72); backdrop-filter: blur(6px); }
+.modalConfirm { display: grid; gap: 12px; width: min(440px, 100%); margin: 0; padding: 24px; background: var(--surface-raised); border: 1px solid rgba(242, 189, 102, .45); border-radius: 16px; box-shadow: 0 24px 80px rgba(0, 0, 0, .45); }
+.modalConfirm h3 { margin: 0; font-size: 17px; }
+.modalConfirm p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.modalConfirm .actions { margin-top: 6px; }
+@media (max-width: 680px) {
+  .unsaved-confirm-backdrop { padding: 16px; }
+  .modalConfirm { padding: 20px; }
+  .modalConfirm .actions { flex-direction: column-reverse; }
+  .modalConfirm .actions button { width: 100%; }
+}
 .assistant-failure { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 22px 12px; padding: 11px 13px; color: #ffd7d7; background: rgba(234, 106, 121, .09); border: 1px solid rgba(234, 106, 121, .28); border-radius: 8px; flex-wrap: wrap; }
 .assistant-failure > div:first-child { display: grid; gap: 3px; min-width: 0; }
 .assistant-failure strong { font-size: 12px; }
