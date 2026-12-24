@@ -161,7 +161,7 @@ const erp = http.createServer(async (req, res) => {
       externalRef: "erp-" + version,
     };
     receipts.set(p.commandId, receipt);
-    if (mode === "crash") for (const w of workers) w.kill();
+    if (mode === "crash") for (const w of workers) w.kill("SIGKILL");
     if (["lost", "unproven", "crash"].includes(mode))
       return req.socket.destroy();
     return send(receipt);
