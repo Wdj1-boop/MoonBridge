@@ -238,16 +238,18 @@ moon run --target native apps/backup-drill -- --root .
 
 ## 连接器 SDK 离线契约校验
 
-`connector-sdk` 是发布包内经 CI 构建与单测的原生离线工具，用同一契约规则校验 `moonbridge.service-import/v1` 连接器/接口导入文档，不连接数据库、网络或模型，也不读取业务凭据。它复用 `catalog/` 的接口语义规划校验，并镜像后端导入与接口登记检查（服务字段、鉴权类型、接口数量与重复 id、方法/路径/动作/scope、requestSchema 结构、required 映射、响应部门字段、accessPolicy、编排步骤引用与 inputTemplate）。
+`connector-sdk` 是发布包内经 CI 构建与单测的原生离线工具，用同一契约规则校验或脚手架生成 `moonbridge.service-import/v1` 连接器/接口导入文档，不连接数据库、网络或模型，也不读取业务凭据。它复用 `catalog/` 的接口语义规划校验，并镜像后端导入与接口登记检查（服务字段、鉴权类型、接口数量与重复 id、方法/路径/动作/scope、requestSchema 结构、required 映射、响应部门字段、accessPolicy、编排步骤引用与 inputTemplate）。
 
 ```powershell
 .\connector-sdk.exe validate .\service-import.json [--mode production|test]
+.\connector-sdk.exe scaffold .\manifest.json .\service-import.json [--mode production|test]
 ```
 
-- 工具只向标准输出打印一行 JSON 报告（`moonbridge-connector-sdk-report/1`），包含 `verify`（`PASS`/`FAIL`）、`sourceDigest`、服务/接口/编排摘要、`summary` 与带 `path`/`code`/`message` 的 `errors`/`warnings`；退出码 0 表示通过，1 表示存在阻断错误或输入非法。
+- 工具只向标准输出打印一行 JSON 报告（`moonbridge-connector-sdk-report/1`），包含 `verify`（`PASS`/`FAIL`）、`sourceDigest`、服务/接口/编排摘要、`summary` 与带 `path`/`code`/`message` 的 `errors`/`warnings`；退出码 0 表示通过，1 表示存在阻断错误或输入非法。`scaffold` 额外返回 `manifestFormat` 与 `documentDigest`，成功时把完整导入文档写入第三个参数指定的文件（目标文件不得已存在，也不会把未通过校验的文档写入磁盘）。
+- `scaffold` 接收紧凑清单 `moonbridge.connector-manifest/v1`：`service` 需要 `name`/`baseUrl`，可选 `authType`（默认 `none`）与 `description`（默认空）；`interfaces` 需要 `id`、`module`、`capability`、`name`、`method`、`path`、`action`，可选 `description`（默认空）、`scope`（默认 `<id>.<action>`）、`requestSchema`（默认闭合空对象 Schema）、`departmentField`（read 接口必须显式提供，不自动猜测）、`roles`（默认 `["employee"]`，仅 employee/manager 角色模板，不会自动授权给全体员工）与 `semantic`（写入 `responseMapping.semantic` 并复用 `catalog/` 校验）；可选 `orchestration` 缺少时生成名为 `<服务名>任务` 的空编排。生成文档会立即用与 `validate` 相同的规则校验，通过后才可用现有导入预览、复核与发布流程提交。
 - 默认 `production` 模式要求服务 `baseUrl` 为不含账号密码、查询串或片段的 HTTPS 地址，并拒绝回环、链路本地与云元数据目标；`--mode test` 额外允许带显式端口的回环 HTTP 夹具。该静态校验是后端出站 DNS 解析与地址钉扎的前置检查，最终网络策略仍以后端执行为准。
 - 结构问题使用与后端导入/接口登记一致的错误码（如 `IMPORT_SCHEMA_VERSION`、`SERVICE_URL_INVALID`、`SERVICE_AUTH_INVALID`、`IMPORT_INTERFACE_LIMIT`、`IMPORT_INTERFACE_DUPLICATE`、`METHOD_INVALID`、`INTERFACE_PATH_INVALID`、`ACTION_INVALID`、`IMPORT_SCOPE_INVALID`、`CONTRACT_INVALID`、`CONTRACT_REQUIRED_MAPPING`、`IMPORT_ROLE_INVALID`、`IMPORT_STEP_LIMIT`、`IMPORT_STEP_INVALID`、`UNEXPECTED_FIELDS` 与 `SEMANTIC_*`）；SDK 额外对未知引用、重复策略、缺失字段、无效 Schema 关键字与深度超过 12 层的请求 Schema 失败关闭。警告（如 `ADDITIONAL_PROPERTIES_IGNORED`、`EMPTY_ROLE_POLICY`、`INPUT_TEMPLATE_UNKNOWN_FIELD`、`INPUT_TEMPLATE_MISSING_REQUIRED`、`INPUT_TEMPLATE_TYPE_MISMATCH`）不阻断，但应在上传前修复。
-- 工具不会自动创建或发布服务。校验通过后仍需在管理员控制台按现有导入预览、复核与发布流程提交，并遵守 mock/测试环境的真实接入验收要求。该 CLI 是连接器 SDK 的离线契约校验部分，脚手架生成与真实环境端到端迁移验收仍需在目标环境完成。
+- 工具不会自动创建或发布服务。校验通过后仍需在管理员控制台按现有导入预览、复核与发布流程提交，并遵守 mock/测试环境的真实接入验收要求。该 CLI 是连接器 SDK 的离线契约校验与脚手架生成部分，真实环境端到端迁移验收仍需在目标环境完成。
 
 ## 本次交付边界与恢复说明
 

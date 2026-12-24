@@ -6,7 +6,11 @@ import {
 }
 
 // Values
+pub fn connector_manifest_format() -> String
+
 pub fn connector_report_format() -> String
+
+pub fn scaffold_service_import(@json.Json, mode? : String, source_digest? : String) -> @json.Json
 
 pub fn validate_service_import(@json.Json, mode? : String, source_digest? : String) -> @json.Json
 

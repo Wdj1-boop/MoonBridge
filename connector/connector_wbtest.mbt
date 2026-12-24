@@ -529,3 +529,231 @@ test "connector report is deterministic and fails closed on malformed input" {
   assert_eq(codes[0], "UNEXPECTED_FIELDS")
   assert_true(first.contains("document.alpha") && first.contains("document.zeta"))
 }
+
+///|
+fn cw_manifest() -> Json {
+  {
+    "schemaVersion": "moonbridge.connector-manifest/v1",
+    "service": {
+      "name": "示例 ERP",
+      "baseUrl": "https://erp.example.com",
+    },
+    "interfaces": [
+      {
+        "id": "erp.customer.orders",
+        "module": "客户",
+        "capability": "客户经营",
+        "name": "客户订单查询",
+        "method": "POST",
+        "path": "/orders/query",
+        "action": "read",
+        "departmentField": "department",
+        "semantic": {
+          "entity": "customer",
+          "operation": "query",
+          "keywords": ["客户"],
+          "metrics": [
+            {
+              "code": "order_count",
+              "label": "订单数",
+              "keywords": ["订单"],
+              "unit": "笔",
+              "kind": "count",
+            },
+          ],
+        },
+      },
+      {
+        "id": "erp.customer.note",
+        "module": "客户",
+        "capability": "客户经营",
+        "name": "客户备注更新",
+        "description": "更新客户备注",
+        "method": "POST",
+        "path": "/notes/update",
+        "action": "write",
+        "scope": "erp.customer.note.write",
+        "roles": ["manager"],
+      },
+    ],
+  }
+}
+
+///|
+test "connector manifest scaffold fills defaults and validates the document" {
+  assert_eq(connector_manifest_format(), "moonbridge.connector-manifest/v1")
+  let report = scaffold_service_import(
+    cw_manifest(),
+    source_digest="manifest-digest",
+  )
+  assert_eq(cw_text(report, "verify"), "PASS")
+  assert_eq(cw_text(report, "format"), "moonbridge-connector-sdk-report/1")
+  assert_eq(cw_text(report, "manifestFormat"), "moonbridge.connector-manifest/v1")
+  assert_eq(cw_text(report, "sourceDigest"), "manifest-digest")
+  assert_eq(cw_text(report, "documentDigest").length(), 64)
+  let document = cw_get(report, "document")
+  assert_eq(cw_text(document, "schemaVersion"), "moonbridge.service-import/v1")
+  assert_eq(cw_text(cw_get(document, "service"), "authType"), "none")
+  assert_eq(cw_text(cw_get(document, "service"), "description"), "")
+  let interfaces = cw_array(cw_get(document, "interfaces"))
+  assert_eq(interfaces.length(), 2)
+  let read = interfaces[0]
+  assert_eq(cw_text(read, "scope"), "erp.customer.orders.read")
+  assert_eq(cw_text(read, "description"), "")
+  let read_schema = cw_get(read, "requestSchema")
+  assert_eq(cw_text(read_schema, "type"), "object")
+  assert_true(
+    cw_get(read_schema, "properties") is Json::Object(props) &&
+    props.is_empty(),
+  )
+  assert_eq(cw_get(read_schema, "additionalProperties"), Json::boolean(false))
+  assert_eq(
+    cw_text(cw_get(read, "responseMapping"), "departmentField"),
+    "department",
+  )
+  assert_eq(
+    cw_text(cw_get(cw_get(read, "responseMapping"), "semantic"), "entity"),
+    "customer",
+  )
+  let write = interfaces[1]
+  assert_eq(cw_text(write, "scope"), "erp.customer.note.write")
+  assert_eq(cw_text(cw_get(write, "responseMapping"), "departmentField"), "")
+  let policies = cw_array(cw_get(document, "accessPolicy"))
+  assert_eq(policies.length(), 2)
+  assert_eq(cw_text(policies[0], "interfaceId"), "erp.customer.orders")
+  let first_roles = cw_array(cw_get(policies[0], "roles"))
+  assert_eq(first_roles.length(), 1)
+  assert_eq(first_roles[0], Json::string("employee"))
+  assert_eq(cw_text(policies[1], "interfaceId"), "erp.customer.note")
+  let orchestration = cw_get(document, "orchestration")
+  assert_eq(cw_text(orchestration, "name"), "示例 ERP任务")
+  assert_eq(cw_array(cw_get(orchestration, "steps")).length(), 0)
+  assert_eq(cw_text(validate_service_import(document), "verify"), "PASS")
+  assert_eq(
+    scaffold_service_import(cw_manifest()).stringify(),
+    scaffold_service_import(cw_manifest()).stringify(),
+  )
+}
+
+///|
+test "connector manifest scaffold rejects invalid input without leaking secrets" {
+  let bad_root = scaffold_service_import(Json::array([]))
+  assert_true(cw_has_code(bad_root, "errors", "MANIFEST_DOCUMENT_INVALID"))
+  assert_eq(bad_root.stringify().contains("\"document\""), false)
+  let bad_schema = cw_patch_object(cw_manifest(), [
+    ("schemaVersion", Json::string("moonbridge.connector-manifest/v2")),
+  ])
+  assert_true(
+    cw_has_code(
+      scaffold_service_import(bad_schema),
+      "errors",
+      "MANIFEST_SCHEMA_VERSION",
+    ),
+  )
+  let unknown_root = cw_patch_object(cw_manifest(), [
+    ("extra", Json::string("not-allowed")),
+  ])
+  let unknown_root_report = scaffold_service_import(unknown_root)
+  assert_true(cw_has_code(unknown_root_report, "errors", "UNEXPECTED_FIELDS"))
+  assert_true(unknown_root_report.stringify().contains("manifest.extra"))
+
+  let missing_department_root = cw_object(cw_manifest())
+  match missing_department_root.get("interfaces") {
+    Some(Json::Array(items)) => {
+      let rows : Array[Json] = []
+      for i in 0..<items.length() {
+        if i == 0 {
+          let row = cw_object(items[i])
+          let next : Map[String, Json] = Map([])
+          for key, value in row {
+            if key != "departmentField" {
+              next[key] = value
+            }
+          }
+          rows.push(Json::object(next))
+        } else {
+          rows.push(items[i])
+        }
+      }
+      missing_department_root["interfaces"] = Json::array(rows)
+    }
+    _ => ()
+  }
+  let missing = scaffold_service_import(Json::object(missing_department_root))
+  assert_true(cw_has_code(missing, "errors", "DEPARTMENT_FIELD_REQUIRED"))
+
+  let bad_roles = cw_patch_interface(cw_manifest(), 1, [
+    ("roles", Json::array([Json::string("admin")])),
+  ])
+  assert_true(
+    cw_has_code(
+      scaffold_service_import(bad_roles),
+      "errors",
+      "IMPORT_ROLE_INVALID",
+    ),
+  )
+  let empty_roles = cw_patch_interface(cw_manifest(), 0, [
+    ("roles", Json::array([])),
+  ])
+  let empty_roles_report = scaffold_service_import(empty_roles)
+  assert_eq(cw_text(empty_roles_report, "verify"), "PASS")
+  assert_true(cw_has_code(empty_roles_report, "warnings", "EMPTY_ROLE_POLICY"))
+
+  let bad_orchestration = cw_patch_object(cw_manifest(), [
+    ("orchestration", Json::string("invalid")),
+  ])
+  assert_true(
+    cw_has_code(
+      scaffold_service_import(bad_orchestration),
+      "errors",
+      "IMPORT_ORCHESTRATION_INVALID",
+    ),
+  )
+  let custom_orchestration = cw_patch_object(cw_manifest(), [
+    (
+      "orchestration",
+      {
+        "name": "批量处理",
+        "steps": [{ "interfaceId": "erp.customer.orders" }],
+      },
+    ),
+  ])
+  let custom_report = scaffold_service_import(custom_orchestration)
+  assert_eq(cw_text(custom_report, "verify"), "PASS")
+  let custom_doc = cw_get(custom_report, "document")
+  let custom_orth = cw_get(custom_doc, "orchestration")
+  assert_eq(cw_text(custom_orth, "description"), "")
+  let custom_steps = cw_array(cw_get(custom_orth, "steps"))
+  assert_eq(custom_steps.length(), 1)
+  assert_eq(cw_text(custom_steps[0], "inputTemplate"), "")
+  assert_true(
+    cw_get(custom_steps[0], "inputTemplate") is Json::Object(step_input) &&
+    step_input.is_empty(),
+  )
+
+  let loopback = cw_patch_service(cw_manifest(), [
+    ("baseUrl", Json::string("http://127.0.0.1:8080")),
+  ])
+  let loopback_report = scaffold_service_import(loopback)
+  assert_true(cw_has_code(loopback_report, "errors", "SERVICE_URL_INVALID"))
+  assert_eq(loopback_report.stringify().contains("\"document\""), false)
+  assert_eq(
+    cw_text(scaffold_service_import(loopback, mode="test"), "verify"),
+    "PASS",
+  )
+  let credentialed = cw_patch_service(cw_manifest(), [
+    ("baseUrl", Json::string("https://user:secret-token@erp.example.com")),
+  ])
+  let credentialed_report = scaffold_service_import(credentialed)
+  assert_true(
+    cw_has_code(credentialed_report, "errors", "SERVICE_URL_INVALID"),
+  )
+  assert_eq(credentialed_report.stringify().contains("secret-token"), false)
+  assert_true(
+    cw_has_code(
+      scaffold_service_import(cw_manifest(), mode="staging"),
+      "errors",
+      "SDK_MODE_INVALID",
+    ),
+  )
+}

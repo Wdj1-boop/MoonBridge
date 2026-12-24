@@ -17,6 +17,10 @@ import {
   "moonbitlang/core/async/socket",
 }
 
+import {
+  "moonbridge/core/connector",
+} for "wbtest"
+
 supported_targets = "-all+native"
 
 options(

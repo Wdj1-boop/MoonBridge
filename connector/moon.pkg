@@ -1,4 +1,6 @@
 import {
   "moonbitlang/core/json",
+  "moonbitlang/core/encoding/utf8",
+  "moonbridge/core/kernel",
   "moonbridge/core/catalog",
 }

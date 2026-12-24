@@ -95,3 +95,137 @@ async test "connector-sdk validate handles valid and invalid fixtures" {
   assert_eq(@connector.connector_report_format(), "moonbridge-connector-sdk-report/1")
   @fs.remove(dir, recursive=true, allow_missing=true)
 }
+
+///|
+fn csd_manifest_text() -> String {
+  let manifest : Json = {
+    "schemaVersion": "moonbridge.connector-manifest/v1",
+    "service": {
+      "name": "示例 ERP",
+      "baseUrl": "https://erp.example.com",
+      "authType": "bearer",
+    },
+    "interfaces": [
+      {
+        "id": "erp.customer.orders",
+        "module": "客户",
+        "capability": "客户经营",
+        "name": "客户订单查询",
+        "method": "POST",
+        "path": "/orders/query",
+        "action": "read",
+        "departmentField": "department",
+      },
+    ],
+  }
+  manifest.stringify()
+}
+
+///|
+async test "connector-sdk scaffold writes a validated document and fails closed" {
+  let dir = @fs.tmpdir(prefix="connector-sdk-scaffold-")
+  let manifest = dir + "/manifest.json"
+  let output = dir + "/service-import.json"
+  @fs.write_text(manifest, csd_manifest_text())
+  assert_eq(run_scaffold(["connector-sdk", "scaffold", manifest, output]), 0)
+  let written = @fs.read_text(output)
+  let document = @json.parse(written, reject_duplicate_keys=true)
+  let validated : Json = @connector.validate_service_import(document)
+  assert_eq(
+    match validated {
+      Json::Object(map) =>
+        match map.get("verify") {
+          Some(Json::String(value)) => value
+          _ => ""
+        }
+      _ => ""
+    },
+    "PASS",
+  )
+  let document_map = match document {
+    Json::Object(map) => map
+    _ => fail("expected document object")
+  }
+  assert_eq(
+    match document_map.get("schemaVersion") {
+      Some(Json::String(value)) => value
+      _ => ""
+    },
+    "moonbridge.service-import/v1",
+  )
+  assert_eq(run_scaffold(["connector-sdk", "scaffold", manifest, output]), 1)
+  assert_eq(@fs.read_text(output), written)
+
+  let invalid_manifest = dir + "/invalid-manifest.json"
+  @fs.write_text(invalid_manifest, "{\"schemaVersion\":\"bad\"}")
+  let invalid_output = dir + "/invalid-output.json"
+  assert_eq(
+    run_scaffold([
+      "connector-sdk",
+      "scaffold",
+      invalid_manifest,
+      invalid_output,
+    ]),
+    1,
+  )
+  assert_false(@fs.exists(invalid_output))
+
+  let bad_json = dir + "/bad.json"
+  @fs.write_text(bad_json, "{not json")
+  assert_eq(
+    run_scaffold([
+      "connector-sdk",
+      "scaffold",
+      bad_json,
+      dir + "/bad-output.json",
+    ]),
+    1,
+  )
+  assert_false(@fs.exists(dir + "/bad-output.json"))
+  assert_eq(run_scaffold(["connector-sdk", "scaffold", manifest]), 1)
+  assert_eq(run_scaffold(["connector-sdk", "scaffold", manifest, manifest]), 1)
+  assert_eq(
+    run_scaffold([
+      "connector-sdk",
+      "scaffold",
+      manifest,
+      dir + "/mode.json",
+      "--mode",
+      "staging",
+    ]),
+    1,
+  )
+  assert_eq(
+    run_scaffold([
+      "connector-sdk",
+      "scaffold",
+      manifest,
+      dir + "/opt.json",
+      "--unknown",
+      "value",
+    ]),
+    1,
+  )
+  assert_eq(
+    run_scaffold([
+      "connector-sdk",
+      "scaffold",
+      dir + "/missing.json",
+      dir + "/missing-out.json",
+    ]),
+    1,
+  )
+  assert_false(@fs.exists(dir + "/missing-out.json"))
+  assert_eq(
+    run_scaffold([
+      "connector-sdk",
+      "scaffold",
+      manifest,
+      dir + "/test-mode.json",
+      "--mode",
+      "test",
+    ]),
+    0,
+  )
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
