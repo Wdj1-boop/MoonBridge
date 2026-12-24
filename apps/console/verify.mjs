@@ -795,6 +795,15 @@ try {
   console.log("Interface review and dependency-checked setup passed");
   if (process.env.UI_TEST)
     await (await import("./browser.mjs")).verify(base, users);
+  await api("org/roles/save", { id: "qa-extra-role", parentId: "", name: "QA extra scope", level: 1, scopes: ["qa.extra.scope"], denied: [], status: "active" }, "reviewer");
+  await api("org/assignments/save", { subject: "reviewer", department: "sales-east", roleId: "qa-extra-role" }, "reviewer");
+  let grantedScopes = (await db.query("select person_scopes from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
+  assert.ok(grantedScopes.includes("catalog") && grantedScopes.includes("qa.extra.scope"));
+  await api("org/assignments/delete", { subject: "reviewer", department: "sales-east" }, "reviewer");
+  grantedScopes = (await db.query("select person_scopes from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
+  assert.ok(grantedScopes.includes("catalog") && !grantedScopes.includes("qa.extra.scope"));
+  await api("org/roles/delete", { id: "qa-extra-role" }, "reviewer");
+  console.log("Role grants preserve base scopes and revoke cleanly");
   await db.query("insert into bridge.bindings(subject,department,client,agent,person_scopes,client_scopes,agent_scopes,valid_until) values('sales','other','console','',array[$1],array[$1],array[$1],now()+interval '2 hours')", [cap]);
   await db.query("delete from bridge.limits");
   const prodPort = port + 1,
