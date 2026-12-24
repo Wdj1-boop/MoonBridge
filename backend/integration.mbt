@@ -382,7 +382,16 @@ fn invoke_interface(req : @http.RequestHeader, input : Json) -> Json raise {
       need(a, s(row, "scope"))
       validate_interface_input(get(row, "request_schema"), get(input, "input"))
       if s(row, "action") == "write" {
-        return { "state": "PREVIEW_REQUIRED", "interfaceId": id, "input": get(input, "input"), "executed": false }
+        let operation = create_generic_write_operation(a, id, get(input, "input"))
+        return join(public_resource(operation), {
+          "state": "PREVIEW_REQUIRED",
+          "status": "PREVIEW_REQUIRED",
+          "interfaceId": id,
+          "input": get(input, "input"),
+          "executed": false,
+          "operationId": s(operation, "id"),
+          "operationState": s(operation, "state"),
+        })
       }
       let job = create_resource(
         a,
@@ -667,6 +676,10 @@ fn orchestration_error_text(reason : String) -> String {
     "DEPENDENCY_FAILED" => "前置步骤未成功，后续依赖步骤已停止"
     "UNRESOLVED_PARAMETER" => "步骤输入未能从上游输出解析，请检查接口语义与绑定配置"
     "BINDING_CONFLICT" => "步骤绑定字段与静态输入冲突"
+    "TARGET_BUSY" => "该业务对象有待核对或正在提交的写入，请先处理原申请"
+    "INTERFACE_CHANGED" => "接口或服务配置已变化，请重新发起"
+    "INTERFACE_UNAVAILABLE" => "接口或服务已停用，无法生成变更申请"
+    "UNSUPPORTED_WRITE" => "该接口不支持写入变更申请"
     _ => reason
   }
 }
@@ -706,7 +719,23 @@ async fn execute_orchestration(r : Json) -> Json {
       let resolved_input = resolve_orchestration_step_input(get(step, "input"), checkpoint, Json::object(shared))
       validate_interface_input(get(interface, "request_schema"), resolved_input)
       if s(interface, "action") == "write" {
-        ({ "state": "PREVIEW_REQUIRED", "executed": false, "input": resolved_input } : Json)
+        let operation = create_generic_write_operation(
+          a,
+          interfaceId,
+          resolved_input,
+          parent=s(r, "id"),
+          originRun=s(r, "id"),
+          originSeq=n(step, "seq"),
+        )
+        ({
+          "state": "PREVIEW_REQUIRED",
+          "executed": false,
+          "input": resolved_input,
+          "operationId": s(operation, "id"),
+          "operationState": s(operation, "state"),
+          "digest": s(operation, "digest"),
+          "expires": get(operation, "expires"),
+        } : Json)
       } else {
         invoke_registered(a, interfaceId, resolved_input)
       }
@@ -732,7 +761,7 @@ async fn execute_orchestration(r : Json) -> Json {
   }
   let state = if failed.is_empty() { "COMPLETED" } else if completed > 0 { "PARTIAL" } else { "FAILED" }
   let answer = if failed.is_empty() {
-    "已完成 " + completed.to_string() + " 个只读步骤" + (if previews > 0 { "，其中 " + previews.to_string() + " 个写操作仅生成预检，未执行" } else { "" }) + "。"
+    "已完成 " + completed.to_string() + " 个只读步骤" + (if previews > 0 { "，其中 " + previews.to_string() + " 个跨系统写操作已生成独立变更申请，待独立审批后提交，未执行外部写入" } else { "" }) + "。"
   } else {
     "已完成 " + completed.to_string() + " 个步骤，后续步骤已停止：" + orchestration_error_text(failed) + "。已完成结果已保留。"
   }
@@ -746,6 +775,237 @@ async fn execute_orchestration(r : Json) -> Json {
     @json.null
   }))
   { "status": state, "orchestrationId": runId, "sharedState": Json::object(shared), "answer": answer, "orchestrationError": failed }
+}
+
+///|
+/// Generic write interfaces have no generic before-value contract, so their
+/// preview records the exact interface snapshot and normalized input. The
+/// operation is always created as a PREVIEWED draft and still goes through the
+/// ordinary submit / independent approval / commit state machine.
+fn interface_write_target(row : Json, input : Json) -> String {
+  let semantic = get(get(row, "response_mapping"), "semantic")
+  let target_field = s(semantic, "targetField")
+  if !target_field.is_empty() {
+    let value = s(input, target_field)
+    if !value.trim().is_empty() && control_free(value) {
+      return value[:200].to_owned()
+    }
+  }
+  let schema = get(row, "request_schema")
+  for key in strings(get(schema, "required")) {
+    let value = s(input, key)
+    if !value.trim().is_empty() && control_free(value) {
+      return value[:200].to_owned()
+    }
+  }
+  "interface:" + s(row, "id")
+}
+
+///|
+fn interface_write_snapshot_matches(data : Json, row : Json) -> Bool {
+  s(data, "interfaceId") == s(row, "id") &&
+  s(data, "serviceId") == s(row, "service_id") &&
+  s(data, "baseUrl") == s(row, "base_url") &&
+  s(data, "authType") == s(row, "auth_type")
+}
+
+///|
+/// A generic write has no automatic look-up contract. Only an explicit 2xx
+/// response is treated as success; explicit client rejections are known not to
+/// have executed; everything else stays UNKNOWN and is handed to a human
+/// instead of replaying the request.
+fn classify_interface_write_response(
+  command : String,
+  status : Int32,
+  responseDigest : String,
+) -> Json {
+  if status >= 200 && status < 300 {
+    {
+      "outcome": "SUCCEEDED",
+      "externalRef": command,
+      "httpStatus": status,
+      "responseDigest": responseDigest,
+      "replayed": false,
+    }
+  } else if status >= 400 && status < 500 && status != 408 && status != 425 {
+    {
+      "outcome": "NOT_EXECUTED",
+      "externalRef": command,
+      "httpStatus": status,
+      "replayed": false,
+    }
+  } else {
+    { "outcome": "UNKNOWN", "httpStatus": status, "replayed": false }
+  }
+}
+
+///|
+fn generic_operation_busy(
+  department : String,
+  target : String,
+  excludeId : String,
+) -> Bool raise {
+  db(
+    "select to_jsonb(exists(select 1 from bridge.resources o where kind='operations' and coalesce(o.data->>'interfaceId','')<>'' and department=$1::jsonb->>'department' and target=$1::jsonb->>'target' and id<>nullif($1::jsonb->>'exclude','')::uuid and state in ('QUEUED','COMMITTING','UNKNOWN','MANUAL_REQUIRED')))",
+    args={ "department": department, "target": target, "exclude": excludeId },
+  ) == Json::boolean(true)
+}
+
+///|
+fn create_generic_write_operation(
+  a : Json,
+  interfaceId : String,
+  input : Json,
+  parent~ : String = "",
+  originRun~ : String = "",
+  originSeq~ : Int32 = 0,
+) -> Json raise {
+  console_only(a)
+  let row = db(
+    "select to_jsonb(i)||jsonb_build_object('base_url',s.base_url,'auth_type',s.auth_type) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active'",
+    args={ "id": interfaceId },
+  )
+  check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
+  check(s(row, "action") == "write", 422, "UNSUPPORTED_WRITE")
+  let scope = s(row, "scope")
+  need(a, scope)
+  validate_interface_input(get(row, "request_schema"), input)
+  if !originRun.is_empty() {
+    let existing = db(
+      "select to_jsonb(r) from bridge.resources r where kind='operations' and binding=($1::jsonb->>'binding')::uuid and capability=$1::jsonb->>'capability' and data->>'originRun'=$1::jsonb->>'originRun' and data->>'originSeq'=$1::jsonb->>'originSeq' order by created limit 1",
+      args={
+        "binding": s(a, "id"),
+        "capability": interfaceId,
+        "originRun": originRun,
+        "originSeq": originSeq.to_string(),
+      },
+    )
+    if existing != @json.null {
+      return existing
+    }
+  }
+  let cfg = settings()
+  enforce_control(cfg, "dryrun", interfaceId)
+  let d = definition(interfaceId)
+  let target = interface_write_target(row, input)
+  check(!generic_operation_busy(s(a, "department"), target, ""), 409, "TARGET_BUSY")
+  let data : Json = {
+    "input": input,
+    "interfaceId": interfaceId,
+    "serviceId": s(row, "service_id"),
+    "baseUrl": s(row, "base_url"),
+    "authType": s(row, "auth_type"),
+    "method": s(row, "method"),
+    "path": s(row, "path"),
+    "policy": n(cfg, "revision"),
+  }
+  let data = if !originRun.is_empty() {
+    join(data, { "originRun": originRun, "originSeq": originSeq })
+  } else {
+    data
+  }
+  let result : Json = {
+    "risk": "R2",
+    "interfaceId": interfaceId,
+    "interfaceName": s(row, "name"),
+    "method": s(row, "method"),
+    "path": s(row, "path"),
+    "input": input,
+    "previewOnly": true,
+  }
+  let expires = str(db("select to_jsonb(now()+interval '10 minutes')"))
+  let pseudo : Json = {
+    "binding": s(a, "id"),
+    "department": s(a, "department"),
+    "owner_name": s(a, "subject"),
+    "epoch": n(a, "epoch"),
+    "version": n(d, "version"),
+    "capability": interfaceId,
+    "target": target,
+    "expires": expires,
+  }
+  let digest = preview_digest(pseudo, data, result)
+  create_resource(
+    a,
+    d,
+    "operations",
+    "PREVIEWED",
+    target,
+    data,
+    scope=scope,
+    result=result,
+    digest=digest,
+    parent=parent,
+    expires=expires,
+  )
+}
+
+///|
+/// Executes one COMMITTING generic write interface exactly once. Any ambiguous
+/// outcome is reported as UNKNOWN and never resent by a later observation.
+async fn observe_interface_write(r : Json) -> Json {
+  let data = get(r, "data")
+  let command = s(r, "command")
+  let interfaceId = s(data, "interfaceId")
+  check(command != "" && !interfaceId.is_empty(), 409, "COMMAND_REQUIRED")
+  if s(r, "state") != "COMMITTING" {
+    return { "outcome": "UNKNOWN", "externalRef": command, "replayed": false }
+  }
+  let row = db(
+    "select to_jsonb(i)||jsonb_build_object('base_url',s.base_url,'auth_type',s.auth_type,'credential',case when s.credential_encrypted is null then '' else public.pgp_sym_decrypt(s.credential_encrypted,$1::jsonb->>'key') end) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active'",
+    args={ "id": interfaceId, "key": model_config_key() },
+  )
+  check(row != @json.null && s(row, "action") == "write", 409, "INTERFACE_UNAVAILABLE")
+  check(interface_write_snapshot_matches(data, row), 409, "INTERFACE_CHANGED")
+  let input = get(data, "input")
+  validate_interface_input(get(row, "request_schema"), input)
+  let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
+  let url = s(row, "base_url") + path
+  let token = s(row, "credential")
+  let response = try {
+    outbound_guarded("service", url, async fn() {
+      let proxy = outbound_proxy(OutboundService, url)
+      let conn = if s(row, "auth_type") == "bearer" {
+        @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={
+          "Content-Type": "application/json",
+          "Idempotency-Key": command,
+          "Authorization": "Bearer " + token,
+        }, proxy~)
+      } else {
+        @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={
+          "Content-Type": "application/json",
+          "Idempotency-Key": command,
+        }, proxy~)
+      }
+      defer conn.close()
+      if s(row, "method") == "POST" {
+        conn.write(@utf8.encode(transportBody.stringify()))
+      }
+      let reply = conn.end_request()
+      let buf = @buffer.Buffer()
+      while conn.read() is Some(part) {
+        check(
+          buf.length() + part.length() <= 1048576,
+          502,
+          "INTERFACE_RESPONSE_LIMIT",
+        )
+        buf.write_bytesview(part)
+      }
+      (reply.code, @utf8.decode(buf.to_bytes()))
+    })
+  } catch {
+    _ => (0, "")
+  }
+  let (status, body) = response
+  if status == 0 {
+    return { "outcome": "UNKNOWN", "externalRef": command, "replayed": false }
+  }
+  let digest = if status >= 200 && status < 300 {
+    hash({ "status": status, "body": body })
+  } else {
+    ""
+  }
+  classify_interface_write_response(command, status, digest)
 }
 
 ///|

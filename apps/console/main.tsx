@@ -1368,7 +1368,7 @@ function App() {
             {contextOpen && <Modal title="AI 运行与引用证据" close={closeContext}>
               <div className="assistant-context-modal">
                 <div className="context-summary"><div><small>当前模型</small><strong>{me.model?.usable ? me.model.defaultModel : "本地规则规划器"}</strong></div><div><small>会话消息</small><strong>{messages.length}</strong></div><div><small>知识引用</small><strong>{contextDocuments.length}</strong></div></div>
-                <section><h3>权限与运行边界</h3><p>当前部门：{departmentLabel(me.department)}。仅可调用当前员工与 Agent 交集权限内的知识、指标和接口，写操作只生成预检。</p><div className="context-capabilities">{caps.map(capability => <span className="scope-chip" key={capability.code}>{capability.name}</span>)}</div></section>
+                <section><h3>权限与运行边界</h3><p>当前部门：{departmentLabel(me.department)}。仅可调用当前员工与 Agent 交集权限内的知识、指标和接口，写操作生成独立审批申请，需审批后提交。</p><div className="context-capabilities">{caps.map(capability => <span className="scope-chip" key={capability.code}>{capability.name}</span>)}</div></section>
                 <section><h3>知识引用</h3>{contextDocuments.length ? contextDocuments.map(document => <details key={document.id}><summary>{document.title}</summary><p>{document.content}</p></details>) : <Empty title="当前会话暂无知识引用" />}</section>
                 <section><h3>近期上下文</h3><div className="context-message-list">{messages.slice(-6).map(message => <div key={message.id}><strong>{message.role === "user" ? "你" : "AI 助手"}</strong><p>{message.content}</p>{message.payload.run && <button className="ghost" onClick={() => { closeContext(); open(message.payload.run); }}>查看任务证据</button>}{message.payload.operation && <button className="ghost" onClick={() => { closeContext(); open(message.payload.operation); }}>查看预检差异</button>}</div>)}</div></section>
               </div>
@@ -1679,7 +1679,7 @@ function App() {
             {item.result?.error && (
               <p role="alert">{label(item.result.error)}</p>
             )}
-            {op && (
+            {op && item.capability === "crm.customer_note_update" && (
               <>
                 <div className="grid">
                   <section>
@@ -1696,9 +1696,37 @@ function App() {
                     ? "R3 沙箱双人审批"
                     : "R2 独立审批"}
                 </p>
-                {item.result.reason && <p>审批意见　{item.result.reason}</p>}
               </>
             )}
+            {op && item.capability !== "crm.customer_note_update" && (
+              <>
+                <div className="grid">
+                  <section>
+                    写接口
+                    <strong>
+                      {item.result?.interfaceName || item.capability}
+                    </strong>
+                  </section>
+                  <section>
+                    业务对象<strong>{item.target}</strong>
+                  </section>
+                </div>
+                <p>
+                  {item.result?.method || "POST"} {item.result?.path || ""} ·
+                  提交前请核对以下输入，审批通过后不可修改
+                </p>
+                <pre>
+                  {JSON.stringify(item.result?.input ?? item.input, null, 2)}
+                </pre>
+                <p>
+                  审批有效期至 {fmt(item.expires)} ·{" "}
+                  {item.result?.risk === "R3"
+                    ? "R3 沙箱双人审批"
+                    : "R2 独立审批"}
+                </p>
+              </>
+            )}
+            {op && item.result.reason && <p>审批意见　{item.result.reason}</p>}
             {["UNKNOWN", "MANUAL_REQUIRED"].includes(item.state) && (
               <p role="alert">
                 结果未确认，请勿重复提交。流水号 {item.command || "人工办理单"}

@@ -369,6 +369,9 @@ async fn prepare(r : Json) -> Json {
 
 ///|
 async fn observe(r : Json) -> Json {
+  if !s(get(r, "data"), "interfaceId").is_empty() {
+    return observe_interface_write(r)
+  }
   let intent = get(r, "data")
   let command = s(r, "command")
   let send = s(r, "state") == "COMMITTING"

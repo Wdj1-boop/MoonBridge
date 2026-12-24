@@ -394,6 +394,7 @@ fn create_resource(
   result~ : Json = @json.null,
   digest~ : String = "",
   parent~ : String = "",
+  expires~ : String = "",
 ) -> Json raise {
   if kind == "runs" {
     enforce_control(settings(), "task", "")
@@ -410,12 +411,13 @@ fn create_resource(
     "result": result,
     "digest": digest,
     "parent": parent,
+    "expires": expires,
   }
   let v = db(
     (
       #|insert into bridge.resources as r (kind,binding,department,owner_name,capability,scope,version,epoch,target,state,data,result,digest,parent,expires)
       #|select x->>'kind',(a->>'id')::uuid,a->>'department',a->>'subject',x->>'code',x->>'scope',(x->>'version')::int,(a->>'epoch')::int,x->>'target',x->>'state',x->'data',x->'result',x->>'digest',nullif(x->>'parent','')::uuid,
-      #|case x->>'kind' when 'operations' then now()+interval '10 minutes' when 'plans' then now()+interval '5 minutes' end
+      #|case when coalesce(x->>'expires','')<>'' then (x->>'expires')::timestamptz else case x->>'kind' when 'operations' then now()+interval '10 minutes' when 'plans' then now()+interval '5 minutes' end end
       #|from (select $1::jsonb x,$1::jsonb->'a' a)t returning to_jsonb(r)
     ),
     args=p,

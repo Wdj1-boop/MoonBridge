@@ -175,7 +175,18 @@ fn preview(
 ) -> Json raise {
   exact(b, ["capability", "input"])
   let code = required(b, "capability")
-  check(code == "crm.customer_note_update", 422, "UNSUPPORTED_WRITE")
+  if code != "crm.customer_note_update" {
+    check(parent == "" && expected == 0, 422, "UNSUPPORTED_WRITE")
+    let interface = db(
+      "select to_jsonb(i) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.action='write' and i.status='active' and s.status='active'",
+      args={ "id": code },
+    )
+    check(interface != @json.null, 422, "UNSUPPORTED_WRITE")
+    let operation = create_generic_write_operation(a, code, get(b, "input"))
+    return join(public_resource(operation), {
+      "operationId": s(operation, "id"),
+    })
+  }
   need(a, code)
   enforce_control(settings(), "dryrun", code)
   let d = definition(code)
@@ -245,20 +256,32 @@ fn proof(a : Json, r : Json, b : Json) -> Unit raise {
 ///|
 fn validate_commit(r : Json) -> Unit raise {
   verify_saved_preview(r)
-  ignore(authorized(r))
+  let a = authorized(r)
   let cfg = settings()
   enforce_control(cfg, "commit", s(r, "capability"))
-  check(
-    env("MB_WRITE_CONTRACT") == "verified",
-    409,
-    "WRITE_PAUSED",
-  )
-  check(
-    n(cfg, "revision") == n(get(r, "data"), "policy") &&
-    env("MB_ERP_ID") == s(get(r, "data"), "erp"),
-    409,
-    "POLICY_CHANGED",
-  )
+  let data = get(r, "data")
+  if !s(data, "interfaceId").is_empty() {
+    console_only(a)
+    check(n(cfg, "revision") == n(data, "policy"), 409, "POLICY_CHANGED")
+    let row = db(
+      "select to_jsonb(i)||jsonb_build_object('base_url',s.base_url,'auth_type',s.auth_type) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active'",
+      args={ "id": s(r, "capability") },
+    )
+    check(row != @json.null && s(row, "action") == "write", 409, "INTERFACE_UNAVAILABLE")
+    check(interface_write_snapshot_matches(data, row), 409, "INTERFACE_CHANGED")
+  } else {
+    check(
+      env("MB_WRITE_CONTRACT") == "verified",
+      409,
+      "WRITE_PAUSED",
+    )
+    check(
+      n(cfg, "revision") == n(data, "policy") &&
+      env("MB_ERP_ID") == s(data, "erp"),
+      409,
+      "POLICY_CHANGED",
+    )
+  }
   let approvals = arr(
     db(
       "select jsonb_agg(to_jsonb(p)) from bridge.approvals p where resource=($1::jsonb->>'id')::uuid and decision='APPROVE'",
@@ -457,6 +480,16 @@ fn operate(a : Json, r : Json, action : String, b : Json) -> Json raise {
   }
   check(action == "commit" && state == "APPROVED", 409, "STATE_CONFLICT")
   validate_commit(r)
+  if !s(get(r, "data"), "interfaceId").is_empty() {
+    let key = s(r, "department") + "\u0000" + s(r, "target")
+    ignore(
+      db(
+        "select to_jsonb(1) from pg_advisory_xact_lock(hashtextextended($1::jsonb->>'key', 11))",
+        args={ "key": key },
+      ),
+    )
+    check(!generic_operation_busy(s(r, "department"), s(r, "target"), id), 409, "TARGET_BUSY")
+  }
   public_resource(change(r, "QUEUED", v, who))
 }
 

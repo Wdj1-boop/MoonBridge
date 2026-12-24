@@ -94,6 +94,15 @@ export type Item = {
     reason?: string;
     version?: number;
     externalRef?: string;
+    input?: Record<string, unknown>;
+    interfaceId?: string;
+    interfaceName?: string;
+    method?: string;
+    path?: string;
+    previewOnly?: boolean;
+    httpStatus?: number;
+    responseDigest?: string;
+    outcome?: string;
   };
 };
 export type Definition = {
@@ -148,6 +157,10 @@ const titles: Record<string, string> = {
   NOT_FOUND: "记录不存在或不可见",
   SESSION_EXPIRED: "会话已过期，请重新登录",
   POLICY_CHANGED: "权限或写入策略已变化，请重新预检",
+  INTERFACE_CHANGED: "接口或服务配置已变化，请重新预检",
+  INTERFACE_UNAVAILABLE: "接口或服务已停用，当前不能提交",
+  TARGET_BUSY: "该业务对象有待核对或正在提交的写入，请先处理原申请",
+  WRITE_PREVIEW_REQUIRED: "写操作需要先生成预检",
   MANUALLY_COMPLETED: "人工已办理",
   order_count: "有效订单",
   shipment_count: "出货单",
