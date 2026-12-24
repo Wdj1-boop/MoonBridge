@@ -137,6 +137,11 @@ export async function verify(base, users) {
       await page.getByText("查看证据").click();
       await page.getByRole("link", { name: "导出证据" }).waitFor();
       assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+      const closeDetail = page.getByRole("button", { name: "关闭详情", exact: true });
+      if (await closeDetail.count()) {
+        await closeDetail.click();
+        await page.locator(".detail").waitFor({ state: "detached" });
+      }
       const deadEventId = "11111111-1111-4111-8111-111111111111";
       let outboxDead = true;
       let outboxRetryCount = 0;
