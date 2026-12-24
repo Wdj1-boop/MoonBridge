@@ -90,9 +90,10 @@ moon check --target native --deny-warn
 moon test --target wasm kernel
 moon test --target wasm apps/core-demo
 moon test --target native kernel backend
+moon test --target native catalog apps/definition-migrate
 moon test --target native apps/core-demo
 moon test --target native apps/audit-verify
-moon build --target native --release apps/api apps/worker apps/audit-verify
+moon build --target native --release apps/api apps/worker apps/audit-verify apps/definition-migrate
 npm --prefix apps/console run build
 ```
 

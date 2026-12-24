@@ -1,0 +1,16 @@
+import {
+  "moonbridge/core/catalog",
+  "moonbridge/core/kernel",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/async/fs",
+}
+
+import {
+  "moonbitlang/core/async",
+} for "wbtest"
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")

@@ -204,9 +204,18 @@ select jsonb_build_object(
 
 > 注意：归档目录必须由单写者串行运行 `deploy/audit-archive.mjs`，与工具假定的一致序号链匹配；本地摘要链与离线校验只能证明一致性与可审计性，不能抵御对归档存储有写权限的管理员篡改，生产仍需只写/异地存储与独立校验。源库 `bridge.events` 审计行不在本工具中删除，在线完整性验证继续覆盖它们。
 
+## 定义迁移与离线契约兼容检查
+
+`definition-migrate` 是发布包内经 CI 构建与单测的原生离线工具，不连接数据库、不读取业务凭据，只处理导出的定义 JSON 文件；导入与发布仍必须走现有的 `POST /api/v1/definitions` 草稿、校验、独立审核和发布流程（至少需要独立审核人，工具不会替人批准，也不会自动发布）。
+
+1. **导出源与目标**：分别从源环境和目标环境调用 `GET /api/v1/definitions`（需要 `catalog` 权限），保存返回的 JSON 数组。工具只提取每个能力编码当前的 `PUBLISHED` 版本；同一编码存在多个 `PUBLISHED`、没有 `PUBLISHED`、定义编码非法或 `PUBLISHED` 规格不合法时均以退出码 1 拒绝。
+2. **构建迁移包**：`definition-migrate bundle <source-export.json> <bundle.json>`，生成严格的 `moonbridge.definition-bundle/v1`（`format` 与 `definitions[].code/version/spec`，按编码确定性排序），并输出包含 `sourceDigest`/`bundleDigest` 的报告。输出文件已存在时拒绝覆盖。
+3. **生成迁移计划**：`definition-migrate plan bundle.json target-export.json [--allow-breaking]`。工具复用与后端发布接口相同的规格校验和契约兼容分类：未发布的能力给出 `create`，规格一致的能力给出 `skip`，仅展示名变化的兼容升级给出 `upgrade`，其他破坏性变更（公式、时间字段、过滤条件、主键、来源、主体、副作用、指标增删或未知字段）默认给出 `blocked` 并使报告 `verify: FAIL`、退出码 1；只有显式传入 `--allow-breaking` 才会转为 `upgrade` 并在报告中保留 `breaking: true` 与完整兼容差异。逐项 `nextVersion` 基于目标环境该编码现有最大版本计算，计划顺序稳定可复核，目标环境独有的能力列在 `targetOnly` 中不删除。
+4. **执行导入**：对计划中 `create`/`upgrade` 项的 `draftRequest` 调用现有发布接口创建草稿（`{"code":...,"action":"draft","spec":...}`），再按既有流程完成校验、独立审核和发布。迁移包与计划报告可保存为变更审批证据，不应包含任何凭据或业务数据。
+
 ## 本次交付边界与恢复说明
 
 - 官方 `remote-worker` 镜像默认不启用 SQL*Plus。`t100_metadata` 实时 Oracle 扫描只应在自定义安装并明确启用 SQL*Plus 的 Worker 中使用（`MB_T100_SQLPLUS_ENABLED=1`）；官方容器请使用元数据 JSON、WSDL 或 T100 适配器。连接参数和密码禁止换行及其他控制字符，错误摘要会脱敏。
 - 迁移 SQL 与迁移台账在同一事务中提交。若历史部署在首次迁移阶段中断，可在明确确认数据库后使用 `MB_MIGRATE_REPAIR=1` 和匹配的 `MB_MIGRATE_EXPECT_DATABASE` 执行受控修复；远程数据库还必须显式设置 `MB_MIGRATE_ALLOW_REMOTE=yes`。
 - 审计归档同时保存最大序号和未归档序号集合。乱序提交的事务会留在待归档集合中，后续运行继续补归档，不会因最大序号提前推进而静默丢失。
-- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。
+- `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe`、`definition-migrate.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。

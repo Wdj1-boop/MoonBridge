@@ -1,0 +1,22 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "moonbridge/core/catalog"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn contract_compat(@json.Json, @json.Json) -> @json.Json
+
+pub fn validate_definition_spec(@json.Json) -> String?
+
+// Errors
+#derive(@debug.Debug)
+type DefinitionSpecError
+
+// Types and methods
+
+// Type aliases
+
+// Traits

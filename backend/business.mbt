@@ -457,39 +457,9 @@ fn operate(a : Json, r : Json, action : String, b : Json) -> Json raise {
 
 ///|
 fn validate_spec(spec : Json) -> Unit raise {
-  check(
-    s(spec, "type") == "query" &&
-    s(spec, "risk") == "R1" &&
-    ["supplierId", "customerId"].contains(s(spec, "subject")),
-    422,
-    "READ_ONLY_DEFINITION",
-  )
-  ignore(required(spec, "name"))
-  let metrics = arr(get(spec, "metrics"))
-  check(metrics.length() > 0 && metrics.length() <= 12, 422, "METRICS_REQUIRED")
-  let keys : Array[String] = []
-  for m in metrics {
-    let code = id_field(m, "code")
-    check(
-      !keys.contains(code) && !strings(get(m, "states")).is_empty(),
-      422,
-      "INVALID_METRIC",
-    )
-    keys.push(code)
-    for k in ["key", "date", "source"] {
-      ignore(id_field(m, k))
-    }
-    check(
-      ["orders", "postings", "shipments", "purchases"].contains(s(m, "source")),
-      422,
-      "SOURCE_NOT_ALLOWED",
-    )
-    if s(m, "kind") == "difference" {
-      ignore(id_field(m, "left"))
-      ignore(id_field(m, "right"))
-    } else {
-      check(s(m, "kind") == "count", 422, "UNSUPPORTED_METHOD")
-    }
+  match @catalog.validate_definition_spec(spec) {
+    Some(code) => check(false, 422, code)
+    None => ()
   }
 }
 
