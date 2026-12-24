@@ -112,6 +112,9 @@ fn normalize_import_draft(importId : String, input : Json) -> Json raise {
     let scope = required(row, "scope", limit=160)
     check(!scope.contains(" ") && !scope.contains("\u0000"), 422, "IMPORT_SCOPE_INVALID")
     check(get(row, "requestSchema") is Object(_) && s(get(row, "requestSchema"), "type") == "object" && get(row, "responseMapping") is Object(_), 422, "CONTRACT_INVALID")
+    if @catalog.validate_interface_semantic(get(get(row, "responseMapping"), "semantic")) is Some(code) {
+      check(false, 422, code)
+    }
     if s(row, "action") == "read" { ignore(required(get(row, "responseMapping"), "departmentField")) }
     let id = serviceId + "." + (index + 1).to_string()
     let roles = policies.get(sourceId).unwrap_or(Json::array([]))

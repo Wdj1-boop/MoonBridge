@@ -67,6 +67,10 @@ fn save_interface(a : Json, b : Json) -> Json raise {
   ignore(required(b, "scope"))
   check(get(b, "requestSchema") is Object(_) && get(b, "responseMapping") is Object(_), 422, "CONTRACT_INVALID")
   check(s(get(b, "requestSchema"), "type") == "object", 422, "REQUEST_OBJECT_REQUIRED")
+  let semantic = get(get(b, "responseMapping"), "semantic")
+  if @catalog.validate_interface_semantic(semantic) is Some(code) {
+    check(false, 422, code)
+  }
   if s(b, "action") == "read" && s(b, "status") == "active" {
     ignore(required(get(b, "responseMapping"), "departmentField"))
   }
@@ -400,6 +404,10 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
   let interfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i) order by id),'[]') from bridge.interface_catalog i where status='active'"))
   let agents = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a where status='active'"))
   let allowedInterfaces = interfaces.filter(row => allowed(a, s(row, "scope")))
+  let semantic_plan = semantic_interface_plan(goal, allowedInterfaces, agents)
+  if flag(semantic_plan, "handled") {
+    return get(semantic_plan, "plan")
+  }
   let applications = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.orchestration_apps a where department=$1::jsonb->>'department' and status='active'", args={ "department": s(a, "department") }))
   let allowedApplications = applications.filter(app => strings(get(app, "permission_scopes")).filter(scope => !allowed(a, scope)).is_empty())
   let config = try { model_runtime_config() } catch { _ => @json.null }
@@ -413,7 +421,12 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
         ],
       }, kind="orchestration")
       let plan = @json.parse(s(get(arr(get(response, "choices"))[0], "message"), "content"), reject_duplicate_keys=true)
-      if !arr(get(plan, "steps")).is_empty() { return plan }
+      if !arr(get(plan, "steps")).is_empty() {
+        return join(plan, {
+          "plannerMode": "model",
+          "explanation": Json::array([Json::string("MODEL_PLAN")]),
+        })
+      }
     } catch {
       _ => ()
     }
@@ -448,7 +461,17 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
     }
     if steps.length() >= 8 { break }
   }
-  { "steps": steps }
+  {
+    "steps": Json::array(steps),
+    "plannerMode": "rules",
+    "issue": if steps.is_empty() { "NO_MATCHING_INTERFACE" } else { "" },
+    "explanation": Json::array([Json::string("LEGACY_KEYWORD_FALLBACK")]),
+    "summary": if steps.is_empty() {
+      "当前权限内没有语义匹配或关键词匹配的只读接口。"
+    } else {
+      "按接口名称与描述关键词匹配生成 " + steps.length().to_string() + " 个顺序步骤。"
+    },
+  }
 }
 
 ///|
@@ -463,16 +486,41 @@ fn orchestration_runs(a : Json) -> Json raise {
 ///|
 fn validate_orchestration_steps(a : Json, steps : Array[Json]) -> Unit raise {
   check(!steps.is_empty() && steps.length() <= 8, 422, "ORCHESTRATION_NO_MATCH")
+  let allowed_keys = ["interfaceId", "agentId", "input", "dependsOn", "bindings"]
+  let earlier : Array[String] = []
   for step in steps {
-    exact(step, ["interfaceId", "agentId", "input"])
+    for key, _ in obj(step) {
+      check(allowed_keys.contains(key), 422, "ORCHESTRATION_INVALID_STEP")
+    }
     let interfaceId = required(step, "interfaceId")
     let agentId = required(step, "agentId")
+    check(!earlier.contains(interfaceId), 422, "ORCHESTRATION_INVALID_STEP")
+    check(
+      get(step, "dependsOn") == @json.null || get(step, "dependsOn") is Json::Array(_),
+      422,
+      "ORCHESTRATION_INVALID_STEP",
+    )
+    let depends = strings(get(step, "dependsOn"))
+    check(depends.length() <= 8, 422, "ORCHESTRATION_INVALID_STEP")
+    for dependency in depends {
+      check(
+        dependency != interfaceId && earlier.contains(dependency),
+        422,
+        "ORCHESTRATION_INVALID_STEP",
+      )
+    }
     let interface = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id' and status='active'", args={ "id": interfaceId })
     let agent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id' and status='active'", args={ "id": agentId })
     check(interface != @json.null && agent != @json.null, 422, "ORCHESTRATION_INVALID_STEP")
     need(a, s(interface, "scope"))
     check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
-    validate_interface_input(get(interface, "request_schema"), get(step, "input"))
+    validate_orchestration_step_contract(
+      get(interface, "request_schema"),
+      get(step, "input"),
+      get(step, "bindings"),
+      earlier,
+    )
+    earlier.push(interfaceId)
   }
 }
 
@@ -501,7 +549,14 @@ fn queue_orchestration(req : @http.RequestHeader, input : Json) -> Json raise {
 }
 
 ///|
-fn create_orchestration_from_plan(a : Json, goal : String, conversation : String, steps : Array[Json]) -> Json raise {
+fn create_orchestration_from_plan(
+  a : Json,
+  goal : String,
+  conversation : String,
+  steps : Array[Json],
+  explanation~ : Array[Json] = [],
+  summary~ : String = "",
+) -> Json raise {
   transaction(() => {
     validate_orchestration_steps(a, steps)
     if !conversation.is_empty() { ignore(conversation_row(a, conversation)) }
@@ -515,9 +570,24 @@ fn create_orchestration_from_plan(a : Json, goal : String, conversation : String
       let step = steps[i]
       let interfaceId = s(step, "interfaceId")
       let version = n(definition(interfaceId), "version")
+      let depends_on : Json = if get(step, "dependsOn") is Json::Array(_) {
+        get(step, "dependsOn")
+      } else {
+        Json::array([])
+      }
+      let bindings : Json = if get(step, "bindings") is Json::Object(_) {
+        get(step, "bindings")
+      } else {
+        Json::empty_object()
+      }
+      let checkpoint : Json = {
+        "definitionVersion": @json.to_json(version),
+        "dependsOn": depends_on,
+        "bindings": bindings,
+      }
       ignore(db(
-        "insert into bridge.orchestration_steps(run_id,seq,agent_id,interface_id,input,state,checkpoint) select ($1::jsonb->>'run')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'agent',$1::jsonb->>'interface',$1::jsonb->'input','PENDING',jsonb_build_object('definitionVersion',($1::jsonb->>'version')::int)",
-        args={ "run": runId, "seq": i, "agent": s(step, "agentId"), "interface": interfaceId, "input": get(step, "input"), "version": version },
+        "insert into bridge.orchestration_steps(run_id,seq,agent_id,interface_id,input,state,checkpoint) select ($1::jsonb->>'run')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'agent',$1::jsonb->>'interface',$1::jsonb->'input','PENDING',$1::jsonb->'checkpoint' from (select $1::jsonb x)t",
+        args={ "run": runId, "seq": i, "agent": s(step, "agentId"), "interface": interfaceId, "input": get(step, "input"), "checkpoint": checkpoint },
       ))
     }
     let execution = create_resource(
@@ -531,7 +601,16 @@ fn create_orchestration_from_plan(a : Json, goal : String, conversation : String
     )
     ignore(db("update bridge.orchestration_runs set execution_id=($1::jsonb->>'execution')::uuid where id=($1::jsonb->>'run')::uuid", args={ "execution": s(execution, "id"), "run": runId }))
     event(s(a, "subject"), runId, "orchestration.queued", details={ "steps": steps.length(), "executionId": s(execution, "id") })
-    let mut result : Json = { "status": "COMPLETED", "runId": runId, "orchestrationId": runId, "executionRunId": s(execution, "id"), "state": "QUEUED", "answer": "任务已排队，执行期间会逐步保存结果。" }
+    let mut result : Json = {
+      "status": "COMPLETED",
+      "runId": runId,
+      "orchestrationId": runId,
+      "executionRunId": s(execution, "id"),
+      "state": "QUEUED",
+      "answer": "任务已排队，执行期间会逐步保存结果。",
+      "explanation": Json::array(explanation),
+      "summary": summary,
+    }
     if !conversation.is_empty() {
       ignore(append_assistant_message(conversation, "assistant", s(result, "answer"), { "orchestrationId": runId, "state": "QUEUED", "plannerMode": "orchestrator" }))
       result = join(result, { "messages": conversation_messages(a, conversation) })
@@ -548,15 +627,35 @@ async fn execute_orchestration_plan_job(r : Json) -> Json {
   let conversation = s(input, "conversationId")
   let plan = orchestration_plan(a, goal)
   let steps = arr(get(plan, "steps"))
+  let explanation = arr(get(plan, "explanation"))
+  let summary = s(plan, "summary")
   if steps.is_empty() {
-    let answer = "当前员工与 Agent 的权限交集内没有匹配该任务的接口能力，请联系部门负责人或系统管理员配置。"
+    let answer = if summary.is_empty() {
+      "当前员工与 Agent 的权限交集内没有匹配该任务的接口能力，请联系部门负责人或系统管理员配置。"
+    } else {
+      summary
+    }
     if !conversation.is_empty() {
       ignore(conversation_row(a, conversation))
       ignore(append_assistant_message(conversation, "assistant", answer, { "state": "NEEDS_INPUT", "plannerMode": "orchestrator" }))
     }
-    return { "status": "COMPLETED", "state": "NEEDS_INPUT", "answer": answer, "messages": if conversation.is_empty() { [] } else { conversation_messages(a, conversation) } }
+    return {
+      "status": "COMPLETED",
+      "state": "NEEDS_INPUT",
+      "answer": answer,
+      "messages": if conversation.is_empty() { [] } else { conversation_messages(a, conversation) },
+      "explanation": Json::array(explanation),
+      "summary": summary,
+    }
   }
-  create_orchestration_from_plan(a, goal, conversation, steps)
+  create_orchestration_from_plan(
+    a,
+    goal,
+    conversation,
+    steps,
+    explanation~,
+    summary~,
+  )
 }
 
 ///|
@@ -565,6 +664,9 @@ fn orchestration_error_text(reason : String) -> String {
     "INTERFACE_ADAPTER_REQUIRED" => "该 T100 接口需要 Genero SOAP 适配器和已验证的服务地址，当前未执行调用。请管理员完成适配器配置后再试"
     "INTERFACE_HTTP_STATUS" => "上游接口返回了异常 HTTP 状态，请管理员核对接口地址、协议和授权配置"
     "RESPONSE_SCOPE_MISMATCH" => "接口返回数据未通过部门隔离校验，已停止展示"
+    "DEPENDENCY_FAILED" => "前置步骤未成功，后续依赖步骤已停止"
+    "UNRESOLVED_PARAMETER" => "步骤输入未能从上游输出解析，请检查接口语义与绑定配置"
+    "BINDING_CONFLICT" => "步骤绑定字段与静态输入冲突"
     _ => reason
   }
 }
@@ -576,6 +678,12 @@ async fn execute_orchestration(r : Json) -> Json {
   ignore(db("update bridge.orchestration_runs set state='RUNNING',updated=now() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')", args={ "id": runId }))
   let steps = arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'id')::uuid", args={ "id": runId }))
   let shared = obj(get(run, "shared_state")).copy()
+  let completed_interface_ids : Array[String] = []
+  for step in steps {
+    if ["SUCCEEDED", "PREVIEW_REQUIRED"].contains(s(step, "state")) {
+      completed_interface_ids.push(s(step, "interface_id"))
+    }
+  }
   let mut completed = steps.filter(step => ["SUCCEEDED", "PREVIEW_REQUIRED"].contains(s(step, "state"))).length()
   let mut previews = steps.filter(step => s(step, "state") == "PREVIEW_REQUIRED").length()
   let mut failed = ""
@@ -590,12 +698,17 @@ async fn execute_orchestration(r : Json) -> Json {
       let interface = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id' and status='active'", args={ "id": interfaceId })
       check(agent != @json.null && interface != @json.null, 422, "AGENT_OR_INTERFACE_DENIED")
       check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
-      check(n(definition(interfaceId), "version") == n(get(step, "checkpoint"), "definitionVersion"), 409, "VERSION_CHANGED")
-      validate_interface_input(get(interface, "request_schema"), get(step, "input"))
+      let checkpoint = get(step, "checkpoint")
+      check(n(definition(interfaceId), "version") == n(checkpoint, "definitionVersion"), 409, "VERSION_CHANGED")
+      for dependency in strings(get(checkpoint, "dependsOn")) {
+        check(completed_interface_ids.contains(dependency), 409, "DEPENDENCY_FAILED")
+      }
+      let resolved_input = resolve_orchestration_step_input(get(step, "input"), checkpoint, Json::object(shared))
+      validate_interface_input(get(interface, "request_schema"), resolved_input)
       if s(interface, "action") == "write" {
-        ({ "state": "PREVIEW_REQUIRED", "executed": false, "input": get(step, "input") } : Json)
+        ({ "state": "PREVIEW_REQUIRED", "executed": false, "input": resolved_input } : Json)
       } else {
-        invoke_registered(a, interfaceId, get(step, "input"))
+        invoke_registered(a, interfaceId, resolved_input)
       }
     } catch {
       Reject(_, reason) => { "failed": reason }
@@ -613,6 +726,7 @@ async fn execute_orchestration(r : Json) -> Json {
       ignore(db("update bridge.orchestration_runs set shared_state=$1::jsonb->'shared',updated=now() where id=($1::jsonb->>'run')::uuid", args={ "shared": Json::object(shared), "run": runId }))
       @json.null
     }))
+    completed_interface_ids.push(interfaceId)
     completed += 1
     if state == "PREVIEW_REQUIRED" { previews += 1 }
   }
