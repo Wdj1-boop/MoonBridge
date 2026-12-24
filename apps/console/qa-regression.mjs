@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
-import { applyMigrations } from "./migrations.mjs";
+import { applyMigrations, migrationFiles } from "./migrations.mjs";
 import { scanSource, createRemoteWorker } from "../remote-worker/index.mjs";
 
 const require = createRequire(new URL("./package.json", import.meta.url));
@@ -15,6 +15,9 @@ const pg = require("pg");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "moonbridge-qa-regression-"));
 const admin = new pg.Client({ database: "postgres" });
 const databases = [], roles = [], children = [];
+// Derive the expected migration set from the authoritative manifest so a new
+// migration cannot silently drift away from this regression's assertions.
+const expectedMigrations = migrationFiles("migrations").map(file => file.version);
 const envBase = { ...process.env };
 assert.equal(envBase.PGHOST, "127.0.0.1");
 const results = [];
@@ -58,7 +61,7 @@ try {
     assert.equal(ledger.rows[0].count, 0);
     db.query = original;
     const result = await applyMigrations(db, { runtimeRole: role });
-    assert.equal(result.applied.length, 33);
+    assert.deepEqual(result.applied.map(item => item.version), expectedMigrations);
     await db.end();
     pass("first migration rollback and retry");
   }
@@ -77,7 +80,9 @@ try {
     const check = new pg.Client({ database: name });
     await check.connect();
     const count = await check.query("select count(*)::int as count from public.moonbridge_migrations");
-    assert.equal(count.rows[0].count, 33);
+    assert.equal(count.rows[0].count, expectedMigrations.length);
+    const versions = await check.query("select version from public.moonbridge_migrations order by version");
+    assert.deepEqual(versions.rows.map(row => row.version), expectedMigrations);
     await check.end();
     pass("controlled baseline repair");
   }
