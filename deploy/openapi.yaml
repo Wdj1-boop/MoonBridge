@@ -1526,3 +1526,45 @@ paths:
             schema:
               type: object
               additionalProperties: true
+  /.well-known/oauth-protected-resource/mcp:
+    get:
+      security: []
+      summary: MCP 受保护资源元数据
+      responses:
+        "200":
+          description: MCP 资源与授权服务器元数据
+  /api/v1/auth/oidc/login:
+    get:
+      security: []
+      summary: 发起企业 OIDC 登录
+      responses:
+        "302":
+          description: 重定向至企业身份提供方授权端点
+        "400":
+          $ref: "#/components/responses/Error"
+        "405":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/auth/oidc/callback:
+    get:
+      security: []
+      summary: 处理企业 OIDC 登录回调
+      responses:
+        "302":
+          description: 登录成功后重定向至同源目标路径
+        "400":
+          $ref: "#/components/responses/Error"
+        "405":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/v1/auth/oidc/logout:
+    post:
+      security: []
+      summary: 退出原生 OIDC 会话
+      responses:
+        "200":
+          description: 会话已撤销并清除 Cookie
+        "403":
+          $ref: "#/components/responses/Error"

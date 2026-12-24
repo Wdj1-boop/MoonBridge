@@ -39,6 +39,19 @@ function extractRoutes() {
   for (const match of server.matchAll(/\[((?:"\/api\/v1\/[^"]+",?\s*)+)\]\.contains\(routePath\) && req\.meth == Post/g)) {
     for (const path of match[1].matchAll(/"(\/api\/v1\/[^"]+)"/g)) routes.add(`post ${path[1]}`);
   }
+  const oidcMethods = new Map([
+    ["/api/v1/auth/oidc/login", "get"],
+    ["/api/v1/auth/oidc/callback", "get"],
+    ["/api/v1/auth/oidc/logout", "post"],
+  ]);
+  for (const match of server.matchAll(/routePath == "(\/api\/v1\/auth\/oidc\/[^"]+)"/g)) {
+    const method = oidcMethods.get(match[1]);
+    if (!method) throw Error(`Unknown OIDC route method: ${match[1]}`);
+    routes.add(`${method} ${match[1]}`);
+  }
+  if (server.includes('path == "/.well-known/oauth-protected-resource/mcp"')) {
+    routes.add("get /.well-known/oauth-protected-resource/mcp");
+  }
   return routes;
 }
 

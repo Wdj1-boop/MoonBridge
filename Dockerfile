@@ -1,6 +1,7 @@
 ARG DEBIAN_IMAGE=debian:bookworm-slim
 ARG NODE_IMAGE=node:24-alpine
 ARG NGINX_IMAGE=nginx:stable-alpine
+ARG REMOTE_NODE_IMAGE=node:24-bookworm-slim
 FROM ${DEBIAN_IMAGE} AS compiler
 ARG MOON_VERSION=1.0.0-rc2%2Bca74ebe6d
 ARG MOON_ARCHIVE_SHA256=bfc70b6806cc3f4bee8a15ef5ead4b74f152982801168cee663de4cc77d2d4ca
@@ -15,7 +16,9 @@ COPY catalog/ catalog/
 COPY backend/ backend/
 COPY apps/api/ apps/api/
 COPY apps/worker/ apps/worker/
-RUN moon check --target native --deny-warn && moon test --target native kernel backend && moon build --release --target native apps/api apps/worker && mkdir /out && for target in api worker; do cp _build/native/release/build/apps/$target/$target.exe /out/$target; done
+COPY apps/audit-verify/ apps/audit-verify/
+COPY apps/definition-migrate/ apps/definition-migrate/
+RUN moon check --target native --deny-warn && moon test --target native kernel backend && moon test --target native catalog apps/definition-migrate && moon test --target native apps/audit-verify && moon build --release --target native apps/api apps/worker apps/audit-verify apps/definition-migrate && mkdir /out && for target in api worker audit-verify definition-migrate; do cp _build/native/release/build/apps/$target/$target.exe /out/$target; done
 FROM ${DEBIAN_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=compiler /out/ /app/
@@ -34,3 +37,13 @@ RUN npm run build
 FROM ${NGINX_IMAGE} AS web
 COPY --from=webbuild /ui/dist/ /usr/share/nginx/html/
 COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
+FROM ${REMOTE_NODE_IMAGE} AS remote-worker
+RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY apps/remote-worker/ ./apps/remote-worker/
+ENV MB_REMOTE_WORKER_PORT=3211 MB_REMOTE_ALLOW_LOCAL=0 MB_T100_SQLPLUS_ENABLED=0
+USER node
+EXPOSE 3211
+CMD ["node","apps/remote-worker/index.mjs"]

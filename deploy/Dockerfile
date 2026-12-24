@@ -22,7 +22,10 @@ RUN moon check --target native --deny-warn && moon test --target native kernel b
 FROM ${DEBIAN_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libpq5 ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=compiler /out/ /app/
+ENV MB_LISTEN=0.0.0.0:8321 MB_BUILD_VERSION=1.0.0
 USER 65532:65532
+EXPOSE 8321
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8321/ready || exit 1
 CMD ["/app/api"]
 FROM ${NODE_IMAGE} AS webbuild
 ARG VITE_SSO_LOGIN_URL

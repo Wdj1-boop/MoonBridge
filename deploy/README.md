@@ -2,7 +2,7 @@
 
 **发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [发布验收矩阵](../docs/design/06-release-checks.md) 和客户签字记录决定。
 
-当前项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动新版本地演示，固定使用 3210。根 Dockerfile 与 deploy/Dockerfile 均构建 Native API、Worker 和独立控制台镜像，apps/web 只通过显式 legacy 命令保留。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。旧数据、授权及审批不自动迁移。
+当前项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动新版本地演示，固定使用 3210。根 Dockerfile 与 deploy/Dockerfile 保持一致，均包含 Native API、Worker、离线校验与迁移工具、独立控制台镜像及 remote-worker 目标，apps/web 只通过显式 legacy 命令保留。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。旧数据、授权及审批不自动迁移。
 
 ## 本地演示
 
@@ -128,7 +128,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml exec api curl -fsS 
 
 多部门用户使用独立 Binding。代理透传 `X-MoonBridge-Department`，后端只接受该主体已经授权的部门，控制台切换部门后重新加载。通用接口在生产环境先保存 pending 草稿，经过验证、另一人员复核和发布后才替换线上定义，复核期间旧定义继续执行。助手和编排规划由 Worker 异步执行，浏览器使用 planningRunId 恢复原任务。
 
-OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护，修改路由清单后执行 `node deploy/generate-openapi.mjs`，CI 使用 `--check` 防止漂移。
+OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护，公开的 OIDC 登录路由与 MCP 元数据路由同时纳入 `deploy/route-coverage.mjs` 的代码路由覆盖校验；修改路由清单后执行 `node deploy/generate-openapi.mjs`，CI 使用 `--check` 防止漂移。
 
 生产构建建议通过 `DEBIAN_IMAGE`、`NODE_IMAGE`、`NGINX_IMAGE` 和 `OAUTH2_PROXY_IMAGE` 指定企业批准的完整镜像摘要。未指定时使用开发标签，不能据此认为上游已锁定。Docker Hub 认证在本次环境不可达，未写入无法验证的摘要。MoonBit 工具包和 core 已在两个 Dockerfile 中固定 SHA-256，升级版本时必须同时复核并更新摘要。
 
