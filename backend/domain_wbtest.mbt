@@ -33,6 +33,20 @@ test "scope intersection and explicit deny" {
 }
 
 ///|
+test "system administrator receives wildcard scopes with explicit deny" {
+  let a : Json = {
+    "subject": "admin",
+    "client": "console",
+    "person_scopes": ["sales"],
+    "client_scopes": ["sales"],
+    "agent_scopes": ["sales"],
+  }
+  assert_true(allowed(a, "future.business.scope"))
+  assert_false(allowed(join(a, { "denied": ["future.business.scope"] }), "future.business.scope"))
+  assert_false(allowed(join(a, { "subject": "sales" }), "future.business.scope"))
+}
+
+///|
 test "period filter, cancellation, duplicate and conflict" {
   let m : Json = {
     "code": "orders",

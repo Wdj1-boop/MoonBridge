@@ -233,7 +233,20 @@ fn actor(key : String, value : String, department~ : String = "") -> Json raise 
 }
 
 ///|
+fn system_admin(a : Json) -> Bool {
+  s(a, "client") == "console" && s(a, "subject") == "admin"
+}
+
+///|
+fn permission_scope(code : String) -> String raise {
+  str(db("select to_jsonb(coalesce(i.scope,d.code)) from bridge.definitions d left join bridge.interface_catalog i on i.id=d.code where d.code=$1::jsonb->>'code'", args={ "code": code }))
+}
+
+///|
 fn allowed(a : Json, scope : String) -> Bool {
+  if system_admin(a) {
+    return !strings(get(a, "denied")).contains(scope)
+  }
   !strings(get(a, "denied")).contains(scope) &&
   @kernel.effective_scopes(
     strings(get(a, "person_scopes")),

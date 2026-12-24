@@ -8,7 +8,7 @@ async fn propose(req : @http.RequestHeader, input : Json) -> Json {
   if design {
     need(a, "catalog")
   } else {
-    need(a, s(input, "capability"))
+    need(a, permission_scope(s(input, "capability")))
   }
   let prompt = required(input, "question", limit=3000)
   let d = definition(s(input, "capability"))

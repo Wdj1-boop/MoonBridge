@@ -56,7 +56,7 @@ fn metric_allowed(a : Json, capability : String, metric : String) -> Bool {
 fn compile_plan(a : Json, b : Json) -> Json raise {
   exact(b, ["capability", "input"])
   let code = required(b, "capability")
-  need(a, code)
+  need(a, permission_scope(code))
   let d = definition(code)
   let spec = get(d, "spec")
   check(s(spec, "type") == "query", 422, "NOT_QUERY")
