@@ -595,6 +595,9 @@ export type AlertHistoryExport = {
   csv: string;
   rowCount: number;
   maxRows: number;
+  limit?: number;
+  nextCursor?: string;
+  hasMore?: boolean;
   truncated: boolean;
   retentionDays: number;
   filters: { code: string; event: string };
@@ -630,13 +633,23 @@ const csvCell = (value: unknown) => {
   if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
+const alertHistoryCsvHeader = ["时间", "告警码", "告警名称", "事件", "事件说明", "尝试次数", "错误码", "错误说明", "通知编号"];
+const alertHistoryCsvHeaderLine = alertHistoryCsvHeader.map(csvCell).join(",");
+/**
+ * Remove the UTF-8 BOM and header line from a server export chunk so chunks
+ * can be concatenated into one CSV file without repeating the header.
+ */
+export const alertHistoryExportCsvBody = (csv: string) => {
+  const text = csv.startsWith("\uFEFF") ? csv.slice(1) : csv;
+  const header = alertHistoryCsvHeaderLine + "\r\n";
+  return text.startsWith(header) ? text.slice(header.length) : text;
+};
 /**
  * Deterministic UTF-8 CSV (with BOM) for the alert delivery events currently
  * loaded for the active filters, including any pages fetched with the cursor.
  * Only metadata already returned by the audited view endpoint is used.
  */
 export const alertHistoryCsv = (history: AlertDeliveryHistory) => {
-  const header = ["时间", "告警码", "告警名称", "事件", "事件说明", "尝试次数", "错误码", "错误说明", "通知编号"];
   const rows = history.recent.map(item => [
     item.at,
     item.code,
@@ -648,7 +661,7 @@ export const alertHistoryCsv = (history: AlertDeliveryHistory) => {
     item.error ? alertDeliveryErrorLabel(item.error) : "",
     item.notificationId,
   ].map(csvCell).join(","));
-  return "\uFEFF" + [header.map(csvCell).join(","), ...rows].join("\r\n") + "\r\n";
+  return "\uFEFF" + [alertHistoryCsvHeaderLine, ...rows].join("\r\n") + "\r\n";
 };
 export const alertHistoryCsvFilename = (history: AlertDeliveryHistory, now = new Date()) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");

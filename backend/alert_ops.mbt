@@ -8,8 +8,9 @@
 /// conflict. Viewing and requeueing are both audited.
 
 ///|
-/// Hard cap for the server-side filtered CSV export so a single request can
-/// never materialize an unbounded response. Truncation is reported explicitly.
+/// Per-request cap for the server-side filtered CSV export so a single
+/// response can never materialize unbounded output. Callers continue with the
+/// returned row-id cursor to export the remaining matching history.
 const ALERT_HISTORY_EXPORT_MAX_ROWS : Int32 = 5000
 
 ///|
@@ -105,13 +106,15 @@ fn alert_decode(raw : String) -> String raise {
 ///|
 fn parse_alert_delivery_query_with(
   query : String,
-  allow_paging : Bool,
+  default_limit : Int32,
+  max_limit : Int32,
+  limit_digits : Int32,
 ) -> AlertDeliveryQuery raise {
   check(query.length() <= 512, 422, "ALERT_QUERY_INVALID")
   let mut code = ""
   let mut event = ""
   let mut before = ""
-  let mut limit = 50
+  let mut limit = default_limit
   if !query.is_empty() {
     let seen : Map[String, Bool] = Map([])
     for pair in query.split("&") {
@@ -131,7 +134,6 @@ fn parse_alert_delivery_query_with(
               event = value
             }
             "before" => {
-              check(allow_paging, 422, "ALERT_QUERY_INVALID")
               check(alert_delivery_digits_ok(value, 19), 422, "ALERT_QUERY_INVALID")
               let parsed : Int64 = @string.from_str(value) catch {
                 _ => raise Reject(422, "ALERT_QUERY_INVALID")
@@ -140,12 +142,19 @@ fn parse_alert_delivery_query_with(
               before = value
             }
             "limit" => {
-              check(allow_paging, 422, "ALERT_QUERY_INVALID")
-              check(alert_delivery_digits_ok(value, 3), 422, "ALERT_QUERY_INVALID")
+              check(
+                alert_delivery_digits_ok(value, limit_digits),
+                422,
+                "ALERT_QUERY_INVALID",
+              )
               let parsed : Int32 = @string.from_str(value) catch {
                 _ => raise Reject(422, "ALERT_QUERY_INVALID")
               }
-              check(parsed >= 1 && parsed <= 200, 422, "ALERT_QUERY_INVALID")
+              check(
+                parsed >= 1 && parsed <= max_limit,
+                422,
+                "ALERT_QUERY_INVALID",
+              )
               limit = parsed
             }
             _ => raise Reject(422, "ALERT_QUERY_INVALID")
@@ -160,12 +169,17 @@ fn parse_alert_delivery_query_with(
 
 ///|
 fn parse_alert_delivery_query(query : String) -> AlertDeliveryQuery raise {
-  parse_alert_delivery_query_with(query, true)
+  parse_alert_delivery_query_with(query, 50, 200, 3)
 }
 
 ///|
 fn parse_alert_history_export_query(query : String) -> AlertDeliveryQuery raise {
-  parse_alert_delivery_query_with(query, false)
+  parse_alert_delivery_query_with(
+    query,
+    ALERT_HISTORY_EXPORT_MAX_ROWS,
+    ALERT_HISTORY_EXPORT_MAX_ROWS,
+    4,
+  )
 }
 
 ///|
@@ -455,13 +469,14 @@ fn alert_history_csv(rows : Array[Json]) -> String {
 }
 
 ///|
-/// Bound exported rows and report whether newer rows were cut off.
-fn alert_history_export_take(
+/// Bound one exported chunk and derive the next row-id cursor when more rows
+/// exist. The last exported row id continues the `(at,id)` descending scan.
+fn alert_history_export_page(
   rows : Array[Json],
   max_rows : Int32,
-) -> (Array[Json], Bool) {
+) -> (Array[Json], Bool, String) {
   if max_rows < 1 {
-    return ([], rows.length() > 0)
+    return ([], rows.length() > 0, "")
   }
   let truncated = rows.length() > max_rows
   let count = if truncated { max_rows } else { rows.length() }
@@ -469,20 +484,28 @@ fn alert_history_export_take(
   for i in 0..<count {
     items.push(rows[i])
   }
-  (items, truncated)
+  let next_cursor = if truncated && items.length() > 0 {
+    s(items[items.length() - 1], "cursor")
+  } else {
+    ""
+  }
+  (items, truncated, next_cursor)
 }
 
 ///|
 /// Fetch up to max_rows + 1 matching history rows so truncation can be
-/// reported without a separate count query.
+/// reported without a separate count query. `before` is the last row id of a
+/// previous chunk; the same `(at,id)` order keeps chunks disjoint and complete.
 fn alert_history_export_rows(
   code : String,
   event_filter : String,
+  before : String,
   max_rows : Int32,
 ) -> Array[Json] raise {
   let rows = db(
     (
       #|select coalesce(jsonb_agg(jsonb_build_object(
+      #|  'cursor', t.id::text,
       #|  'at', t.at, 'code', t.code, 'event', t.event,
       #|  'attempt', t.attempt, 'error', t.error,
       #|  'notificationId', t.episode::text
@@ -492,45 +515,60 @@ fn alert_history_export_rows(
       #|  from bridge.alert_delivery_history h
       #|  where ($1::jsonb->>'code'='' or h.code=$1::jsonb->>'code')
       #|  and ($1::jsonb->>'event'='' or h.event=$1::jsonb->>'event')
+      #|  and ($1::jsonb->>'before'='' or exists (
+      #|    select 1 from bridge.alert_delivery_history c
+      #|    where c.id=($1::jsonb->>'before')::bigint
+      #|    and (h.at,h.id) < (c.at,c.id)
+      #|  ))
       #|  order by h.at desc, h.id desc
       #|  limit (($1::jsonb->>'maxRows')::int + 1)
       #|) t
     ),
-    args={ "code": code, "event": event_filter, "maxRows": max_rows },
+    args={
+      "code": code,
+      "event": event_filter,
+      "before": before,
+      "maxRows": max_rows,
+    },
   )
   arr(rows)
 }
 
 ///|
-/// Server-side full CSV export for the filtered alert delivery history. The
-/// response is bounded to ALERT_HISTORY_EXPORT_MAX_ROWS rows and reports
-/// truncation explicitly; every export is audited with filters and row count.
+/// Server-side CSV export for the filtered alert delivery history. Each request
+/// returns at most `limit` rows (default and upper bound 5000) plus a
+/// `nextCursor` when older rows remain, so callers can continue until
+/// `hasMore` is false. Every chunk is audited with filters and row count.
 fn alert_history_export(a : Json, query : String) -> Json raise {
   console_only(a)
   need(a, "operate")
   let q = parse_alert_history_export_query(query)
-  let rows = alert_history_export_rows(
-    q.code,
-    q.event,
-    ALERT_HISTORY_EXPORT_MAX_ROWS,
-  )
-  let (exported, truncated) = alert_history_export_take(
+  let rows = alert_history_export_rows(q.code, q.event, q.before, q.limit)
+  let (exported, truncated, next_cursor) = alert_history_export_page(
     rows,
-    ALERT_HISTORY_EXPORT_MAX_ROWS,
+    q.limit,
   )
+  let has_more = truncated && !next_cursor.is_empty()
+  let cap_reached = has_more && q.limit >= ALERT_HISTORY_EXPORT_MAX_ROWS
   let count = exported.length()
   let csv = alert_history_csv(exported)
   event(s(a, "subject"), "alerts", "alert.delivery.export", details={
     "code": q.code,
     "event": q.event,
+    "before": q.before,
+    "limit": q.limit,
     "rows": count,
-    "truncated": truncated,
+    "truncated": cap_reached,
+    "hasMore": has_more,
   })
   {
     "csv": csv,
     "rowCount": alert_number(count.to_int64()),
     "maxRows": alert_number(ALERT_HISTORY_EXPORT_MAX_ROWS.to_int64()),
-    "truncated": truncated,
+    "limit": alert_number(q.limit.to_int64()),
+    "nextCursor": next_cursor,
+    "hasMore": has_more,
+    "truncated": cap_reached,
     "retentionDays": alert_number(30),
     "filters": { "code": q.code, "event": q.event },
   }

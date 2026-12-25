@@ -252,20 +252,28 @@ export async function verify(base, users) {
         if (url.pathname === "/api/v1/alerts/deliveries/export") {
           const codeFilter = url.searchParams.get("code") || "";
           const eventFilter = url.searchParams.get("event") || "";
+          const before = url.searchParams.get("before") || "";
           alertDeliveryExportQueries.push(url.search);
           const filtered = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter));
+          let offset = 0;
+          if (before) {
+            const cursorIndex = filtered.findIndex(item => item.cursor === before);
+            offset = cursorIndex >= 0 ? cursorIndex + 1 : filtered.length;
+          }
+          const chunk = filtered.slice(offset, offset + 2);
+          const nextAlertExportCursor = offset + chunk.length < filtered.length ? (chunk[chunk.length - 1]?.cursor || "") : "";
           const csvCell = value => {
             let text = value === null || value === undefined ? "" : String(value);
             if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
             return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
           };
           const csvLine = item => [item.at, item.code, item.code, item.event, item.event, item.attempt, item.error || "", item.error || "", item.notificationId].map(csvCell).join(",");
-          const csvRows = filtered.map(csvLine);
+          const csvRows = chunk.map(csvLine);
           const csv = "\uFEFF时间,告警码,告警名称,事件,事件说明,尝试次数,错误码,错误说明,通知编号\r\n" + (csvRows.length ? csvRows.join("\r\n") + "\r\n" : "");
           return route.fulfill({
             status: 200,
             contentType: "application/json",
-            body: JSON.stringify({ csv, rowCount: filtered.length, maxRows: 5000, truncated: false, retentionDays: 30, filters: { code: codeFilter, event: eventFilter } }),
+            body: JSON.stringify({ csv, rowCount: chunk.length, maxRows: 5000, limit: 2, nextCursor: nextAlertExportCursor, hasMore: Boolean(nextAlertExportCursor), truncated: false, retentionDays: 30, filters: { code: codeFilter, event: eventFilter } }),
           });
         }
         if (req.method() === "POST") {
@@ -486,6 +494,7 @@ export async function verify(base, users) {
         return params.get("alertcode") === null && params.get("alertevent") === null;
       });
       assert.equal(new URL(page.url()).searchParams.get("alertpages"), null, "clearing alert filters on the first page must not write alertpages");
+      const exportQueriesBeforeAll = alertDeliveryExportQueries.length;
       const allCsvDownload = page.waitForEvent("download");
       await historySection.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
       const allCsv = await allCsvDownload;
@@ -494,7 +503,12 @@ export async function verify(base, users) {
       assert.ok(allCsvText.startsWith("\uFEFF时间,告警码"), "server CSV export must use a UTF-8 BOM and stable header");
       assert.ok(allCsvText.includes("DELIVERY_HTTP_503"), "server CSV export must include events beyond the loaded pages");
       assert.ok(allCsvText.includes("QUEUE_AGE") && allCsvText.includes("DEAD_LETTERS"), "server CSV export must include all matching events");
-      assert.equal(alertDeliveryExportQueries.at(-1), "", "server CSV export without filters must not send filter params");
+      const allExportQueries = alertDeliveryExportQueries.slice(exportQueriesBeforeAll);
+      assert.equal(allExportQueries[0], "", "first server CSV export chunk without filters must not send filter params");
+      assert.ok(allExportQueries.some(query => query.includes("before=200")), "server CSV export must continue with the row cursor");
+      assert.equal(allCsvText.split("\uFEFF").length - 1, 1, "merged server CSV export must contain one BOM");
+      assert.equal((allCsvText.match(/时间,告警码/g) || []).length, 1, "merged server CSV export must contain one header");
+      assert.equal(allCsvText.trimEnd().split("\r\n").length, 4, "merged server CSV export must contain header and all events without duplicates");
       await historySection.getByRole("button", { name: "加载更多历史事件", exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 3);
       await page.waitForFunction(() => new URL(location.href).searchParams.get("alertpages") === "2");

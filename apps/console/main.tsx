@@ -93,6 +93,7 @@ import {
   alertHistoryEvents,
   alertHistoryCodeValid,
   alertHistoryCsv,
+  alertHistoryExportCsvBody,
   alertHistoryCsvFilename,
   alertHistoryExportFilename,
   auditEventsCsv,
@@ -1281,24 +1282,43 @@ function App() {
     notify(`已导出 ${alertDeliveryHistory.recent.length} 条告警投递事件`);
   };
   const exportAlertHistoryAllCsv = async () => {
-    const params = new URLSearchParams();
-    if (alertDeliveryCodeFilter) params.set("code", alertDeliveryCodeFilter);
-    if (alertDeliveryEventFilter) params.set("event", alertDeliveryEventFilter);
-    const query = params.toString();
-    const result = await request<AlertHistoryExport>("alerts/deliveries/export" + (query ? "?" + query : ""));
-    const blob = new Blob([result.csv], { type: "text/csv;charset=utf-8" });
+    const chunks: string[] = [];
+    const seenCursors = new Set<string>();
+    let cursor = "";
+    let rowCount = 0;
+    let batchCount = 0;
+    let last: AlertHistoryExport | undefined;
+    for (;;) {
+      const params = new URLSearchParams();
+      if (alertDeliveryCodeFilter) params.set("code", alertDeliveryCodeFilter);
+      if (alertDeliveryEventFilter) params.set("event", alertDeliveryEventFilter);
+      if (cursor) params.set("before", cursor);
+      const query = params.toString();
+      const result = await request<AlertHistoryExport>("alerts/deliveries/export" + (query ? "?" + query : ""));
+      last = result;
+      chunks.push(batchCount === 0 ? result.csv : alertHistoryExportCsvBody(result.csv));
+      rowCount += result.rowCount;
+      batchCount += 1;
+      const next = result.nextCursor || "";
+      if (!result.hasMore || !next) break;
+      if (seenCursors.has(next)) throw Error("导出游标重复，已中止以避免重复数据");
+      seenCursors.add(next);
+      cursor = next;
+    }
+    if (!last) return;
+    const blob = new Blob([chunks.join("")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = alertHistoryExportFilename(result);
+    anchor.download = alertHistoryExportFilename(last);
     anchor.style.display = "none";
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify(result.truncated
-      ? `已导出 ${result.rowCount} 条告警投递事件（达到 ${result.maxRows} 条上限，已按最新事件截断）`
-      : `已导出 ${result.rowCount} 条告警投递事件`);
+    notify(batchCount > 1
+      ? `已导出 ${rowCount} 条告警投递事件（分 ${batchCount} 批续导）`
+      : `已导出 ${rowCount} 条告警投递事件`);
   };
   const load = async (t: string, pushHistory = false) => {
     const seq = ++loadSeq.current;
@@ -2977,7 +2997,7 @@ function App() {
                   <div className="alert-history-head">
                     <div>
                       <h3>近 {alertDeliveryHistory.windowHours} 小时投递趋势</h3>
-                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；筛选条件与已加载页数会写入地址栏以便刷新或分享后恢复，可继续加载更早事件并导出当前已加载事件的 CSV，也可从服务端导出当前筛选下的全部事件（最多 5000 条）；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
+                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；筛选条件与已加载页数会写入地址栏以便刷新或分享后恢复，可继续加载更早事件并导出当前已加载事件的 CSV，也可从服务端分批续导当前筛选下的全部事件；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
                     </div>
                     <small className="alert-history-totals">
                       已通知 {alertDeliveryHistory.totals.notified} · 失败 {alertDeliveryHistory.totals.failed} · 耗尽 {alertDeliveryHistory.totals.exhausted} · 解除 {alertDeliveryHistory.totals.resolved} · 重新通知 {alertDeliveryHistory.totals.requeued}
@@ -3044,7 +3064,7 @@ function App() {
                     type="button"
                     className="ghost alert-history-export-all"
                     disabled={alertDeliveryLoading || isPending("alert-history-export") || (alertDeliveryHistory.recent.length === 0 && !alertDeliveryNextCursor)}
-                    title={alertDeliveryHistory.recent.length || alertDeliveryNextCursor ? "从服务端导出当前筛选下的全部投递事件（最多 5000 条，CSV）" : "当前筛选下没有可导出的投递事件"}
+                    title={alertDeliveryHistory.recent.length || alertDeliveryNextCursor ? "从服务端导出当前筛选下的全部投递事件（CSV，自动分批续导）" : "当前筛选下没有可导出的投递事件"}
                     onClick={() => void task(() => exportAlertHistoryAllCsv(), "alert-history-export")}
                   >
                     <Download />{isPending("alert-history-export") ? "导出中…" : "导出全部 CSV"}

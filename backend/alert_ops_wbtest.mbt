@@ -324,26 +324,36 @@ test "alert history page returns at most limit rows and a trailing cursor" {
 }
 
 ///|
-test "alert history export query accepts only code and event filters" {
+test "alert history export query accepts filters and cursor paging" {
   let q = parse_alert_history_export_query("code=DEAD_LETTERS&event=failed")
   assert_eq(q.code, "DEAD_LETTERS")
   assert_eq(q.event, "failed")
   assert_eq(q.before, "")
-  assert_eq(q.limit, 50)
+  assert_eq(q.limit, 5000)
   let empty = parse_alert_history_export_query("")
   assert_eq(empty.code, "")
   assert_eq(empty.event, "")
+  assert_eq(empty.limit, 5000)
   let decoded = parse_alert_history_export_query(
     "code=QA%5FALERT&event=noti%66ied",
   )
   assert_eq(decoded.code, "QA_ALERT")
   assert_eq(decoded.event, "notified")
+  let paged = parse_alert_history_export_query(
+    "code=DEAD_LETTERS&before=12345&limit=2",
+  )
+  assert_eq(paged.before, "12345")
+  assert_eq(paged.limit, 2)
+  let upper = parse_alert_history_export_query("limit=5000")
+  assert_eq(upper.limit, 5000)
   for query in [
-    "before=1",
-    "limit=2",
-    "limit=50",
-    "code=DEAD_LETTERS&before=1",
-    "code=DEAD_LETTERS&limit=10",
+    "before=0",
+    "before=abc",
+    "limit=0",
+    "limit=5001",
+    "limit=abc",
+    "before=1&before=2",
+    "limit=10&limit=20",
     "code=DEAD_LETTERS&code=QUEUE_AGE",
     "event=failed&event=notified",
     "unknown=1",
@@ -424,19 +434,39 @@ test "alert history csv renders header and metadata rows without secrets" {
 }
 
 ///|
-test "alert history export bounds rows and reports truncation" {
-  let rows : Array[Json] = [{ "code": "A" }, { "code": "B" }, { "code": "C" }]
-  let (all, all_truncated) = alert_history_export_take(rows, 5)
+test "alert history export bounds rows and returns a continuation cursor" {
+  let rows : Array[Json] = [
+    { "code": "A", "cursor": "3" },
+    { "code": "B", "cursor": "2" },
+    { "code": "C", "cursor": "1" },
+  ]
+  let (all, all_truncated, all_cursor) = alert_history_export_page(rows, 5)
   assert_eq(all.length(), 3)
   assert_false(all_truncated)
-  let (some, some_truncated) = alert_history_export_take(rows, 2)
+  assert_eq(all_cursor, "")
+  let (some, some_truncated, some_cursor) = alert_history_export_page(rows, 2)
   assert_eq(some.length(), 2)
   assert_true(some_truncated)
+  assert_eq(some_cursor, "2")
   assert_eq(s(some[0], "code"), "A")
-  let (none, none_truncated) = alert_history_export_take(rows, 0)
+  let (exact, exact_truncated, exact_cursor) = alert_history_export_page(rows, 3)
+  assert_eq(exact.length(), 3)
+  assert_false(exact_truncated)
+  assert_eq(exact_cursor, "")
+  let (none, none_truncated, none_cursor) = alert_history_export_page(rows, 0)
   assert_eq(none.length(), 0)
   assert_true(none_truncated)
-  let (empty, empty_truncated) = alert_history_export_take([], 0)
+  assert_eq(none_cursor, "")
+  let (empty, empty_truncated, empty_cursor) = alert_history_export_page([], 0)
   assert_eq(empty.length(), 0)
   assert_false(empty_truncated)
+  assert_eq(empty_cursor, "")
+  // A malformed truncated row without a cursor fails closed with no continuation.
+  let (missing, missing_truncated, missing_cursor) = alert_history_export_page(
+    [{}, {}],
+    1,
+  )
+  assert_eq(missing.length(), 1)
+  assert_true(missing_truncated)
+  assert_eq(missing_cursor, "")
 }

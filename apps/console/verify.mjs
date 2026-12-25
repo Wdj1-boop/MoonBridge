@@ -1565,7 +1565,10 @@ try {
   assert.ok(filteredAlertAudit.events.some(item => item.action === "alert.delivery.view" && item.details && item.details.limit === 2 && typeof item.details.before === "string"), "alert delivery view audit must record history pagination parameters");
   const historyExport = await api("alerts/deliveries/export?code=" + alertHistoryCode);
   assert.equal(historyExport.rowCount, 5, "server CSV export must include all filtered events beyond a single loaded page");
-  assert.equal(historyExport.maxRows, 5000, "server CSV export must report its row cap");
+  assert.equal(historyExport.maxRows, 5000, "server CSV export must report its chunk cap");
+  assert.equal(historyExport.limit, 5000, "server CSV export must report the effective chunk limit");
+  assert.equal(historyExport.hasMore, false, "complete server CSV export must not report a following chunk");
+  assert.equal(historyExport.nextCursor, "", "complete server CSV export must clear the cursor");
   assert.equal(historyExport.truncated, false, "server CSV export under the cap must not report truncation");
   assert.equal(historyExport.retentionDays, 30, "server CSV export must report the retention window");
   assert.deepEqual(historyExport.filters, { code: alertHistoryCode, event: "" }, "server CSV export must echo the applied filters");
@@ -1574,6 +1577,31 @@ try {
   assert.ok(historyExport.csv.includes("QA_ALERT_HISTORY") && historyExport.csv.includes("DELIVERY_HTTP_503") && historyExport.csv.includes("DELIVERY_EXHAUSTED"), "server CSV export must include failure codes and older events");
   assert.ok(historyExport.csv.includes("Webhook 返回 HTTP 503") && historyExport.csv.includes("达到最大重试次数，自动投递已停止"), "server CSV export must include human readable error descriptions");
   assert.equal(historyExport.csv.includes("alert-webhook"), false, "server CSV export must not expose webhook configuration");
+  const historyExportPage1 = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&limit=2");
+  assert.equal(historyExportPage1.rowCount, 2, "paged server CSV export must honor the requested chunk size");
+  assert.equal(historyExportPage1.limit, 2, "paged server CSV export must echo the effective chunk limit");
+  assert.equal(historyExportPage1.hasMore, true, "paged server CSV export must report more rows");
+  assert.equal(historyExportPage1.truncated, false, "explicit chunk paging must not be reported as cap truncation");
+  assert.ok(typeof historyExportPage1.nextCursor === "string" && historyExportPage1.nextCursor.length > 0, "paged server CSV export must return a continuation cursor");
+  assert.ok(historyExportPage1.csv.startsWith("\uFEFF时间,告警码"), "each server CSV export chunk must carry a BOM and header");
+  const historyExportPage2 = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&limit=2&before=" + historyExportPage1.nextCursor);
+  assert.equal(historyExportPage2.rowCount, 2, "second CSV export chunk must continue after the cursor");
+  assert.equal(historyExportPage2.hasMore, true, "second CSV export chunk must report more rows");
+  assert.notEqual(historyExportPage2.nextCursor, historyExportPage1.nextCursor, "each CSV export chunk must advance the cursor");
+  const historyExportPage3 = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&limit=2&before=" + historyExportPage2.nextCursor);
+  assert.equal(historyExportPage3.rowCount, 1, "last CSV export chunk must return the remaining row only");
+  assert.equal(historyExportPage3.hasMore, false, "last CSV export chunk must not report more rows");
+  assert.equal(historyExportPage3.truncated, false, "last CSV export chunk must not report truncation");
+  assert.equal(historyExportPage3.nextCursor, "", "last CSV export chunk must clear the cursor");
+  const exportDataRows = page => page.csv.replace(/^\uFEFF/, "").trimEnd().split("\r\n").slice(1);
+  const pagedExportRows = [...exportDataRows(historyExportPage1), ...exportDataRows(historyExportPage2), ...exportDataRows(historyExportPage3)];
+  const fullExportRows = exportDataRows(historyExport);
+  assert.equal(pagedExportRows.length, 5, "cursor continuation must return every matching row");
+  assert.equal(new Set(pagedExportRows).size, 5, "cursor continuation must not duplicate rows");
+  assert.deepEqual([...pagedExportRows].sort(), [...fullExportRows].sort(), "concatenated CSV chunks must equal the full export");
+  const historyExportMissingCursor = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&before=999999999999");
+  assert.equal(historyExportMissingCursor.rowCount, 0, "unknown export cursor must fail closed with no rows");
+  assert.equal(historyExportMissingCursor.hasMore, false, "unknown export cursor must not continue");
   const historyExportCombined = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&event=noti%66ied");
   assert.deepEqual(historyExportCombined.filters, { code: alertHistoryCode, event: "notified" }, "server CSV export must decode and echo combined filters");
   assert.equal(historyExportCombined.rowCount, 3, "server CSV export must honor combined filters across all rows");
@@ -1581,8 +1609,13 @@ try {
   const deniedAlertExport = await api("alerts/deliveries/export", null, "agent", 403);
   assert.equal(deniedAlertExport.code, "INTERACTIVE_ONLY");
   for (const invalidExport of [
-    "alerts/deliveries/export?limit=2",
-    "alerts/deliveries/export?before=1",
+    "alerts/deliveries/export?limit=0",
+    "alerts/deliveries/export?limit=5001",
+    "alerts/deliveries/export?limit=abc",
+    "alerts/deliveries/export?before=0",
+    "alerts/deliveries/export?before=abc",
+    "alerts/deliveries/export?before=1&before=2",
+    "alerts/deliveries/export?limit=2&limit=3",
     "alerts/deliveries/export?event=unknown",
     "alerts/deliveries/export?code=dead_letters",
     "alerts/deliveries/export?code=" + alertHistoryCode + "&code=QUEUE_AGE",
@@ -1604,6 +1637,7 @@ try {
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[csvInjectionCode]]);
   const exportAudit = await api("audit/events?action=alert.delivery.&limit=20");
   assert.ok(exportAudit.events.some(item => item.action === "alert.delivery.export" && item.details && item.details.code === alertHistoryCode && item.details.event === "notified" && item.details.rows === 3 && item.details.truncated === false), "server CSV export must be audited with filters, row count and truncation");
+  assert.ok(exportAudit.events.some(item => item.action === "alert.delivery.export" && item.details && item.details.code === alertHistoryCode && item.details.limit === 2 && item.details.before === "" && item.details.hasMore === true), "paged server CSV export must be audited with cursor paging parameters");
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertHistoryCode]]);
   await db.query("delete from bridge.alert_deliveries where code = any($1::text[])", [alertCodes]);
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [alertCodes]);
