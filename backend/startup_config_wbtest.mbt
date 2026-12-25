@@ -73,7 +73,7 @@ test "startup origin configuration fails closed" {
 
 ///|
 test "startup issuer metadata configuration fails closed" {
-  let keys = ["MB_MODE", "MB_ISSUER"]
+  let keys = ["MB_MODE", "MB_ISSUER", "MB_OIDC_ISSUER"]
   let saved = vault_test_save(keys)
   defer vault_test_restore(saved)
   for key in keys {
@@ -105,6 +105,38 @@ test "startup issuer metadata configuration fails closed" {
     " https://issuer.example.test",
   ] {
     @env.set_env_var("MB_ISSUER", bad)
+    assert_eq(
+      vault_test_error(() => startup_issuer_validate()),
+      "ISSUER_CONFIGURATION_INVALID",
+    )
+  }
+
+  // The MB_OIDC_ISSUER override shares the same address policy even while MCP
+  // authentication and interactive login are disabled, so an unsafe override
+  // cannot hide behind disabled endpoints.
+  @env.unset_env_var("MB_ISSUER")
+  @env.unset_env_var("MB_OIDC_ISSUER")
+  ignore(startup_issuer_validate())
+  for good in [
+    "https://login.example.test",
+    "https://login.example.test/tenant/v2.0",
+    "  https://login.example.test  ",
+  ] {
+    @env.set_env_var("MB_OIDC_ISSUER", good)
+    ignore(startup_issuer_validate())
+  }
+  for bad in [
+    "http://login.example.test",
+    "https://127.0.0.1",
+    "https://localhost",
+    "https://169.254.169.254",
+    "https://user:pass@login.example.test",
+    "https://login.example.test?x=1",
+    "https://login.example.test#frag",
+    "https://login.example.test\nX",
+    "https://login.example.test/" + "a".repeat(600),
+  ] {
+    @env.set_env_var("MB_OIDC_ISSUER", bad)
     assert_eq(
       vault_test_error(() => startup_issuer_validate()),
       "ISSUER_CONFIGURATION_INVALID",

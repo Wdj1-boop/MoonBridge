@@ -374,6 +374,26 @@ test "oidc configuration validation is fail closed" {
   assert_eq(config.subject_claim, "sub")
   assert_eq(config.cache_ms, 300000UL)
   assert_eq(config.stale_ms, 900000UL)
+  // The issuer override is held to the shared HTTPS address policy and bound.
+  for bad in [
+    "http://idp.example.test",
+    "https://127.0.0.1",
+    "https://localhost",
+    "https://169.254.169.254",
+    "https://user:pass@idp.example.test",
+    "https://idp.example.test?x=1",
+    "https://idp.example.test#frag",
+    "https://idp.example.test/" + "a".repeat(600),
+  ] {
+    @env.set_env_var("MB_OIDC_ISSUER", bad)
+    assert_eq(
+      oidc_test_error(() => {
+        ignore(oidc_config())
+      }),
+      "OAUTH_CONFIG_INVALID",
+    )
+  }
+  @env.unset_env_var("MB_OIDC_ISSUER")
   // Invalid cache bounds, invalid jwks URL and empty scope fail closed.
   @env.set_env_var("MB_OIDC_CACHE_SECONDS", "5")
   assert_eq(

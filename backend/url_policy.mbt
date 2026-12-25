@@ -654,6 +654,17 @@ fn oauth_introspect_url_valid(url : String) -> Bool {
     None => false
   }
 }
+///|
+/// OIDC issuer identifier shared by MCP JWT validation and native interactive
+/// login. It must be a bounded HTTPS URL without credentials, query, fragment
+/// or loopback/link-local/metadata hosts; a tenant path segment stays allowed.
+fn oidc_issuer_valid(issuer : String) -> Bool {
+  !issuer.is_empty() &&
+  issuer.length() <= 512 &&
+  control_free(issuer) &&
+  oauth_introspect_url_valid(issuer)
+}
+
 
 ///|
 /// OIDC JWKS endpoint. Same fail-closed policy as the introspection endpoint

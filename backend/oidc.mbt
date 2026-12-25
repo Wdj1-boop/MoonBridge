@@ -114,8 +114,7 @@ fn oidc_config() -> OidcConfig raise {
   let subject_claim = oidc_env_or("MB_OIDC_SUBJECT_CLAIM", "sub")
   check(
     oidc_jwks_url_valid(jwks_url) &&
-    issuer.has_prefix("https://") &&
-    control_free(issuer) &&
+    oidc_issuer_valid(issuer) &&
     control_free(audience) &&
     !audience.is_empty() &&
     audience.length() <= 512 &&

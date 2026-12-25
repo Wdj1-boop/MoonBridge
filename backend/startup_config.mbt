@@ -45,17 +45,23 @@ fn startup_origin_validate() -> Unit raise {
 }
 
 ///|
-/// MB_ISSUER is optional while MCP authentication is disabled, but a configured
-/// authorization server identifier must be a safe HTTPS URL (no credentials,
-/// query, fragment, loopback, link-local or metadata hosts), matching the
-/// contract enforced when introspection or native OIDC is enabled.
+/// MB_ISSUER and its MB_OIDC_ISSUER override are optional while MCP and native
+/// OIDC login are disabled, but any configured authorization server identifier
+/// must be a safe HTTPS URL (no credentials, query, fragment, loopback,
+/// link-local or metadata hosts), matching the contract enforced when
+/// introspection or native OIDC is enabled. Validating the override at startup
+/// prevents a configuration that bypasses the shared address policy from only
+/// surfacing when the first login or MCP request arrives.
 fn startup_issuer_validate() -> Unit raise {
   let issuer = env("MB_ISSUER")
-  if issuer.is_empty() {
-    return
-  }
   check(
-    issuer.length() <= 512 && oauth_introspect_url_valid(issuer),
+    issuer.is_empty() || oidc_issuer_valid(issuer),
+    503,
+    "ISSUER_CONFIGURATION_INVALID",
+  )
+  let oidcIssuer = env("MB_OIDC_ISSUER").trim().to_owned()
+  check(
+    oidcIssuer.is_empty() || oidc_issuer_valid(oidcIssuer),
     503,
     "ISSUER_CONFIGURATION_INVALID",
   )

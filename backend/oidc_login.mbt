@@ -157,9 +157,7 @@ fn oidc_login_config() -> OidcLoginConfig raise {
     oidc_jwks_url_valid(authorize_url) &&
     oidc_jwks_url_valid(token_url) &&
     oidc_jwks_url_valid(jwks_url) &&
-    issuer.has_prefix("https://") &&
-    control_free(issuer) &&
-    issuer.length() <= 512 &&
+    oidc_issuer_valid(issuer) &&
     oidc_login_visible(client_id, 1, 128) &&
     (client_secret.is_empty() || oidc_login_visible(client_secret, 16, 512)) &&
     oidc_login_scope_valid(scope) &&

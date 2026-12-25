@@ -97,6 +97,20 @@ test "oauth introspection url keeps https service hosts and blocks loopback meta
   assert_false(oauth_introspect_url_valid("https://idp.example.com/introspect?x=1"))
   assert_false(oauth_introspect_url_valid("https://idp.example.com/introspect#frag"))
   assert_false(oauth_introspect_url_valid("https://idp.example.com\\@evil.com/introspect"))
+  // OIDC issuers (including MB_OIDC_ISSUER overrides) share the same policy
+  // and length bound while allowing a tenant path segment.
+  assert_true(oidc_issuer_valid("https://idp.example.com"))
+  assert_true(oidc_issuer_valid("https://idp.example.com/tenant/v2.0"))
+  assert_true(oidc_issuer_valid("https://10.0.0.5/tenant"))
+  assert_false(oidc_issuer_valid(""))
+  assert_false(oidc_issuer_valid("http://idp.example.com"))
+  assert_false(oidc_issuer_valid("https://127.0.0.1"))
+  assert_false(oidc_issuer_valid("https://localhost"))
+  assert_false(oidc_issuer_valid("https://169.254.169.254"))
+  assert_false(oidc_issuer_valid("https://user:pass@idp.example.com"))
+  assert_false(oidc_issuer_valid("https://idp.example.com?x=1"))
+  assert_false(oidc_issuer_valid("https://idp.example.com#frag"))
+  assert_false(oidc_issuer_valid("https://idp.example.com/" + "a".repeat(600)))
 }
 
 ///|

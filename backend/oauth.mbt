@@ -1,7 +1,7 @@
 ///|
 fn resource_metadata() -> Json raise {
   let issuer = env("MB_ISSUER")
-  check(issuer.has_prefix("https://"), 404, "MCP_NOT_CONFIGURED")
+  check(oidc_issuer_valid(issuer), 404, "MCP_NOT_CONFIGURED")
   {
     "resource": env("MB_ORIGIN") + "/mcp",
     "authorization_servers": [issuer],
@@ -43,8 +43,7 @@ fn oauth_introspection_config() -> OAuthIntrospectionConfig raise {
   let secret = env_secret("MB_INTROSPECT_SECRET", "OAUTH_CONFIG_INVALID")
   check(
     !url.is_empty() &&
-    issuer.has_prefix("https://") &&
-    control_free(issuer) &&
+    oidc_issuer_valid(issuer) &&
     oauth_introspect_url_valid(url) &&
     !id.trim().is_empty() &&
     id.length() <= 256 &&
