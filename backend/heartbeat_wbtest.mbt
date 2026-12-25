@@ -52,6 +52,14 @@ test "worker heartbeat ttl defaults, accepts bounds, and fails closed" {
 }
 
 ///|
+test "worker heartbeat cadence leaves room for missed ticks in stale window" {
+  assert_true(WORKER_HEARTBEAT_INTERVAL_MS > 0)
+  assert_true(
+    WORKER_HEARTBEAT_INTERVAL_MS * 2 <= WORKER_HEARTBEAT_STALE_SECONDS * 1000,
+  )
+}
+
+///|
 test "worker heartbeat ttl sql refuses unchecked values" {
   assert_eq(worker_heartbeat_ttl_sql(600), "make_interval(secs => 600)")
   assert_eq(worker_heartbeat_ttl_sql(60), "make_interval(secs => 60)")

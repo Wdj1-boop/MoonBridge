@@ -276,7 +276,31 @@ pub async fn worker() -> Unit {
   }
   log_event("worker.start", s(settings(), "installation"))
   let workerId = env("MB_WORKER_ID", fallback="worker-" + uuid())
+  let workerVersion = env("MB_BUILD_VERSION", fallback="1.0.0")
   @async.with_task_group(group => {
+    // Heartbeat runs independently from task execution. A long-running job
+    // must not silence the process heartbeat and falsely trigger
+    // STALE_WORKERS.
+    group.spawn_bg(no_wait=true, () => {
+      while true {
+        ignore(
+          db(
+            "insert into bridge.worker_heartbeats(id,version,seen_at) values($1::jsonb->>'id',$1::jsonb->>'version',now()) on conflict(id) do update set version=excluded.version,seen_at=now()",
+            args={ "id": workerId, "version": workerVersion },
+          ) catch {
+            Reject(_, code) => {
+              log_event("worker.heartbeat.error", code)
+              @json.null
+            }
+            _ => {
+              log_event("worker.heartbeat.error", "INTERNAL")
+              @json.null
+            }
+          },
+        )
+        @async.sleep(WORKER_HEARTBEAT_INTERVAL_MS)
+      }
+    })
     // Alert delivery runs independently so a slow webhook endpoint cannot
     // delay task claiming or lease heartbeats.
     group.spawn_bg(no_wait=true, () => {
@@ -300,7 +324,6 @@ pub async fn worker() -> Unit {
         }
       })
     }
-    let mut lastHeartbeat = 0UL
     let mut last_notify = 0UL
     let mut lastGuardCleanup = 0UL
     let mut lastChainSeal = 0UL
@@ -344,10 +367,6 @@ pub async fn worker() -> Unit {
           _ => log_event("alert.history.cleanup.error", "INTERNAL")
         }
         lastAlertHistoryCleanup = @env.now()
-      }
-      if @env.now() - lastHeartbeat > 5000UL {
-        ignore(db("insert into bridge.worker_heartbeats(id,version,seen_at) values($1::jsonb->>'id',$1::jsonb->>'version',now()) on conflict(id) do update set version=excluded.version,seen_at=now()", args={ "id": workerId, "version": env("MB_BUILD_VERSION", fallback="1.0.0") }))
-        lastHeartbeat = @env.now()
       }
       if @env.now() - last_notify > 30000UL {
         notify_overdue() catch {

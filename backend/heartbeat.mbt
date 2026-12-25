@@ -10,6 +10,13 @@
 const WORKER_HEARTBEAT_STALE_SECONDS : Int32 = 15
 
 ///|
+/// Cadence of the dedicated Worker heartbeat loop. The loop runs
+/// independently from task execution so a long-running job (for example a
+/// remote scan with a 300 second timeout) never delays heartbeat writes and
+/// falsely trips STALE_WORKERS.
+const WORKER_HEARTBEAT_INTERVAL_MS : Int32 = 5000
+
+///|
 /// Default retention window for heartbeat rows of disappeared instances.
 const WORKER_HEARTBEAT_TTL_DEFAULT_SECONDS : Int32 = 600
 
