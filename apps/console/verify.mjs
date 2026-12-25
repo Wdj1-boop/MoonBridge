@@ -1230,6 +1230,20 @@ try {
   assert.ok(monitor.alerts.every(item => typeof item.code === "string" && typeof item.metric === "string" && typeof item.value === "number" && typeof item.threshold === "number"), "alert entries must expose code, metric, value and threshold");
   assert.ok(monitor.alertThresholds && monitor.alertThresholds.deadLetters >= 1 && monitor.alertThresholds.queueAgeSeconds >= 1 && monitor.alertThresholds.unknownAgeSeconds >= 1 && monitor.alertThresholds.auditArchiveFailures >= 1 && monitor.alertThresholds.auditChainLagSeconds >= 1, "alert thresholds must be present");
   assert.ok(monitor.alertDeliveries && typeof monitor.alertDeliveries.active === "number" && typeof monitor.alertDeliveries.pending === "number" && typeof monitor.alertDeliveries.delivered === "number" && typeof monitor.alertDeliveries.exhausted === "number", "alert delivery summary must be present");
+  for (const key of ["resolved24h", "delivered24h", "failed24h"]) {
+    assert.equal(typeof monitor.alertDeliveries[key], "number", "alert delivery summary " + key + " must be numeric");
+  }
+  assert.ok(monitor.alertDeliveries.lastAttemptAt === null || typeof monitor.alertDeliveries.lastAttemptAt === "string", "lastAttemptAt must be null or timestamp");
+  assert.ok(monitor.alertDeliveries.lastNotifiedAt === null || typeof monitor.alertDeliveries.lastNotifiedAt === "string", "lastNotifiedAt must be null or timestamp");
+  assert.ok(monitor.alertWebhook && typeof monitor.alertWebhook.configured === "boolean" && typeof monitor.alertWebhook.valid === "boolean" && typeof monitor.alertWebhook.reason === "string", "alert webhook status must be present");
+  assert.equal(monitor.alertWebhook.valid, monitor.alertWebhook.reason === "", "alert webhook status must fail closed with a reason");
+  assert.deepEqual(Object.keys(monitor.alertWebhook).sort(), ["configured", "reason", "valid"], "alert webhook status must not expose secret fields");
+  await db.query("update bridge.settings set alert_webhook=$1::jsonb", [JSON.stringify({ configured: true, valid: false, reason: "TOKEN_INVALID" })]);
+  const persistedWebhook = await api("metrics");
+  assert.equal(persistedWebhook.alertWebhook.configured, true, "metrics must read persisted worker webhook status");
+  assert.equal(persistedWebhook.alertWebhook.valid, false, "persisted invalid webhook status must be reported");
+  assert.equal(persistedWebhook.alertWebhook.reason, "TOKEN_INVALID");
+  await db.query("update bridge.settings set alert_webhook='{}'::jsonb");
   for (const key of ["oldestQueuedAgeSeconds", "oldestUnknownAgeSeconds", "unresolved", "outboxBacklog", "staleWorkers", "auditArchiveFailures", "auditChainEntries", "auditChainUnsealed", "auditChainOldestUnsealedAgeSeconds"]) {
     assert.equal(typeof monitor[key], "number", "metrics " + key + " must be numeric");
   }
@@ -1249,10 +1263,19 @@ try {
       "($3,'critical',true,$4::jsonb,1,now(),'DELIVERY_HTTP_503',now(),null,now()+interval '30 seconds')",
     [alertExhausted, alertResolved, alertInFlight, JSON.stringify({ code: alertExhausted, severity: "critical", metric: "deadLetters", value: 1, threshold: 1, message: "qa alert" })],
   );
+  const monitorWithDeliveries = await api("metrics");
+  assert.ok(monitorWithDeliveries.alertDeliveries.delivered24h >= 1, "24h delivered alert count should include recent delivery");
+  assert.ok(monitorWithDeliveries.alertDeliveries.failed24h >= 2, "24h failed alert count should include failed attempts");
+  assert.ok(monitorWithDeliveries.alertDeliveries.resolved24h >= 1, "24h resolved alert count should include resolved episode");
+  assert.equal(typeof monitorWithDeliveries.alertDeliveries.lastAttemptAt, "string", "last attempt timestamp must be present");
+  assert.equal(typeof monitorWithDeliveries.alertDeliveries.lastNotifiedAt, "string", "last notified timestamp must be present");
   const alertDeliveries = await api("alerts/deliveries");
   assert.equal(alertDeliveries.attemptLimit, 6);
   assert.equal(alertDeliveries.maxItems, 200);
   assert.ok(alertDeliveries.summary && typeof alertDeliveries.summary.active === "number", "alert delivery page summary");
+  assert.ok(alertDeliveries.summary.delivered24h >= 1 && alertDeliveries.summary.failed24h >= 2 && alertDeliveries.summary.resolved24h >= 1, "alert delivery page summary should include 24h statistics");
+  assert.equal(typeof alertDeliveries.summary.lastAttemptAt, "string");
+  assert.equal(typeof alertDeliveries.summary.lastNotifiedAt, "string");
   const exhaustedDelivery = alertDeliveries.items.find(item => item.code === alertExhausted);
   assert.ok(exhaustedDelivery, "exhausted alert delivery should be listed");
   assert.equal(exhaustedDelivery.state, "exhausted");

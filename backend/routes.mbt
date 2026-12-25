@@ -153,10 +153,12 @@ fn read_route(
       console_only(a)
       need(a, "operate")
       let thresholds = alert_thresholds()
-      let snapshot = join(join(join(metrics_snapshot(), {
+      let snapshot = join(join(join(join(metrics_snapshot(), {
         "alertDeliveries": alert_delivery_summary(),
       }), model_cost_snapshot()), {
         "outboundGuard": outbound_guard_snapshot(),
+      }), {
+        "alertWebhook": alert_webhook_status_view(),
       })
       metrics_view(snapshot, thresholds)
     }

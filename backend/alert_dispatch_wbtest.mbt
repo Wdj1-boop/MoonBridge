@@ -23,6 +23,10 @@ test "alert webhook configuration is disabled by default and fails closed" {
   let disabled = alert_webhook_config()
   assert_eq(disabled.url, "")
   assert_eq(disabled.token, "")
+  let disabled_status = alert_webhook_config_status()
+  assert_false(flag(disabled_status, "configured"))
+  assert_true(flag(disabled_status, "valid"))
+  assert_eq(s(disabled_status, "reason"), "")
 
   let token = "alert-webhook-token-1234567890"
   @env.set_env_var("MB_ALERT_WEBHOOK_URL", "  https://hooks.example.test/alerts  ")
@@ -30,6 +34,10 @@ test "alert webhook configuration is disabled by default and fails closed" {
   let configured = alert_webhook_config()
   assert_eq(configured.url, "https://hooks.example.test/alerts")
   assert_eq(configured.token, token)
+  let configured_status = alert_webhook_config_status()
+  assert_true(flag(configured_status, "configured"))
+  assert_true(flag(configured_status, "valid"))
+  assert_eq(s(configured_status, "reason"), "")
 
   for bad_url in [
     "http://hooks.example.test/alerts",
@@ -49,6 +57,7 @@ test "alert webhook configuration is disabled by default and fails closed" {
       }),
       "ALERT_WEBHOOK_CONFIG_INVALID",
     )
+    assert_eq(s(alert_webhook_config_status(), "reason"), "URL_INVALID")
   }
 
   @env.set_env_var("MB_ALERT_WEBHOOK_URL", "https://hooks.example.test/alerts")
@@ -65,6 +74,7 @@ test "alert webhook configuration is disabled by default and fails closed" {
       }),
       "ALERT_WEBHOOK_CONFIG_INVALID",
     )
+    assert_eq(s(alert_webhook_config_status(), "reason"), "TOKEN_INVALID")
   }
 
   // Only test mode may use an explicit loopback http fixture.

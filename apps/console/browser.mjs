@@ -251,9 +251,19 @@ export async function verify(base, users) {
         ],
         alertSummary: { status: "critical", critical: 1, warning: 1, total: 2 },
         alertThresholds: { staleWorkers: 1, outboxBacklog: 100, deadLetters: 1, unresolved: 5, queueAgeSeconds: 300, unknownAgeSeconds: 900, auditArchiveFailures: 1, auditChainLagSeconds: 300, modelMonthlyBudgetMicros: 0 },
-        alertDeliveries: { active: 2, pending: 1, delivered: 1, exhausted: 0 },
+        alertDeliveries: {
+          active: 2, pending: 1, delivered: 1, exhausted: 0,
+          resolved24h: 1, delivered24h: 1, failed24h: 1,
+          lastNotifiedAt: new Date(Date.now() - 600000).toISOString(),
+          lastAttemptAt: new Date(Date.now() - 60000).toISOString(),
+        },
+        alertWebhook: { configured: false, valid: true, reason: "" },
       };
-      await page.route("**/api/v1/metrics", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(metricsPayload) }));
+      let metricsRequests = 0;
+      await page.route("**/api/v1/metrics", route => {
+        metricsRequests += 1;
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(metricsPayload) });
+      });
       await openNavigation();
       await page.getByRole("button", { name: "运行监控", exact: true }).click();
       const alertPanel = page.locator(".monitor-alerts");
@@ -270,8 +280,22 @@ export async function verify(base, users) {
       assert.ok((await workloadPanel.innerText()).includes("未决操作"));
       const deliveryPanel = page.locator(".monitor-deliveries");
       assert.ok((await deliveryPanel.innerText()).includes("已通知"));
+      assert.ok((await deliveryPanel.innerText()).includes("Webhook 未配置"));
+      assert.ok((await deliveryPanel.innerText()).includes("近 24 小时失败"));
+      assert.ok((await deliveryPanel.innerText()).includes("近 24 小时已通知"));
       const thresholdPanel = page.locator(".monitor-thresholds");
       assert.ok((await thresholdPanel.innerText()).includes("5 分 0 秒"));
+      metricsPayload.alertWebhook = { configured: true, valid: false, reason: "TOKEN_INVALID" };
+      await page.getByRole("button", { name: "完整刷新", exact: true }).click();
+      await deliveryPanel.getByText("Webhook 配置无效", { exact: true }).waitFor();
+      await deliveryPanel.getByText(/TOKEN_INVALID/).waitFor();
+      metricsPayload.alertWebhook = { configured: false, valid: true, reason: "" };
+      const metricsBefore = metricsRequests;
+      await page.getByLabel("自动刷新间隔").selectOption("5");
+      const refreshDeadline = Date.now() + 12000;
+      while (metricsRequests <= metricsBefore && Date.now() < refreshDeadline) await page.waitForTimeout(250);
+      assert.ok(metricsRequests > metricsBefore, "run monitor auto refresh should re-fetch metrics");
+      await page.getByLabel("自动刷新间隔").selectOption("0");
       const deliveryDetail = page.locator(".monitor-deliveries-detail");
       await deliveryDetail.locator(".alert-delivery-item").first().waitFor();
       assert.ok((await deliveryDetail.innerText()).includes("投递耗尽"));

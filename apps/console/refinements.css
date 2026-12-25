@@ -219,6 +219,13 @@ aside .brand span,
 .monitor-queues,
 .monitor-deliveries,
 .monitor-thresholds { display: grid; gap: 14px; }
+.monitor-toolbar { display: grid; gap: 12px; }
+.monitor-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.monitor-refresh label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.monitor-refresh select { width: auto; min-width: 104px; }
+.monitor-updated { color: var(--muted); font-size: 12px; }
+.monitor-webhook-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.integrity-grid strong.monitor-stamp { font-size: 13px; line-height: 1.5; word-break: break-word; }
 .alert-summary,
 .alert-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .alert-item .audit-item-head { justify-content: flex-start; }

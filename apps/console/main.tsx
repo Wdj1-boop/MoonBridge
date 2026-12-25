@@ -68,6 +68,7 @@ import {
   type RuntimeAlertSummary,
   type RuntimeAlertThresholds,
   type AlertDeliverySummary,
+  type AlertWebhookStatus,
   type AlertDeliveryItem,
   type AlertDeliveryPage,
   type AssistantMessage,
@@ -443,6 +444,11 @@ function App() {
   const [alertDeliveryLoading, setAlertDeliveryLoading] = useState(false);
   const [alertDeliveryError, setAlertDeliveryError] = useState<ErrorInfo>();
   const alertDeliverySeq = useRef(0);
+  const [metricsUpdatedAt, setMetricsUpdatedAt] = useState("");
+  const [monitorAutoRefresh, setMonitorAutoRefresh] = useState<number>(() => {
+    const saved = Number(sessionStorage.getItem("moonbridge.native.monitorRefresh") || "0");
+    return [0, 5, 15, 30, 60].includes(saved) ? saved : 0;
+  });
   const metricsSeq = useRef(0);
   const [auditIntegrity, setAuditIntegrity] = useState<AuditIntegrityReport>();
   const [auditIntegrityLoading, setAuditIntegrityLoading] = useState(false);
@@ -949,6 +955,7 @@ function App() {
       const next = await request("metrics");
       if (seq !== metricsSeq.current) return;
       setReport(pretty(next));
+      setMetricsUpdatedAt(new Date().toISOString());
     } catch (e) {
       if (seq !== metricsSeq.current) return;
       setReportError(errorInfo(e));
@@ -1148,6 +1155,21 @@ function App() {
     return () => { active = false; clearInterval(timer); };
   }, [tab, conversationId, messages]);
 
+  useEffect(() => {
+    if (!me || tab !== "运行监控" || !monitorAutoRefresh) return;
+    const tick = () => {
+      if (document.visibilityState === "visible") void fetchMetrics();
+    };
+    const timer = window.setInterval(tick, monitorAutoRefresh * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [me, tab, monitorAutoRefresh]);
   useEffect(() => {
     if (
       !item ||
@@ -2474,6 +2496,37 @@ function App() {
         )}
         {tab === "运行监控" && (
           <>
+            <article className="card monitor-toolbar" aria-label="运行监控刷新设置">
+              <div className="row">
+                <div>
+                  <h2><Activity />运行监控刷新</h2>
+                  <p>自动刷新仅重新读取运行指标，不重复记录查看类审计事件；页面隐藏时暂停，恢复可见后立即刷新一次。</p>
+                </div>
+                <div className="monitor-refresh">
+                  <label>
+                    自动刷新间隔
+                    <select
+                      aria-label="自动刷新间隔"
+                      value={monitorAutoRefresh}
+                      onChange={event => {
+                        const value = Number(event.target.value);
+                        const next = [0, 5, 15, 30, 60].includes(value) ? value : 0;
+                        setMonitorAutoRefresh(next);
+                        sessionStorage.setItem("moonbridge.native.monitorRefresh", String(next));
+                      }}
+                    >
+                      <option value={0}>关闭</option>
+                      <option value={5}>每 5 秒</option>
+                      <option value={15}>每 15 秒</option>
+                      <option value={30}>每 30 秒</option>
+                      <option value={60}>每 60 秒</option>
+                    </select>
+                  </label>
+                  <button type="button" className="ghost" disabled={busy} onClick={() => void task(() => load("运行监控"))}>完整刷新</button>
+                  <small className="monitor-updated">{metricsUpdatedAt ? `最近刷新 ${fmt(metricsUpdatedAt)}` : "尚未刷新"}</small>
+                </div>
+              </div>
+            </article>
             {reportError && report && <PanelWarning message="运行指标刷新失败，当前显示上次加载结果" detail={reportError.detail} onRetry={() => void task(() => load("运行监控"))} />}
             {reportError && !report && <PanelError title="运行指标加载失败" message={reportError.message} detail={reportError.detail} onRetry={() => void task(() => load("运行监控"))} />}
             {report && <Monitor value={report} />}
@@ -3204,6 +3257,26 @@ function MonitorAlerts({ data }: { data: any }) {
 function MonitorWorkload({ data }: { data: any }) {
   const thresholds: RuntimeAlertThresholds | undefined = data.alertThresholds;
   const deliveries: AlertDeliverySummary = data.alertDeliveries || { active: 0, pending: 0, delivered: 0, exhausted: 0 };
+  const webhook: AlertWebhookStatus | undefined = data.alertWebhook;
+  const webhookState = !webhook
+    ? "unknown"
+    : !webhook.configured
+      ? "unconfigured"
+      : webhook.valid
+        ? "configured"
+        : "invalid";
+  const webhookText =
+    webhookState === "unconfigured"
+      ? "告警 Webhook 未配置：仅记录投递明细与统计，不会向外部发送通知。"
+      : webhookState === "invalid"
+        ? `告警 Webhook 配置无效（${webhook?.reason || "配置错误"}）：Worker 会拒绝启动并保留告警，请修正后重启。`
+        : webhookState === "configured"
+          ? "告警 Webhook 已配置：Worker 将按告警活动时段推送通知，失败按退避重试。"
+          : "告警 Webhook 状态未知：请确认 API 与 Worker 版本一致。";
+  const webhookBadgeClass =
+    webhookState === "configured" ? "green" : webhookState === "invalid" ? "red" : webhookState === "unconfigured" ? "grey" : "blue";
+  const webhookBadgeText =
+    webhookState === "configured" ? "Webhook 已配置" : webhookState === "invalid" ? "Webhook 配置无效" : webhookState === "unconfigured" ? "Webhook 未配置" : "Webhook 状态未知";
   const workerCount = Array.isArray(data.workers) ? data.workers.length : 0;
   const lastArchive = data.lastAuditArchive;
   const archiveStatus = lastArchive?.status === "SUCCEEDED" ? "成功" : lastArchive?.status === "FAILED" ? "失败" : lastArchive?.status === "RUNNING" ? "运行中" : "";
@@ -3261,12 +3334,18 @@ function MonitorWorkload({ data }: { data: any }) {
             </h2>
             <p>Worker 通过告警 Webhook 推送告警；同一活动时段最多通知一次，失败按退避重试直至耗尽。</p>
           </div>
+          <span className={"badge " + webhookBadgeClass}>{webhookBadgeText}</span>
         </div>
+        <p className="monitor-webhook-note" role="status">{webhookText}</p>
         <div className="integrity-grid">
           <div><small>活动告警</small><strong>{deliveries.active}</strong><span>当前活动时段</span></div>
           <div><small>待投递</small><strong>{deliveries.pending}</strong><span>等待 Webhook 确认</span></div>
           <div><small>已通知</small><strong>{deliveries.delivered}</strong><span>已成功送达</span></div>
           <div><small>投递耗尽</small><strong>{deliveries.exhausted}</strong><span>达到最大重试次数，需人工处理</span></div>
+          <div><small>近 24 小时已通知</small><strong>{deliveries.delivered24h ?? 0}</strong><span>通知时间在最近 24 小时内的告警</span></div>
+          <div><small>近 24 小时失败</small><strong>{deliveries.failed24h ?? 0}</strong><span>最近一次尝试失败且发生在 24 小时内</span></div>
+          <div><small>近 24 小时已解除</small><strong>{deliveries.resolved24h ?? 0}</strong><span>24 小时内解除的告警时段</span></div>
+          <div><small>最近尝试</small><strong className="monitor-stamp">{deliveries.lastAttemptAt ? fmt(deliveries.lastAttemptAt) : "尚无尝试"}</strong><span>{deliveries.lastNotifiedAt ? `最近成功通知 ${fmt(deliveries.lastNotifiedAt)}` : "尚无成功通知"}</span></div>
         </div>
       </article>
       {thresholds && (

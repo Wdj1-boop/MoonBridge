@@ -103,3 +103,38 @@ test "alert delivery failure codes distinguish status, reachability and exhausti
     "DELIVERY_EXHAUSTED",
   )
 }
+
+///|
+test "alert webhook status reports configured and invalid states without secrets" {
+  let off = alert_webhook_status_json("", "")
+  assert_false(flag(off, "configured"))
+  assert_true(flag(off, "valid"))
+  assert_eq(s(off, "reason"), "")
+
+  let token = "alert-webhook-token-1234567890"
+  let ready = alert_webhook_status_json(
+    "  https://hooks.example.test/alerts  ",
+    "  " + token + "  ",
+  )
+  assert_true(flag(ready, "configured"))
+  assert_true(flag(ready, "valid"))
+  assert_eq(s(ready, "reason"), "")
+  assert_false(ready.stringify().contains("hooks.example.test"))
+  assert_false(ready.stringify().contains(token))
+
+  let bad_url = alert_webhook_status_json(
+    "http://hooks.example.test/alerts",
+    token,
+  )
+  assert_true(flag(bad_url, "configured"))
+  assert_false(flag(bad_url, "valid"))
+  assert_eq(s(bad_url, "reason"), "URL_INVALID")
+
+  let bad_token = alert_webhook_status_json(
+    "https://hooks.example.test/alerts",
+    "short",
+  )
+  assert_true(flag(bad_token, "configured"))
+  assert_false(flag(bad_token, "valid"))
+  assert_eq(s(bad_token, "reason"), "TOKEN_INVALID")
+}

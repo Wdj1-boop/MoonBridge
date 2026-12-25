@@ -504,6 +504,16 @@ export type AlertDeliverySummary = {
   pending: number;
   delivered: number;
   exhausted: number;
+  resolved24h?: number;
+  delivered24h?: number;
+  failed24h?: number;
+  lastNotifiedAt?: string | null;
+  lastAttemptAt?: string | null;
+};
+export type AlertWebhookStatus = {
+  configured: boolean;
+  valid: boolean;
+  reason: string;
 };
 export const alertLabel = (code: string) =>
   (

@@ -234,6 +234,9 @@ pub async fn worker() -> Unit {
   ignore(cost_config())
   let guardConfig = outbound_guard_config()
   ignore(alert_thresholds())
+  alert_webhook_record_status() catch {
+    _ => ()
+  }
   ignore(alert_webhook_config())
   let otel = otel_config()
   check(

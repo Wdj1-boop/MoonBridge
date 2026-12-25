@@ -68,6 +68,63 @@ fn alert_webhook_config() -> AlertWebhookConfig raise {
 }
 
 ///|
+/// Non-secret status for operators: whether the webhook is configured and
+/// whether its URL and token pass the same validation used by the worker.
+fn alert_webhook_status_json(url : String, token : String) -> Json {
+  let trimmed_url = url.trim().to_owned()
+  if trimmed_url.is_empty() {
+    return { "configured": false, "valid": true, "reason": "" }
+  }
+  if !alert_webhook_url_valid(trimmed_url) {
+    return { "configured": true, "valid": false, "reason": "URL_INVALID" }
+  }
+  let trimmed_token = token.trim().to_owned()
+  if !alert_webhook_token_valid(trimmed_token) {
+    return { "configured": true, "valid": false, "reason": "TOKEN_INVALID" }
+  }
+  { "configured": true, "valid": true, "reason": "" }
+}
+
+///|
+fn alert_webhook_config_status() -> Json {
+  let url = env("MB_ALERT_WEBHOOK_URL")
+  let token : String = if url.trim().is_empty() {
+    ""
+  } else {
+    env_secret("MB_ALERT_WEBHOOK_TOKEN", "ALERT_WEBHOOK_CONFIG_INVALID") catch {
+      _ => ""
+    }
+  }
+  alert_webhook_status_json(url, token)
+}
+
+///|
+/// Worker-side view persisted into the database; API processes may have a
+/// different environment (the webhook token is normally worker-only).
+fn alert_webhook_status_view() -> Json raise {
+  let stored = db("select alert_webhook from bridge.settings where id=true")
+  match stored {
+    { "configured": True, .. } | { "configured": False, .. } => stored
+    _ => alert_webhook_config_status()
+  }
+}
+
+///|
+fn alert_webhook_record_status() -> Unit raise {
+  let status = alert_webhook_config_status()
+  ignore(
+    db(
+      (
+        #|update bridge.settings set alert_webhook=$1::jsonb
+        #|where id=true and alert_webhook is distinct from $1::jsonb
+        #|returning id
+      ),
+      args={ "status": status },
+    ),
+  )
+}
+
+///|
 fn alert_retry_delay_seconds(attempt : Int32) -> Int32 {
   let mut delay = 30
   let mut index = 1
@@ -238,7 +295,12 @@ fn alert_delivery_summary() -> Json raise {
       #|  'active',count(*) filter (where active),
       #|  'pending',count(*) filter (where active and notified_at is null and attempts<6),
       #|  'delivered',count(*) filter (where active and notified_at is not null),
-      #|  'exhausted',count(*) filter (where active and notified_at is null and attempts>=6)
+      #|  'exhausted',count(*) filter (where active and notified_at is null and attempts>=6),
+      #|  'resolved24h',count(*) filter (where not active and last_seen >= now() - interval '24 hours'),
+      #|  'delivered24h',count(*) filter (where notified_at >= now() - interval '24 hours'),
+      #|  'failed24h',count(*) filter (where last_attempt_at >= now() - interval '24 hours' and last_error is not null),
+      #|  'lastNotifiedAt',max(notified_at),
+      #|  'lastAttemptAt',max(last_attempt_at)
       #|) from bridge.alert_deliveries
     ),
   )
@@ -246,6 +308,9 @@ fn alert_delivery_summary() -> Json raise {
 
 ///|
 async fn alert_dispatch_tick() -> Unit {
+  alert_webhook_record_status() catch {
+    _ => ()
+  }
   let config = alert_webhook_config()
   if config.url.is_empty() {
     return
