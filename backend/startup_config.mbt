@@ -242,3 +242,35 @@ fn proxy_secret_validate() -> Unit raise {
     check(secret.length() >= 32, 503, "PROXY_CONFIGURATION_REQUIRED")
   }
 }
+
+///|
+/// A listen address must be a canonical IP:port literal that `Addr::parse`
+/// resolves to the exact same string. Rejecting hostnames, whitespace, leading
+/// zeros, unbracketed IPv6, port 0 and out-of-range ports keeps the bound
+/// address and the Host header comparison aligned and fails closed at startup
+/// instead of aborting in `Addr::parse` after startup checks ran.
+fn listen_config_valid(listen : String) -> Bool {
+  if listen.length() < 3 || listen.length() > 64 || listen.has_suffix(":0") {
+    return false
+  }
+  try {
+    @socket.Addr::parse(listen).to_string() == listen
+  } catch {
+    _ => false
+  }
+}
+
+///|
+/// Validate MB_LISTEN before the server binds. The documented default stays
+/// 127.0.0.1:8321; test mode still requires an explicit loopback API listener
+/// while production may bind the container wildcard address.
+fn listen_config_validate() -> String raise {
+  let listen = env("MB_LISTEN", fallback="127.0.0.1:8321")
+  check(listen_config_valid(listen), 503, "LISTEN_CONFIGURATION_INVALID")
+  check(
+    env("MB_MODE") != "test" || listen.has_prefix("127.0.0.1:"),
+    503,
+    "TEST_LOOPBACK_ONLY",
+  )
+  listen
+}

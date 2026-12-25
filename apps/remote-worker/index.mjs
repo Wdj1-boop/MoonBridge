@@ -594,14 +594,45 @@ async function readJson(req) {
   if (tooLarge) { const error = Error("REMOTE_WORKER_BODY_LIMIT"); error.statusCode = 413; throw error; }
   try { return JSON.parse(body || "{}"); } catch { throw Error("REMOTE_WORKER_BODY_INVALID"); }
 }
+const validRemoteWorkerPortText = value => {
+  if (!value || value.length > 5) return false;
+  const first = value.charCodeAt(0);
+  if (first < 49 || first > 57) return false;
+  for (let index = 1; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+};
+const validRemoteWorkerToken = value => {
+  if (typeof value !== "string" || value.length < 32 || value.length > 512) return false;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 33 || code > 126) return false;
+  }
+  return true;
+};
+export function remoteWorkerStartConfig(env = process.env) {
+  const rawPort = env.MB_REMOTE_WORKER_PORT;
+  const portText = rawPort === undefined || rawPort === "" ? "3211" : String(rawPort);
+  if (!validRemoteWorkerPortText(portText)) throw Error("MB_REMOTE_WORKER_PORT must be an integer between 1 and 65535");
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("MB_REMOTE_WORKER_PORT must be an integer between 1 and 65535");
+  const token = typeof env.MB_REMOTE_WORKER_TOKEN === "string" ? env.MB_REMOTE_WORKER_TOKEN : "";
+  if (!validRemoteWorkerToken(token)) {
+    throw Error("MB_REMOTE_WORKER_TOKEN must contain 32-512 printable ASCII characters without whitespace");
+  }
+  return { port, token };
+}
 export function createRemoteWorker(token) {
-  if (!token || token.length < 32) throw Error("MB_REMOTE_WORKER_TOKEN must contain at least 32 characters");
+  const config = remoteWorkerStartConfig({ MB_REMOTE_WORKER_TOKEN: token });
+  const expectedToken = config.token;
   return http.createServer(async (req, res) => {
     const send = (status, value) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
     let source = null;
     try {
       if (req.url === "/health" && req.method === "GET") return send(200, { status: "ok", service: "MoonBridge Remote Worker" });
-      if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: "REMOTE_WORKER_UNAUTHORIZED" });
+      if (req.headers.authorization !== `Bearer ${expectedToken}`) return send(401, { error: "REMOTE_WORKER_UNAUTHORIZED" });
       if (req.method !== "POST") return send(405, { error: "REMOTE_WORKER_METHOD_NOT_ALLOWED" });
       source = await readJson(req);
       if (!source || typeof source !== "object" || Array.isArray(source)) throw Error("REMOTE_WORKER_BODY_INVALID");
@@ -625,8 +656,13 @@ export function createRemoteWorker(token) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const port = Number(process.env.MB_REMOTE_WORKER_PORT || 3211);
-  const server = createRemoteWorker(process.env.MB_REMOTE_WORKER_TOKEN);
-  server.listen(port, "127.0.0.1", () => console.log(`MoonBridge Remote Worker | http://127.0.0.1:${port}`));
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close(() => process.exit(0)));
+  try {
+    const config = remoteWorkerStartConfig(process.env);
+    const server = createRemoteWorker(config.token);
+    server.listen(config.port, "127.0.0.1", () => console.log(`MoonBridge Remote Worker | http://127.0.0.1:${config.port}`));
+    for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close(() => process.exit(0)));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

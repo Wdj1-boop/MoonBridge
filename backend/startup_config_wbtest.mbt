@@ -367,3 +367,55 @@ test "proxy shared secret startup validation fails closed" {
     "PROXY_CONFIGURATION_REQUIRED",
   )
 }
+
+///|
+test "listen address configuration fails closed" {
+  let keys = ["MB_MODE", "MB_LISTEN"]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+  @env.set_env_var("MB_MODE", "production")
+  // Unset MB_LISTEN keeps the documented loopback default.
+  assert_eq(listen_config_validate(), "127.0.0.1:8321")
+  for good in ["127.0.0.1:8321", "0.0.0.0:8321", "[::]:8321", "[::1]:8321"] {
+    @env.set_env_var("MB_LISTEN", good)
+    assert_eq(listen_config_validate(), good)
+  }
+  // Hostnames, non-canonical addresses, invalid ports and trailing content
+  // fail startup before `Addr::parse` runs inside the server constructor.
+  for bad in [
+    "",
+    " ",
+    "127.0.0.1",
+    ":8321",
+    "127.0.0.1:",
+    "127.0.0.1:0",
+    "127.0.0.1:70000",
+    "127.0.0.1:08321",
+    "127.0.0.1:abc",
+    "localhost:8321",
+    " 127.0.0.1:8321",
+    "127.0.0.1:8321 ",
+    "127.0.0.1:8321\n",
+    "::1:8321",
+    "127.0.0.1:8321/path",
+  ] {
+    @env.set_env_var("MB_LISTEN", bad)
+    assert_eq(
+      vault_test_error(() => { ignore(listen_config_validate()) }),
+      "LISTEN_CONFIGURATION_INVALID",
+    )
+  }
+  @env.set_env_var("MB_MODE", "test")
+  @env.set_env_var("MB_LISTEN", "127.0.0.1:3210")
+  assert_eq(listen_config_validate(), "127.0.0.1:3210")
+  for nonLoopback in ["0.0.0.0:8321", "[::1]:8321"] {
+    @env.set_env_var("MB_LISTEN", nonLoopback)
+    assert_eq(
+      vault_test_error(() => { ignore(listen_config_validate()) }),
+      "TEST_LOOPBACK_ONLY",
+    )
+  }
+}

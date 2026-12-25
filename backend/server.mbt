@@ -199,17 +199,12 @@ async fn body(conn : @http.ServerConnection, limit~ : Int32 = 65536) -> Json {
 
 ///|
 pub async fn serve() -> Unit {
-  let listen = env("MB_LISTEN", fallback="127.0.0.1:8321")
   check(
     env("MB_MODE") == "test" || env("MB_MODE") == "production",
     503,
     "MODE_REQUIRED",
   )
-  check(
-    env("MB_MODE") != "test" || listen.has_prefix("127.0.0.1:"),
-    503,
-    "TEST_LOOPBACK_ONLY",
-  )
+  let listen = listen_config_validate()
   vault_load_secrets()
   credential_key_load()
   model_env_validate()
@@ -275,7 +270,7 @@ pub async fn serve() -> Unit {
       let mut input = @json.null
       let (status, out) = try {
         if local_demo() {
-          check(header(req, "Host") == env("MB_LISTEN"), 403, "HOST_DENIED")
+          check(header(req, "Host") == listen, 403, "HOST_DENIED")
           if local_page(req, conn) {
             return
           }

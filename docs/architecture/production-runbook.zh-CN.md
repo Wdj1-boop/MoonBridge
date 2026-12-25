@@ -80,6 +80,7 @@ backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enr
 
 - outbox 是至少一次投递，消费者按 `eventId` 去重。
 - dead_letter 必须人工处理，不能直接清空或直接改库：先用 `GET /api/v1/outbox?status=dead` 核对，再在修复下游后通过 `POST /api/v1/outbox/{eid}/retry` 重放，并保留 `outbox.view`/`outbox.retry` 审计。
+- API 启动时校验 `MB_LISTEN` 为规范化 IP:端口（默认 `127.0.0.1:8321`，非法值 `LISTEN_CONFIGURATION_INVALID`；test 模式仅允许 `127.0.0.1:<port>`，否则 `TEST_LOOPBACK_ONLY`）；remote-worker 启动时校验 `MB_REMOTE_WORKER_PORT`（1–65535，默认 3211）与 32–512 个无空白可打印 ASCII 令牌，非法配置在监听前非零退出。
 - 审计链验证失败时停止依赖相关证据自动决策。
 - 上线前还需 IdP/JWKS 故障演练、KMS 密钥轮换、数据库与队列高可用、在目标环境按计划执行 `apps/backup-drill` 备份恢复演练并记录 RTO/RPO、容量压测、SSRF/提示词注入测试，以及完整多租户隔离验收。
 

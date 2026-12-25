@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { applyMigrations, migrationFiles } from "./migrations.mjs";
-import { scanSource, createRemoteWorker } from "../remote-worker/index.mjs";
+import { scanSource, createRemoteWorker, remoteWorkerStartConfig } from "../remote-worker/index.mjs";
 
 const require = createRequire(new URL("./package.json", import.meta.url));
 const pg = require("pg");
@@ -178,6 +178,27 @@ try {
     process.env.PATH = previousPath;
     delete process.env.MB_T100_SQLPLUS_ENABLED;
     pass("SQLPlus injection, redaction and worker error handling");
+  }
+  // Remote worker startup config rejects malformed listener settings before binding.
+  {
+    const validToken = "t".repeat(32);
+    assert.deepEqual(remoteWorkerStartConfig({ MB_REMOTE_WORKER_TOKEN: validToken }), { port: 3211, token: validToken });
+    assert.deepEqual(remoteWorkerStartConfig({ MB_REMOTE_WORKER_TOKEN: validToken, MB_REMOTE_WORKER_PORT: "3212" }), { port: 3212, token: validToken });
+    for (const badPort of ["0", "03211", "65536", "abc", " 3211", "3211.0", "3211\n"]) {
+      assert.throws(() => remoteWorkerStartConfig({ MB_REMOTE_WORKER_TOKEN: validToken, MB_REMOTE_WORKER_PORT: badPort }), /MB_REMOTE_WORKER_PORT/);
+    }
+    for (const badToken of ["short", "t".repeat(513), validToken + " ", validToken + "\n", "中文".repeat(20)]) {
+      assert.throws(() => remoteWorkerStartConfig({ MB_REMOTE_WORKER_TOKEN: badToken }), /MB_REMOTE_WORKER_TOKEN/);
+    }
+    assert.throws(() => remoteWorkerStartConfig({}), /MB_REMOTE_WORKER_TOKEN/);
+    assert.throws(() => createRemoteWorker(validToken + " "), /MB_REMOTE_WORKER_TOKEN/);
+    const badStart = spawnSync(process.execPath, ["apps/remote-worker/index.mjs"], {
+      env: { ...envBase, MB_REMOTE_WORKER_TOKEN: validToken, MB_REMOTE_WORKER_PORT: "0" },
+      encoding: "utf8", timeout: 10000,
+    });
+    assert.notEqual(badStart.status, 0);
+    assert.match(badStart.stderr, /MB_REMOTE_WORKER_PORT/);
+    pass("remote worker startup configuration validation");
   }
   // Remote metadata fetches enforce size/URL/connection error semantics.
   {
