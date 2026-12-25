@@ -21,3 +21,11 @@ test("migration manifest rejects gaps and hashes exact file contents", () => {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("repository migration manifest has unique contiguous versions", () => {
+  const files = migrationFiles(path.resolve("migrations"));
+  assert.deepEqual(
+    files.map((file) => file.version),
+    files.map((_, index) => index + 1),
+  );
+});
