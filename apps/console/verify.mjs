@@ -1140,6 +1140,7 @@ try {
   await db.query("update bridge.orchestration_steps set agent_id='review-agent',interface_id='review.write',input=$1,state='PENDING',output='{}',error='',checkpoint=jsonb_build_object('definitionVersion',$2::int,'dependsOn','[]'::jsonb) where run_id=$3 and seq=$4", [{ customerId: "C-ORCHESTRATION", note: "orchestration write" }, definitionRow.rows[0].version, orchestrationId, stepSeq]);
   await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [orchestrationId]);
   await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [executionId]);
+  await db.query("delete from bridge.limits");
   beforeGenericCalls = genericCalls;
   await poll("runs/" + executionId, ["COMPLETED"], "sales", 500);
   assert.equal(await orchestrationOperationCount(), 1, "write step must create exactly one independent operation");
