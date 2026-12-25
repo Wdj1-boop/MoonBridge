@@ -838,148 +838,257 @@ paths:
     post:
       summary: 分析用户意图与响应路由，不执行业务调用
       responses:
-        "200": { description: 返回结构化 IntentFrame、置信度、子任务和响应决策 }
-        "400": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 返回结构化 IntentFrame、置信度、子任务和响应决策
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [message, conversationId, attachments]
+              required:
+                - message
+                - conversationId
+                - attachments
               properties:
-                message: { type: string, maxLength: 3000 }
-                conversationId: { type: string }
-                attachments: { type: array, items: { type: object, additionalProperties: true } }
+                message:
+                  type: string
+                  maxLength: 3000
+                conversationId:
+                  type: string
+                attachments:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
   /api/v1/assistant/respond:
     post:
       summary: 统一意图识别、权限校验、按需检索、执行与回答入口
       responses:
-        "200": { description: 返回回答、turnId、IntentFrame、子任务及证据状态 }
-        "400": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 返回回答、turnId、IntentFrame、子任务及证据状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [message, conversationId, attachments]
+              required:
+                - message
+                - conversationId
+                - attachments
               properties:
-                message: { type: string, maxLength: 3000 }
-                conversationId: { type: string }
-                attachments: { type: array, items: { type: object, additionalProperties: true } }
+                message:
+                  type: string
+                  maxLength: 3000
+                conversationId:
+                  type: string
+                attachments:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
   /api/v1/assistant/intent:confirm:
     post:
       summary: 提交澄清补充并继续原任务，客户端不得提交权限或执行路由
       responses:
-        "200": { description: 返回新的执行轮次与回答 }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 返回新的执行轮次与回答
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [turnId, answer, attachments]
+              required:
+                - turnId
+                - answer
+                - attachments
               properties:
-                turnId: { type: string, format: uuid }
-                answer: { type: string, maxLength: 2000 }
-                attachments: { type: array, items: { type: object, additionalProperties: true } }
-  /api/v1/assistant/turns/{turnId}:
+                turnId:
+                  type: string
+                  format: uuid
+                answer:
+                  type: string
+                  maxLength: 2000
+                attachments:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+  /api/v1/assistant/turns/{id}:
     get:
       summary: 查询当前用户可见的意图决策、子任务和检索证据
       parameters:
-        - name: turnId
+        - name: id
           in: path
           required: true
-          schema: { type: string, format: uuid }
+          schema:
+            type: string
+            format: uuid
       responses:
-        "200": { description: 查询成功 }
-        "404": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 查询成功
+        "404":
+          $ref: "#/components/responses/Error"
   /api/v1/assistant/feedback:
     post:
       summary: 提交回答反馈
       x-idempotent: true
-      parameters: [ { $ref: "#/components/parameters/idempotency" } ]
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
       responses:
-        "200": { description: 反馈已保存 }
-        "403": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 反馈已保存
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [turnId, rating, category, comment]
+              required:
+                - turnId
+                - rating
+                - category
+                - comment
               properties:
-                turnId: { type: string, format: uuid }
-                rating: { type: integer, enum: [-1, 1] }
-                category: { type: string, enum: ["", INTENT, EVIDENCE, ANSWER, PERMISSION, OTHER] }
-                comment: { type: string, maxLength: 1000 }
+                turnId:
+                  type: string
+                  format: uuid
+                rating:
+                  type: integer
+                  enum:
+                    - -1
+                    - 1
+                category:
+                  type: string
+                  enum:
+                    - ""
+                    - INTENT
+                    - EVIDENCE
+                    - ANSWER
+                    - PERMISSION
+                    - OTHER
+                comment:
+                  type: string
+                  maxLength: 1000
   /api/v1/assistant/intent-policy:
     get:
       summary: 获取当前部门意图阈值策略
-      responses: { "200": { description: 查询成功 } }
+      responses:
+        "200":
+          description: 查询成功
     post:
       summary: 管理员更新意图阈值策略
       x-idempotent: true
-      parameters: [ { $ref: "#/components/parameters/idempotency" } ]
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
       responses:
-        "200": { description: 策略已保存 }
-        "403": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 策略已保存
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [autoExecuteThreshold, retrieveThreshold, clarifyThreshold, maxSubtasks, enabled]
+              required:
+                - autoExecuteThreshold
+                - retrieveThreshold
+                - clarifyThreshold
+                - maxSubtasks
+                - enabled
               properties:
-                autoExecuteThreshold: { type: integer, minimum: 0, maximum: 100 }
-                retrieveThreshold: { type: integer, minimum: 0, maximum: 100 }
-                clarifyThreshold: { type: integer, minimum: 0, maximum: 100 }
-                maxSubtasks: { type: integer, minimum: 1, maximum: 3 }
-                enabled: { type: boolean }
+                autoExecuteThreshold:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                retrieveThreshold:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                clarifyThreshold:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                maxSubtasks:
+                  type: integer
+                  minimum: 1
+                  maximum: 3
+                enabled:
+                  type: boolean
   /api/v1/assistant/evaluations:
     get:
       summary: 查询当前部门最近的意图回归评测
       responses:
-        "200": { description: 查询成功 }
-        "403": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 查询成功
+        "403":
+          $ref: "#/components/responses/Error"
     post:
       summary: 使用脱敏评测用例执行确定性意图与路由回归
       x-idempotent: true
-      parameters: [ { $ref: "#/components/parameters/idempotency" } ]
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
       responses:
-        "200": { description: 返回意图准确率、路由准确率和逐用例结果 }
-        "403": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+        "200":
+          description: 返回意图准确率、路由准确率和逐用例结果
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [cases]
+              required:
+                - cases
               properties:
                 cases:
                   type: array
                   maxItems: 50
                   items:
                     type: object
-                    required: [question, expectedIntent, expectedRoute]
+                    required:
+                      - question
+                      - expectedIntent
+                      - expectedRoute
                     properties:
-                      question: { type: string, maxLength: 3000 }
-                      expectedIntent: { type: string }
-                      expectedRoute: { type: string }
+                      question:
+                        type: string
+                        maxLength: 3000
+                      expectedIntent:
+                        type: string
+                      expectedRoute:
+                        type: string
   /api/v1/assistant/chat:
     post:
       responses:
