@@ -98,14 +98,14 @@ async fn dispatch(
       {
         "status": "ok",
         "service": "MoonBridge",
-        "version": env("MB_BUILD_VERSION", fallback="1.0.0"),
+        "version": build_version(),
         "localDemo": local_demo(),
       },
     )
   }
   if path == "/ready" {
     ignore(settings())
-    return (200, { "status": "ready", "version": env("MB_BUILD_VERSION", fallback="1.0.0") })
+    return (200, { "status": "ready", "version": build_version() })
   }
   let origin = header(req, "Origin")
   check(origin == "" || origin == env("MB_ORIGIN"), 403, "ORIGIN_DENIED")
@@ -240,6 +240,7 @@ pub async fn serve() -> Unit {
   startup_origin_validate()
   startup_issuer_validate()
   local_demo_config_validate()
+  runtime_metadata_validate()
   if oidc_login_enabled() {
     ignore(oidc_login_config())
   }

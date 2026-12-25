@@ -227,3 +227,76 @@ test "local demo startup validates credentials and environment" {
   @env.set_env_var("MB_LOCAL_DEMO", "")
   ignore(local_demo_config_validate())
 }
+
+///|
+test "runtime metadata build version fails closed" {
+  let keys = ["MB_BUILD_VERSION", "MB_WORKER_ID"]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+  ignore(runtime_metadata_validate())
+  assert_eq(build_version(), "1.0.0")
+
+  // Blank values keep the documented default instead of publishing an empty version.
+  for blank in ["", "   "] {
+    @env.set_env_var("MB_BUILD_VERSION", blank)
+    ignore(runtime_metadata_validate())
+    assert_eq(build_version(), "1.0.0")
+  }
+  for good in ["1.0.0", "2026.12.25-rc1", "build.123", "a".repeat(64)] {
+    @env.set_env_var("MB_BUILD_VERSION", good)
+    ignore(runtime_metadata_validate())
+  }
+  @env.set_env_var("MB_BUILD_VERSION", " 2.1.0 ")
+  ignore(runtime_metadata_validate())
+  assert_eq(build_version(), "2.1.0")
+
+  // Oversized, whitespace-containing or non-visible metadata fails startup.
+  for bad in [
+    "a".repeat(65),
+    "1.0 0",
+    "1.0.0\nX",
+    "1.0.0\u0007",
+    "版本1",
+  ] {
+    @env.set_env_var("MB_BUILD_VERSION", bad)
+    assert_eq(
+      vault_test_error(() => runtime_metadata_validate()),
+      "BUILD_VERSION_INVALID",
+    )
+  }
+}
+
+///|
+test "worker instance id fails closed on malformed values" {
+  let keys = ["MB_BUILD_VERSION", "MB_WORKER_ID"]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+  ignore(runtime_metadata_validate())
+  for blank in ["", "   "] {
+    @env.set_env_var("MB_WORKER_ID", blank)
+    ignore(runtime_metadata_validate())
+  }
+  for good in ["worker-1", "worker_a.b:42", "a".repeat(64)] {
+    @env.set_env_var("MB_WORKER_ID", good)
+    ignore(runtime_metadata_validate())
+  }
+  for bad in [
+    "a".repeat(65),
+    "worker 1",
+    "worker-1\nX",
+    "worker-\u0007",
+    "工作器",
+  ] {
+    @env.set_env_var("MB_WORKER_ID", bad)
+    assert_eq(
+      vault_test_error(() => runtime_metadata_validate()),
+      "WORKER_ID_INVALID",
+    )
+  }
+}

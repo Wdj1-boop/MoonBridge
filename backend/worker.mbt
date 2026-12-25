@@ -227,6 +227,7 @@ pub async fn worker() -> Unit {
   vault_load_secrets()
   credential_key_load()
   model_env_validate()
+  runtime_metadata_validate()
   ignore(cost_config())
   let guardConfig = outbound_guard_config()
   let heartbeatTtl = worker_heartbeat_ttl_seconds()
@@ -276,8 +277,11 @@ pub async fn worker() -> Unit {
     )
   }
   log_event("worker.start", s(settings(), "installation"))
-  let workerId = env("MB_WORKER_ID", fallback="worker-" + uuid())
-  let workerVersion = env("MB_BUILD_VERSION", fallback="1.0.0")
+  let workerId = match env("MB_WORKER_ID").trim() {
+    "" => "worker-" + uuid()
+    value => value.to_owned()
+  }
+  let workerVersion = build_version()
   @async.with_task_group(group => {
     // Heartbeat runs independently from task execution. A long-running job
     // must not silence the process heartbeat and falsely trigger

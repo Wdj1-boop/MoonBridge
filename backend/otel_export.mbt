@@ -239,7 +239,7 @@ fn otel_resource(service_name : String) -> Json {
 fn otel_scope(name : String) -> Json {
   {
     "name": name,
-    "version": env("MB_BUILD_VERSION", fallback="1.0.0"),
+    "version": build_version(),
   }
 }
 

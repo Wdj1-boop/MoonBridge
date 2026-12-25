@@ -114,3 +114,46 @@ fn local_demo_config_validate() -> Unit raise {
     "LOCAL_DEMO_CONFIGURATION",
   )
 }
+
+///|
+/// Normalizes `MB_BUILD_VERSION` for health/readiness responses, Worker
+/// heartbeats and OTLP scope metadata. Unset or blank values keep the
+/// documented `1.0.0` default instead of publishing an empty version.
+fn build_version() -> String {
+  match env("MB_BUILD_VERSION").trim() {
+    "" => "1.0.0"
+    value => value.to_owned()
+  }
+}
+
+///|
+/// Bounded visible ASCII token used for runtime metadata values.
+fn runtime_metadata_token_valid(value : String, max_length : Int32) -> Bool {
+  value.length() >= 1 &&
+  value.length() <= max_length &&
+  value.iter().all(c => {
+    let code = c.to_int()
+    code > 32 && code < 127
+  })
+}
+
+///|
+/// Build version and Worker instance id appear in health/readiness responses,
+/// Worker heartbeats, metrics snapshots and OTLP attributes. Blank values fall
+/// back to their documented defaults; configured values must be bounded
+/// visible ASCII without whitespace so malformed deployment metadata fails at
+/// startup instead of corrupting responses or collapsing worker heartbeat keys.
+fn runtime_metadata_validate() -> Unit raise {
+  let version = env("MB_BUILD_VERSION").trim().to_owned()
+  if !version.is_empty() {
+    check(
+      runtime_metadata_token_valid(version, 64),
+      503,
+      "BUILD_VERSION_INVALID",
+    )
+  }
+  let workerId = env("MB_WORKER_ID").trim().to_owned()
+  if !workerId.is_empty() {
+    check(runtime_metadata_token_valid(workerId, 64), 503, "WORKER_ID_INVALID")
+  }
+}
