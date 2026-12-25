@@ -252,6 +252,20 @@ async function api(
   assert.equal(res.status, status, path + ": " + text.slice(0, 400));
   return JSON.parse(text);
 }
+async function rawCsvExport(path, options = {}) {
+  const accept = options.accept ?? "text/csv";
+  const who = options.who ?? "sales";
+  const status = options.status ?? 200;
+  const headers = { Authorization: "Bearer " + users[who] };
+  if (accept !== null) headers.Accept = accept;
+  const res = await fetch(base + "/api/v1/" + path, {
+    headers,
+    signal: AbortSignal.timeout(10000),
+  });
+  const text = await res.text();
+  assert.equal(res.status, status, path + ": " + text.slice(0, 400));
+  return { res, text };
+}
 async function poll(path, states, who = "sales", maxAttempts = 90) {
   let last;
   for (let i = 0; i < maxAttempts; i++) {
@@ -1353,6 +1367,32 @@ try {
   assert.equal(auditExport.truncated, false, "small audit server CSV export must not report cap truncation");
   const auditExportEncoded = await api("audit/events/export?action=audi%74.view");
   assert.equal(auditExportEncoded.rowCount, auditExport.rowCount, "audit server CSV export must decode encoded filters");
+  const auditRawCsv = await rawCsvExport("audit/events/export?action=audit.view");
+  assert.match(auditRawCsv.res.headers.get("content-type") || "", /^text\/csv; charset=utf-8/i, "audit raw CSV export must return text/csv");
+  assert.equal(auditRawCsv.res.headers.get("vary"), "Accept", "audit CSV export must vary on Accept");
+  assert.match(auditRawCsv.res.headers.get("content-disposition") || "", /attachment; filename="audit-events\.csv"/, "audit raw CSV export must set a stable download filename");
+  assert.equal(auditRawCsv.res.headers.get("x-mb-row-count"), String(auditExport.rowCount), "audit raw CSV export must report its row count header");
+  assert.equal(auditRawCsv.res.headers.get("x-mb-max-rows"), "5000", "audit raw CSV export must report its chunk cap header");
+  assert.equal(auditRawCsv.res.headers.get("x-mb-has-more"), "false", "audit raw CSV export must report continuation state");
+  assert.equal(auditRawCsv.res.headers.get("x-mb-truncated"), "false", "audit raw CSV export must report truncation state");
+  assert.equal(auditRawCsv.res.headers.get("x-mb-next-cursor"), "", "audit raw CSV export must clear an exhausted cursor");
+  assert.equal(auditRawCsv.text, auditExport.csv, "audit raw CSV export body must match the JSON CSV envelope");
+  const auditRawPage = await rawCsvExport("audit/events/export?action=audit.view&limit=2");
+  const auditRawCursor = auditRawPage.res.headers.get("x-mb-next-cursor") || "";
+  assert.equal(auditRawPage.res.headers.get("x-mb-row-count"), "2", "paged audit raw CSV export must report its row count header");
+  assert.equal(auditRawPage.res.headers.get("x-mb-has-more"), "true", "paged audit raw CSV export must report more rows");
+  assert.ok(auditRawCursor.length > 0, "paged audit raw CSV export must return a continuation cursor header");
+  const auditRawSecond = await rawCsvExport("audit/events/export?action=audit.view&limit=2&before=" + encodeURIComponent(auditRawCursor));
+  assert.ok(auditRawSecond.text.startsWith(auditCsvHeader), "continued audit raw CSV export must carry a BOM and header");
+  assert.notEqual(auditRawSecond.res.headers.get("x-mb-next-cursor"), auditRawCursor, "audit raw CSV export cursor header must advance");
+  const auditRawDefault = await rawCsvExport("audit/events/export?action=audit.view&limit=1", { accept: "*/*" });
+  assert.match(auditRawDefault.res.headers.get("content-type") || "", /^application\/json/, "wildcard Accept must keep the JSON CSV envelope");
+  assert.equal(JSON.parse(auditRawDefault.text).limit, 1, "wildcard Accept must keep JSON export metadata");
+  const auditRawRefused = await rawCsvExport("audit/events/export?action=audit.view&limit=1", { accept: "text/csv;q=0" });
+  assert.match(auditRawRefused.res.headers.get("content-type") || "", /^application\/json/, "explicit q=0 refusal must keep the JSON CSV envelope");
+  const auditRawError = await rawCsvExport("audit/events/export?limit=0", { accept: "text/csv", status: 422 });
+  assert.match(auditRawError.res.headers.get("content-type") || "", /^application\/json/, "rejected audit raw CSV export must keep a JSON error body");
+  assert.equal(JSON.parse(auditRawError.text).code, "AUDIT_QUERY_INVALID", "rejected audit raw CSV export must carry the structured error code");
   const auditPagedRows = [];
   let auditCursor = "";
   let auditPageCount = 0;
@@ -1749,6 +1789,27 @@ try {
   assert.deepEqual(historyExportCombined.filters, { code: alertHistoryCode, event: "notified", from: "", to: "" }, "server CSV export must decode and echo combined filters");
   assert.equal(historyExportCombined.rowCount, 3, "server CSV export must honor combined filters across all rows");
   assert.ok(historyExportCombined.csv.includes("QA_ALERT_HISTORY") && !historyExportCombined.csv.includes("DELIVERY_HTTP_503"), "server CSV export must exclude events that do not match the filter");
+  const historyRawCsv = await rawCsvExport("alerts/deliveries/export?code=" + alertHistoryCode);
+  assert.match(historyRawCsv.res.headers.get("content-type") || "", /^text\/csv; charset=utf-8/i, "alert raw CSV export must return text/csv");
+  assert.equal(historyRawCsv.res.headers.get("vary"), "Accept", "alert CSV export must vary on Accept");
+  assert.match(historyRawCsv.res.headers.get("content-disposition") || "", /attachment; filename="alert-delivery-history\.csv"/, "alert raw CSV export must set a stable download filename");
+  assert.equal(historyRawCsv.res.headers.get("x-mb-row-count"), "5", "alert raw CSV export must report its row count header");
+  assert.equal(historyRawCsv.res.headers.get("x-mb-max-rows"), "5000", "alert raw CSV export must report its chunk cap header");
+  assert.equal(historyRawCsv.res.headers.get("x-mb-retention-days"), "30", "alert raw CSV export must report the retention header");
+  assert.equal(historyRawCsv.res.headers.get("x-mb-has-more"), "false", "alert raw CSV export must report continuation state");
+  assert.equal(historyRawCsv.res.headers.get("x-mb-truncated"), "false", "alert raw CSV export must report truncation state");
+  assert.equal(historyRawCsv.res.headers.get("x-mb-next-cursor"), "", "alert raw CSV export must clear an exhausted cursor");
+  assert.equal(historyRawCsv.text, historyExport.csv, "alert raw CSV export body must match the JSON CSV envelope");
+  const historyRawPage = await rawCsvExport("alerts/deliveries/export?code=" + alertHistoryCode + "&limit=2");
+  assert.equal(historyRawPage.res.headers.get("x-mb-has-more"), "true", "paged alert raw CSV export must report more rows");
+  assert.equal(historyRawPage.res.headers.get("x-mb-next-cursor"), historyExportPage1.nextCursor, "paged alert raw CSV export cursor header must match the JSON envelope");
+  assert.ok(historyRawPage.text.startsWith("\uFEFF时间,告警码"), "paged alert raw CSV export must include a BOM and header");
+  const historyRawJson = await rawCsvExport("alerts/deliveries/export?code=" + alertHistoryCode + "&limit=1", { accept: "application/json" });
+  assert.match(historyRawJson.res.headers.get("content-type") || "", /^application\/json/, "application/json Accept must keep the CSV JSON envelope");
+  assert.equal(JSON.parse(historyRawJson.text).retentionDays, 30, "JSON CSV export must keep retention metadata");
+  const historyRawError = await rawCsvExport("alerts/deliveries/export?limit=0", { accept: "text/csv", status: 422 });
+  assert.match(historyRawError.res.headers.get("content-type") || "", /^application\/json/, "rejected alert raw CSV export must keep a JSON error body");
+  assert.equal(JSON.parse(historyRawError.text).code, "ALERT_QUERY_INVALID", "rejected alert raw CSV export must carry the structured error code");
   const alertRangeCode = "QA_ALERT_RANGE";
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertRangeCode]]);
   await db.query(

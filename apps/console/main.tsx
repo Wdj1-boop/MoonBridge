@@ -303,6 +303,86 @@ async function request<T>(
   return x;
 }
 
+type CsvExportResult = {
+  csv: string;
+  rowCount: number;
+  maxRows: number;
+  limit?: number;
+  nextCursor?: string;
+  hasMore?: boolean;
+  truncated: boolean;
+  retentionDays?: number;
+};
+const exportHeaderNumber = (headers: Headers, name: string, fallback = 0) => {
+  const raw = headers.get(name);
+  if (raw === null || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+};
+async function readCsvResponseBody(response: Response): Promise<string> {
+  if (!response.body) return response.text();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(decoder.decode(value, { stream: true }));
+  }
+  const tail = decoder.decode();
+  if (tail) chunks.push(tail);
+  return chunks.join("");
+}
+async function requestCsvExport(path: string): Promise<CsvExportResult> {
+  const headers: Record<string, string> = { Accept: "text/csv" };
+  if (bearer) headers.Authorization = "Bearer " + bearer;
+  const department = sessionStorage.getItem("moonbridge.native.department");
+  if (department) headers["X-MoonBridge-Department"] = department;
+  const r = await fetch("/api/v1/" + path, {
+    method: "GET",
+    headers,
+    signal: AbortSignal.timeout(30000),
+  });
+  const contentType = r.headers.get("content-type") || "";
+  if (r.ok && contentType.includes("text/csv")) {
+    const csv = await readCsvResponseBody(r);
+    const retention = r.headers.get("X-MB-Retention-Days");
+    return {
+      csv,
+      rowCount: exportHeaderNumber(r.headers, "X-MB-Row-Count"),
+      maxRows: exportHeaderNumber(r.headers, "X-MB-Max-Rows"),
+      nextCursor: r.headers.get("X-MB-Next-Cursor") || "",
+      hasMore: (r.headers.get("X-MB-Has-More") || "").toLowerCase() === "true",
+      truncated: (r.headers.get("X-MB-Truncated") || "").toLowerCase() === "true",
+      retentionDays: retention === null ? undefined : exportHeaderNumber(r.headers, "X-MB-Retention-Days"),
+    };
+  }
+  if (!contentType.includes("application/json")) throw statusFailure(r.status);
+  let x: any;
+  try {
+    x = await r.json();
+  } catch {
+    throw statusFailure(r.status);
+  }
+  if (!r.ok) {
+    console.warn("MoonBridge request error", x.code, x.traceId);
+    throw apiFailure(x.code || "REQUEST_FAILED", x.traceId || "", r.status);
+  }
+  if (typeof x.csv !== "string") {
+    throw apiFailure("EXPORT_RESPONSE_INVALID", x.traceId || "", r.status);
+  }
+  return {
+    csv: x.csv,
+    rowCount: typeof x.rowCount === "number" ? x.rowCount : 0,
+    maxRows: typeof x.maxRows === "number" ? x.maxRows : 0,
+    limit: typeof x.limit === "number" ? x.limit : undefined,
+    nextCursor: typeof x.nextCursor === "string" ? x.nextCursor : "",
+    hasMore: x.hasMore === true,
+    truncated: x.truncated === true,
+    retentionDays: typeof x.retentionDays === "number" ? x.retentionDays : undefined,
+  };
+}
+
 async function waitForRun(id: string, timeoutMs = 65000): Promise<any> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -1101,8 +1181,23 @@ function App() {
       if (auditApplied.to) params.set("to", auditApplied.to);
       if (cursor) params.set("before", cursor);
       const query = params.toString();
-      const result = await request<AuditExport>("audit/events/export" + (query ? "?" + query : ""));
-      last = result;
+      const result = await requestCsvExport("audit/events/export" + (query ? "?" + query : ""));
+      last = {
+        csv: result.csv,
+        rowCount: result.rowCount,
+        maxRows: result.maxRows,
+        limit: result.limit,
+        nextCursor: result.nextCursor,
+        hasMore: result.hasMore,
+        truncated: result.truncated,
+        filters: {
+          action: auditApplied.action,
+          actor: auditApplied.actor,
+          ref: auditApplied.ref,
+          from: auditApplied.from,
+          to: auditApplied.to,
+        },
+      };
       chunks.push(batchCount === 0 ? result.csv : auditExportCsvBody(result.csv));
       rowCount += result.rowCount;
       batchCount += 1;
@@ -1407,8 +1502,23 @@ function App() {
       if (alertDeliveryToFilter) params.set("to", alertDeliveryToFilter);
       if (cursor) params.set("before", cursor);
       const query = params.toString();
-      const result = await request<AlertHistoryExport>("alerts/deliveries/export" + (query ? "?" + query : ""));
-      last = result;
+      const result = await requestCsvExport("alerts/deliveries/export" + (query ? "?" + query : ""));
+      last = {
+        csv: result.csv,
+        rowCount: result.rowCount,
+        maxRows: result.maxRows,
+        limit: result.limit,
+        nextCursor: result.nextCursor,
+        hasMore: result.hasMore,
+        truncated: result.truncated,
+        retentionDays: result.retentionDays ?? 30,
+        filters: {
+          code: alertDeliveryCodeFilter,
+          event: alertDeliveryEventFilter,
+          from: alertDeliveryFromFilter,
+          to: alertDeliveryToFilter,
+        },
+      };
       chunks.push(batchCount === 0 ? result.csv : alertHistoryExportCsvBody(result.csv));
       rowCount += result.rowCount;
       batchCount += 1;

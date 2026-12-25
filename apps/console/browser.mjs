@@ -208,6 +208,7 @@ export async function verify(base, users) {
       let alertRetryCount = 0;
       const alertDeliveryQueries = [];
       const alertDeliveryExportQueries = [];
+      const alertDeliveryExportAccepts = [];
       const alertDeliveryItems = [
         {
           code: "DEAD_LETTERS", severity: "critical", active: true, state: "exhausted",
@@ -250,6 +251,8 @@ export async function verify(base, users) {
         const req = route.request();
         const url = new URL(req.url());
         if (url.pathname === "/api/v1/alerts/deliveries/export") {
+          const accept = req.headers()["accept"] || "";
+          alertDeliveryExportAccepts.push(accept);
           const codeFilter = url.searchParams.get("code") || "";
           const eventFilter = url.searchParams.get("event") || "";
           const fromFilter = url.searchParams.get("from") || "";
@@ -273,6 +276,21 @@ export async function verify(base, users) {
           const csvLine = item => [item.at, item.code, item.code, item.event, item.event, item.attempt, item.error || "", item.error || "", item.notificationId].map(csvCell).join(",");
           const csvRows = chunk.map(csvLine);
           const csv = "\uFEFF时间,告警码,告警名称,事件,事件说明,尝试次数,错误码,错误说明,通知编号\r\n" + (csvRows.length ? csvRows.join("\r\n") + "\r\n" : "");
+          if (accept.includes("text/csv")) {
+            return route.fulfill({
+              status: 200,
+              contentType: "text/csv; charset=utf-8",
+              headers: {
+                "X-MB-Next-Cursor": nextAlertExportCursor,
+                "X-MB-Has-More": String(Boolean(nextAlertExportCursor)),
+                "X-MB-Row-Count": String(chunk.length),
+                "X-MB-Max-Rows": "5000",
+                "X-MB-Truncated": "false",
+                "X-MB-Retention-Days": "30",
+              },
+              body: csv,
+            });
+          }
           return route.fulfill({
             status: 200,
             contentType: "application/json",
@@ -501,6 +519,7 @@ export async function verify(base, users) {
       });
       assert.equal(new URL(page.url()).searchParams.get("alertpages"), null, "clearing alert filters on the first page must not write alertpages");
       const exportQueriesBeforeAll = alertDeliveryExportQueries.length;
+      const exportAcceptsBeforeAll = alertDeliveryExportAccepts.length;
       const allCsvDownload = page.waitForEvent("download");
       await historySection.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
       const allCsv = await allCsvDownload;
@@ -510,6 +529,8 @@ export async function verify(base, users) {
       assert.ok(allCsvText.includes("DELIVERY_HTTP_503"), "server CSV export must include events beyond the loaded pages");
       assert.ok(allCsvText.includes("QUEUE_AGE") && allCsvText.includes("DEAD_LETTERS"), "server CSV export must include all matching events");
       const allExportQueries = alertDeliveryExportQueries.slice(exportQueriesBeforeAll);
+      const allExportAccepts = alertDeliveryExportAccepts.slice(exportAcceptsBeforeAll);
+      assert.ok(allExportAccepts.length > 0 && allExportAccepts.every(accept => accept.includes("text/csv")), "server CSV export must request raw text/csv with JSON fallback");
       assert.equal(allExportQueries[0], "", "first server CSV export chunk without filters must not send filter params");
       assert.ok(allExportQueries.some(query => query.includes("before=200")), "server CSV export must continue with the row cursor");
       assert.equal(allCsvText.split("\uFEFF").length - 1, 1, "merged server CSV export must contain one BOM");
@@ -665,9 +686,11 @@ export async function verify(base, users) {
         return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ code: "AUDIT_QUERY_INVALID" }) });
       });
       const auditExportQueries = [];
+      const auditExportAccepts = [];
       await page.route("**/api/v1/audit/events/export**", route => {
         const url = new URL(route.request().url());
         auditExportQueries.push(url.search);
+        auditExportAccepts.push(route.request().headers()["accept"] || "");
         const before = url.searchParams.get("before") || "";
         const exportPages = {
           "": [
@@ -729,6 +752,7 @@ export async function verify(base, users) {
       assert.equal((auditAllCsvText.match(/\uFEFF/g) || []).length, 1, "audit full CSV must keep a single BOM");
       assert.equal((auditAllCsvText.match(/序号,时间,动作,操作账号,关联资源,详情/g) || []).length, 1, "audit full CSV must keep a single header");
       assert.equal(auditExportQueries.length, 2, "audit full CSV must continue with the returned cursor");
+      assert.ok(auditExportAccepts.length === 2 && auditExportAccepts.every(accept => accept.includes("text/csv")), "audit CSV export must request raw text/csv with JSON fallback");
       assert.ok(auditExportQueries[0].includes("action=audit.") && auditExportQueries[0].includes("from=2026-12-01") && auditExportQueries[0].includes("to=2026-12-23"), "audit full CSV must carry the applied date/filter");
       assert.ok(auditExportQueries[1].includes("before=9101"), "audit full CSV second batch must carry the cursor");
       assert.ok(auditAllCsvText.includes("audit.export_one") && auditAllCsvText.includes("audit.export_two"), "audit full CSV must merge every batch");
