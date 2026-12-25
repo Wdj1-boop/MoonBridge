@@ -125,6 +125,7 @@ type ConsoleUrlState = {
   auditref: string;
   auditpages: number;
   outbox: OutboxStatus;
+  outboxpages: number;
 };
 const clampUrlPages = (value: string | null) => {
   const pages = Number(value || 1);
@@ -154,6 +155,7 @@ const readUrlState = (): ConsoleUrlState => {
     auditref: (params.get("auditref") || "").trim().slice(0, 128),
     auditpages: clampUrlPages(params.get("auditpages")),
     outbox: outbox === "pending" || outbox === "delivered" ? outbox : "dead",
+    outboxpages: clampUrlPages(params.get("outboxpages")),
   };
 };
 const writeUrlState = (state: ConsoleUrlState, push = false) => {
@@ -179,6 +181,7 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
   set("auditref", state.auditref);
   set("auditpages", state.auditpages > 1 ? String(state.auditpages) : "");
   set("outbox", state.outbox === "dead" ? "" : state.outbox);
+  set("outboxpages", state.outboxpages > 1 ? String(state.outboxpages) : "");
   const next = url.pathname + url.search + url.hash;
   const current = location.pathname + location.search + location.hash;
   if (next === current) return;
@@ -476,6 +479,7 @@ function App() {
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [outboxSummary, setOutboxSummary] = useState<OutboxSummary>();
   const [outboxStatus, setOutboxStatus] = useState<OutboxStatus>(() => readUrlState().outbox);
+  const [outboxPages, setOutboxPages] = useState(() => readUrlState().outboxpages);
   const [outboxNextCursor, setOutboxNextCursor] = useState("");
   const [outboxLoading, setOutboxLoading] = useState(false);
   const [outboxError, setOutboxError] = useState<ErrorInfo>();
@@ -1022,25 +1026,76 @@ function App() {
     if (!append) setOutboxError(undefined);
     try {
       const page = await request<OutboxPage>(outboxQuery(status, before));
-      if (seq !== outboxSeq.current) return;
+      if (seq !== outboxSeq.current) return undefined;
       setOutboxStatus(status);
       setOutboxSummary(page.summary);
       setOutboxItems(prev => append ? [...prev, ...page.items] : page.items);
       setOutboxNextCursor(page.nextCursor || "");
       setOutboxError(undefined);
+      return page;
     } catch (e) {
-      if (seq !== outboxSeq.current) return;
+      if (seq !== outboxSeq.current) return undefined;
       setOutboxError(errorInfo(e));
       if (!append) {
         setOutboxItems([]);
         setOutboxNextCursor("");
       }
+      return undefined;
     } finally {
       if (seq === outboxSeq.current) setOutboxLoading(false);
     }
   };
+  const fetchOutboxPages = async (status: OutboxStatus, wantedPages: number) => {
+    const seq = ++outboxSeq.current;
+    setOutboxLoading(true);
+    setOutboxError(undefined);
+    const pageCount = Math.min(20, Math.max(1, Math.floor(wantedPages) || 1));
+    let collected: OutboxItem[] = [];
+    let cursor = "";
+    let next = "";
+    let loaded = 0;
+    let summary: OutboxSummary | undefined;
+    try {
+      for (let index = 0; index < pageCount; index++) {
+        const page = await request<OutboxPage>(outboxQuery(status, cursor));
+        if (seq !== outboxSeq.current) return;
+        const items = page.items || [];
+        collected = collected.concat(items);
+        summary = page.summary;
+        next = page.nextCursor || "";
+        if (items.length) loaded = index + 1;
+        if (!next || !items.length) break;
+        cursor = next;
+      }
+      setOutboxStatus(status);
+      if (summary) setOutboxSummary(summary);
+      setOutboxItems(collected);
+      setOutboxNextCursor(next);
+      setOutboxPages(Math.max(1, loaded));
+    } catch (e) {
+      if (seq !== outboxSeq.current) return;
+      setOutboxError(errorInfo(e));
+      setOutboxStatus(status);
+      if (summary) setOutboxSummary(summary);
+      setOutboxItems(collected);
+      setOutboxNextCursor(loaded > 0 ? next : "");
+      setOutboxPages(Math.max(1, loaded));
+    } finally {
+      if (seq === outboxSeq.current) setOutboxLoading(false);
+    }
+  };
+  const refreshOutbox = async () => {
+    setOutboxPages(1);
+    await fetchOutbox(outboxStatus);
+  };
+  const moreOutbox = async () => {
+    if (!outboxNextCursor) return;
+    const page = await fetchOutbox(outboxStatus, outboxNextCursor, true);
+    if (page && (page.items || []).length) setOutboxPages(prev => Math.min(20, prev + 1));
+  };
   const selectOutboxStatus = async (status: OutboxStatus) => {
     setOutboxStatus(status);
+    setOutboxPages(1);
     setOutboxItems([]);
     setOutboxNextCursor("");
     setOutboxError(undefined);
@@ -1079,7 +1134,7 @@ function App() {
     if (!(await ask("重放死信", `确认将事件 ${item.action}（关联 ${item.ref || "—"}）重新加入投递队列？请先确认下游通知端点已恢复。`, true))) return;
     await request(`outbox/${item.eventId}/retry`, {});
     notify("死信已重新入队");
-    await Promise.all([fetchOutbox(outboxStatus), fetchMetrics()]);
+    await Promise.all([refreshOutbox(), fetchMetrics()]);
   };
   const fetchAlertDeliveries = async (code = alertDeliveryCodeFilter, eventFilter = alertDeliveryEventFilter) => {
     const seq = ++alertDeliverySeq.current;
@@ -1131,6 +1186,7 @@ function App() {
     if (t !== tab) {
       if (tab === "运行监控") {
         setOutboxStatus("dead");
+        setOutboxPages(1);
         setAlertDeliveryCodeFilter("");
         setAlertDeliveryEventFilter("");
       }
@@ -1199,7 +1255,8 @@ function App() {
     if (t === "运行监控") {
       const urlState = readUrlState();
       setOutboxStatus(urlState.outbox);
-      await Promise.all([fetchMetrics(), fetchOutbox(urlState.outbox), fetchAlertDeliveries(urlState.alertcode, urlState.alertevent)]);
+      setOutboxPages(urlState.outboxpages);
+      await Promise.all([fetchMetrics(), fetchOutboxPages(urlState.outbox, urlState.outboxpages), fetchAlertDeliveries(urlState.alertcode, urlState.alertevent)]);
     }
     if (t === "审计中心") {
       const urlState = readUrlState();
@@ -1253,8 +1310,9 @@ function App() {
       auditref: tab === "审计中心" ? auditApplied.ref : "",
       auditpages: tab === "审计中心" ? auditPages : 1,
       outbox: tab === "运行监控" ? outboxStatus : "dead",
+      outboxpages: tab === "运行监控" ? outboxPages : 1,
     });
-  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus]);
+  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus, outboxPages]);
   useEffect(() => {
     if (!me) return;
     const restore = () => {
@@ -1277,7 +1335,9 @@ function App() {
       setAuditRef(nextAudit.ref);
       setAuditApplied(nextAudit);
       const outboxChanged = next.outbox !== outboxStatus;
+      const outboxPagesChanged = next.outboxpages !== outboxPages;
       setOutboxStatus(next.outbox);
+      setOutboxPages(next.outboxpages);
       if (next.tab !== tab) {
         void task(() => load(next.tab));
         return;
@@ -1285,8 +1345,12 @@ function App() {
       if (tab === "运行监控" && alertFiltersChanged) {
         void task(() => fetchAlertDeliveries(next.alertcode, next.alertevent), "alert-delivery-filter");
       }
-      if (tab === "运行监控" && outboxChanged) {
-        void task(() => selectOutboxStatus(next.outbox), `outbox-filter-${next.outbox}`);
+      if (tab === "运行监控" && (outboxChanged || outboxPagesChanged)) {
+        if (outboxChanged) {
+          setOutboxItems([]);
+          setOutboxNextCursor("");
+        }
+        void task(() => fetchOutboxPages(next.outbox, next.outboxpages), outboxChanged ? `outbox-filter-${next.outbox}` : "outbox-pages");
       }
       if (tab === "审计中心" && (auditChanged || next.auditpages !== auditPages)) {
         setAuditPages(next.auditpages);
@@ -1302,7 +1366,7 @@ function App() {
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus]);
+  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus, outboxPages]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -2707,7 +2771,7 @@ function App() {
                  <h2><Send />发件箱运维</h2>
                  <p>查看事务型事件发件箱。仅在修复下游后重放死信；查看与重放都会写入审计事件。</p>
                </div>
-               <button type="button" className="ghost" disabled={outboxLoading} onClick={() => void task(() => fetchOutbox(outboxStatus), "outbox-refresh")}>{outboxLoading ? "加载中…" : "刷新发件箱"}</button>
+               <button type="button" className="ghost" disabled={outboxLoading} onClick={() => void task(() => refreshOutbox(), "outbox-refresh")}>{outboxLoading ? "加载中…" : "刷新发件箱"}</button>
              </div>
              {outboxSummary && (
                <div className="outbox-summary" aria-label="发件箱摘要">
@@ -2723,8 +2787,8 @@ function App() {
                  </button>
                ))}
              </div>
-             {outboxError && outboxItems.length > 0 && <PanelWarning message="发件箱列表刷新失败，当前显示上次加载结果" detail={outboxError.detail} onRetry={() => void task(() => fetchOutbox(outboxStatus), "outbox-refresh")} />}
-             {outboxError && !outboxItems.length && <PanelError title="发件箱列表加载失败" message={outboxError.message} detail={outboxError.detail} onRetry={() => void task(() => fetchOutbox(outboxStatus), "outbox-refresh")} />}
+             {outboxError && outboxItems.length > 0 && <PanelWarning message="发件箱列表刷新失败，当前显示上次加载结果" detail={outboxError.detail} onRetry={() => void task(() => refreshOutbox(), "outbox-refresh")} />}
+             {outboxError && !outboxItems.length && <PanelError title="发件箱列表加载失败" message={outboxError.message} detail={outboxError.detail} onRetry={() => void task(() => refreshOutbox(), "outbox-refresh")} />}
              {outboxLoading && !outboxItems.length && <LoadingPanel text="正在加载发件箱…" />}
              {!outboxLoading && !outboxError && !outboxItems.length && (
                <Empty title={outboxStatus === "dead" ? "暂无死信" : outboxStatus === "pending" ? "暂无待投递事件" : "暂无已投递事件"}>
@@ -2759,7 +2823,7 @@ function App() {
              )}
              {outboxNextCursor && (
                <div className="audit-more">
-                 <button type="button" className="ghost" disabled={outboxLoading} onClick={() => void task(() => fetchOutbox(outboxStatus, outboxNextCursor, true), "outbox-more")}>{outboxLoading ? "加载中…" : "加载更多"}</button>
+                 <button type="button" className="ghost" disabled={outboxLoading} onClick={() => void task(() => moreOutbox(), "outbox-more")}>{outboxLoading ? "加载中…" : "加载更多"}</button>
                </div>
              )}
            </article>

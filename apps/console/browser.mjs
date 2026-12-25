@@ -156,6 +156,12 @@ export async function verify(base, users) {
         action: "outbox.qa_dead", at: new Date().toISOString(), attempts: 8,
         due: new Date().toISOString(), lease: null, dead: true, delivered: null,
       };
+      const olderDeadItem = {
+        seq: 4100, cursor: "4100", eventId: "33333333-3333-4333-8333-333333333333", actor: "worker", ref: "qa-outbox-older",
+        action: "outbox.qa_dead_older", at: new Date(Date.now() - 60000).toISOString(), attempts: 9,
+        due: new Date().toISOString(), lease: null, dead: true, delivered: null,
+      };
+      const outboxQueries = [];
       await page.route("**/api/v1/outbox**", route => {
         const req = route.request();
         const url = new URL(req.url());
@@ -172,17 +178,30 @@ export async function verify(base, users) {
           return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ code: "NOT_FOUND" }) });
         }
         const status = url.searchParams.get("status") || "dead";
+        const before = url.searchParams.get("before") || "";
         outboxStatuses.push(status);
+        outboxQueries.push(url.search);
+        const deadPending = status === "dead" && outboxDead;
+        let items = [];
+        let nextCursor = "";
+        if (deadPending) {
+          if (!before) {
+            items = [deadItem];
+            nextCursor = "4100";
+          } else if (before === "4100") {
+            items = [olderDeadItem];
+          }
+        }
         return route.fulfill({
           status: 200,
           contentType: "application/json",
           body: JSON.stringify({
-            items: status === "dead" && outboxDead ? [deadItem] : [],
-            nextCursor: "",
-            hasMore: false,
+            items,
+            nextCursor,
+            hasMore: Boolean(nextCursor),
             limit: 50,
             status,
-            summary: { pending: 0, dead: outboxDead ? 1 : 0, delivered: 0 },
+            summary: { pending: 0, dead: deadPending ? 2 : 0, delivered: 0 },
           }),
         });
       });
@@ -368,10 +387,18 @@ export async function verify(base, users) {
       });
       assert.equal(await historySection.getByRole("button", { name: "导出 CSV", exact: true }).isDisabled(), true, "CSV export must be disabled when the filtered history is empty");
       const outboxPanelEarly = page.locator(".outbox-panel");
-      await outboxPanelEarly.locator(".outbox-item").waitFor();
+      await outboxPanelEarly.locator(".outbox-item").filter({ hasText: "outbox.qa_dead" }).first().waitFor();
       assert.equal(new URL(page.url()).searchParams.get("outbox"), null, "default dead outbox status must not be written to the URL");
+      assert.equal(new URL(page.url()).searchParams.get("outboxpages"), null, "first outbox page must not write outboxpages");
+      await outboxPanelEarly.getByRole("button", { name: "加载更多", exact: true }).click();
+      await outboxPanelEarly.locator(".outbox-item").filter({ hasText: "outbox.qa_dead_older" }).first().waitFor();
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("outboxpages") === "2");
+      assert.ok(outboxQueries.some(query => query.includes("before=4100")), "loading more outbox items must request the next page with a cursor");
       await outboxPanelEarly.getByRole("button", { name: "已投递", exact: true }).click();
-      await page.waitForFunction(() => new URL(location.href).searchParams.get("outbox") === "delivered");
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("outbox") === "delivered" && params.get("outboxpages") === null;
+      });
       await outboxPanelEarly.getByText("暂无已投递事件", { exact: true }).waitFor();
       const outboxStatusesBeforeReload = outboxStatuses.length;
       const queriesBeforeReload = alertDeliveryQueries.length;
@@ -388,6 +415,28 @@ export async function verify(base, users) {
       await restoredOutboxPanel.getByText("暂无已投递事件", { exact: true }).waitFor();
       assert.equal(await restoredOutboxPanel.getByRole("button", { name: "已投递", exact: true }).getAttribute("aria-pressed"), "true", "outbox status must restore from the URL after reload");
       assert.ok(outboxStatuses.slice(outboxStatusesBeforeReload).includes("delivered"), "restored outbox status must be sent to the outbox API after reload");
+      await restoredOutboxPanel.getByRole("button", { name: "死信", exact: true }).click();
+      await restoredOutboxPanel.locator(".outbox-item").filter({ hasText: "outbox.qa_dead" }).first().waitFor();
+      await restoredOutboxPanel.getByRole("button", { name: "加载更多", exact: true }).click();
+      await restoredOutboxPanel.locator(".outbox-item").filter({ hasText: "outbox.qa_dead_older" }).first().waitFor();
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("outboxpages") === "2");
+      const outboxQueriesBeforeReload = outboxQueries.length;
+      const outboxStatusesBeforePagesReload = outboxStatuses.length;
+      await page.reload();
+      const outboxPagesToken = page.locator("input[type=password]");
+      await outboxPagesToken.waitFor();
+      await outboxPagesToken.fill(users.sales);
+      await page.getByText("连接测试服务").click();
+      await historySection.waitFor();
+      const pagedOutboxPanel = page.locator(".outbox-panel");
+      await pagedOutboxPanel.locator(".outbox-item").filter({ hasText: "outbox.qa_dead_older" }).first().waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("outboxpages"), "2", "loaded outbox pages must restore from the URL after reload");
+      assert.equal(await pagedOutboxPanel.getByRole("button", { name: "死信", exact: true }).getAttribute("aria-pressed"), "true", "outbox status must remain after page restore");
+      assert.equal(await pagedOutboxPanel.locator(".outbox-item").count(), 2, "restored outbox pages must include both pages");
+      const restoredOutboxQueries = outboxQueries.slice(outboxQueriesBeforeReload);
+      assert.ok(restoredOutboxQueries.some(query => query.includes("status=dead") && !query.includes("before=")), "outbox page restore must fetch the first page");
+      assert.ok(restoredOutboxQueries.some(query => query.includes("before=4100")), "outbox page restore must fetch the second page using the saved page count");
+      assert.ok(outboxStatuses.slice(outboxStatusesBeforePagesReload).includes("dead"), "restored outbox status must be sent to the outbox API after page restore");
       await historySection.getByRole("button", { name: "清除筛选", exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 2);
       assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "", "clearing filters must reset the alert code filter");
@@ -416,7 +465,7 @@ export async function verify(base, users) {
       const outboxPanel = page.locator(".outbox-panel");
       await outboxPanel.getByRole("button", { name: "死信", exact: true }).click();
       await outboxPanel.locator(".outbox-item").waitFor();
-      assert.ok((await outboxPanel.locator(".outbox-summary").innerText()).includes("死信 1"));
+      assert.ok((await outboxPanel.locator(".outbox-summary").innerText()).includes("死信 2"));
       assert.ok((await outboxPanel.locator(".outbox-item").innerText()).includes("outbox.qa_dead"));
       await outboxPanel.getByRole("button", { name: "重放死信", exact: true }).click();
       const retryDialog = page.getByRole("dialog", { name: "重放死信", exact: true });
@@ -432,7 +481,10 @@ export async function verify(base, users) {
       await page.unroute("**/api/v1/alerts/deliveries**");
       await openNavigation();
       await page.getByRole("button", { name: "审计中心", exact: true }).click();
-      await page.waitForFunction(() => new URL(location.href).searchParams.get("outbox") === null);
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("outbox") === null && params.get("outboxpages") === null;
+      });
       const integrityPanel = page.locator(".integrity-panel");
       await integrityPanel.getByText("校验通过", { exact: true }).waitFor();
       assert.ok((await integrityPanel.locator(".integrity-grid").innerText()).includes("已封链条目"));
