@@ -145,6 +145,26 @@ test "alert delivery payload and retry backoff are deterministic and bounded" {
 }
 
 ///|
+test "alert delivery history records notified, retryable and exhausted events" {
+  assert_eq(alert_history_event_from_result(true, 1), "notified")
+  assert_eq(alert_history_event_from_result(true, 3), "notified")
+  assert_eq(
+    alert_history_event_from_result(true, ALERT_WEBHOOK_MAX_ATTEMPTS),
+    "notified",
+  )
+  assert_eq(alert_history_event_from_result(false, 1), "failed")
+  assert_eq(
+    alert_history_event_from_result(false, ALERT_WEBHOOK_MAX_ATTEMPTS - 1),
+    "failed",
+  )
+  assert_eq(
+    alert_history_event_from_result(false, ALERT_WEBHOOK_MAX_ATTEMPTS),
+    "exhausted",
+  )
+  assert_eq(alert_history_event_from_result(false, 99), "exhausted")
+}
+
+///|
 async test "alert webhook posts the payload and treats non-success as failure" {
   let previousMode = @env.get_env_var("MB_MODE")
   @env.set_env_var("MB_MODE", "test")

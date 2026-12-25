@@ -58,6 +58,7 @@ async function verifySurface(db) {
     "bridge.remote_scan_jobs",
     "bridge.remote_service_results",
     "bridge.alert_deliveries",
+    "bridge.alert_delivery_history",
     "bridge.model_usage",
     "bridge.outbound_rate_windows",
     "bridge.outbound_circuits",

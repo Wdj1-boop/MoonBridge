@@ -233,6 +233,11 @@ fn alert_sync_deliveries(alerts : Array[Json]) -> Json raise {
       #|resolved as (
       #|  update bridge.alert_deliveries d set active=false,lease=null,last_seen=now()
       #|  where d.active and not exists(select 1 from incoming i where i.code=d.code)
+      #|  returning d.code as code,d.episode as episode
+      #|),
+      #|resolved_history as (
+      #|  insert into bridge.alert_delivery_history(code,episode,event,attempt)
+      #|  select code,episode,'resolved',0 from resolved
       #|  returning 1
       #|)
       #|select jsonb_build_object(
@@ -307,6 +312,66 @@ fn alert_delivery_summary() -> Json raise {
 }
 
 ///|
+/// Event name persisted for one finished webhook attempt. Exhaustion keeps its
+/// own event so operators can tell a retryable failure from an episode that
+/// used up its whole retry budget.
+fn alert_history_event_from_result(ok : Bool, attempt : Int32) -> String {
+  if ok {
+    "notified"
+  } else if attempt >= ALERT_WEBHOOK_MAX_ATTEMPTS {
+    "exhausted"
+  } else {
+    "failed"
+  }
+}
+
+///|
+/// Append one delivery event to the bounded history table. History is
+/// observability data only, so callers log a write failure and keep delivering
+/// instead of failing the alert tick.
+fn alert_history_record(
+  code : String,
+  episode : String,
+  event : String,
+  attempt : Int32,
+  error : String,
+) -> Json raise {
+  db(
+    (
+      #|insert into bridge.alert_delivery_history(code,episode,event,attempt,error)
+      #|select $1::jsonb->>'code',($1::jsonb->>'episode')::uuid,$1::jsonb->>'event',
+      #|  ($1::jsonb->>'attempt')::int,nullif($1::jsonb->>'error','')
+      #|returning id
+    ),
+    args={
+      "code": code,
+      "episode": episode,
+      "event": event,
+      "attempt": attempt,
+      "error": error,
+    },
+  )
+}
+
+///|
+/// Keep the history bounded: drop events older than the 30 day retention
+/// window in one bounded batch so an idle deployment cannot grow without limit.
+fn alert_history_cleanup() -> Unit raise {
+  ignore(
+    db(
+      (
+        #|delete from bridge.alert_delivery_history
+        #|where id in (
+        #|  select id from bridge.alert_delivery_history
+        #|  where at < now() - interval '30 days'
+        #|  order by id limit 5000
+        #|)
+      ),
+    ),
+  )
+}
+
+///|
 async fn alert_dispatch_tick() -> Unit {
   alert_webhook_record_status() catch {
     _ => ()
@@ -335,7 +400,24 @@ async fn alert_dispatch_tick() -> Unit {
     let status = alert_webhook_status(config, payload)
     let ok = alert_webhook_success(status)
     let failure = alert_delivery_failure_code(status, attempt)
-    ignore(alert_finish_delivery(delivery, ok, failure))
+    let finished = alert_finish_delivery(delivery, ok, failure)
+    if finished != @json.null {
+      let event = alert_history_event_from_result(ok, attempt)
+      ignore(
+        alert_history_record(
+          code,
+          s(delivery, "episode"),
+          event,
+          attempt,
+          if ok { "" } else { failure },
+        ) catch {
+          _ => {
+            log_event("alert.history.error", code)
+            @json.null
+          }
+        },
+      )
+    }
     if ok {
       log_event("alert.notified", code)
     } else if attempt >= ALERT_WEBHOOK_MAX_ATTEMPTS {

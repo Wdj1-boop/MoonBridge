@@ -549,11 +549,57 @@ export type AlertDeliveryItem = {
   threshold?: number;
   inFlight: boolean;
 };
+export type AlertDeliveryHistoryBucket = {
+  hour: string;
+  notified: number;
+  failed: number;
+  exhausted: number;
+  resolved: number;
+  requeued: number;
+};
+export type AlertDeliveryHistoryEvent = {
+  at: string;
+  code: string;
+  event: string;
+  attempt: number;
+  error: string | null;
+  notificationId: string;
+};
+export type AlertDeliveryHistoryTotals = {
+  notified: number;
+  failed: number;
+  exhausted: number;
+  resolved: number;
+  requeued: number;
+};
+export type AlertDeliveryHistory = {
+  windowHours: number;
+  retentionDays: number;
+  recentLimit: number;
+  buckets: AlertDeliveryHistoryBucket[];
+  recent: AlertDeliveryHistoryEvent[];
+  totals: AlertDeliveryHistoryTotals;
+};
 export type AlertDeliveryPage = {
   items: AlertDeliveryItem[];
   summary: AlertDeliverySummary;
+  history?: AlertDeliveryHistory;
   attemptLimit: number;
   maxItems: number;
+};
+export const alertHistoryEventLabel = (event: string) =>
+  (
+    {
+      notified: "已通知",
+      failed: "投递失败",
+      exhausted: "投递耗尽",
+      resolved: "已解除",
+      requeued: "重新通知",
+    } as Record<string, string>
+  )[event] || event;
+export const alertHistoryHourLabel = (hour: string) => {
+  const text = (hour || "").slice(5, 16);
+  return text.includes("T") ? text.replace("T", " ") : text || "—";
 };
 export const alertDeliveryStateLabel = (state: string) =>
   ({ pending: "待投递", delivered: "已通知", exhausted: "投递耗尽", resolved: "已解除" } as Record<string, string>)[state] || state;

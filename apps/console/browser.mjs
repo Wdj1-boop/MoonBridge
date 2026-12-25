@@ -200,6 +200,26 @@ export async function verify(base, users) {
           lastError: null, metric: "oldestQueuedAgeSeconds", value: 421, threshold: 300, inFlight: false,
         },
       ];
+      const alertHistoryBuckets = Array.from({ length: 24 }, (_, index) => ({
+        hour: new Date(Date.UTC(2026, 11, 23, index, 0, 0)).toISOString().replace(":00.000Z", ":00:00Z"),
+        notified: index === 23 ? 2 : 0,
+        failed: index === 23 ? 1 : 0,
+        exhausted: index === 23 ? 1 : 0,
+        resolved: index === 23 ? 1 : 0,
+        requeued: index === 23 ? 1 : 0,
+      }));
+      const alertHistoryRecent = [
+        { at: new Date(Date.now() - 60000).toISOString(), code: "DEAD_LETTERS", event: "exhausted", attempt: 6, error: "DELIVERY_EXHAUSTED", notificationId: "22222222-2222-4222-8222-222222222222" },
+        { at: new Date(Date.now() - 3600000).toISOString(), code: "QUEUE_AGE", event: "notified", attempt: 1, error: null, notificationId: "33333333-3333-4333-8333-333333333333" },
+      ];
+      const alertHistoryPayload = {
+        windowHours: 24,
+        retentionDays: 30,
+        recentLimit: 50,
+        buckets: alertHistoryBuckets,
+        recent: alertHistoryRecent,
+        totals: { notified: 2, failed: 1, exhausted: 1, resolved: 1, requeued: 1 },
+      };
       await page.route("**/api/v1/alerts/deliveries**", route => {
         const req = route.request();
         const url = new URL(req.url());
@@ -226,7 +246,7 @@ export async function verify(base, users) {
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ items: alertDeliveryItems, summary: { active: 1, pending: 1, delivered: 0, exhausted: 0 }, attemptLimit: 6, maxItems: 200 }),
+          body: JSON.stringify({ items: alertDeliveryItems, summary: { active: 1, pending: 1, delivered: 0, exhausted: 0 }, history: alertHistoryPayload, attemptLimit: 6, maxItems: 200 }),
         });
       });
       const metricsPayload = {
@@ -299,6 +319,16 @@ export async function verify(base, users) {
       const deliveryDetail = page.locator(".monitor-deliveries-detail");
       await deliveryDetail.locator(".alert-delivery-item").first().waitFor();
       assert.ok((await deliveryDetail.innerText()).includes("投递耗尽"));
+      const historySection = deliveryDetail.locator(".alert-history");
+      await historySection.waitFor();
+      const historyText = await historySection.innerText();
+      assert.ok(historyText.includes("近 24 小时投递趋势"), "alert delivery panel must show the 24 hour trend heading");
+      assert.ok(historyText.includes("已通知 2"), "alert delivery trend must show notified totals");
+      assert.ok(historyText.includes("保留 30 天"), "alert delivery trend must state the retention window");
+      assert.equal(await historySection.locator(".alert-history-bar").count(), 1, "empty hours must be omitted from the trend rows");
+      assert.ok((await historySection.locator(".alert-history-bar").innerText()).includes("23:00"), "trend row must be labelled by UTC hour");
+      assert.ok((await historySection.locator(".alert-history-recent").innerText()).includes("DELIVERY_EXHAUSTED"), "recent history must keep the delivery failure reason");
+      assert.ok((await historySection.locator(".alert-history-event").count()) >= 2, "recent history must list recorded delivery events");
       assert.ok((await deliveryDetail.innerText()).includes("达到最大重试次数"));
       await deliveryDetail.getByRole("button", { name: "重新通知", exact: true }).click();
       const alertDialog = page.getByRole("dialog", { name: "重新通知告警", exact: true });

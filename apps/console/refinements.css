@@ -257,3 +257,22 @@ aside .brand span,
 @media (max-width: 420px) {
   .alert-delivery-foot > button { margin-left: 0; }
 }
+
+/* 运行监控：告警投递近 24 小时趋势与最近事件 */
+.alert-history { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
+.alert-history-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; }
+.alert-history-head h3 { margin: 0; font-size: 14px; }
+.alert-history-head small { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.alert-history-totals { font-variant-numeric: tabular-nums; }
+.alert-history-bars { display: grid; gap: 6px; }
+.alert-history-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.alert-history-bar span { min-width: 96px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.alert-history-bar small { font-size: 12px; color: var(--muted); }
+.alert-history-empty { color: var(--muted); font-size: 12px; }
+.alert-history-recent { margin-top: 2px; }
+.alert-history-event .audit-item-head { justify-content: flex-start; }
+.alert-history-event .audit-item-head strong { font-size: 14px; }
+.alert-history-event .audit-item-head .badge { color: var(--muted); }
+.alert-history-event .audit-item-head .badge.red { color: var(--red); }
+.alert-history-event .audit-item-head .badge.green { color: var(--mint); }
+.alert-history-event .audit-item-head .badge.blue { color: var(--blue); }

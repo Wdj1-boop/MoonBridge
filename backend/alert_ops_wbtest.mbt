@@ -53,6 +53,46 @@ test "alert delivery state reflects lifecycle, retry budget and resolution" {
 }
 
 ///|
+test "alert delivery history totals sum hourly buckets defensively" {
+  let empty = alert_history_totals(Json::array([]))
+  assert_eq(n(empty, "notified"), 0)
+  assert_eq(n(empty, "failed"), 0)
+  assert_eq(n(empty, "exhausted"), 0)
+  assert_eq(n(empty, "resolved"), 0)
+  assert_eq(n(empty, "requeued"), 0)
+  // A non-array payload (for example a malformed response) counts as empty
+  // instead of raising or inflating the trend.
+  let malformed = alert_history_totals("not-an-array")
+  assert_eq(n(malformed, "notified"), 0)
+  let buckets : Json = [
+    {
+      "hour": "2026-12-23T00:00:00Z",
+      "notified": 2,
+      "failed": 3,
+      "exhausted": 1,
+      "resolved": 1,
+      "requeued": 0,
+    },
+    {
+      "hour": "2026-12-23T01:00:00Z",
+      "notified": 1,
+      "failed": 0,
+      "exhausted": 0,
+      "resolved": 2,
+      "requeued": 1,
+    },
+    // Missing and non-numeric fields contribute zero.
+    { "hour": "2026-12-23T02:00:00Z", "notified": "two" },
+  ]
+  let totals = alert_history_totals(buckets)
+  assert_eq(n(totals, "notified"), 3)
+  assert_eq(n(totals, "failed"), 3)
+  assert_eq(n(totals, "exhausted"), 1)
+  assert_eq(n(totals, "resolved"), 3)
+  assert_eq(n(totals, "requeued"), 1)
+}
+
+///|
 test "alert delivery requeue rejects missing, resolved and in-flight rows" {
   assert_eq(alert_delivery_retry_error(@json.null), "NOT_FOUND")
   assert_eq(

@@ -55,6 +55,92 @@ fn alert_delivery_retry_error(row : Json) -> String {
 }
 
 ///|
+/// Sum the hourly delivery buckets into window totals. Missing or malformed
+/// bucket fields count as zero so a partially populated row can never inflate
+/// the operators' trend view.
+fn alert_history_totals(buckets : Json) -> Json {
+  let mut notified = 0
+  let mut failed = 0
+  let mut exhausted = 0
+  let mut resolved = 0
+  let mut requeued = 0
+  for bucket in arr(buckets) {
+    notified += n(bucket, "notified")
+    failed += n(bucket, "failed")
+    exhausted += n(bucket, "exhausted")
+    resolved += n(bucket, "resolved")
+    requeued += n(bucket, "requeued")
+  }
+  {
+    "notified": alert_number(notified.to_int64()),
+    "failed": alert_number(failed.to_int64()),
+    "exhausted": alert_number(exhausted.to_int64()),
+    "resolved": alert_number(resolved.to_int64()),
+    "requeued": alert_number(requeued.to_int64()),
+  }
+}
+
+///|
+/// Bounded 24 hour history for the alert webhook: hourly UTC buckets (always
+/// exactly 24 rows, oldest first, zero-filled) plus the most recent recorded
+/// events. Only delivery metadata is exposed, never the webhook URL or token.
+fn alert_delivery_history() -> Json raise {
+  let buckets = db(
+    (
+      #|with bounds as (
+      #|  select date_trunc('hour', now() at time zone 'UTC') as top
+      #|),
+      #|hours as (
+      #|  select gs as bucket from bounds,
+      #|  generate_series(bounds.top - interval '23 hours', bounds.top, interval '1 hour') gs
+      #|),
+      #|counts as (
+      #|  select date_trunc('hour', at at time zone 'UTC') as bucket,
+      #|    count(*) filter (where event='notified') as notified,
+      #|    count(*) filter (where event='failed') as failed,
+      #|    count(*) filter (where event='exhausted') as exhausted,
+      #|    count(*) filter (where event='resolved') as resolved,
+      #|    count(*) filter (where event='requeued') as requeued
+      #|  from bridge.alert_delivery_history
+      #|  where at >= (select ((top - interval '23 hours') at time zone 'UTC') from bounds)
+      #|  group by 1
+      #|)
+      #|select coalesce(jsonb_agg(jsonb_build_object(
+      #|  'hour', to_char(h.bucket,'YYYY-MM-DD"T"HH24":00:00"Z"'),
+      #|  'notified', coalesce(c.notified,0),
+      #|  'failed', coalesce(c.failed,0),
+      #|  'exhausted', coalesce(c.exhausted,0),
+      #|  'resolved', coalesce(c.resolved,0),
+      #|  'requeued', coalesce(c.requeued,0)
+      #|) order by h.bucket),'[]'::jsonb)
+      #|from hours h left join counts c on c.bucket=h.bucket
+    ),
+  )
+  let recent = db(
+    (
+      #|select coalesce(jsonb_agg(jsonb_build_object(
+      #|  'at', t.at, 'code', t.code, 'event', t.event,
+      #|  'attempt', t.attempt, 'error', t.error,
+      #|  'notificationId', t.episode::text
+      #|) order by t.at desc, t.id desc),'[]'::jsonb)
+      #|from (
+      #|  select id,at,code,event,attempt,error,episode
+      #|  from bridge.alert_delivery_history
+      #|  order by at desc, id desc limit 50
+      #|) t
+    ),
+  )
+  {
+    "windowHours": alert_number(24),
+    "retentionDays": alert_number(30),
+    "recentLimit": alert_number(50),
+    "buckets": buckets,
+    "recent": recent,
+    "totals": alert_history_totals(buckets),
+  }
+}
+
+///|
 fn alert_deliveries(a : Json) -> Json raise {
   console_only(a)
   need(a, "operate")
@@ -79,12 +165,14 @@ fn alert_deliveries(a : Json) -> Json raise {
   )
   let items = arr(rows).map(row => join(row, { "state": alert_delivery_state(row) }))
   let summary = alert_delivery_summary()
+  let history = alert_delivery_history()
   event(s(a, "subject"), "alerts", "alert.delivery.view", details={
     "returned": items.length(),
   })
   {
     "items": Json::array(items),
     "summary": summary,
+    "history": history,
     "attemptLimit": ALERT_WEBHOOK_MAX_ATTEMPTS,
     "maxItems": 200,
   }
@@ -114,15 +202,23 @@ fn retry_alert_delivery(a : Json, code : String, b : Json) -> Json raise {
   check(conflict == "", 409, conflict)
   let out = db(
     (
-      #|update bridge.alert_deliveries set
-      #|  attempts=0, due=now(), lease=null, notified_at=null,
-      #|  last_error=null, last_attempt_at=null, episode=gen_random_uuid()
-      #|where code=($1::jsonb->>'code') and active
-      #|returning jsonb_build_object(
+      #|with updated as (
+      #|  update bridge.alert_deliveries set
+      #|    attempts=0, due=now(), lease=null, notified_at=null,
+      #|    last_error=null, last_attempt_at=null, episode=gen_random_uuid()
+      #|  where code=($1::jsonb->>'code') and active
+      #|  returning code, severity, active, attempts, due, episode
+      #|),
+      #|history as (
+      #|  insert into bridge.alert_delivery_history(code,episode,event,attempt)
+      #|  select code, episode, 'requeued', 0 from updated
+      #|  returning 1
+      #|)
+      #|select jsonb_build_object(
       #|  'code', code, 'severity', severity, 'active', active,
       #|  'state', 'pending', 'attempts', attempts, 'due', due,
       #|  'notificationId', episode::text
-      #|)
+      #|) from updated
     ),
     args={ "code": code },
   )

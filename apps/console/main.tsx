@@ -71,6 +71,7 @@ import {
   type AlertWebhookStatus,
   type AlertDeliveryItem,
   type AlertDeliveryPage,
+  type AlertDeliveryHistory,
   type AssistantMessage,
   type ChatAttachment,
   type ErrorInfo,
@@ -85,6 +86,8 @@ import {
   alertLabel,
   alertDeliveryStateLabel,
   alertDeliveryErrorLabel,
+  alertHistoryEventLabel,
+  alertHistoryHourLabel,
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
@@ -440,6 +443,7 @@ function App() {
   const [outboxError, setOutboxError] = useState<ErrorInfo>();
   const outboxSeq = useRef(0);
   const [alertDeliveryItems, setAlertDeliveryItems] = useState<AlertDeliveryItem[]>([]);
+  const [alertDeliveryHistory, setAlertDeliveryHistory] = useState<AlertDeliveryHistory>();
   const [alertDeliveryAttemptLimit, setAlertDeliveryAttemptLimit] = useState(6);
   const [alertDeliveryLoading, setAlertDeliveryLoading] = useState(false);
   const [alertDeliveryError, setAlertDeliveryError] = useState<ErrorInfo>();
@@ -990,6 +994,7 @@ function App() {
       const page = await request<AlertDeliveryPage>("alerts/deliveries");
       if (seq !== alertDeliverySeq.current) return;
       setAlertDeliveryItems(page.items || []);
+      setAlertDeliveryHistory(page.history);
       if (typeof page.attemptLimit === "number" && page.attemptLimit > 0) setAlertDeliveryAttemptLimit(page.attemptLimit);
       setAlertDeliveryError(undefined);
     } catch (e) {
@@ -2600,7 +2605,49 @@ function App() {
                </div>
                <button type="button" className="ghost" disabled={alertDeliveryLoading} onClick={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")}>{alertDeliveryLoading ? "加载中…" : "刷新告警投递"}</button>
              </div>
-             {alertDeliveryError && alertDeliveryItems.length > 0 && <PanelWarning message="告警投递明细刷新失败，当前显示上次加载结果" detail={alertDeliveryError.detail} onRetry={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")} />}
+             {alertDeliveryHistory && (
+                <section className="alert-history" aria-label="近 24 小时告警投递趋势">
+                  <div className="alert-history-head">
+                    <div>
+                      <h3>近 {alertDeliveryHistory.windowHours} 小时投递趋势</h3>
+                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
+                    </div>
+                    <small className="alert-history-totals">
+                      已通知 {alertDeliveryHistory.totals.notified} · 失败 {alertDeliveryHistory.totals.failed} · 耗尽 {alertDeliveryHistory.totals.exhausted} · 解除 {alertDeliveryHistory.totals.resolved} · 重新通知 {alertDeliveryHistory.totals.requeued}
+                    </small>
+                  </div>
+                  <div className="alert-history-bars" role="list" aria-label="近 24 小时活跃小时">
+                    {alertDeliveryHistory.buckets
+                      .filter(bucket => bucket.notified + bucket.failed + bucket.exhausted + bucket.resolved + bucket.requeued > 0)
+                      .map(bucket => (
+                        <div key={bucket.hour} role="listitem" className="alert-history-bar">
+                          <span>{alertHistoryHourLabel(bucket.hour)}</span>
+                          <small>通知 {bucket.notified} · 失败 {bucket.failed} · 耗尽 {bucket.exhausted} · 解除 {bucket.resolved} · 重新通知 {bucket.requeued}</small>
+                        </div>
+                      ))}
+                  </div>
+                  {alertDeliveryHistory.buckets.every(bucket => bucket.notified + bucket.failed + bucket.exhausted + bucket.resolved + bucket.requeued === 0) && (
+                    <small className="alert-history-empty">近 {alertDeliveryHistory.windowHours} 小时暂无投递事件。</small>
+                  )}
+                  {alertDeliveryHistory.recent.length > 0 && (
+                    <ol className="audit-list alert-history-recent" aria-label="最近投递事件">
+                      {alertDeliveryHistory.recent.slice(0, 20).map(item => (
+                        <li key={`${item.notificationId}-${item.event}-${item.at}-${item.attempt}`} className="audit-item alert-history-event">
+                          <div className="audit-item-head">
+                            <strong>{alertLabel(item.code)}</strong>
+                            <span className={"badge " + (item.event === "notified" ? "green" : item.event === "failed" || item.event === "exhausted" ? "red" : item.event === "requeued" ? "blue" : "grey")}>
+                              {alertHistoryEventLabel(item.event)}
+                            </span>
+                          </div>
+                          <small>告警码 {item.code} · 第 {item.attempt} 次尝试{item.error ? ` · 错误 ${alertDeliveryErrorLabel(item.error)}（${item.error}）` : ""}</small>
+                          <small>{fmt(item.at)}</small>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </section>
+              )}
+              {alertDeliveryError && alertDeliveryItems.length > 0 && <PanelWarning message="告警投递明细刷新失败，当前显示上次加载结果" detail={alertDeliveryError.detail} onRetry={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")} />}
              {alertDeliveryError && !alertDeliveryItems.length && <PanelError title="告警投递明细加载失败" message={alertDeliveryError.message} detail={alertDeliveryError.detail} onRetry={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")} />}
              {alertDeliveryLoading && !alertDeliveryItems.length && <LoadingPanel text="正在加载告警投递明细…" />}
              {!alertDeliveryLoading && !alertDeliveryError && !alertDeliveryItems.length && (

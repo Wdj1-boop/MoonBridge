@@ -303,6 +303,7 @@ pub async fn worker() -> Unit {
     let mut last_notify = 0UL
     let mut lastGuardCleanup = 0UL
     let mut lastChainSeal = 0UL
+    let mut lastAlertHistoryCleanup = 0UL
     while true {
       if @env.now() - lastChainSeal > 1000UL {
         ignore(
@@ -327,6 +328,13 @@ pub async fn worker() -> Unit {
           _ => log_event("outbound.guard.cleanup.error", "INTERNAL")
         }
         lastGuardCleanup = @env.now()
+      }
+      if @env.now() - lastAlertHistoryCleanup > 3600000UL {
+        alert_history_cleanup() catch {
+          Reject(_, code) => log_event("alert.history.cleanup.error", code)
+          _ => log_event("alert.history.cleanup.error", "INTERNAL")
+        }
+        lastAlertHistoryCleanup = @env.now()
       }
       if @env.now() - lastHeartbeat > 5000UL {
         ignore(db("insert into bridge.worker_heartbeats(id,version,seen_at) values($1::jsonb->>'id',$1::jsonb->>'version',now()) on conflict(id) do update set version=excluded.version,seen_at=now()", args={ "id": workerId, "version": env("MB_BUILD_VERSION", fallback="1.0.0") }))

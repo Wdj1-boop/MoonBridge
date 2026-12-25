@@ -20,7 +20,7 @@
 - 展示告警 Webhook 投递摘要（活动、待投递、已通知、投递耗尽、近 24 小时已通知/失败/已解除、最近尝试与最近成功通知时间）与当前生效的告警阈值；刷新失败时保留上次结果并允许重试。
 - 展示告警 Webhook 配置状态（`GET /api/v1/metrics` 的 `alertWebhook.configured/valid/reason`，不返回地址与令牌；状态由 Worker 持久化在 `bridge.settings.alert_webhook`，API 与 Worker 环境分离时仍可准确展示）：未配置时明确提示仅记录投递状态而不外发；配置无效时提示对应原因并说明 Worker 将失败关闭。
 - 运行监控支持可配置自动刷新（关闭/5/15/30/60 秒，保存在浏览器会话中）：自动刷新仅重新读取 `/api/v1/metrics`，不重复写入 `outbox.view` 或 `alert.delivery.view` 审计事件；页面隐藏时暂停，恢复可见后立即刷新一次，并在页面顶部显示最近一次成功刷新时间与“完整刷新”入口。
-- 告警投递明细通过 `GET /api/v1/alerts/deliveries`（需要 console 身份与 `operate` 权限）展示每个告警活动时段的严重级别、状态（待投递/已通知/投递耗尽/已解除）、尝试次数、活动时段、最后尝试时间、最近错误与通知编号；查看记录 `alert.delivery.view` 审计事件。活动告警经确认后可“重新通知”，调用 `POST /api/v1/alerts/deliveries/{code}/retry` 生成新的通知编号并重置重试次数，记录 `alert.delivery.requeue` 审计事件；投递中返回 409 `ALERT_DELIVERY_IN_FLIGHT`，已解除返回 409 `ALERT_DELIVERY_INACTIVE`，告警码非法或不存在返回 404。
+- 告警投递明细通过 `GET /api/v1/alerts/deliveries`（需要 console 身份与 `operate` 权限）展示每个告警活动时段的严重级别、状态（待投递/已通知/投递耗尽/已解除）、尝试次数、活动时段、最后尝试时间、最近错误与通知编号；查看记录 `alert.delivery.view` 审计事件。活动告警经确认后可“重新通知”，调用 `POST /api/v1/alerts/deliveries/{code}/retry` 生成新的通知编号并重置重试次数，记录 `alert.delivery.requeue` 审计事件；投递中返回 409 `ALERT_DELIVERY_IN_FLIGHT`，已解除返回 409 `ALERT_DELIVERY_INACTIVE`，告警码非法或不存在返回 404。同一响应附带 `history`：24 个 UTC 整点小时桶（`buckets`，含 notified/failed/exhausted/resolved/requeued 计数，空小时补 0）、窗口汇总 `totals` 与最近 50 条原始事件 `recent`（时间、告警码、事件、尝试次数、错误码与通知编号）；历史由 Worker 在每次投递结果与重新通知时写入 `bridge.alert_delivery_history`（迁移 043，保留 30 天，不保存 Webhook 地址、令牌或载荷正文）。
 
 ## 审计中心
 

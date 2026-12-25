@@ -1276,6 +1276,15 @@ try {
   assert.ok(alertDeliveries.summary.delivered24h >= 1 && alertDeliveries.summary.failed24h >= 2 && alertDeliveries.summary.resolved24h >= 1, "alert delivery page summary should include 24h statistics");
   assert.equal(typeof alertDeliveries.summary.lastAttemptAt, "string");
   assert.equal(typeof alertDeliveries.summary.lastNotifiedAt, "string");
+  assert.ok(alertDeliveries.history && alertDeliveries.history.windowHours === 24 && alertDeliveries.history.retentionDays === 30, "alert delivery history window must be present");
+  assert.equal(alertDeliveries.history.recentLimit, 50);
+  assert.equal(alertDeliveries.history.buckets.length, 24, "history must expose 24 hourly buckets");
+  assert.ok(alertDeliveries.history.buckets.every(bucket => typeof bucket.hour === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z$/.test(bucket.hour)), "history buckets must be labelled by UTC hour");
+  for (const key of ["notified", "failed", "exhausted", "resolved", "requeued"]) {
+    assert.equal(typeof alertDeliveries.history.totals[key], "number", "history totals " + key + " must be numeric");
+    assert.ok(alertDeliveries.history.buckets.every(bucket => typeof bucket[key] === "number"), "history bucket " + key + " must be numeric");
+  }
+  assert.ok(Array.isArray(alertDeliveries.history.recent), "history recent events must be an array");
   const exhaustedDelivery = alertDeliveries.items.find(item => item.code === alertExhausted);
   assert.ok(exhaustedDelivery, "exhausted alert delivery should be listed");
   assert.equal(exhaustedDelivery.state, "exhausted");
@@ -1299,6 +1308,8 @@ try {
   assert.equal(requeuedDelivery.state, "pending");
   assert.equal(requeuedDelivery.attempts, 0);
   assert.notEqual(requeuedDelivery.notificationId, previousNotificationId);
+  const historyAfterRequeue = await api("alerts/deliveries");
+  assert.ok(historyAfterRequeue.history.recent.some(item => item.code === alertExhausted && item.event === "requeued"), "manual requeue must be recorded in alert delivery history");
   const inactiveDeliveryRetry = await api("alerts/deliveries/" + alertResolved + "/retry", {}, "sales", 409);
   assert.equal(inactiveDeliveryRetry.code, "ALERT_DELIVERY_INACTIVE");
   const inFlightDeliveryRetry = await api("alerts/deliveries/" + alertInFlight + "/retry", {}, "sales", 409);
@@ -1310,8 +1321,34 @@ try {
   const alertAudit = await api("audit/events?action=alert.delivery.&limit=20");
   assert.ok(alertAudit.events.some(item => item.action === "alert.delivery.requeue" && item.ref === alertExhausted), "alert delivery requeue must be audited");
   assert.ok(alertAudit.events.some(item => item.action === "alert.delivery.view"), "alert delivery view must be audited");
+  const alertHistoryCode = "QA_ALERT_HISTORY";
+  await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertHistoryCode]]);
+  const historyBaseline = (await api("alerts/deliveries")).history;
+  await db.query(
+    "insert into bridge.alert_delivery_history(code,episode,event,attempt,error,at) values" +
+      "($1,gen_random_uuid(),'notified',1,null,now())," +
+      "($1,gen_random_uuid(),'failed',2,'DELIVERY_HTTP_503',now())," +
+      "($1,gen_random_uuid(),'exhausted',6,'DELIVERY_EXHAUSTED',now())," +
+      "($1,gen_random_uuid(),'notified',5,null,now()-interval '3 days')," +
+      "($1,gen_random_uuid(),'notified',4,null,now()-interval '40 days')",
+    [alertHistoryCode],
+  );
+  const historyPage = await api("alerts/deliveries");
+  const history = historyPage.history;
+  assert.equal(history.buckets.length, 24, "history must keep 24 hourly buckets");
+  assert.equal(history.totals.notified - historyBaseline.totals.notified, 1, "only events inside the 24 hour window count toward the trend");
+  assert.equal(history.totals.failed - historyBaseline.totals.failed, 1, "failed attempts must be counted in the trend");
+  assert.equal(history.totals.exhausted - historyBaseline.totals.exhausted, 1, "exhausted deliveries must be counted separately");
+  assert.equal(history.buckets.reduce((sum, bucket) => sum + bucket.notified, 0), history.totals.notified, "bucket sum must equal the notified total");
+  assert.ok(history.recent.some(item => item.code === alertHistoryCode && item.event === "notified" && item.attempt === 1), "recent history must include new notifications");
+  assert.ok(history.recent.some(item => item.code === alertHistoryCode && item.event === "failed" && item.error === "DELIVERY_HTTP_503"), "recent history must keep the failure reason");
+  assert.ok(history.recent.some(item => item.code === alertHistoryCode && item.event === "notified" && item.attempt === 5), "recent history must keep events older than the 24 hour trend window");
+  assert.ok(history.recent.every(item => typeof item.notificationId === "string" && typeof item.at === "string"), "recent history must expose time and notification id");
+  assert.equal(JSON.stringify(history).includes("alert-webhook"), false, "history must not expose webhook configuration");
+  await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertHistoryCode]]);
   await db.query("delete from bridge.alert_deliveries where code = any($1::text[])", [alertCodes]);
-  console.log("QA alert delivery detail, lifecycle and manual requeue passed");
+  await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [alertCodes]);
+  console.log("QA alert delivery detail, lifecycle, history trend and manual requeue passed");
   await api("conversations/not-a-uuid/messages", null, "sales", 404);
   await api("policy/evaluate", { binding: randomUUID(), scope: cap }, "sales", 404);
   const invalidRemote = await api("integration/remote-sources/save", {
