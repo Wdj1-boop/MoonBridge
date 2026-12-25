@@ -12,8 +12,9 @@
 2. 配置独立 PostgreSQL 17 数据库及受保护的 `PG*` 连接秘密。
 3. 设置非默认 `MB_MODEL_CONFIG_KEY`，或按运行手册使用 Vault 托管秘密。
 4. 配置企业 HTTPS/OIDC，禁用本地演示登录，不转发演示端口。
-5. 写入保持默认关闭；仅在连接器契约、审批和对账验证完成后设置 `MB_WRITE_CONTRACT=verified`（仅接受 `manual`/`verified`，其他拼写使 API/Worker 启动失败 `WRITE_CONTRACT_INVALID`）。
+5. 写入保持默认关闭；仅在连接器契约、审批和对账验证完成后设置 `MB_WRITE_CONTRACT=verified`（仅接受 `manual`/`verified`，其他拼写使 API/Worker 启动失败 `WRITE_CONTRACT_INVALID`）。Worker 启动时校验 ERP URL 与读令牌（`ERP_HTTPS_REQUIRED`/`ERP_NOT_CONFIGURED`），`verified` 要求写/查证令牌合法且互异（`SEPARATE_WRITE_KEYS_REQUIRED`），`manual` 下已配置的写/查证令牌来源同样校验（`ERP_CONFIGURATION_INVALID`）。
 6. 外部业务系统使用 HTTPS origin，并按连接器契约配置独立的预览、提交和查证端点。
+7. 代理共享秘密 `MB_PROXY_SECRET`/`_FILE` 生产模式至少 32 字符，任意模式已配置值须来源清晰且满足长度，否则 API 启动失败 `PROXY_CONFIGURATION_REQUIRED`。
 
 ## OIDC
 

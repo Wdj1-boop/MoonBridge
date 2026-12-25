@@ -229,14 +229,11 @@ pub async fn serve() -> Unit {
     "ERP_ID_REQUIRED",
   )
   check(
-    env("MB_MODE") != "production" ||
-    (
-      env("MB_ORIGIN").has_prefix("https://") &&
-      env_secret("MB_PROXY_SECRET", "PROXY_CONFIGURATION_REQUIRED").length() >= 32
-    ),
+    env("MB_MODE") != "production" || env("MB_ORIGIN").has_prefix("https://"),
     503,
     "PROXY_CONFIGURATION_REQUIRED",
   )
+  proxy_secret_validate()
   startup_origin_validate()
   startup_issuer_validate()
   oidc_tuning_validate()

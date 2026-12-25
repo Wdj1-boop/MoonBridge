@@ -332,3 +332,38 @@ test "worker instance id fails closed on malformed values" {
     )
   }
 }
+
+///|
+test "proxy shared secret startup validation fails closed" {
+  let keys = ["MB_MODE", "MB_PROXY_SECRET", "MB_PROXY_SECRET_FILE"]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+  @env.set_env_var("MB_MODE", "test")
+  // Unconfigured proxy auth stays available for test fixtures.
+  ignore(proxy_secret_validate())
+  @env.set_env_var("MB_PROXY_SECRET", "s".repeat(32))
+  ignore(proxy_secret_validate())
+  // A configured secret that is too short, ambiguous or unreadable must stop
+  // API startup instead of failing only after the proxy forwards traffic.
+  @env.set_env_var("MB_PROXY_SECRET", "short")
+  assert_eq(
+    vault_test_error(() => proxy_secret_validate()),
+    "PROXY_CONFIGURATION_REQUIRED",
+  )
+  @env.set_env_var("MB_PROXY_SECRET", "s".repeat(32))
+  @env.set_env_var("MB_PROXY_SECRET_FILE", "unused-proxy-secret.txt")
+  assert_eq(
+    vault_test_error(() => proxy_secret_validate()),
+    "PROXY_CONFIGURATION_REQUIRED",
+  )
+  @env.unset_env_var("MB_PROXY_SECRET_FILE")
+  @env.set_env_var("MB_MODE", "production")
+  @env.unset_env_var("MB_PROXY_SECRET")
+  assert_eq(
+    vault_test_error(() => proxy_secret_validate()),
+    "PROXY_CONFIGURATION_REQUIRED",
+  )
+}

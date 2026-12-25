@@ -163,3 +163,82 @@ fn runtime_metadata_validate() -> Unit raise {
     check(runtime_metadata_token_valid(workerId, 64), 503, "WORKER_ID_INVALID")
   }
 }
+
+///|
+/// Whether either the direct variable or its `_FILE` companion supplies
+/// `key`. Mirrors `env_secret`'s own emptiness test so startup validation
+/// catches ambiguous or unreadable configured sources even when the feature
+/// using them is optional.
+fn erp_token_source_configured(key : String) -> Bool {
+  !env(key).is_empty() || !env(key + "_FILE").is_empty()
+}
+
+///|
+/// Worker-side startup validation for the ERP connector. Outside the isolated
+/// local demo the Worker requires an ERP instance id, a connector-valid URL in
+/// every mode (test fixtures are loopback HTTP, production is HTTPS) and a
+/// 24-character read credential. Verified write contracts additionally require
+/// distinct 24-character write and lookup credentials. Any write/lookup source
+/// configured while the contract is manual is still parsed so an ambiguous
+/// environment/file pair or weak credential fails at startup rather than on
+/// the first commit after switching contracts.
+fn erp_worker_config_validate() -> Unit raise {
+  let demo = local_demo()
+  let url = env("MB_ERP_URL")
+  if !demo || !url.is_empty() {
+    check(url != "" && connector_url_valid(url), 503, "ERP_HTTPS_REQUIRED")
+  }
+  let readConfigured = erp_token_source_configured("MB_ERP_READ_TOKEN")
+  let erpReadToken = env_secret("MB_ERP_READ_TOKEN", "ERP_NOT_CONFIGURED")
+  if readConfigured {
+    check(erpReadToken.length() >= 24, 503, "ERP_NOT_CONFIGURED")
+  }
+  check(
+    env("MB_ERP_ID") != "" &&
+    (demo || erpReadToken.length() >= 24),
+    503,
+    "ERP_NOT_CONFIGURED",
+  )
+  if write_contract_verified() && !demo {
+    let erpWriteToken = env_secret(
+      "MB_ERP_WRITE_TOKEN",
+      "SEPARATE_WRITE_KEYS_REQUIRED",
+    )
+    let erpLookupToken = env_secret(
+      "MB_ERP_LOOKUP_TOKEN",
+      "SEPARATE_WRITE_KEYS_REQUIRED",
+    )
+    check(
+      erpWriteToken.length() >= 24 &&
+      erpLookupToken.length() >= 24 &&
+      erpWriteToken != erpLookupToken &&
+      erpWriteToken != erpReadToken &&
+      erpReadToken != erpLookupToken,
+      503,
+      "SEPARATE_WRITE_KEYS_REQUIRED",
+    )
+  } else {
+    for key in ["MB_ERP_WRITE_TOKEN", "MB_ERP_LOOKUP_TOKEN"] {
+      if erp_token_source_configured(key) {
+        let token = env_secret(key, "ERP_CONFIGURATION_INVALID")
+        check(token.length() >= 24, 503, "ERP_CONFIGURATION_INVALID")
+      }
+    }
+  }
+}
+
+///|
+/// Validates the shared proxy credential used by `authenticate` for
+/// `X-MoonBridge-Subject` requests. Production requires at least 32 characters
+/// and a configured value in any mode must resolve cleanly from its environment
+/// or `_FILE` source, so a short, conflicting or unreadable secret fails API
+/// startup instead of only returning `INVALID_PROXY` after the proxy starts
+/// forwarding traffic.
+fn proxy_secret_validate() -> Unit raise {
+  let configured = !env("MB_PROXY_SECRET").is_empty() ||
+    !env("MB_PROXY_SECRET_FILE").is_empty()
+  let secret = env_secret("MB_PROXY_SECRET", "PROXY_CONFIGURATION_REQUIRED")
+  if env("MB_MODE") == "production" || configured {
+    check(secret.length() >= 32, 503, "PROXY_CONFIGURATION_REQUIRED")
+  }
+}

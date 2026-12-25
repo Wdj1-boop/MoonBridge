@@ -242,40 +242,7 @@ pub async fn worker() -> Unit {
   let eventsEndpoint = events_endpoint_config()
   ignore(remote_worker_endpoint_config())
   let otel = otel_config()
-  check(
-    env("MB_MODE") != "production" || connector_url_valid(env("MB_ERP_URL")),
-    503,
-    "ERP_HTTPS_REQUIRED",
-  )
-  let erpReadToken = env_secret("MB_ERP_READ_TOKEN", "ERP_NOT_CONFIGURED")
-  check(
-    env("MB_ERP_ID") != "" &&
-    (
-      local_demo() ||
-      (env("MB_ERP_URL") != "" && erpReadToken.length() >= 24)
-    ),
-    503,
-    "ERP_NOT_CONFIGURED",
-  )
-  if write_contract_verified() && !local_demo() {
-    let erpWriteToken = env_secret(
-      "MB_ERP_WRITE_TOKEN",
-      "SEPARATE_WRITE_KEYS_REQUIRED",
-    )
-    let erpLookupToken = env_secret(
-      "MB_ERP_LOOKUP_TOKEN",
-      "SEPARATE_WRITE_KEYS_REQUIRED",
-    )
-    check(
-      erpWriteToken.length() >= 24 &&
-      erpLookupToken.length() >= 24 &&
-      erpWriteToken != erpLookupToken &&
-      erpWriteToken != erpReadToken &&
-      erpReadToken != erpLookupToken,
-      503,
-      "SEPARATE_WRITE_KEYS_REQUIRED",
-    )
-  }
+  erp_worker_config_validate()
   log_event("worker.start", s(settings(), "installation"))
   let workerId = match env("MB_WORKER_ID").trim() {
     "" => "worker-" + uuid()
