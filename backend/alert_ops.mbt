@@ -494,22 +494,26 @@ fn alert_history_export_page(
 
 ///|
 /// Fetch up to max_rows + 1 matching history rows so truncation can be
-/// reported without a separate count query. `before` is the last row id of a
-/// previous chunk; the same `(at,id)` order keeps chunks disjoint and complete.
+/// reported without a separate count query. Cursor existence and the page are
+/// evaluated in one statement: a cursor removed by retention between chunks
+/// fails explicitly instead of turning a partial export into a successful file.
 fn alert_history_export_rows(
   code : String,
   event_filter : String,
   before : String,
   max_rows : Int32,
-) -> Array[Json] raise {
-  let rows = db(
+) -> Json raise {
+  db(
     (
-      #|select coalesce(jsonb_agg(jsonb_build_object(
-      #|  'cursor', t.id::text,
-      #|  'at', t.at, 'code', t.code, 'event', t.event,
-      #|  'attempt', t.attempt, 'error', t.error,
-      #|  'notificationId', t.episode::text
-      #|) order by t.at desc, t.id desc),'[]'::jsonb)
+      #|select jsonb_build_object(
+      #|  'cursorFound',(select count(*) from bridge.alert_delivery_history c where c.id=nullif($1::jsonb->>'before','')::bigint)=1,
+      #|  'rows',coalesce(jsonb_agg(jsonb_build_object(
+      #|    'cursor', t.id::text,
+      #|    'at', t.at, 'code', t.code, 'event', t.event,
+      #|    'attempt', t.attempt, 'error', t.error,
+      #|    'notificationId', t.episode::text
+      #|  ) order by t.at desc, t.id desc),'[]'::jsonb)
+      #|)
       #|from (
       #|  select h.id,h.at,h.code,h.event,h.attempt,h.error,h.episode
       #|  from bridge.alert_delivery_history h
@@ -531,7 +535,6 @@ fn alert_history_export_rows(
       "maxRows": max_rows,
     },
   )
-  arr(rows)
 }
 
 ///|
@@ -543,7 +546,9 @@ fn alert_history_export(a : Json, query : String) -> Json raise {
   console_only(a)
   need(a, "operate")
   let q = parse_alert_history_export_query(query)
-  let rows = alert_history_export_rows(q.code, q.event, q.before, q.limit)
+  let page = alert_history_export_rows(q.code, q.event, q.before, q.limit)
+  check(q.before.is_empty() || flag(page, "cursorFound"), 409, "ALERT_EXPORT_CURSOR_INVALID")
+  let rows = arr(get(page, "rows"))
   let (exported, truncated, next_cursor) = alert_history_export_page(
     rows,
     q.limit,

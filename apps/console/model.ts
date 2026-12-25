@@ -403,6 +403,7 @@ const titles: Record<string, string> = {
   REQUEST_TIMEOUT: "请求超时，请稍后重试",
   ALERT_DELIVERY_INACTIVE: "该告警已解除，无法重新通知",
   ALERT_DELIVERY_IN_FLIGHT: "该告警正在投递中，请稍后重试",
+  ALERT_EXPORT_CURSOR_INVALID: "续导游标已失效，请从头重新导出",
 };
 export const label = (k: string) => titles[k] || k;
 export const errorLabel = (k: string) => {

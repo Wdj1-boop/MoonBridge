@@ -1668,13 +1668,15 @@ try {
   assert.equal(pagedExportRows.length, 5, "cursor continuation must return every matching row");
   assert.equal(new Set(pagedExportRows).size, 5, "cursor continuation must not duplicate rows");
   assert.deepEqual([...pagedExportRows].sort(), [...fullExportRows].sort(), "concatenated CSV chunks must equal the full export");
-  const historyExportMissingCursor = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&before=999999999999");
-  assert.equal(historyExportMissingCursor.rowCount, 0, "unknown export cursor must fail closed with no rows");
-  assert.equal(historyExportMissingCursor.hasMore, false, "unknown export cursor must not continue");
+  const historyExportMissingCursor = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&before=999999999999", null, "sales", 409);
+  assert.equal(historyExportMissingCursor.code, "ALERT_EXPORT_CURSOR_INVALID", "unknown export cursor must abort instead of producing a partial export");
   const historyExportCombined = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&event=noti%66ied");
   assert.deepEqual(historyExportCombined.filters, { code: alertHistoryCode, event: "notified" }, "server CSV export must decode and echo combined filters");
   assert.equal(historyExportCombined.rowCount, 3, "server CSV export must honor combined filters across all rows");
   assert.ok(historyExportCombined.csv.includes("QA_ALERT_HISTORY") && !historyExportCombined.csv.includes("DELIVERY_HTTP_503"), "server CSV export must exclude events that do not match the filter");
+  await db.query("delete from bridge.alert_delivery_history where id=$1", [historyExportPage1.nextCursor]);
+  const historyExportDeletedCursor = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&limit=2&before=" + historyExportPage1.nextCursor, null, "sales", 409);
+  assert.equal(historyExportDeletedCursor.code, "ALERT_EXPORT_CURSOR_INVALID", "cursor deleted between chunks must abort instead of silently truncating the export");
   const deniedAlertExport = await api("alerts/deliveries/export", null, "agent", 403);
   assert.equal(deniedAlertExport.code, "INTERACTIVE_ONLY");
   for (const invalidExport of [
