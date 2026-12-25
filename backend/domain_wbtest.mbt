@@ -862,3 +862,87 @@ test "role scope and id validation reject malformed values" {
   assert_true(valid_role_scope("sales.customer_month#posted_gross_profit"))
   assert_false(valid_role_scope("..."))
 }
+///|
+test "role delegation ceiling covers grants and explicit denies" {
+  let closure : Json = {
+    "scopes": ["sales.customer_month", "org.manage"],
+    "denied": ["approve"],
+  }
+  let allow : (String) -> Bool = scope => {
+    scope == "sales.customer_month" || scope == "org.manage" || scope == "approve"
+  }
+  assert_true(role_within_delegation(closure, allow))
+  assert_false(
+    role_within_delegation(join(closure, { "scopes": ["catalog"] }), allow),
+  )
+  assert_false(
+    role_within_delegation(join(closure, { "denied": ["audit"] }), allow),
+  )
+  let no_approve : (String) -> Bool = scope => scope != "approve"
+  assert_false(role_within_delegation(closure, no_approve))
+  assert_true(
+    role_within_delegation({ "scopes": [], "denied": [] }, no_approve),
+  )
+}
+
+///|
+test "department managers only see grantable and assigned role definitions" {
+  let roles : Array[Json] = [
+    { "id": "employee", "parent_id": "", "status": "active", "scopes": ["sales.customer_month"], "denied": [] },
+    { "id": "manager", "parent_id": "employee", "status": "active", "scopes": ["org.manage"], "denied": [] },
+    { "id": "admin", "parent_id": "manager", "status": "active", "scopes": ["catalog"], "denied": [] },
+    { "id": "restricted", "parent_id": "", "status": "active", "scopes": [], "denied": ["audit"] },
+    { "id": "disabled", "parent_id": "", "status": "disabled", "scopes": ["catalog"], "denied": [] },
+  ]
+  let allow : (String) -> Bool = scope => {
+    scope == "sales.customer_month" || scope == "org.manage"
+  }
+  let assignments : Array[Json] = [
+    { "subject": "qa", "department": "sales-east", "role_id": "admin" },
+  ]
+  let visible = manager_visible_roles(roles, assignments, allow)
+  let ids = visible.map(role => s(role, "id"))
+  assert_true(ids.contains("employee"))
+  assert_true(ids.contains("manager"))
+  assert_true(ids.contains("admin"))
+  assert_false(ids.contains("restricted"))
+  assert_false(ids.contains("disabled"))
+  let assigned_only = manager_visible_roles(roles, assignments, _ => false)
+  let assigned_ids = assigned_only.map(role => s(role, "id"))
+  assert_eq(assigned_ids.length(), 3)
+  assert_true(assigned_ids.contains("employee"))
+  assert_true(assigned_ids.contains("manager"))
+  assert_true(assigned_ids.contains("admin"))
+  let disabled_assigned = manager_visible_roles(
+    roles,
+    [{ "role_id": "disabled" }],
+    _ => false,
+  )
+  assert_eq(disabled_assigned.map(role => s(role, "id")), ["disabled"])
+}
+
+///|
+test "assignable roles reject disabled or missing roots and skip disabled parents" {
+  let roles : Array[Json] = [
+    { "id": "root", "parent_id": "", "status": "active", "scopes": ["a"], "denied": ["x"] },
+    { "id": "middle", "parent_id": "root", "status": "disabled", "scopes": ["b"], "denied": ["y"] },
+    { "id": "leaf", "parent_id": "middle", "status": "active", "scopes": ["c"], "denied": [] },
+    { "id": "disabled", "parent_id": "", "status": "disabled", "scopes": ["catalog"], "denied": [] },
+  ]
+  assert_eq(s(assignable_role(roles, "leaf"), "id"), "leaf")
+  assert_eq(
+    role_error_code(() => {
+      ignore(assignable_role(roles, "disabled"))
+    }),
+    "ROLE_DISABLED",
+  )
+  assert_eq(
+    role_error_code(() => {
+      ignore(assignable_role(roles, "missing"))
+    }),
+    "ROLE_HIERARCHY_BROKEN",
+  )
+  let closure = role_closure(roles, "leaf")
+  assert_eq(strings(get(closure, "scopes")), ["c", "a"])
+  assert_eq(strings(get(closure, "denied")), ["x"])
+}
