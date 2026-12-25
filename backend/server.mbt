@@ -221,8 +221,10 @@ pub async fn serve() -> Unit {
   // per-request failure after the API already reports ready.
   ignore(alert_thresholds())
   ignore(worker_heartbeat_ttl_seconds())
+  ignore(write_contract())
+  let httpLog = http_log_enabled()
   check(
-    env("MB_WRITE_CONTRACT") != "verified" || env("MB_ERP_ID") != "",
+    !write_contract_verified() || env("MB_ERP_ID") != "",
     503,
     "ERP_ID_REQUIRED",
   )
@@ -265,7 +267,7 @@ pub async fn serve() -> Unit {
       let routePath = api_path(req)
       let started_ms = @env.now()
       let incoming_traceparent = header(req, "traceparent")
-      if env("MB_HTTP_LOG") == "true" { log_event("http.request", req.meth.to_string() + " " + routePath) }
+      if httpLog { log_event("http.request", req.meth.to_string() + " " + routePath) }
       let trace = uuid() catch { _ => "unavailable" }
       let trace_parent = traceparent_next(incoming_traceparent, @env.rand(24), started_ms)
       let mut input = @json.null

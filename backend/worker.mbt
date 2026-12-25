@@ -231,6 +231,7 @@ pub async fn worker() -> Unit {
   let guardConfig = outbound_guard_config()
   let heartbeatTtl = worker_heartbeat_ttl_seconds()
   ignore(alert_thresholds())
+  ignore(write_contract())
   alert_webhook_record_status() catch {
     _ => ()
   }
@@ -255,7 +256,7 @@ pub async fn worker() -> Unit {
     503,
     "ERP_NOT_CONFIGURED",
   )
-  if env("MB_WRITE_CONTRACT") == "verified" && !local_demo() {
+  if write_contract_verified() && !local_demo() {
     let erpWriteToken = env_secret(
       "MB_ERP_WRITE_TOKEN",
       "SEPARATE_WRITE_KEYS_REQUIRED",

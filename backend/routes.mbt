@@ -133,7 +133,7 @@ fn read_route(
         "capabilities": catalog(a),
         "model": model_config_view(a, false),
         "writes": flag(cfg, "writes") &&
-        env("MB_WRITE_CONTRACT") == "verified",
+        write_contract_verified(),
         "controls": control_view(cfg),
         "setupRequired": allowed(a, "catalog") && !setup_complete(),
       }
@@ -300,7 +300,7 @@ fn command(
       let update = control_update(b)
       if flag(update, "writes") {
         check(
-          env("MB_WRITE_CONTRACT") == "verified",
+          write_contract_verified(),
           409,
           "UNVERIFIED_CONNECTOR",
         )

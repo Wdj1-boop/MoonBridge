@@ -197,7 +197,7 @@ fn preview(
   if parent == "" {
     ignore(required(input, "note", limit=500))
   }
-  let manual = env("MB_WRITE_CONTRACT") != "verified"
+  let manual = !write_contract_verified()
   let job = create_resource(
     a,
     d,
@@ -272,7 +272,7 @@ fn validate_commit(r : Json) -> Unit raise {
     check(interface_write_snapshot_matches(data, row), 409, "INTERFACE_CHANGED")
   } else {
     check(
-      env("MB_WRITE_CONTRACT") == "verified",
+      write_contract_verified(),
       409,
       "WRITE_PAUSED",
     )
