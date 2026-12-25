@@ -411,6 +411,19 @@ pub async fn serve() -> Unit {
         "X-Request-Id": trace,
         "traceparent": trace_parent,
       }
+      let export_route = status == 200 &&
+        (routePath == "/api/v1/audit/events/export" ||
+          routePath == "/api/v1/alerts/deliveries/export")
+      let csv_export = export_route && accepts_csv_export(header(req, "Accept"))
+      if export_route {
+        h["Vary"] = "Accept"
+      }
+      if csv_export {
+        h["Content-Type"] = "text/csv; charset=utf-8"
+        for entry in csv_export_headers(routePath, out) {
+          h[entry.0] = entry.1
+        }
+      }
       if n(out, "rev") > 0 {
         h["ETag"] = "\"" + n(out, "rev").to_string() + "\""
       }
@@ -432,7 +445,9 @@ pub async fn serve() -> Unit {
         },
         extra_headers=h,
       )
-      if !(routePath == "/mcp" && status == 202) {
+      if csv_export {
+        write_csv_response(conn, s(out, "csv"))
+      } else if !(routePath == "/mcp" && status == 202) {
         conn.text.write(out.stringify())
       }
       conn.end_response()

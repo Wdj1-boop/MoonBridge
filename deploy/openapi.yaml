@@ -2095,6 +2095,14 @@ paths:
       responses:
         "200":
           description: 按筛选返回告警投递历史 CSV 与续导游标
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/csv:
+              schema:
+                type: string
         "401":
           $ref: "#/components/responses/Error"
         "403":
@@ -2156,6 +2164,14 @@ paths:
       responses:
         "200":
           description: 按筛选返回审计事件 CSV 与续导游标
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/csv:
+              schema:
+                type: string
         "401":
           $ref: "#/components/responses/Error"
         "403":
