@@ -216,11 +216,12 @@ fn alert_finish_delivery(delivery : Json, ok : Bool, error : String) -> Json rai
       #|notified_at=case when ($1::jsonb->>'ok')::boolean then now() else notified_at end,
       #|last_error=case when ($1::jsonb->>'ok')::boolean then null else $1::jsonb->>'error' end,
       #|due=case when ($1::jsonb->>'ok')::boolean then due else now()+make_interval(secs=>($1::jsonb->>'delay')::int) end
-      #|where code=$1::jsonb->>'code' and attempts=($1::jsonb->>'attempt')::int
+      #|where code=$1::jsonb->>'code' and attempts=($1::jsonb->>'attempt')::int and episode=($1::jsonb->>'episode')::uuid
       #|returning jsonb_build_object('code',code,'notified',notified_at is not null,'attempts',attempts,'lastError',last_error)
     ),
     args={
       "code": s(delivery, "code"),
+      "episode": s(delivery, "episode"),
       "attempt": attempt,
       "ok": ok,
       "error": error,
