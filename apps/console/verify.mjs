@@ -1062,6 +1062,7 @@ try {
   assert.deepEqual(rebuiltRun.agentGraph.nodes.flatMap(node => node.stepSeqs).sort((a, b) => a - b), graphSeqs);
   console.log("Special-route idempotency, asynchronous planning and Agent graph consistency passed");
   console.log("Special-route idempotency and asynchronous planning passed");
+  await db.query("delete from bridge.limits");
   await api("integration/interfaces/save", {
     id: "review.write", serviceId: "review-erp", module: "sales", name: "通用备注写入",
     description: "generic write approval fixture", method: "POST", path: "/generic-write", action: "write",
