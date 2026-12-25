@@ -482,7 +482,7 @@ fn operate(a : Json, r : Json, action : String, b : Json) -> Json raise {
   check(action == "commit" && state == "APPROVED", 409, "STATE_CONFLICT")
   validate_commit(r)
   if !s(get(r, "data"), "interfaceId").is_empty() {
-    let key = s(r, "department") + "\u0000" + s(r, "target")
+    let key = hash({ "department": s(r, "department"), "target": s(r, "target") })
     ignore(
       db(
         "select to_jsonb(1) from pg_advisory_xact_lock(hashtextextended($1::jsonb->>'key', 11))",

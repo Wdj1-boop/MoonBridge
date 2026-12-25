@@ -35,7 +35,9 @@ let calls = 0,
   version = 7,
   note = "每月末对账",
   reads = 0,
-  lookups = 0;
+  lookups = 0,
+  genericMode = "",
+  genericCalls = 0;
 const receipts = new Map();
 let workers = [],
   received = 0,
@@ -130,6 +132,15 @@ const erp = http.createServer(async (req, res) => {
       complete: !next,
       next: next ? "2" : "",
     });
+  }
+  if (req.url === "/generic-write") {
+    genericCalls++;
+    const command = String(req.headers["idempotency-key"] || "");
+    assert.ok(command.length > 0, "generic write must carry the operation command as idempotency key");
+    if (genericMode === "timeout") return;
+    const status = genericMode === "4xx" ? 422 : genericMode === "5xx" ? 503 : 200;
+    res.writeHead(status, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ accepted: status < 300, commandId: command }));
   }
   if (req.url === "/preview")
     return send({
@@ -253,6 +264,16 @@ async function poll(path, states, who = "sales", maxAttempts = 90) {
       ),
       JSON.stringify(r),
     );
+    await wait(150);
+  }
+  throw new Error("timeout " + path + " " + JSON.stringify(last));
+}
+async function pollAny(path, states, who = "sales", maxAttempts = 500) {
+  let last;
+  for (let i = 0; i < maxAttempts; i++) {
+    last = await api(path, null, who);
+    if (states.includes(last.state)) return last;
+    if (["INVALIDATED", "FAILED", "REJECTED"].includes(last.state)) throw Error(JSON.stringify(last));
     await wait(150);
   }
   throw new Error("timeout " + path + " " + JSON.stringify(last));
@@ -999,6 +1020,140 @@ try {
     if (i === 89) throw Error("orchestration did not complete");
   }
   console.log("Special-route idempotency and asynchronous planning passed");
+  await api("integration/interfaces/save", {
+    id: "review.write", serviceId: "review-erp", module: "sales", name: "通用备注写入",
+    description: "generic write approval fixture", method: "POST", path: "/generic-write", action: "write",
+    scope: cap,
+    requestSchema: { type: "object", properties: { customerId: { type: "string" }, note: { type: "string" } }, required: ["customerId", "note"] },
+    responseMapping: {}, status: "active",
+  });
+  await db.query("update bridge.interface_catalog set status='draft',author='sales',reviewer='' where id='review.write'");
+  await api("integration/interfaces/advance", { id: "review.write", action: "validate" }, "sales");
+  await api("integration/interfaces/advance", { id: "review.write", action: "review" }, "reviewer");
+  await api("integration/interfaces/advance", { id: "review.write", action: "publish" }, "reviewer");
+  const genericReady = async (customerId, note = "generic approval") => {
+    const body = { interfaceId: "review.write", input: { customerId, note } };
+    const key = randomUUID();
+    const first = await api("integration/invoke", body, "sales", 200, undefined, key);
+    const replay = await api("integration/invoke", body, "sales", 200, undefined, key);
+    assert.equal(replay.operationId, first.operationId, "generic preview creation must be idempotent");
+    assert.equal(replay.operationState, first.operationState);
+    assert.equal(replay.interfaceId, "review.write");
+    assert.equal(replay.executed, false);
+    assert.equal(first.executed, false);
+    assert.equal(first.operationState, "PREVIEWED");
+    const op = "operations/" + first.operationId;
+    const preview = await api(op);
+    assert.equal(preview.state, "PREVIEWED");
+    const submit = { expectedDigest: preview.digest };
+    await api(op + "/submit", submit, "other", 404, 1);
+    const pending = await api(op + "/submit", submit, "sales", 200, 1);
+    assert.equal(pending.state, "PENDING_APPROVAL");
+    const decision = { ...submit, decision: "APPROVE", reason: "independent generic write review" };
+    const selfApproval = await api(op + "/decisions", decision, "sales", 403, 2);
+    assert.equal(selfApproval.code, "NO_SELF_APPROVAL");
+    await api(op + "/decisions", decision, "other", 404, 2);
+    const approved = await api(op + "/decisions", decision, "reviewer", 200, 2);
+    assert.equal(approved.state, "APPROVED");
+    return { op, submit };
+  };
+  const genericCommit = async (ready, status = 202, key = randomUUID()) =>
+    api(ready.op + "/commit", ready.submit, "sales", status, 3, key);
+  const genericManualClose = async (ready, outcome) => {
+    const current = await api(ready.op);
+    assert.equal(current.state, "MANUAL_REQUIRED");
+    const claimed = await api(ready.op + "/claim", {}, "reviewer", 200, current.rev);
+    const externalRef = "manual-" + randomUUID();
+    const proposed = await api(ready.op + "/proposals", { externalRef, outcome }, "reviewer", 200, claimed.rev);
+    const reviewed = await api(ready.op + "/reviews", { externalRef }, "second", 200, proposed.rev);
+    assert.equal(reviewed.state, outcome);
+    assert.equal(reviewed.result.manual, true);
+  };
+  await api("integration/invoke", { interfaceId: "review.write", input: { customerId: "C-DENIED", note: "denied" } }, "agent", 403);
+  genericMode = "";
+  let beforeGenericCalls = genericCalls;
+  const success = await genericReady("C-SUCCESS");
+  const successCommitKey = randomUUID();
+  const successCommit = await genericCommit(success, 202, successCommitKey);
+  const successReplay = await genericCommit(success, 202, successCommitKey);
+  assert.equal(successReplay.id, successCommit.id);
+  const succeeded = await poll(success.op, ["SUCCEEDED"]);
+  assert.equal(succeeded.result.httpStatus, 200);
+  assert.equal(succeeded.result.replayed, false);
+  assert.ok(succeeded.result.responseDigest);
+  await api(success.op + "/commit", success.submit, "sales", 409, succeeded.rev);
+  assert.equal(genericCalls, beforeGenericCalls + 1, "2xx must execute exactly once even after commit replays");
+
+  genericMode = "4xx";
+  beforeGenericCalls = genericCalls;
+  const rejected = await genericReady("C-REJECTED");
+  await genericCommit(rejected);
+  const notExecuted = await poll(rejected.op, ["NOT_EXECUTED"]);
+  assert.equal(notExecuted.result.httpStatus, 422);
+  assert.equal(notExecuted.result.replayed, false);
+  assert.equal(genericCalls, beforeGenericCalls + 1, "explicit 4xx must execute once and become NOT_EXECUTED");
+
+  genericMode = "5xx";
+  beforeGenericCalls = genericCalls;
+  const unknown = await genericReady("C-UNKNOWN");
+  await genericCommit(unknown);
+  const manualUnknown = await pollAny(unknown.op, ["MANUAL_REQUIRED"]);
+  genericMode = "";
+  assert.equal(manualUnknown.result.httpStatus, 503);
+  assert.equal(manualUnknown.result.observations, 4);
+  assert.equal(manualUnknown.result.replayed, false);
+  assert.equal(genericCalls, beforeGenericCalls + 1, "5xx must never be replayed by UNKNOWN observations");
+  await genericManualClose(unknown, "NOT_EXECUTED");
+  assert.equal(genericCalls, beforeGenericCalls + 1, "manual close must not issue another write");
+
+  const timeout = await genericReady("C-TIMEOUT");
+  const busy = await genericReady("C-TIMEOUT");
+  genericMode = "timeout";
+  beforeGenericCalls = genericCalls;
+  await genericCommit(timeout);
+  const busyConflict = await genericCommit(busy, 409);
+  assert.equal(busyConflict.code, "TARGET_BUSY");
+  const cancelledBusy = await api(busy.op + "/cancel", {}, "sales", 200, 3);
+  assert.equal(cancelledBusy.state, "CANCELLED");
+  const manualTimeout = await pollAny(timeout.op, ["MANUAL_REQUIRED"]);
+  genericMode = "";
+  assert.equal(manualTimeout.result.observations, 4);
+  assert.equal(manualTimeout.result.replayed, false);
+  assert.equal(genericCalls, beforeGenericCalls + 1, "timeout must never be replayed");
+  await genericManualClose(timeout, "SUCCEEDED");
+  assert.equal(genericCalls, beforeGenericCalls + 1, "manual success close must not issue another write");
+
+  beforeGenericCalls = genericCalls;
+  const drift = await genericReady("C-DRIFT");
+  await db.query("update bridge.service_catalog set base_url='http://127.0.0.1:1' where id='review-erp'");
+  const driftChanged = await genericCommit(drift, 409);
+  assert.equal(driftChanged.code, "INTERFACE_CHANGED");
+  await db.query("update bridge.service_catalog set base_url=$1 where id='review-erp'", [env.MB_ERP_URL]);
+  await api(drift.op + "/cancel", {}, "sales", 200, 3);
+  assert.equal(genericCalls, beforeGenericCalls, "interface drift must fail before any network write");
+
+  const executionRow = await db.query("select execution_id from bridge.orchestration_runs where id=$1", [orchestrationId]);
+  const executionId = executionRow.rows[0].execution_id;
+  const stepSeq = (await db.query("select seq from bridge.orchestration_steps where run_id=$1 order by seq limit 1", [orchestrationId])).rows[0].seq;
+  const definitionRow = await db.query("select version from bridge.definitions where code='review.write' and status='PUBLISHED'");
+  const orchestrationOperationCount = async () => Number((await db.query("select count(*)::int as count from bridge.resources where kind='operations' and data->>'originRun'=$1 and data->>'originSeq'=$2", [executionId, String(stepSeq)])).rows[0].count);
+  await db.query("update bridge.orchestration_steps set agent_id='review-agent',interface_id='review.write',input=$1,state='PENDING',output='{}',error='',checkpoint=jsonb_build_object('definitionVersion',$2::int,'dependsOn','[]'::jsonb) where run_id=$3 and seq=$4", [{ customerId: "C-ORCHESTRATION", note: "orchestration write" }, definitionRow.rows[0].version, orchestrationId, stepSeq]);
+  await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [orchestrationId]);
+  await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [executionId]);
+  beforeGenericCalls = genericCalls;
+  await poll("runs/" + executionId, ["COMPLETED"], "sales", 500);
+  assert.equal(await orchestrationOperationCount(), 1, "write step must create exactly one independent operation");
+  const orchestrationStep = (await api("orchestrations")).find(item => item.id === orchestrationId).steps.find(step => step.seq === stepSeq);
+  assert.equal(orchestrationStep.state, "PREVIEW_REQUIRED");
+  assert.ok(orchestrationStep.output.operationId);
+  assert.equal(genericCalls, beforeGenericCalls, "orchestration preview must not execute the write");
+  await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [orchestrationId]);
+  await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [executionId]);
+  await poll("runs/" + executionId, ["COMPLETED"], "sales", 500);
+  assert.equal(await orchestrationOperationCount(), 1, "re-observing a completed write step must not duplicate its operation");
+  assert.equal(genericCalls, beforeGenericCalls, "orchestration idempotency must not execute a write");
+  await api("operations/" + orchestrationStep.output.operationId + "/cancel", {}, "sales", 200, 1);
+  console.log("Generic write independent approval, response classification, no-replay, busy/drift guards, manual close and orchestration idempotency passed");
   assert.equal((await api("setup")).ready, false);
   await api("setup/complete", {}, "sales", 409);
   await db.query("insert into bridge.org_roles(id,name,level,scopes) values('setup-role','Setup role',1,'{}')");

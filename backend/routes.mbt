@@ -370,10 +370,14 @@ fn once(
     if s(res, "id") != "" {
       let current = row(s(res, "id"))
       accessible(a, current)
-      return join(
-        select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable", "retryOf"]),
+      let replay = join(
+        select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable", "retryOf", "operationId", "interfaceId", "executed"]),
         public_resource(current),
       )
+      if s(res, "operationId") != "" {
+        return join(replay, { "operationState": s(current, "state") })
+      }
+      return replay
     }
     if res is Array(_) { return res }
     check(n(res, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED")
