@@ -523,3 +523,61 @@ async test "oidc fetches jwks over the pinned transport and serves bounded stale
     assert_eq(bad, "AUTH_JWKS_UNAVAILABLE")
   })
 }
+
+///|
+test "oidc tuning configuration fails closed without jwks enabled" {
+  let keys = [
+    "MB_MODE",
+    "MB_ORIGIN",
+    "MB_OIDC_JWKS_URL",
+    "MB_OIDC_AUDIENCE",
+    "MB_OIDC_SCOPE",
+    "MB_OIDC_CLIENT_CLAIM",
+    "MB_OIDC_SUBJECT_CLAIM",
+    "MB_OIDC_CACHE_SECONDS",
+    "MB_OIDC_STALE_IF_ERROR_SECONDS",
+  ]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  let reset = () => {
+    for key in keys {
+      @env.unset_env_var(key)
+    }
+    @env.set_env_var("MB_MODE", "test")
+    @env.set_env_var("MB_ORIGIN", "http://127.0.0.1:3210")
+  }
+  reset()
+  // Unset tuning and the .env.example defaults stay valid while JWKS is off.
+  ignore(oidc_tuning_validate())
+  @env.set_env_var("MB_OIDC_AUDIENCE", "https://bridge.example.test/mcp")
+  @env.set_env_var("MB_OIDC_SCOPE", "moonbridge")
+  @env.set_env_var("MB_OIDC_CLIENT_CLAIM", "client_id")
+  @env.set_env_var("MB_OIDC_SUBJECT_CLAIM", "sub")
+  @env.set_env_var("MB_OIDC_CACHE_SECONDS", "300")
+  @env.set_env_var("MB_OIDC_STALE_IF_ERROR_SECONDS", "900")
+  ignore(oidc_tuning_validate())
+  // Malformed values fail startup even though no request reads them yet.
+  let invalid = (key : String, value : String) => {
+    reset()
+    @env.set_env_var(key, value)
+    assert_eq(
+      oidc_test_error(() => oidc_tuning_validate()),
+      "OAUTH_CONFIG_INVALID",
+    )
+  }
+  invalid("MB_OIDC_AUDIENCE", "a".repeat(513))
+  invalid("MB_OIDC_AUDIENCE", "bad\naudience")
+  invalid("MB_OIDC_SCOPE", "")
+  invalid("MB_OIDC_SCOPE", "   ")
+  invalid("MB_OIDC_SCOPE", "a".repeat(129))
+  invalid("MB_OIDC_SCOPE", "moon\nbridge")
+  invalid("MB_OIDC_CLIENT_CLAIM", "bad claim")
+  invalid("MB_OIDC_SUBJECT_CLAIM", "a/b")
+  invalid("MB_OIDC_CACHE_SECONDS", "")
+  invalid("MB_OIDC_CACHE_SECONDS", "abc")
+  invalid("MB_OIDC_CACHE_SECONDS", "29")
+  invalid("MB_OIDC_CACHE_SECONDS", "3601")
+  invalid("MB_OIDC_STALE_IF_ERROR_SECONDS", "abc")
+  invalid("MB_OIDC_STALE_IF_ERROR_SECONDS", "299")
+  invalid("MB_OIDC_STALE_IF_ERROR_SECONDS", "86401")
+}

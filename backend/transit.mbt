@@ -124,6 +124,14 @@ fn credential_key_valid(key : String) -> Bool {
 }
 
 ///|
+/// Detect non-default Transit mount settings left behind while
+/// `MB_VAULT_TRANSIT_KEY` is unset. The template default `transit` stays valid.
+fn transit_stray_config() -> Bool {
+  let mount = env("MB_VAULT_TRANSIT_MOUNT").trim()
+  !mount.is_empty() && mount != "transit"
+}
+
+///|
 fn transit_config() -> TransitConfig raise {
   let key = env("MB_VAULT_TRANSIT_KEY").trim().to_owned()
   if key.is_empty() {
@@ -299,6 +307,7 @@ async fn credential_key_load() -> Unit raise {
   ).trim().to_owned()
   if transitKey.is_empty() {
     check(wrapped.is_empty(), 503, "KMS_CONFIG_INVALID")
+    check(!transit_stray_config(), 503, "KMS_CONFIG_INVALID")
     // Validate the explicit key at startup. Production must always provide a
     // strong key; a malformed configured key is rejected in every mode so a
     // weak key can never silently encrypt database credentials.

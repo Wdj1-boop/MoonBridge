@@ -306,6 +306,7 @@ async test "credential key bootstrap unwraps through Vault Transit and fails clo
     assert_eq(missingPath, "VAULT_CONFIG_INVALID")
 
     // Disabled configuration is a no-op and never touches an existing key.
+    @env.unset_env_var("MB_VAULT_TRANSIT_MOUNT")
     @env.set_env_var("MB_MODEL_CONFIG_KEY", "existing-key-1234567890abcdefghij")
     credential_key_load()
     assert_eq(
@@ -323,6 +324,7 @@ async test "credential key bootstrap unwraps through Vault Transit and fails clo
     assert_eq(orphanWrapped, "KMS_CONFIG_INVALID")
     @env.unset_env_var("MB_MODEL_CONFIG_KEY")
     @env.set_env_var("MB_VAULT_TRANSIT_KEY", "moonbridge")
+    @env.set_env_var("MB_VAULT_TRANSIT_MOUNT", "kv-transit")
 
     // Rewrap returns only the new ciphertext and version metadata.
     let rewrapped = "vault:v9:cmV3cmFwcGVkLWNpcGhlcnRleHQ="
@@ -461,4 +463,44 @@ async test "explicit credential key is validated at startup" {
   }
   assert_eq(conflict, "MODEL_CONFIG_KEY_REQUIRED")
   @env.unset_env_var("MB_MODEL_CONFIG_KEY_FILE")
+}
+
+///|
+async test "stray transit mount fails closed without a transit key" {
+  let keys = [
+    "MB_MODE",
+    "MB_VAULT_ADDR",
+    "MB_VAULT_TOKEN",
+    "MB_VAULT_TOKEN_FILE",
+    "MB_VAULT_MOUNT",
+    "MB_VAULT_SECRET_PATH",
+    "MB_VAULT_NAMESPACE",
+    "MB_VAULT_TIMEOUT_SECONDS",
+    "MB_VAULT_TRANSIT_KEY",
+    "MB_VAULT_TRANSIT_MOUNT",
+    "MB_MODEL_CONFIG_KEY_WRAPPED",
+    "MB_MODEL_CONFIG_KEY_WRAPPED_FILE",
+    "MB_MODEL_CONFIG_KEY",
+    "MB_MODEL_CONFIG_KEY_FILE",
+  ]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+  @env.set_env_var("MB_MODE", "test")
+  // The template default and unset mount stay valid with Transit disabled.
+  credential_key_load()
+  @env.set_env_var("MB_VAULT_TRANSIT_MOUNT", "transit")
+  credential_key_load()
+  // A non-default mount without a Transit key is a partial configuration.
+  @env.set_env_var("MB_VAULT_TRANSIT_MOUNT", "kv-transit")
+  let code = try {
+    credential_key_load()
+    "OK"
+  } catch {
+    Reject(_, code) => code
+    _ => "OTHER"
+  }
+  assert_eq(code, "KMS_CONFIG_INVALID")
 }

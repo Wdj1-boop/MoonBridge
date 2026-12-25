@@ -102,9 +102,17 @@ fn oidc_env_or(key : String, fallback : String) -> String {
 }
 
 ///|
-fn oidc_config() -> OidcConfig raise {
-  let jwks_url = env("MB_OIDC_JWKS_URL").trim().to_owned()
-  let issuer = oidc_env_or("MB_OIDC_ISSUER", env("MB_ISSUER"))
+priv struct OidcTuning {
+  audience : String
+  scope : String
+  client_claim : String
+  subject_claim : String
+  cache_ms : UInt64
+  stale_ms : UInt64
+}
+
+///|
+fn oidc_tuning_config() -> OidcTuning raise {
   let audience = oidc_env_or("MB_OIDC_AUDIENCE", env("MB_ORIGIN") + "/mcp")
   let scope = match @env.get_env_var("MB_OIDC_SCOPE") {
     Some(value) => value.trim().to_owned()
@@ -113,8 +121,6 @@ fn oidc_config() -> OidcConfig raise {
   let client_claim = oidc_env_or("MB_OIDC_CLIENT_CLAIM", "client_id")
   let subject_claim = oidc_env_or("MB_OIDC_SUBJECT_CLAIM", "sub")
   check(
-    oidc_jwks_url_valid(jwks_url) &&
-    oidc_issuer_valid(issuer) &&
     control_free(audience) &&
     !audience.is_empty() &&
     audience.length() <= 512 &&
@@ -139,14 +145,42 @@ fn oidc_config() -> OidcConfig raise {
     "OAUTH_CONFIG_INVALID",
   )
   {
-    jwks_url,
-    issuer,
     audience,
     scope,
     client_claim,
     subject_claim,
     cache_ms: cache_seconds.to_uint64() * 1000UL,
     stale_ms: stale_seconds.to_uint64() * 1000UL,
+  }
+}
+
+///|
+/// Shared MCP OIDC tuning must be valid even while `MB_OIDC_JWKS_URL` is unset:
+/// otherwise malformed audience/scope/claim/cache settings stay hidden until
+/// local JWT verification is enabled later.
+fn oidc_tuning_validate() -> Unit raise {
+  ignore(oidc_tuning_config())
+}
+
+///|
+fn oidc_config() -> OidcConfig raise {
+  let jwks_url = env("MB_OIDC_JWKS_URL").trim().to_owned()
+  let issuer = oidc_env_or("MB_OIDC_ISSUER", env("MB_ISSUER"))
+  check(
+    oidc_jwks_url_valid(jwks_url) && oidc_issuer_valid(issuer),
+    503,
+    "OAUTH_CONFIG_INVALID",
+  )
+  let tuning = oidc_tuning_config()
+  {
+    jwks_url,
+    issuer,
+    audience: tuning.audience,
+    scope: tuning.scope,
+    client_claim: tuning.client_claim,
+    subject_claim: tuning.subject_claim,
+    cache_ms: tuning.cache_ms,
+    stale_ms: tuning.stale_ms,
   }
 }
 

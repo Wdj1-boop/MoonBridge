@@ -239,6 +239,7 @@ pub async fn serve() -> Unit {
   )
   startup_origin_validate()
   startup_issuer_validate()
+  oidc_tuning_validate()
   local_demo_config_validate()
   runtime_metadata_validate()
   if oidc_login_enabled() {
