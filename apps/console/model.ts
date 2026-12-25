@@ -646,3 +646,29 @@ export const alertHistoryCsvFilename = (history: AlertDeliveryHistory, now = new
     .filter(Boolean);
   return ["alert-history", stamp, ...suffix].join("-") + ".csv";
 };
+export type AuditFilter = { action?: string; actor?: string; ref?: string };
+/**
+ * Deterministic UTF-8 CSV (with BOM) for the currently loaded audit events.
+ * Details use the same text shown in the audit list; every cell is quoted for
+ * RFC 4180 and neutralized against spreadsheet formula injection.
+ */
+export const auditEventsCsv = (events: AuditEvent[]) => {
+  const header = ["序号", "时间", "动作", "操作账号", "关联资源", "详情"];
+  const rows = events.map(item => [
+    item.seq,
+    item.at,
+    item.action,
+    item.actor || "",
+    item.ref || "",
+    item.details == null ? "" : typeof item.details === "string" ? item.details : JSON.stringify(item.details),
+  ].map(csvCell).join(","));
+  return "\uFEFF" + [header.map(csvCell).join(","), ...rows].join("\r\n") + "\r\n";
+};
+export const auditEventsCsvFilename = (filter: AuditFilter = {}, now = new Date()) => {
+  const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
+  const suffix = [filter.action, filter.actor, filter.ref]
+    .filter(Boolean)
+    .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
+    .filter(Boolean);
+  return ["audit-events", stamp, ...suffix].join("-") + ".csv";
+};

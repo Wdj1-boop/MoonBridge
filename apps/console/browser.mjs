@@ -467,6 +467,69 @@ export async function verify(base, users) {
       assert.equal(await restoredAuditPanel.locator(".audit-filters").getByLabel("动作前缀").inputValue(), "audit.", "audit action filter must restore from the URL after reload");
       assert.equal(new URL(page.url()).searchParams.get("tab"), "审计中心", "audit deep link tab must restore after reload");
       assert.ok(auditQueries.slice(auditBeforeReload).some(query => query.includes("action=audit.")), "restored audit filter must be sent to the audit API after reload");
+      const auditMockEvents = [
+        { seq: 9001, at: "2026-12-23T00:00:00Z", actor: "qa", ref: "audit-ref-1", action: "audit.page_one", details: "=cmd|' /C calc'!A0" },
+        { seq: 9002, at: "2026-12-23T00:00:01Z", actor: "qa", ref: "audit-ref-1", action: "audit.page_one", details: { nested: "x,y" } },
+      ];
+      const auditMockPage2 = [
+        { seq: 9000, at: "2026-12-22T23:59:59Z", actor: "qa", ref: "audit-ref-2", action: "audit.page_two", details: "plain" },
+      ];
+      const auditMockQueries = [];
+      await page.route("**/api/v1/audit/events**", route => {
+        const url = new URL(route.request().url());
+        auditMockQueries.push(url.search);
+        const before = url.searchParams.get("before") || "";
+        if (!before) {
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ events: auditMockEvents, nextCursor: "audit-page-2", hasMore: true, limit: 50 }),
+          });
+        }
+        if (before === "audit-page-2") {
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ events: auditMockPage2, nextCursor: "", hasMore: false, limit: 50 }),
+          });
+        }
+        return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ code: "AUDIT_QUERY_INVALID" }) });
+      });
+      await restoredAuditPanel.locator(".audit-filters").getByRole("button", { name: "查询", exact: true }).click();
+      await restoredAuditPanel.locator(".audit-item").filter({ hasText: "audit.page_one" }).first().waitFor();
+      await page.waitForFunction(() => document.querySelectorAll(".audit-item").length === 2);
+      assert.equal(new URL(page.url()).searchParams.get("auditpages"), null, "first audit page must not write auditpages");
+      await restoredAuditPanel.getByRole("button", { name: "加载更多", exact: true }).click();
+      await restoredAuditPanel.locator(".audit-item").filter({ hasText: "audit.page_two" }).first().waitFor();
+      await page.waitForFunction(() => document.querySelectorAll(".audit-item").length === 3);
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("auditpages") === "2");
+      assert.equal(auditMockQueries.length, 2, "loading more must request the second audit page with a cursor");
+      assert.ok(auditMockQueries[1].includes("before=audit-page-2"), "second audit page request must carry the next cursor");
+      assert.ok((await restoredAuditPanel.locator(".audit-list").innerText()).includes("audit.page_two"), "loaded audit pages must include the second page");
+      const auditCsvDownload = page.waitForEvent("download");
+      await restoredAuditPanel.getByRole("button", { name: "导出 CSV", exact: true }).click();
+      const auditCsv = await auditCsvDownload;
+      assert.match(auditCsv.suggestedFilename(), /^audit-events-\d{8}-\d{4}-audit\.csv$/, "audit CSV filename must include a timestamp and sanitized filter");
+      const auditCsvText = await fs.readFile(await auditCsv.path(), "utf8");
+      assert.ok(auditCsvText.startsWith("\uFEFF序号,时间,动作,操作账号,关联资源,详情"), "audit CSV must use a UTF-8 BOM and stable header");
+      assert.ok(auditCsvText.includes("'=cmd|"), "audit CSV must neutralize spreadsheet formula injection");
+      assert.ok(auditCsvText.includes('"{""nested"":""x,y""}"'), "audit CSV must quote nested JSON details");
+      assert.ok(auditCsvText.includes("audit.page_two"), "audit CSV must include all loaded pages");
+      const auditMockBeforeReload = auditMockQueries.length;
+      await page.reload();
+      const auditPageToken = page.locator("input[type=password]");
+      await auditPageToken.waitFor();
+      await auditPageToken.fill(users.sales);
+      await page.getByText("连接测试服务").click();
+      const pagedAuditPanel = page.locator(".audit-panel");
+      await pagedAuditPanel.locator(".audit-item").filter({ hasText: "audit.page_two" }).first().waitFor();
+      await page.waitForFunction(() => document.querySelectorAll(".audit-item").length === 3);
+      assert.equal(new URL(page.url()).searchParams.get("auditpages"), "2", "audit loaded pages must restore from the URL after reload");
+      assert.equal(await pagedAuditPanel.locator(".audit-filters").getByLabel("动作前缀").inputValue(), "audit.", "audit filter must remain after page restore");
+      const restoredAuditQueries = auditMockQueries.slice(auditMockBeforeReload);
+      assert.ok(restoredAuditQueries.some(query => query.includes("action=audit.") && !query.includes("before=")), "audit restore must fetch the first page");
+      assert.ok(restoredAuditQueries.some(query => query.includes("before=audit-page-2")), "audit restore must fetch the second page using the saved page count");
+      await page.unroute("**/api/v1/audit/events**");
       assert.deepEqual(errs, []);
       if (process.env.SHOT_DIR)
         await page.screenshot({

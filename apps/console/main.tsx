@@ -92,6 +92,8 @@ import {
   alertHistoryCodeValid,
   alertHistoryCsv,
   alertHistoryCsvFilename,
+  auditEventsCsv,
+  auditEventsCsvFilename,
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
@@ -121,7 +123,12 @@ type ConsoleUrlState = {
   auditaction: string;
   auditactor: string;
   auditref: string;
+  auditpages: number;
   outbox: OutboxStatus;
+};
+const clampUrlPages = (value: string | null) => {
+  const pages = Number(value || 1);
+  return Number.isInteger(pages) && pages >= 1 && pages <= 20 ? pages : 1;
 };
 const readUrlState = (): ConsoleUrlState => {
   const params = new URL(location.href).searchParams;
@@ -145,6 +152,7 @@ const readUrlState = (): ConsoleUrlState => {
     auditaction: (params.get("auditaction") || "").trim().slice(0, 80),
     auditactor: (params.get("auditactor") || "").trim().slice(0, 128),
     auditref: (params.get("auditref") || "").trim().slice(0, 128),
+    auditpages: clampUrlPages(params.get("auditpages")),
     outbox: outbox === "pending" || outbox === "delivered" ? outbox : "dead",
   };
 };
@@ -169,6 +177,7 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
   set("auditaction", state.auditaction);
   set("auditactor", state.auditactor);
   set("auditref", state.auditref);
+  set("auditpages", state.auditpages > 1 ? String(state.auditpages) : "");
   set("outbox", state.outbox === "dead" ? "" : state.outbox);
   const next = url.pathname + url.search + url.hash;
   const current = location.pathname + location.search + location.hash;
@@ -463,6 +472,7 @@ function App() {
     return { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref };
   });
   const auditSeq = useRef(0);
+  const [auditPages, setAuditPages] = useState(() => readUrlState().auditpages);
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [outboxSummary, setOutboxSummary] = useState<OutboxSummary>();
   const [outboxStatus, setOutboxStatus] = useState<OutboxStatus>(() => readUrlState().outbox);
@@ -924,16 +934,54 @@ function App() {
     setAuditError(undefined);
     try {
       const page = await request<AuditPage>(auditQuery(filter, before));
-      if (seq !== auditSeq.current) return;
+      if (seq !== auditSeq.current) return undefined;
       setAuditEvents(prev => (append ? [...prev, ...page.events] : page.events));
       setAuditNextCursor(page.nextCursor || "");
+      return page;
     } catch (e) {
-      if (seq !== auditSeq.current) return;
+      if (seq !== auditSeq.current) return undefined;
       setAuditError(errorInfo(e));
       if (!append) {
         setAuditEvents([]);
         setAuditNextCursor("");
       }
+      return undefined;
+    } finally {
+      if (seq === auditSeq.current) setAuditLoading(false);
+    }
+  };
+  const fetchAuditPages = async (
+    filter: { action: string; actor: string; ref: string },
+    wantedPages: number,
+  ) => {
+    const seq = ++auditSeq.current;
+    setAuditLoading(true);
+    setAuditError(undefined);
+    const pageCount = Math.min(20, Math.max(1, Math.floor(wantedPages) || 1));
+    let collected: AuditEvent[] = [];
+    let cursor = "";
+    let next = "";
+    let loaded = 0;
+    try {
+      for (let index = 0; index < pageCount; index++) {
+        const page = await request<AuditPage>(auditQuery(filter, cursor));
+        if (seq !== auditSeq.current) return 0;
+        const events = page.events || [];
+        collected = collected.concat(events);
+        next = page.nextCursor || "";
+        if (events.length) loaded = index + 1;
+        if (!next || !events.length) break;
+        cursor = next;
+      }
+      setAuditEvents(collected);
+      setAuditNextCursor(next);
+      return Math.max(1, loaded);
+    } catch (e) {
+      if (seq !== auditSeq.current) return 0;
+      setAuditError(errorInfo(e));
+      setAuditEvents(collected);
+      setAuditNextCursor(loaded > 0 ? next : "");
+      return Math.max(1, loaded);
     } finally {
       if (seq === auditSeq.current) setAuditLoading(false);
     }
@@ -941,11 +989,27 @@ function App() {
   const searchAudit = async () => {
     const filter = { action: auditAction.trim(), actor: auditActor.trim(), ref: auditRef.trim() };
     setAuditApplied(filter);
+    setAuditPages(1);
     await fetchAudit(filter);
   };
   const moreAudit = async () => {
     if (!auditNextCursor) return;
-    await fetchAudit(auditApplied, auditNextCursor, true);
+    const page = await fetchAudit(auditApplied, auditNextCursor, true);
+    if (page && (page.events || []).length) setAuditPages(prev => Math.min(20, prev + 1));
+  };
+  const exportAuditCsv = () => {
+    if (!auditEvents.length) return;
+    const blob = new Blob([auditEventsCsv(auditEvents)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = auditEventsCsvFilename(auditApplied);
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify(`已导出 ${auditEvents.length} 条审计事件`);
   };
   const outboxQuery = (status: OutboxStatus, before = "") => {
     const params = new URLSearchParams({ status, limit: "50" });
@@ -1075,6 +1139,7 @@ function App() {
         setAuditActor("");
         setAuditRef("");
         setAuditApplied({ action: "", actor: "", ref: "" });
+        setAuditPages(1);
       }
     }
     if (pushHistory && t !== tab) {
@@ -1143,7 +1208,8 @@ function App() {
       setAuditActor(filter.actor);
       setAuditRef(filter.ref);
       setAuditApplied(filter);
-      await Promise.all([fetchAudit(filter), verifyAuditIntegrity()]);
+      const loaded = await Promise.all([fetchAuditPages(filter, urlState.auditpages), verifyAuditIntegrity()]);
+      if (seq === loadSeq.current) setAuditPages(Math.max(1, loaded[0] || 1));
     }
   };
   useEffect(() => trackUnsavedEdits(), []);
@@ -1185,9 +1251,10 @@ function App() {
       auditaction: tab === "审计中心" ? auditApplied.action : "",
       auditactor: tab === "审计中心" ? auditApplied.actor : "",
       auditref: tab === "审计中心" ? auditApplied.ref : "",
+      auditpages: tab === "审计中心" ? auditPages : 1,
       outbox: tab === "运行监控" ? outboxStatus : "dead",
     });
-  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, outboxStatus]);
+  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus]);
   useEffect(() => {
     if (!me) return;
     const restore = () => {
@@ -1221,8 +1288,12 @@ function App() {
       if (tab === "运行监控" && outboxChanged) {
         void task(() => selectOutboxStatus(next.outbox), `outbox-filter-${next.outbox}`);
       }
-      if (tab === "审计中心" && auditChanged) {
-        void task(() => fetchAudit(nextAudit), "audit-search");
+      if (tab === "审计中心" && (auditChanged || next.auditpages !== auditPages)) {
+        setAuditPages(next.auditpages);
+        void task(async () => {
+          const loaded = await fetchAuditPages(nextAudit, next.auditpages);
+          setAuditPages(Math.max(1, loaded));
+        }, "audit-search");
       }
       if (next.id !== (item?.id || "")) {
         const found = next.id ? itemsRef.current.find(v => v.id === next.id) : undefined;
@@ -1231,7 +1302,7 @@ function App() {
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, outboxStatus]);
+  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -3041,7 +3112,12 @@ function App() {
                   <h2><History />审计事件</h2>
                   <p>按动作前缀、操作账号或关联资源检索最近审计事件；翻页使用序号游标，不会因新事件插入而重复。</p>
                 </div>
-                <button type="button" className="ghost" disabled={auditLoading} onClick={() => void task(searchAudit, "audit-search")}>刷新</button>
+                <div className="actions">
+                  <button type="button" className="ghost" disabled={!auditEvents.length} title={auditEvents.length ? "导出当前已加载的审计事件（CSV）" : "当前没有可导出的审计事件"} onClick={exportAuditCsv}>
+                    <Download />导出 CSV
+                  </button>
+                  <button type="button" className="ghost" disabled={auditLoading} onClick={() => void task(searchAudit, "audit-search")}>刷新</button>
+                </div>
               </div>
               <form className="audit-filters" onSubmit={event => { event.preventDefault(); void task(searchAudit, "audit-search"); }}>
                 <label>动作前缀<input value={auditAction} maxLength={80} placeholder="如 org. 或 retry" onChange={event => setAuditAction(event.target.value)} /></label>
