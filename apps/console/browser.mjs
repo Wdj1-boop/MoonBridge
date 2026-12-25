@@ -252,9 +252,12 @@ export async function verify(base, users) {
         if (url.pathname === "/api/v1/alerts/deliveries/export") {
           const codeFilter = url.searchParams.get("code") || "";
           const eventFilter = url.searchParams.get("event") || "";
+          const fromFilter = url.searchParams.get("from") || "";
+          const toFilter = url.searchParams.get("to") || "";
           const before = url.searchParams.get("before") || "";
           alertDeliveryExportQueries.push(url.search);
-          const filtered = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter));
+          const inDateRange = item => (!fromFilter || item.at.slice(0, 10) >= fromFilter) && (!toFilter || item.at.slice(0, 10) <= toFilter);
+          const filtered = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter) && inDateRange(item));
           let offset = 0;
           if (before) {
             const cursorIndex = filtered.findIndex(item => item.cursor === before);
@@ -273,7 +276,7 @@ export async function verify(base, users) {
           return route.fulfill({
             status: 200,
             contentType: "application/json",
-            body: JSON.stringify({ csv, rowCount: chunk.length, maxRows: 5000, limit: 2, nextCursor: nextAlertExportCursor, hasMore: Boolean(nextAlertExportCursor), truncated: false, retentionDays: 30, filters: { code: codeFilter, event: eventFilter } }),
+            body: JSON.stringify({ csv, rowCount: chunk.length, maxRows: 5000, limit: 2, nextCursor: nextAlertExportCursor, hasMore: Boolean(nextAlertExportCursor), truncated: false, retentionDays: 30, filters: { code: codeFilter, event: eventFilter, from: fromFilter, to: toFilter } }),
           });
         }
         if (req.method() === "POST") {
@@ -298,9 +301,12 @@ export async function verify(base, users) {
         }
         const codeFilter = url.searchParams.get("code") || "";
         const eventFilter = url.searchParams.get("event") || "";
+        const fromFilter = url.searchParams.get("from") || "";
+        const toFilter = url.searchParams.get("to") || "";
         const before = url.searchParams.get("before") || "";
         alertDeliveryQueries.push(url.search);
-        const filteredRecent = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter));
+        const inDateRange = item => (!fromFilter || item.at.slice(0, 10) >= fromFilter) && (!toFilter || item.at.slice(0, 10) <= toFilter);
+        const filteredRecent = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter) && inDateRange(item));
         let offset = 0;
         if (before) {
           const cursorIndex = filteredRecent.findIndex(item => item.cursor === before);
@@ -310,7 +316,7 @@ export async function verify(base, users) {
         const nextAlertCursor = offset + visibleRecent.length < filteredRecent.length ? (visibleRecent[visibleRecent.length - 1]?.cursor || "") : "";
         const history = {
           ...alertHistoryPayload,
-          filters: { code: codeFilter, event: eventFilter },
+          filters: { code: codeFilter, event: eventFilter, from: fromFilter, to: toFilter },
           recent: visibleRecent,
           nextCursor: nextAlertCursor,
           hasMore: Boolean(nextAlertCursor),
@@ -546,6 +552,23 @@ export async function verify(base, users) {
         const params = new URL(location.href).searchParams;
         return params.get("alertevent") === null && params.get("alertpages") === null;
       });
+      await historySection.getByLabel("起始日期（UTC）").fill("2030-01-01");
+      await historySection.getByText("当前筛选条件下没有匹配的投递事件。", { exact: true }).waitFor();
+      assert.ok(alertDeliveryQueries.some(query => query.includes("from=2030-01-01")), "alert date from filter must be sent to the alert history API");
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("alertfrom") === "2030-01-01");
+      await historySection.getByLabel("结束日期（UTC）").fill("2030-01-01");
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("alertto") === "2030-01-01");
+      assert.ok(alertDeliveryQueries.some(query => query.includes("from=2030-01-01") && query.includes("to=2030-01-01")), "alert date range must be sent to the alert history API");
+      assert.equal(await historySection.getByLabel("起始日期（UTC）").inputValue(), "2030-01-01", "alert from date filter must reflect the selected UTC date");
+      assert.equal(await historySection.getByLabel("结束日期（UTC）").inputValue(), "2030-01-01", "alert to date filter must reflect the selected UTC date");
+      await historySection.getByRole("button", { name: "清除筛选", exact: true }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 2);
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("alertfrom") === null && params.get("alertto") === null;
+      });
+      assert.equal(await historySection.getByLabel("起始日期（UTC）").inputValue(), "", "clearing filters must reset the alert from date");
+      assert.equal(await historySection.getByLabel("结束日期（UTC）").inputValue(), "", "clearing filters must reset the alert to date");
       assert.ok((await deliveryDetail.innerText()).includes("达到最大重试次数"));
       await deliveryDetail.getByRole("button", { name: "重新通知", exact: true }).click();
       const alertDialog = page.getByRole("dialog", { name: "重新通知告警", exact: true });

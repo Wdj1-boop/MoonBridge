@@ -130,6 +130,8 @@ type ConsoleUrlState = {
   taskpage: number;
   alertcode: string;
   alertevent: string;
+  alertfrom: string;
+  alertto: string;
   alertpages: number;
   auditaction: string;
   auditactor: string;
@@ -179,6 +181,8 @@ const readUrlState = (): ConsoleUrlState => {
     taskpage: Math.max(0, Number(params.get("taskpage") || 0) || 0),
     alertcode: alertHistoryCodeValid(alertcode) ? alertcode : "",
     alertevent: alertHistoryEvents.includes(alertevent) ? alertevent : "",
+    alertfrom: auditDateParam(params.get("alertfrom")),
+    alertto: auditDateParam(params.get("alertto")),
     alertpages: clampUrlPages(params.get("alertpages")),
     auditaction: (params.get("auditaction") || "").trim().slice(0, 80),
     auditactor: (params.get("auditactor") || "").trim().slice(0, 128),
@@ -208,6 +212,8 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
   set("taskpage", state.taskpage > 0 ? String(state.taskpage) : "");
   set("alertcode", state.alertcode);
   set("alertevent", state.alertevent);
+  set("alertfrom", state.alertfrom);
+  set("alertto", state.alertto);
   set("alertpages", state.alertpages > 1 ? String(state.alertpages) : "");
   set("auditaction", state.auditaction);
   set("auditactor", state.auditactor);
@@ -535,6 +541,8 @@ function App() {
   const [alertDeliveryHistory, setAlertDeliveryHistory] = useState<AlertDeliveryHistory>();
   const [alertDeliveryCodeFilter, setAlertDeliveryCodeFilter] = useState(() => readUrlState().alertcode);
   const [alertDeliveryEventFilter, setAlertDeliveryEventFilter] = useState(() => readUrlState().alertevent);
+  const [alertDeliveryFromFilter, setAlertDeliveryFromFilter] = useState(() => readUrlState().alertfrom);
+  const [alertDeliveryToFilter, setAlertDeliveryToFilter] = useState(() => readUrlState().alertto);
   const [alertDeliveryPages, setAlertDeliveryPages] = useState(() => readUrlState().alertpages);
   const [alertDeliveryNextCursor, setAlertDeliveryNextCursor] = useState("");
   const [alertDeliveryAttemptLimit, setAlertDeliveryAttemptLimit] = useState(6);
@@ -1240,10 +1248,12 @@ function App() {
     notify("死信已重新入队");
     await Promise.all([refreshOutbox(), fetchMetrics()]);
   };
-  const alertDeliveryQuery = (code: string, eventFilter: string, before = "") => {
+  const alertDeliveryQuery = (code: string, eventFilter: string, fromFilter: string, toFilter: string, before = "") => {
     const params = new URLSearchParams({ limit: "50" });
     if (code) params.set("code", code);
     if (eventFilter) params.set("event", eventFilter);
+    if (fromFilter) params.set("from", fromFilter);
+    if (toFilter) params.set("to", toFilter);
     if (before) params.set("before", before);
     return "alerts/deliveries?" + params.toString();
   };
@@ -1268,6 +1278,8 @@ function App() {
   const fetchAlertDeliveries = async (
     code = alertDeliveryCodeFilter,
     eventFilter = alertDeliveryEventFilter,
+    fromFilter = alertDeliveryFromFilter,
+    toFilter = alertDeliveryToFilter,
     before = "",
     append = false,
   ) => {
@@ -1275,7 +1287,7 @@ function App() {
     setAlertDeliveryLoading(true);
     if (!append) setAlertDeliveryError(undefined);
     try {
-      const page = await request<AlertDeliveryPage>(alertDeliveryQuery(code, eventFilter, before));
+      const page = await request<AlertDeliveryPage>(alertDeliveryQuery(code, eventFilter, fromFilter, toFilter, before));
       if (seq !== alertDeliverySeq.current) return undefined;
       applyAlertDeliveryPage(page, append);
       setAlertDeliveryError(undefined);
@@ -1292,6 +1304,8 @@ function App() {
   const fetchAlertDeliveryPages = async (
     code: string,
     eventFilter: string,
+    fromFilter: string,
+    toFilter: string,
     wantedPages: number,
   ) => {
     const seq = ++alertDeliverySeq.current;
@@ -1307,7 +1321,7 @@ function App() {
     try {
       let cursor = "";
       for (let index = 0; index < pageCount; index++) {
-        const page = await request<AlertDeliveryPage>(alertDeliveryQuery(code, eventFilter, cursor));
+        const page = await request<AlertDeliveryPage>(alertDeliveryQuery(code, eventFilter, fromFilter, toFilter, cursor));
         if (seq !== alertDeliverySeq.current) return 0;
         const recent = page.history?.recent || [];
         collected = collected.concat(recent);
@@ -1342,17 +1356,19 @@ function App() {
   };
   const refreshAlertDeliveries = async () => {
     setAlertDeliveryPages(1);
-    await fetchAlertDeliveries(alertDeliveryCodeFilter, alertDeliveryEventFilter);
+    await fetchAlertDeliveries(alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryFromFilter, alertDeliveryToFilter);
   };
-  const selectAlertDeliveryFilter = async (code: string, eventFilter: string) => {
+  const selectAlertDeliveryFilter = async (code: string, eventFilter: string, fromFilter: string, toFilter: string) => {
     setAlertDeliveryCodeFilter(code);
     setAlertDeliveryEventFilter(eventFilter);
+    setAlertDeliveryFromFilter(fromFilter);
+    setAlertDeliveryToFilter(toFilter);
     setAlertDeliveryPages(1);
-    await fetchAlertDeliveries(code, eventFilter);
+    await fetchAlertDeliveries(code, eventFilter, fromFilter, toFilter);
   };
   const moreAlertHistory = async () => {
     if (!alertDeliveryNextCursor) return;
-    const page = await fetchAlertDeliveries(alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryNextCursor, true);
+    const page = await fetchAlertDeliveries(alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryFromFilter, alertDeliveryToFilter, alertDeliveryNextCursor, true);
     if (page && (page.history?.recent || []).length) setAlertDeliveryPages(prev => Math.min(20, prev + 1));
   };
   const retryAlertDelivery = async (item: AlertDeliveryItem) => {
@@ -1387,6 +1403,8 @@ function App() {
       const params = new URLSearchParams();
       if (alertDeliveryCodeFilter) params.set("code", alertDeliveryCodeFilter);
       if (alertDeliveryEventFilter) params.set("event", alertDeliveryEventFilter);
+      if (alertDeliveryFromFilter) params.set("from", alertDeliveryFromFilter);
+      if (alertDeliveryToFilter) params.set("to", alertDeliveryToFilter);
       if (cursor) params.set("before", cursor);
       const query = params.toString();
       const result = await request<AlertHistoryExport>("alerts/deliveries/export" + (query ? "?" + query : ""));
@@ -1426,6 +1444,8 @@ function App() {
         setOutboxPages(1);
         setAlertDeliveryCodeFilter("");
         setAlertDeliveryEventFilter("");
+        setAlertDeliveryFromFilter("");
+        setAlertDeliveryToFilter("");
         setAlertDeliveryPages(1);
         setAlertDeliveryNextCursor("");
       }
@@ -1499,11 +1519,13 @@ function App() {
       setOutboxPages(urlState.outboxpages);
       setAlertDeliveryCodeFilter(urlState.alertcode);
       setAlertDeliveryEventFilter(urlState.alertevent);
+      setAlertDeliveryFromFilter(urlState.alertfrom);
+      setAlertDeliveryToFilter(urlState.alertto);
       setAlertDeliveryPages(urlState.alertpages);
       await Promise.all([
         fetchMetrics(),
         fetchOutboxPages(urlState.outbox, urlState.outboxpages),
-        fetchAlertDeliveryPages(urlState.alertcode, urlState.alertevent, urlState.alertpages),
+        fetchAlertDeliveryPages(urlState.alertcode, urlState.alertevent, urlState.alertfrom, urlState.alertto, urlState.alertpages),
       ]);
     }
     if (t === "审计中心") {
@@ -1555,6 +1577,8 @@ function App() {
       taskpage: historyPanelVisible ? historyPage : 0,
       alertcode: tab === "运行监控" ? alertDeliveryCodeFilter : "",
       alertevent: tab === "运行监控" ? alertDeliveryEventFilter : "",
+      alertfrom: tab === "运行监控" ? alertDeliveryFromFilter : "",
+      alertto: tab === "运行监控" ? alertDeliveryToFilter : "",
       alertpages: tab === "运行监控" ? alertDeliveryPages : 1,
       auditaction: tab === "审计中心" ? auditApplied.action : "",
       auditactor: tab === "审计中心" ? auditApplied.actor : "",
@@ -1565,7 +1589,7 @@ function App() {
       outbox: tab === "运行监控" ? outboxStatus : "dead",
       outboxpages: tab === "运行监控" ? outboxPages : 1,
     });
-  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryPages, auditApplied, auditPages, outboxStatus, outboxPages]);
+  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryFromFilter, alertDeliveryToFilter, alertDeliveryPages, auditApplied, auditPages, outboxStatus, outboxPages]);
   useEffect(() => {
     if (!me) return;
     const restore = () => {
@@ -1578,10 +1602,12 @@ function App() {
       setHistoryFilter(next.taskstate);
       setHistoryPage(next.taskpage);
       setContextOpen(next.panel === "context");
-      const alertFiltersChanged = next.alertcode !== alertDeliveryCodeFilter || next.alertevent !== alertDeliveryEventFilter;
+      const alertFiltersChanged = next.alertcode !== alertDeliveryCodeFilter || next.alertevent !== alertDeliveryEventFilter || next.alertfrom !== alertDeliveryFromFilter || next.alertto !== alertDeliveryToFilter;
       const alertPagesChanged = next.alertpages !== alertDeliveryPages;
       setAlertDeliveryCodeFilter(next.alertcode);
       setAlertDeliveryEventFilter(next.alertevent);
+      setAlertDeliveryFromFilter(next.alertfrom);
+      setAlertDeliveryToFilter(next.alertto);
       setAlertDeliveryPages(next.alertpages);
       const nextAudit = { action: next.auditaction, actor: next.auditactor, ref: next.auditref, from: next.auditfrom, to: next.auditto };
       const auditChanged = nextAudit.action !== auditApplied.action || nextAudit.actor !== auditApplied.actor || nextAudit.ref !== auditApplied.ref || nextAudit.from !== auditApplied.from || nextAudit.to !== auditApplied.to;
@@ -1601,7 +1627,7 @@ function App() {
       }
       if (tab === "运行监控" && (alertFiltersChanged || alertPagesChanged)) {
         void task(async () => {
-          const loaded = await fetchAlertDeliveryPages(next.alertcode, next.alertevent, next.alertpages);
+          const loaded = await fetchAlertDeliveryPages(next.alertcode, next.alertevent, next.alertfrom, next.alertto, next.alertpages);
           setAlertDeliveryPages(Math.max(1, loaded));
         }, alertFiltersChanged ? "alert-delivery-filter" : "alert-history-pages");
       }
@@ -1626,7 +1652,7 @@ function App() {
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryPages, auditApplied, auditPages, outboxStatus, outboxPages]);
+  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryFromFilter, alertDeliveryToFilter, alertDeliveryPages, auditApplied, auditPages, outboxStatus, outboxPages]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -3102,7 +3128,7 @@ function App() {
                   <div className="alert-history-head">
                     <div>
                       <h3>近 {alertDeliveryHistory.windowHours} 小时投递趋势</h3>
-                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；筛选条件与已加载页数会写入地址栏以便刷新或分享后恢复，可继续加载更早事件并导出当前已加载事件的 CSV，也可从服务端分批续导当前筛选下的全部事件；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
+                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；可按告警码、事件或 UTC 日期区间（含首尾日期）筛选；筛选条件与已加载页数会写入地址栏以便刷新或分享后恢复，可继续加载更早事件并导出当前已加载事件的 CSV，也可从服务端分批续导当前筛选下的全部事件；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
                     </div>
                     <small className="alert-history-totals">
                       已通知 {alertDeliveryHistory.totals.notified} · 失败 {alertDeliveryHistory.totals.failed} · 耗尽 {alertDeliveryHistory.totals.exhausted} · 解除 {alertDeliveryHistory.totals.resolved} · 重新通知 {alertDeliveryHistory.totals.requeued}
@@ -3116,7 +3142,7 @@ function App() {
                       disabled={alertDeliveryLoading}
                       onChange={event => {
                         const value = event.target.value;
-                        void task(() => selectAlertDeliveryFilter(value, alertDeliveryEventFilter), "alert-delivery-filter");
+                        void task(() => selectAlertDeliveryFilter(value, alertDeliveryEventFilter, alertDeliveryFromFilter, alertDeliveryToFilter), "alert-delivery-filter");
                       }}
                     >
                       <option value="">全部告警码</option>
@@ -3135,7 +3161,7 @@ function App() {
                       disabled={alertDeliveryLoading}
                       onChange={event => {
                         const value = event.target.value;
-                        void task(() => selectAlertDeliveryFilter(alertDeliveryCodeFilter, value), "alert-delivery-filter");
+                        void task(() => selectAlertDeliveryFilter(alertDeliveryCodeFilter, value, alertDeliveryFromFilter, alertDeliveryToFilter), "alert-delivery-filter");
                       }}
                     >
                       <option value="">全部事件</option>
@@ -3144,13 +3170,35 @@ function App() {
                       ))}
                     </select>
                   </label>
-                  {(alertDeliveryCodeFilter || alertDeliveryEventFilter) && (
+                  <label>起始日期（UTC）
+                    <input
+                      type="date"
+                      value={alertDeliveryFromFilter}
+                      disabled={alertDeliveryLoading}
+                      onChange={event => {
+                        const value = event.target.value;
+                        void task(() => selectAlertDeliveryFilter(alertDeliveryCodeFilter, alertDeliveryEventFilter, value, alertDeliveryToFilter), "alert-delivery-filter");
+                      }}
+                    />
+                  </label>
+                  <label>结束日期（UTC）
+                    <input
+                      type="date"
+                      value={alertDeliveryToFilter}
+                      disabled={alertDeliveryLoading}
+                      onChange={event => {
+                        const value = event.target.value;
+                        void task(() => selectAlertDeliveryFilter(alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryFromFilter, value), "alert-delivery-filter");
+                      }}
+                    />
+                  </label>
+                  {(alertDeliveryCodeFilter || alertDeliveryEventFilter || alertDeliveryFromFilter || alertDeliveryToFilter) && (
                     <button
                       type="button"
                       className="ghost"
                       disabled={alertDeliveryLoading}
                       onClick={() => {
-                        void task(() => selectAlertDeliveryFilter("", ""), "alert-delivery-filter");
+                        void task(() => selectAlertDeliveryFilter("", "", "", ""), "alert-delivery-filter");
                       }}
                     >
                       清除筛选
@@ -3188,7 +3236,7 @@ function App() {
                   {alertDeliveryHistory.buckets.every(bucket => bucket.notified + bucket.failed + bucket.exhausted + bucket.resolved + bucket.requeued === 0) && (
                     <small className="alert-history-empty">近 {alertDeliveryHistory.windowHours} 小时暂无投递事件。</small>
                   )}
-                  {alertDeliveryHistory.recent.length === 0 && (alertDeliveryCodeFilter || alertDeliveryEventFilter) && (
+                  {alertDeliveryHistory.recent.length === 0 && (alertDeliveryCodeFilter || alertDeliveryEventFilter || alertDeliveryFromFilter || alertDeliveryToFilter) && (
                     <small className="alert-history-empty">当前筛选条件下没有匹配的投递事件。</small>
                   )}
                   {alertDeliveryHistory.recent.length > 0 && (

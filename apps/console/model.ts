@@ -661,7 +661,7 @@ export type AlertDeliveryHistory = {
   recentLimit: number;
   nextCursor?: string;
   hasMore?: boolean;
-  filters: { code: string; event: string };
+  filters: { code: string; event: string; from: string; to: string };
   buckets: AlertDeliveryHistoryBucket[];
   recent: AlertDeliveryHistoryEvent[];
   totals: AlertDeliveryHistoryTotals;
@@ -682,7 +682,7 @@ export type AlertHistoryExport = {
   hasMore?: boolean;
   truncated: boolean;
   retentionDays: number;
-  filters: { code: string; event: string };
+  filters: { code: string; event: string; from: string; to: string };
 };
 export const alertHistoryEventLabel = (event: string) =>
   (
@@ -747,7 +747,7 @@ export const alertHistoryCsv = (history: AlertDeliveryHistory) => {
 };
 export const alertHistoryCsvFilename = (history: AlertDeliveryHistory, now = new Date()) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
-  const suffix = [history.filters?.code, history.filters?.event]
+  const suffix = [history.filters?.code, history.filters?.event, history.filters?.from, history.filters?.to]
     .filter(Boolean)
     .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
     .filter(Boolean);
@@ -755,7 +755,7 @@ export const alertHistoryCsvFilename = (history: AlertDeliveryHistory, now = new
 };
 export const alertHistoryExportFilename = (history: AlertHistoryExport, now = new Date()) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
-  const suffix = [history.filters?.code, history.filters?.event]
+  const suffix = [history.filters?.code, history.filters?.event, history.filters?.from, history.filters?.to]
     .filter(Boolean)
     .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
     .filter(Boolean);

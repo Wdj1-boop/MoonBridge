@@ -1856,6 +1856,50 @@ paths:
       summary: 审计链完整性校验
   /api/v1/alerts/deliveries:
     get:
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+        - name: event
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - notified
+              - failed
+              - exhausted
+              - resolved
+              - requeued
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 19
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
       responses:
         "200":
           description: 查询成功
@@ -1864,6 +1908,8 @@ paths:
         "403":
           $ref: "#/components/responses/Error"
         "404":
+          $ref: "#/components/responses/Error"
+        "422":
           $ref: "#/components/responses/Error"
       summary: 告警投递明细
   /api/v1/alerts/deliveries/{id}/retry:
@@ -1893,14 +1939,62 @@ paths:
               additionalProperties: true
   /api/v1/alerts/deliveries/export:
     get:
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+        - name: event
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - notified
+              - failed
+              - exhausted
+              - resolved
+              - requeued
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 19
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5000
+            default: 5000
       responses:
         "200":
-          description: 查询成功
+          description: 按筛选返回告警投递历史 CSV 与续导游标
         "401":
           $ref: "#/components/responses/Error"
         "403":
           $ref: "#/components/responses/Error"
         "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
           $ref: "#/components/responses/Error"
       summary: 按筛选导出告警投递历史 CSV
   /api/v1/audit/events/export:

@@ -36,6 +36,8 @@ fn alert_delivery_code_valid(code : String) -> Bool {
 priv struct AlertDeliveryQuery {
   code : String
   event : String
+  from_date : String
+  to_date : String
   before : String
   limit : Int32
 }
@@ -113,6 +115,8 @@ fn parse_alert_delivery_query_with(
   check(query.length() <= 512, 422, "ALERT_QUERY_INVALID")
   let mut code = ""
   let mut event = ""
+  let mut from_date = ""
+  let mut to_date = ""
   let mut before = ""
   let mut limit = default_limit
   if !query.is_empty() {
@@ -132,6 +136,14 @@ fn parse_alert_delivery_query_with(
             "event" => {
               check(alert_delivery_event_valid(value), 422, "ALERT_QUERY_INVALID")
               event = value
+            }
+            "from" => {
+              check(audit_date_valid(value), 422, "ALERT_QUERY_INVALID")
+              from_date = value
+            }
+            "to" => {
+              check(audit_date_valid(value), 422, "ALERT_QUERY_INVALID")
+              to_date = value
             }
             "before" => {
               check(alert_delivery_digits_ok(value, 19), 422, "ALERT_QUERY_INVALID")
@@ -164,7 +176,12 @@ fn parse_alert_delivery_query_with(
       }
     }
   }
-  { code, event, before, limit }
+  check(
+    from_date.is_empty() || to_date.is_empty() || from_date <= to_date,
+    422,
+    "ALERT_QUERY_INVALID",
+  )
+  { code, event, from_date, to_date, before, limit }
 }
 
 ///|
@@ -183,10 +200,32 @@ fn parse_alert_history_export_query(query : String) -> AlertDeliveryQuery raise 
 }
 
 ///|
+fn alert_delivery_from_at(value : String) -> String {
+  if value.is_empty() {
+    ""
+  } else {
+    value + "T00:00:00Z"
+  }
+}
+
+///|
+fn alert_delivery_to_at(value : String) -> String {
+  if value.is_empty() {
+    ""
+  } else {
+    audit_next_date(value) + "T00:00:00Z"
+  }
+}
+
+///|
 fn alert_delivery_query_args(q : AlertDeliveryQuery) -> Json {
   {
     "code": q.code,
     "event": q.event,
+    "from": q.from_date,
+    "to": q.to_date,
+    "fromAt": alert_delivery_from_at(q.from_date),
+    "toAt": alert_delivery_to_at(q.to_date),
     "before": q.before,
     "limit": q.limit,
   }
@@ -292,6 +331,8 @@ fn alert_delivery_history(q : AlertDeliveryQuery) -> Json raise {
       #|  where at >= (select ((top - interval '23 hours') at time zone 'UTC') from bounds)
       #|  and ($1::jsonb->>'code'='' or code=$1::jsonb->>'code')
       #|  and ($1::jsonb->>'event'='' or event=$1::jsonb->>'event')
+      #|  and ($1::jsonb->>'fromAt'='' or at >= ($1::jsonb->>'fromAt')::timestamptz)
+      #|  and ($1::jsonb->>'toAt'='' or at < ($1::jsonb->>'toAt')::timestamptz)
       #|  group by 1
       #|)
       #|select coalesce(jsonb_agg(jsonb_build_object(
@@ -319,6 +360,8 @@ fn alert_delivery_history(q : AlertDeliveryQuery) -> Json raise {
       #|  from bridge.alert_delivery_history h
       #|  where ($1::jsonb->>'code'='' or h.code=$1::jsonb->>'code')
       #|  and ($1::jsonb->>'event'='' or h.event=$1::jsonb->>'event')
+      #|  and ($1::jsonb->>'fromAt'='' or h.at >= ($1::jsonb->>'fromAt')::timestamptz)
+      #|  and ($1::jsonb->>'toAt'='' or h.at < ($1::jsonb->>'toAt')::timestamptz)
       #|  and ($1::jsonb->>'before'='' or exists (
       #|    select 1 from bridge.alert_delivery_history c
       #|    where c.id=($1::jsonb->>'before')::bigint
@@ -336,7 +379,7 @@ fn alert_delivery_history(q : AlertDeliveryQuery) -> Json raise {
     "recentLimit": alert_number(q.limit.to_int64()),
     "nextCursor": next_cursor,
     "hasMore": !next_cursor.is_empty(),
-    "filters": { "code": q.code, "event": q.event },
+    "filters": { "code": q.code, "event": q.event, "from": q.from_date, "to": q.to_date },
     "buckets": buckets,
     "recent": recent,
     "totals": alert_history_totals(buckets),
@@ -497,12 +540,7 @@ fn alert_history_export_page(
 /// reported without a separate count query. Cursor existence and the page are
 /// evaluated in one statement: a cursor removed by retention between chunks
 /// fails explicitly instead of turning a partial export into a successful file.
-fn alert_history_export_rows(
-  code : String,
-  event_filter : String,
-  before : String,
-  max_rows : Int32,
-) -> Json raise {
+fn alert_history_export_rows(q : AlertDeliveryQuery, max_rows : Int32) -> Json raise {
   db(
     (
       #|select jsonb_build_object(
@@ -519,6 +557,8 @@ fn alert_history_export_rows(
       #|  from bridge.alert_delivery_history h
       #|  where ($1::jsonb->>'code'='' or h.code=$1::jsonb->>'code')
       #|  and ($1::jsonb->>'event'='' or h.event=$1::jsonb->>'event')
+      #|  and ($1::jsonb->>'fromAt'='' or h.at >= ($1::jsonb->>'fromAt')::timestamptz)
+      #|  and ($1::jsonb->>'toAt'='' or h.at < ($1::jsonb->>'toAt')::timestamptz)
       #|  and ($1::jsonb->>'before'='' or exists (
       #|    select 1 from bridge.alert_delivery_history c
       #|    where c.id=($1::jsonb->>'before')::bigint
@@ -529,9 +569,11 @@ fn alert_history_export_rows(
       #|) t
     ),
     args={
-      "code": code,
-      "event": event_filter,
-      "before": before,
+      "code": q.code,
+      "event": q.event,
+      "fromAt": alert_delivery_from_at(q.from_date),
+      "toAt": alert_delivery_to_at(q.to_date),
+      "before": q.before,
       "maxRows": max_rows,
     },
   )
@@ -546,7 +588,7 @@ fn alert_history_export(a : Json, query : String) -> Json raise {
   console_only(a)
   need(a, "operate")
   let q = parse_alert_history_export_query(query)
-  let page = alert_history_export_rows(q.code, q.event, q.before, q.limit)
+  let page = alert_history_export_rows(q, q.limit)
   check(q.before.is_empty() || flag(page, "cursorFound"), 409, "ALERT_EXPORT_CURSOR_INVALID")
   let rows = arr(get(page, "rows"))
   let (exported, truncated, next_cursor) = alert_history_export_page(
@@ -560,6 +602,8 @@ fn alert_history_export(a : Json, query : String) -> Json raise {
   event(s(a, "subject"), "alerts", "alert.delivery.export", details={
     "code": q.code,
     "event": q.event,
+    "from": q.from_date,
+    "to": q.to_date,
     "before": q.before,
     "limit": q.limit,
     "rows": count,
@@ -575,7 +619,7 @@ fn alert_history_export(a : Json, query : String) -> Json raise {
     "hasMore": has_more,
     "truncated": cap_reached,
     "retentionDays": alert_number(30),
-    "filters": { "code": q.code, "event": q.event },
+    "filters": { "code": q.code, "event": q.event, "from": q.from_date, "to": q.to_date },
   }
 }
 
@@ -610,6 +654,8 @@ fn alert_deliveries(a : Json, query : String) -> Json raise {
     "returned": items.length(),
     "code": q.code,
     "event": q.event,
+    "from": q.from_date,
+    "to": q.to_date,
     "before": q.before,
     "limit": q.limit,
   })

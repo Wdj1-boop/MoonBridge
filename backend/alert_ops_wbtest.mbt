@@ -470,3 +470,106 @@ test "alert history export bounds rows and returns a continuation cursor" {
   assert_true(missing_truncated)
   assert_eq(missing_cursor, "")
 }
+
+///|
+test "alert delivery query parses inclusive UTC date range filters" {
+  let empty = parse_alert_delivery_query("")
+  assert_eq(empty.from_date, "")
+  assert_eq(empty.to_date, "")
+  let empty_args = alert_delivery_query_args(empty)
+  assert_eq(s(empty_args, "from"), "")
+  assert_eq(s(empty_args, "to"), "")
+  assert_eq(s(empty_args, "fromAt"), "")
+  assert_eq(s(empty_args, "toAt"), "")
+
+  let q = parse_alert_delivery_query("from=2026-12-01&to=2026-12-23")
+  assert_eq(q.from_date, "2026-12-01")
+  assert_eq(q.to_date, "2026-12-23")
+  let args = alert_delivery_query_args(q)
+  assert_eq(s(args, "from"), "2026-12-01")
+  assert_eq(s(args, "to"), "2026-12-23")
+  assert_eq(s(args, "fromAt"), "2026-12-01T00:00:00Z")
+  assert_eq(s(args, "toAt"), "2026-12-24T00:00:00Z")
+
+  let decoded = parse_alert_delivery_query(
+    "from=2026%2D12%2D01&to=2026%2D12%2D31",
+  )
+  assert_eq(decoded.from_date, "2026-12-01")
+  assert_eq(decoded.to_date, "2026-12-31")
+  assert_eq(
+    s(alert_delivery_query_args(decoded), "toAt"),
+    "2027-01-01T00:00:00Z",
+  )
+
+  let single = parse_alert_delivery_query("from=2024-02-29&to=2024-02-29")
+  assert_eq(single.from_date, "2024-02-29")
+  assert_eq(single.to_date, "2024-02-29")
+  assert_eq(
+    s(alert_delivery_query_args(single), "fromAt"),
+    "2024-02-29T00:00:00Z",
+  )
+  assert_eq(
+    s(alert_delivery_query_args(single), "toAt"),
+    "2024-03-01T00:00:00Z",
+  )
+
+  let from_only = parse_alert_delivery_query("from=2026-12-01")
+  assert_eq(from_only.from_date, "2026-12-01")
+  assert_eq(from_only.to_date, "")
+  assert_eq(
+    s(alert_delivery_query_args(from_only), "fromAt"),
+    "2026-12-01T00:00:00Z",
+  )
+  assert_eq(s(alert_delivery_query_args(from_only), "toAt"), "")
+
+  let export_q = parse_alert_history_export_query(
+    "code=DEAD_LETTERS&event=failed&from=2026-12-01&to=2026-12-23&before=42&limit=10",
+  )
+  assert_eq(export_q.code, "DEAD_LETTERS")
+  assert_eq(export_q.event, "failed")
+  assert_eq(export_q.from_date, "2026-12-01")
+  assert_eq(export_q.to_date, "2026-12-23")
+  assert_eq(export_q.before, "42")
+  assert_eq(export_q.limit, 10)
+}
+
+///|
+test "alert delivery query rejects malformed or reversed UTC date ranges" {
+  for query in [
+    "from=",
+    "to=",
+    "from=2026-1-1",
+    "from=2026-12-1",
+    "from=2026-02-30",
+    "from=2026-13-01",
+    "to=2026-00-10",
+    "to=2026-12-32",
+    "from=1969-12-31",
+    "to=2101-01-01",
+    "from=2026-12-23&to=2026-12-01",
+    "from=2026-12-01&from=2026-12-02",
+    "to=2026-12-01&to=2026-12-02",
+    "from=2026-12-01T00:00:00Z",
+    "from=2026/12/01",
+    "from=abcdefghij",
+    "from=2026-12-01&unknown=1",
+    "code=DEAD_LETTERS&from=2026-12-23&to=2026-12-01",
+  ] {
+    let rejected = try {
+      ignore(parse_alert_delivery_query(query))
+      false
+    } catch {
+      Reject(422, "ALERT_QUERY_INVALID") => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  let export_rejected = try {
+    ignore(parse_alert_history_export_query("from=2026-12-23&to=2026-12-01"))
+    false
+  } catch {
+    Reject(422, "ALERT_QUERY_INVALID") => true
+    _ => false
+  }
+  assert_true(export_rejected)
+}

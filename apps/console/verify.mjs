@@ -1640,7 +1640,7 @@ try {
   assert.ok(history.recent.every(item => typeof item.notificationId === "string" && typeof item.at === "string"), "recent history must expose time and notification id");
   assert.equal(JSON.stringify(history).includes("alert-webhook"), false, "history must not expose webhook configuration");
   const historyFilteredByCode = (await api("alerts/deliveries?code=" + alertHistoryCode)).history;
-  assert.deepEqual(historyFilteredByCode.filters, { code: alertHistoryCode, event: "" }, "history must echo the applied code filter");
+  assert.deepEqual(historyFilteredByCode.filters, { code: alertHistoryCode, event: "", from: "", to: "" }, "history must echo the applied code filter");
   assert.equal(historyFilteredByCode.totals.notified, 1, "code filter must keep the in-window notified count");
   assert.equal(historyFilteredByCode.totals.failed, 1, "code filter must keep the in-window failed count");
   assert.equal(historyFilteredByCode.totals.exhausted, 1, "code filter must keep the in-window exhausted count");
@@ -1648,7 +1648,7 @@ try {
   assert.equal(historyFilteredByCode.totals.requeued, 0, "code filter must exclude other alert codes from requeued totals");
   assert.ok(historyFilteredByCode.recent.length >= 3 && historyFilteredByCode.recent.every(item => item.code === alertHistoryCode), "code filter must restrict recent events to the selected alert");
   const historyFilteredByEvent = (await api("alerts/deliveries?event=failed")).history;
-  assert.deepEqual(historyFilteredByEvent.filters, { code: "", event: "failed" }, "history must echo the applied event filter");
+  assert.deepEqual(historyFilteredByEvent.filters, { code: "", event: "failed", from: "", to: "" }, "history must echo the applied event filter");
   assert.ok(historyFilteredByEvent.totals.failed >= 1, "event filter must keep matching failed events");
   assert.equal(historyFilteredByEvent.totals.notified, 0, "event filter must exclude other event types from totals");
   assert.equal(historyFilteredByEvent.totals.exhausted, 0, "event filter must exclude exhausted events when filtering failed");
@@ -1656,7 +1656,7 @@ try {
   assert.equal(historyFilteredByEvent.totals.requeued, 0, "event filter must exclude requeued events when filtering failed");
   assert.ok(historyFilteredByEvent.recent.length > 0 && historyFilteredByEvent.recent.every(item => item.event === "failed"), "event filter must restrict recent events to the selected event");
   const historyFilteredCombined = (await api("alerts/deliveries?code=" + alertHistoryCode + "&event=noti%66ied")).history;
-  assert.deepEqual(historyFilteredCombined.filters, { code: alertHistoryCode, event: "notified" }, "history must decode and echo combined filters");
+  assert.deepEqual(historyFilteredCombined.filters, { code: alertHistoryCode, event: "notified", from: "", to: "" }, "history must decode and echo combined filters");
   assert.equal(historyFilteredCombined.totals.notified, 1, "combined filter must keep only matching notified events in the window");
   assert.equal(historyFilteredCombined.totals.failed, 0, "combined filter must exclude failed events");
   assert.equal(historyFilteredCombined.recent.length, 3, "combined filter must keep all recent events for the selected alert and event");
@@ -1684,6 +1684,11 @@ try {
   assert.equal(historyEmptyFilter.totals.notified, 0, "unknown alert code filter must return zero totals");
   for (const invalidFilter of [
     "alerts/deliveries?event=unknown",
+    "alerts/deliveries?from=2026-02-30",
+    "alerts/deliveries?to=2026-13-01",
+    "alerts/deliveries?from=2026-12-02&to=2026-12-01",
+    "alerts/deliveries?from=2026-1-1",
+    "alerts/deliveries?from=2026-12-01&from=2026-12-02",
     "alerts/deliveries?code=dead_letters",
     "alerts/deliveries?code=DEAD_LETTERS&code=QUEUE_AGE",
     "alerts/deliveries?before=0",
@@ -1709,7 +1714,7 @@ try {
   assert.equal(historyExport.nextCursor, "", "complete server CSV export must clear the cursor");
   assert.equal(historyExport.truncated, false, "server CSV export under the cap must not report truncation");
   assert.equal(historyExport.retentionDays, 30, "server CSV export must report the retention window");
-  assert.deepEqual(historyExport.filters, { code: alertHistoryCode, event: "" }, "server CSV export must echo the applied filters");
+  assert.deepEqual(historyExport.filters, { code: alertHistoryCode, event: "", from: "", to: "" }, "server CSV export must echo the applied filters");
   assert.ok(historyExport.csv.startsWith("\uFEFF时间,告警码,告警名称,事件,事件说明,尝试次数,错误码,错误说明,通知编号\r\n"), "server CSV export must use a UTF-8 BOM and stable header");
   assert.equal(historyExport.csv.trimEnd().split("\r\n").length, 6, "server CSV export must include a header plus every matching event");
   assert.ok(historyExport.csv.includes("QA_ALERT_HISTORY") && historyExport.csv.includes("DELIVERY_HTTP_503") && historyExport.csv.includes("DELIVERY_EXHAUSTED"), "server CSV export must include failure codes and older events");
@@ -1740,9 +1745,47 @@ try {
   const historyExportMissingCursor = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&before=999999999999", null, "sales", 409);
   assert.equal(historyExportMissingCursor.code, "ALERT_EXPORT_CURSOR_INVALID", "unknown export cursor must abort instead of producing a partial export");
   const historyExportCombined = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&event=noti%66ied");
-  assert.deepEqual(historyExportCombined.filters, { code: alertHistoryCode, event: "notified" }, "server CSV export must decode and echo combined filters");
+  assert.deepEqual(historyExportCombined.filters, { code: alertHistoryCode, event: "notified", from: "", to: "" }, "server CSV export must decode and echo combined filters");
   assert.equal(historyExportCombined.rowCount, 3, "server CSV export must honor combined filters across all rows");
   assert.ok(historyExportCombined.csv.includes("QA_ALERT_HISTORY") && !historyExportCombined.csv.includes("DELIVERY_HTTP_503"), "server CSV export must exclude events that do not match the filter");
+  const alertRangeCode = "QA_ALERT_RANGE";
+  await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertRangeCode]]);
+  await db.query(
+    "insert into bridge.alert_delivery_history(code,episode,event,attempt,error,at) values" +
+      "($1,gen_random_uuid(),'failed',11,'DELIVERY_HTTP_503','2026-01-14T23:59:59Z')," +
+      "($1,gen_random_uuid(),'notified',12,null,'2026-01-15T00:00:00Z')," +
+      "($1,gen_random_uuid(),'notified',13,null,'2026-01-15T23:59:59Z')," +
+      "($1,gen_random_uuid(),'failed',14,'DELIVERY_HTTP_503','2026-01-16T00:00:00Z')",
+    [alertRangeCode],
+  );
+  const rangeAttempts = result => result.recent.map(item => item.attempt).sort((a, b) => a - b);
+  const historyRange = (await api("alerts/deliveries?code=" + alertRangeCode + "&from=2026-01-15&to=2026-01-15")).history;
+  assert.deepEqual(rangeAttempts(historyRange), [12, 13], "alert history date range must include the whole UTC day inclusively");
+  assert.deepEqual(historyRange.filters, { code: alertRangeCode, event: "", from: "2026-01-15", to: "2026-01-15" }, "alert history must echo the applied UTC date range");
+  const historyRangeFrom = (await api("alerts/deliveries?code=" + alertRangeCode + "&from=2026-01-15")).history;
+  assert.deepEqual(rangeAttempts(historyRangeFrom), [12, 13, 14], "alert history from date must be an inclusive lower bound");
+  const historyRangeTo = (await api("alerts/deliveries?code=" + alertRangeCode + "&to=2026-01-15")).history;
+  assert.deepEqual(rangeAttempts(historyRangeTo), [11, 12, 13], "alert history to date must be an inclusive upper bound");
+  const historyRangeEvent = (await api("alerts/deliveries?code=" + alertRangeCode + "&event=failed&from=2026-01-15&to=2026-01-15")).history;
+  assert.deepEqual(rangeAttempts(historyRangeEvent), [], "alert history date range must combine with event filters");
+  const historyRangeFirst = (await api("alerts/deliveries?code=" + alertRangeCode + "&from=2026-01-15&to=2026-01-15&limit=1")).history;
+  assert.deepEqual(rangeAttempts(historyRangeFirst), [13], "alert history date range must keep descending page order");
+  assert.equal(historyRangeFirst.hasMore, true, "alert history date range first page must report a following page");
+  const historyRangeSecond = (await api("alerts/deliveries?code=" + alertRangeCode + "&from=2026-01-15&to=2026-01-15&limit=1&before=" + historyRangeFirst.nextCursor)).history;
+  assert.deepEqual(rangeAttempts(historyRangeSecond), [12], "alert history date range pagination must keep the range filter");
+  assert.equal(historyRangeSecond.hasMore, false, "alert history date range last page must not report another page");
+  const historyRangeExport = await api("alerts/deliveries/export?code=" + alertRangeCode + "&from=2026-01-15&to=2026-01-15");
+  assert.equal(historyRangeExport.rowCount, 2, "server CSV export must honor the UTC date range");
+  assert.deepEqual(historyRangeExport.filters, { code: alertRangeCode, event: "", from: "2026-01-15", to: "2026-01-15" }, "server CSV export must echo the applied UTC date range");
+  assert.equal(historyRangeExport.csv.includes("QA_ALERT_RANGE"), true, "server CSV export must include rows inside the UTC date range");
+  const historyRangeExportFrom = await api("alerts/deliveries/export?code=" + alertRangeCode + "&from=2026-01-16");
+  assert.equal(historyRangeExportFrom.rowCount, 1, "server CSV export from date must be an inclusive lower bound");
+  const historyRangeExportTo = await api("alerts/deliveries/export?code=" + alertRangeCode + "&to=2026-01-14");
+  assert.equal(historyRangeExportTo.rowCount, 1, "server CSV export to date must be an inclusive upper bound");
+  const historyRangeAudit = await api("audit/events?action=alert.delivery.&limit=50");
+  assert.ok(historyRangeAudit.events.some(item => item.action === "alert.delivery.view" && item.details && item.details.code === alertRangeCode && item.details.from === "2026-01-15" && item.details.to === "2026-01-15"), "alert delivery view audit must record UTC date range filters");
+  assert.ok(historyRangeAudit.events.some(item => item.action === "alert.delivery.export" && item.details && item.details.code === alertRangeCode && item.details.from === "2026-01-15" && item.details.to === "2026-01-15" && item.details.rows === 2), "alert delivery export audit must record UTC date range filters");
+  await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertRangeCode]]);
   await db.query("delete from bridge.alert_delivery_history where id=$1", [historyExportPage1.nextCursor]);
   const historyExportDeletedCursor = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&limit=2&before=" + historyExportPage1.nextCursor, null, "sales", 409);
   assert.equal(historyExportDeletedCursor.code, "ALERT_EXPORT_CURSOR_INVALID", "cursor deleted between chunks must abort instead of silently truncating the export");
@@ -1757,6 +1800,11 @@ try {
     "alerts/deliveries/export?before=1&before=2",
     "alerts/deliveries/export?limit=2&limit=3",
     "alerts/deliveries/export?event=unknown",
+    "alerts/deliveries/export?from=2026-02-30",
+    "alerts/deliveries/export?to=2026-13-01",
+    "alerts/deliveries/export?from=2026-12-02&to=2026-12-01",
+    "alerts/deliveries/export?from=2026-1-1",
+    "alerts/deliveries/export?from=2026-12-01&from=2026-12-02",
     "alerts/deliveries/export?code=dead_letters",
     "alerts/deliveries/export?code=" + alertHistoryCode + "&code=QUEUE_AGE",
     "alerts/deliveries/export?unknown=1",
