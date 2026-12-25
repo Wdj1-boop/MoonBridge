@@ -268,6 +268,9 @@ aside .brand span,
 .alert-history-filters label { display: inline-flex; align-items: center; gap: 6px; }
 .alert-history-filters select { min-height: 30px; font-size: 12px; }
 .alert-history-filters .alert-history-export { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.bulk-export-status { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.bulk-export-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px; color: var(--red); background: #ff858f0c; border: 1px solid #ff858f42; border-radius: 9px; font-size: 12px; }
+.bulk-export-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .alert-history-bars { display: grid; gap: 6px; }
 .alert-history-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
 .alert-history-bar span { min-width: 96px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

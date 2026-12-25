@@ -209,6 +209,8 @@ export async function verify(base, users) {
       const alertDeliveryQueries = [];
       const alertDeliveryExportQueries = [];
       const alertDeliveryExportAccepts = [];
+      let alertExportFailOnce = false;
+      let alertExportDelayBefore = "";
       const alertDeliveryItems = [
         {
           code: "DEAD_LETTERS", severity: "critical", active: true, state: "exhausted",
@@ -258,6 +260,14 @@ export async function verify(base, users) {
           const fromFilter = url.searchParams.get("from") || "";
           const toFilter = url.searchParams.get("to") || "";
           const before = url.searchParams.get("before") || "";
+          if (alertExportFailOnce) {
+            alertExportFailOnce = false;
+            return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "ALERT_EXPORT_FAILED", traceId: "qa-export-retry" }) }).catch(() => {});
+          }
+          if (alertExportDelayBefore && before === alertExportDelayBefore) {
+            alertExportDelayBefore = "";
+            await new Promise(resolve => setTimeout(resolve, 2000));
+          }
           alertDeliveryExportQueries.push(url.search);
           const inDateRange = item => (!fromFilter || item.at.slice(0, 10) >= fromFilter) && (!toFilter || item.at.slice(0, 10) <= toFilter);
           const filtered = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter) && inDateRange(item));
@@ -289,13 +299,13 @@ export async function verify(base, users) {
                 "X-MB-Retention-Days": "30",
               },
               body: csv,
-            });
+            }).catch(() => {});
           }
           return route.fulfill({
             status: 200,
             contentType: "application/json",
             body: JSON.stringify({ csv, rowCount: chunk.length, maxRows: 5000, limit: 2, nextCursor: nextAlertExportCursor, hasMore: Boolean(nextAlertExportCursor), truncated: false, retentionDays: 30, filters: { code: codeFilter, event: eventFilter, from: fromFilter, to: toFilter } }),
-          });
+          }).catch(() => {});
         }
         if (req.method() === "POST") {
           const parts = url.pathname.split("/");
@@ -518,6 +528,33 @@ export async function verify(base, users) {
         return params.get("alertcode") === null && params.get("alertevent") === null;
       });
       assert.equal(new URL(page.url()).searchParams.get("alertpages"), null, "clearing alert filters on the first page must not write alertpages");
+      alertExportFailOnce = true;
+      await historySection.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
+      await historySection.locator(".bulk-export-error").waitFor();
+      assert.ok((await historySection.locator(".bulk-export-error").innerText()).includes("导出失败"), "failed server CSV export must show an inline error");
+      assert.equal(await historySection.locator(".bulk-export-status").count(), 0, "failed server CSV export must clear progress state");
+      const retryCsvDownload = page.waitForEvent("download");
+      await historySection.getByRole("button", { name: "重试导出", exact: true }).click();
+      const retryCsv = await retryCsvDownload;
+      const retryCsvText = await fs.readFile(await retryCsv.path(), "utf8");
+      assert.ok(retryCsvText.includes("DEAD_LETTERS") && retryCsvText.includes("QUEUE_AGE"), "retry after export failure must export all rows");
+      assert.equal(await historySection.locator(".bulk-export-error").count(), 0, "successful retry must clear the export error");
+      let canceledExportDownloaded = false;
+      const onUnexpectedDownload = () => { canceledExportDownloaded = true; };
+      page.once("download", onUnexpectedDownload);
+      alertExportDelayBefore = "200";
+      await historySection.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
+      await page.waitForFunction(() => {
+        const status = document.querySelector(".alert-history .bulk-export-status");
+        return Boolean(status && status.textContent && status.textContent.includes("第 1 批"));
+      });
+      assert.ok((await historySection.locator(".bulk-export-status").innerText()).includes("已导出 2 条"), "server CSV export must expose batch progress while continuing");
+      await historySection.getByRole("button", { name: "取消导出", exact: true }).click();
+      await page.getByText("已取消导出", { exact: true }).waitFor();
+      await page.waitForFunction(() => !document.querySelector(".alert-history .bulk-export-status"));
+      assert.equal(await historySection.locator(".bulk-export-error").count(), 0, "canceling export must not show a failure banner");
+      assert.equal(canceledExportDownloaded, false, "canceling export must not trigger a download");
+      page.off("download", onUnexpectedDownload);
       const exportQueriesBeforeAll = alertDeliveryExportQueries.length;
       const exportAcceptsBeforeAll = alertDeliveryExportAccepts.length;
       const allCsvDownload = page.waitForEvent("download");
@@ -687,10 +724,15 @@ export async function verify(base, users) {
       });
       const auditExportQueries = [];
       const auditExportAccepts = [];
+      let auditExportFailOnce = false;
       await page.route("**/api/v1/audit/events/export**", route => {
         const url = new URL(route.request().url());
         auditExportQueries.push(url.search);
         auditExportAccepts.push(route.request().headers()["accept"] || "");
+        if (auditExportFailOnce) {
+          auditExportFailOnce = false;
+          return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "AUDIT_EXPORT_FAILED", traceId: "qa-audit-export-retry" }) });
+        }
         const before = url.searchParams.get("before") || "";
         const exportPages = {
           "": [
@@ -759,6 +801,17 @@ export async function verify(base, users) {
       assert.ok(auditAllCsvText.includes("'=cmd|"), "audit full CSV must neutralize spreadsheet formula injection");
       assert.ok(auditAllCsvText.includes('"{""nested"":""x,y""}"'), "audit full CSV must quote nested JSON details");
       assert.equal(auditAllCsvText.includes("audit.page_two"), false, "audit full CSV must not include rows from the list mock");
+      auditExportFailOnce = true;
+      const auditRetryQueriesBefore = auditExportQueries.length;
+      await restoredAuditPanel.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
+      await restoredAuditPanel.locator(".bulk-export-error").waitFor();
+      const auditRetryDownload = page.waitForEvent("download");
+      await restoredAuditPanel.getByRole("button", { name: "重试导出", exact: true }).click();
+      const auditRetryCsv = await auditRetryDownload;
+      const auditRetryText = await fs.readFile(await auditRetryCsv.path(), "utf8");
+      assert.ok(auditRetryText.includes("audit.export_one") && auditRetryText.includes("audit.export_two"), "audit export retry must merge all batches");
+      assert.equal(await restoredAuditPanel.locator(".bulk-export-error").count(), 0, "successful audit export retry must clear the failure banner");
+      assert.equal(auditExportQueries.slice(auditRetryQueriesBefore).length, 3, "audit export retry must issue the failed attempt plus two continuation batches");
       await page.unroute("**/api/v1/audit/events/export**");
       const auditMockBeforeReload = auditMockQueries.length;
       await page.reload();

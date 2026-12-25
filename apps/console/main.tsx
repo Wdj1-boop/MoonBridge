@@ -333,15 +333,16 @@ async function readCsvResponseBody(response: Response): Promise<string> {
   if (tail) chunks.push(tail);
   return chunks.join("");
 }
-async function requestCsvExport(path: string): Promise<CsvExportResult> {
+async function requestCsvExport(path: string, signal?: AbortSignal): Promise<CsvExportResult> {
   const headers: Record<string, string> = { Accept: "text/csv" };
   if (bearer) headers.Authorization = "Bearer " + bearer;
   const department = sessionStorage.getItem("moonbridge.native.department");
   if (department) headers["X-MoonBridge-Department"] = department;
+  const timeout = AbortSignal.timeout(30000);
   const r = await fetch("/api/v1/" + path, {
     method: "GET",
     headers,
-    signal: AbortSignal.timeout(30000),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
   const contentType = r.headers.get("content-type") || "";
   if (r.ok && contentType.includes("text/csv")) {
@@ -383,6 +384,23 @@ async function requestCsvExport(path: string): Promise<CsvExportResult> {
   };
 }
 
+type BulkExportProgress = {
+  rowCount: number;
+  batchCount: number;
+  hasMore: boolean;
+};
+const downloadCsvFile = (text: string, filename: string) => {
+  const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
 async function waitForRun(id: string, timeoutMs = 65000): Promise<any> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -608,6 +626,9 @@ function App() {
     return { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref, from: urlState.auditfrom, to: urlState.auditto };
   });
   const auditSeq = useRef(0);
+  const [auditExportProgress, setAuditExportProgress] = useState<BulkExportProgress>();
+  const [auditExportFailure, setAuditExportFailure] = useState<ErrorInfo>();
+  const auditExportAbort = useRef<AbortController | undefined>(undefined);
   const [auditPages, setAuditPages] = useState(() => readUrlState().auditpages);
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [outboxSummary, setOutboxSummary] = useState<OutboxSummary>();
@@ -629,6 +650,9 @@ function App() {
   const [alertDeliveryLoading, setAlertDeliveryLoading] = useState(false);
   const [alertDeliveryError, setAlertDeliveryError] = useState<ErrorInfo>();
   const alertDeliverySeq = useRef(0);
+  const [alertExportProgress, setAlertExportProgress] = useState<BulkExportProgress>();
+  const [alertExportFailure, setAlertExportFailure] = useState<ErrorInfo>();
+  const alertExportAbort = useRef<AbortController | undefined>(undefined);
   const [metricsUpdatedAt, setMetricsUpdatedAt] = useState("");
   const [monitorAutoRefresh, setMonitorAutoRefresh] = useState<number>(() => {
     const saved = Number(sessionStorage.getItem("moonbridge.native.monitorRefresh") || "0");
@@ -1135,6 +1159,7 @@ function App() {
     }
   };
   const searchAudit = async () => {
+    setAuditExportFailure(undefined);
     const filter = {
       action: auditAction.trim(),
       actor: auditActor.trim(),
@@ -1153,74 +1178,79 @@ function App() {
   };
   const exportAuditCsv = () => {
     if (!auditEvents.length) return;
-    const blob = new Blob([auditEventsCsv(auditEvents)], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = auditEventsCsvFilename(auditApplied);
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadCsvFile(auditEventsCsv(auditEvents), auditEventsCsvFilename(auditApplied));
     notify(`已导出 ${auditEvents.length} 条审计事件`);
   };
   const exportAuditAllCsv = async () => {
+    const abort = new AbortController();
+    auditExportAbort.current = abort;
+    setAuditExportFailure(undefined);
+    setAuditExportProgress({ rowCount: 0, batchCount: 0, hasMore: true });
+    const applied = { ...auditApplied };
     const chunks: string[] = [];
     const seenCursors = new Set<string>();
     let cursor = "";
     let rowCount = 0;
     let batchCount = 0;
     let last: AuditExport | undefined;
-    for (;;) {
-      const params = new URLSearchParams();
-      if (auditApplied.action) params.set("action", auditApplied.action);
-      if (auditApplied.actor) params.set("actor", auditApplied.actor);
-      if (auditApplied.ref) params.set("ref", auditApplied.ref);
-      if (auditApplied.from) params.set("from", auditApplied.from);
-      if (auditApplied.to) params.set("to", auditApplied.to);
-      if (cursor) params.set("before", cursor);
-      const query = params.toString();
-      const result = await requestCsvExport("audit/events/export" + (query ? "?" + query : ""));
-      last = {
-        csv: result.csv,
-        rowCount: result.rowCount,
-        maxRows: result.maxRows,
-        limit: result.limit,
-        nextCursor: result.nextCursor,
-        hasMore: result.hasMore,
-        truncated: result.truncated,
-        filters: {
-          action: auditApplied.action,
-          actor: auditApplied.actor,
-          ref: auditApplied.ref,
-          from: auditApplied.from,
-          to: auditApplied.to,
-        },
-      };
-      chunks.push(batchCount === 0 ? result.csv : auditExportCsvBody(result.csv));
-      rowCount += result.rowCount;
-      batchCount += 1;
-      const next = result.nextCursor || "";
-      if (!result.hasMore || !next) break;
-      if (seenCursors.has(next)) throw Error("导出游标重复，已中止以避免重复数据");
-      seenCursors.add(next);
-      cursor = next;
+    try {
+      for (;;) {
+        if (abort.signal.aborted) break;
+        const params = new URLSearchParams();
+        if (applied.action) params.set("action", applied.action);
+        if (applied.actor) params.set("actor", applied.actor);
+        if (applied.ref) params.set("ref", applied.ref);
+        if (applied.from) params.set("from", applied.from);
+        if (applied.to) params.set("to", applied.to);
+        if (cursor) params.set("before", cursor);
+        const query = params.toString();
+        const result = await requestCsvExport("audit/events/export" + (query ? "?" + query : ""), abort.signal);
+        last = {
+          csv: result.csv,
+          rowCount: result.rowCount,
+          maxRows: result.maxRows,
+          limit: result.limit,
+          nextCursor: result.nextCursor,
+          hasMore: result.hasMore,
+          truncated: result.truncated,
+          filters: {
+            action: applied.action,
+            actor: applied.actor,
+            ref: applied.ref,
+            from: applied.from,
+            to: applied.to,
+          },
+        };
+        chunks.push(batchCount === 0 ? result.csv : auditExportCsvBody(result.csv));
+        rowCount += result.rowCount;
+        batchCount += 1;
+        const next = result.nextCursor || "";
+        const hasMore = Boolean(result.hasMore && next);
+        setAuditExportProgress({ rowCount, batchCount, hasMore });
+        if (!hasMore) break;
+        if (seenCursors.has(next)) throw Error("导出游标重复，已中止以避免重复数据");
+        seenCursors.add(next);
+        cursor = next;
+      }
+      if (abort.signal.aborted) {
+        notify("已取消导出");
+        return;
+      }
+      if (!last) return;
+      downloadCsvFile(chunks.join(""), auditExportFilename(last));
+      notify(batchCount > 1
+        ? `已导出 ${rowCount} 条审计事件（分 ${batchCount} 批续导）`
+        : `已导出 ${rowCount} 条审计事件`);
+    } catch (e) {
+      if (abort.signal.aborted) {
+        notify("已取消导出");
+        return;
+      }
+      setAuditExportFailure(errorInfo(e));
+    } finally {
+      if (auditExportAbort.current === abort) auditExportAbort.current = undefined;
+      setAuditExportProgress(undefined);
     }
-    if (!last) return;
-    const blob = new Blob([chunks.join("")], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = auditExportFilename(auditApplied);
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify(batchCount > 1
-      ? `已导出 ${rowCount} 条审计事件（分 ${batchCount} 批续导）`
-      : `已导出 ${rowCount} 条审计事件`);
   };
   const outboxQuery = (status: OutboxStatus, before = "") => {
     const params = new URLSearchParams({ status, limit: "50" });
@@ -1454,6 +1484,7 @@ function App() {
     await fetchAlertDeliveries(alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryFromFilter, alertDeliveryToFilter);
   };
   const selectAlertDeliveryFilter = async (code: string, eventFilter: string, fromFilter: string, toFilter: string) => {
+    setAlertExportFailure(undefined);
     setAlertDeliveryCodeFilter(code);
     setAlertDeliveryEventFilter(eventFilter);
     setAlertDeliveryFromFilter(fromFilter);
@@ -1475,73 +1506,78 @@ function App() {
   };
   const exportAlertHistoryCsv = () => {
     if (!alertDeliveryHistory) return;
-    const blob = new Blob([alertHistoryCsv(alertDeliveryHistory)], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = alertHistoryCsvFilename(alertDeliveryHistory);
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadCsvFile(alertHistoryCsv(alertDeliveryHistory), alertHistoryCsvFilename(alertDeliveryHistory));
     notify(`已导出 ${alertDeliveryHistory.recent.length} 条告警投递事件`);
   };
   const exportAlertHistoryAllCsv = async () => {
+    const abort = new AbortController();
+    alertExportAbort.current = abort;
+    setAlertExportFailure(undefined);
+    setAlertExportProgress({ rowCount: 0, batchCount: 0, hasMore: true });
+    const applied = {
+      code: alertDeliveryCodeFilter,
+      event: alertDeliveryEventFilter,
+      from: alertDeliveryFromFilter,
+      to: alertDeliveryToFilter,
+    };
     const chunks: string[] = [];
     const seenCursors = new Set<string>();
     let cursor = "";
     let rowCount = 0;
     let batchCount = 0;
     let last: AlertHistoryExport | undefined;
-    for (;;) {
-      const params = new URLSearchParams();
-      if (alertDeliveryCodeFilter) params.set("code", alertDeliveryCodeFilter);
-      if (alertDeliveryEventFilter) params.set("event", alertDeliveryEventFilter);
-      if (alertDeliveryFromFilter) params.set("from", alertDeliveryFromFilter);
-      if (alertDeliveryToFilter) params.set("to", alertDeliveryToFilter);
-      if (cursor) params.set("before", cursor);
-      const query = params.toString();
-      const result = await requestCsvExport("alerts/deliveries/export" + (query ? "?" + query : ""));
-      last = {
-        csv: result.csv,
-        rowCount: result.rowCount,
-        maxRows: result.maxRows,
-        limit: result.limit,
-        nextCursor: result.nextCursor,
-        hasMore: result.hasMore,
-        truncated: result.truncated,
-        retentionDays: result.retentionDays ?? 30,
-        filters: {
-          code: alertDeliveryCodeFilter,
-          event: alertDeliveryEventFilter,
-          from: alertDeliveryFromFilter,
-          to: alertDeliveryToFilter,
-        },
-      };
-      chunks.push(batchCount === 0 ? result.csv : alertHistoryExportCsvBody(result.csv));
-      rowCount += result.rowCount;
-      batchCount += 1;
-      const next = result.nextCursor || "";
-      if (!result.hasMore || !next) break;
-      if (seenCursors.has(next)) throw Error("导出游标重复，已中止以避免重复数据");
-      seenCursors.add(next);
-      cursor = next;
+    try {
+      for (;;) {
+        if (abort.signal.aborted) break;
+        const params = new URLSearchParams();
+        if (applied.code) params.set("code", applied.code);
+        if (applied.event) params.set("event", applied.event);
+        if (applied.from) params.set("from", applied.from);
+        if (applied.to) params.set("to", applied.to);
+        if (cursor) params.set("before", cursor);
+        const query = params.toString();
+        const result = await requestCsvExport("alerts/deliveries/export" + (query ? "?" + query : ""), abort.signal);
+        last = {
+          csv: result.csv,
+          rowCount: result.rowCount,
+          maxRows: result.maxRows,
+          limit: result.limit,
+          nextCursor: result.nextCursor,
+          hasMore: result.hasMore,
+          truncated: result.truncated,
+          retentionDays: result.retentionDays ?? 30,
+          filters: { ...applied },
+        };
+        chunks.push(batchCount === 0 ? result.csv : alertHistoryExportCsvBody(result.csv));
+        rowCount += result.rowCount;
+        batchCount += 1;
+        const next = result.nextCursor || "";
+        const hasMore = Boolean(result.hasMore && next);
+        setAlertExportProgress({ rowCount, batchCount, hasMore });
+        if (!hasMore) break;
+        if (seenCursors.has(next)) throw Error("导出游标重复，已中止以避免重复数据");
+        seenCursors.add(next);
+        cursor = next;
+      }
+      if (abort.signal.aborted) {
+        notify("已取消导出");
+        return;
+      }
+      if (!last) return;
+      downloadCsvFile(chunks.join(""), alertHistoryExportFilename(last));
+      notify(batchCount > 1
+        ? `已导出 ${rowCount} 条告警投递事件（分 ${batchCount} 批续导）`
+        : `已导出 ${rowCount} 条告警投递事件`);
+    } catch (e) {
+      if (abort.signal.aborted) {
+        notify("已取消导出");
+        return;
+      }
+      setAlertExportFailure(errorInfo(e));
+    } finally {
+      if (alertExportAbort.current === abort) alertExportAbort.current = undefined;
+      setAlertExportProgress(undefined);
     }
-    if (!last) return;
-    const blob = new Blob([chunks.join("")], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = alertHistoryExportFilename(last);
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify(batchCount > 1
-      ? `已导出 ${rowCount} 条告警投递事件（分 ${batchCount} 批续导）`
-      : `已导出 ${rowCount} 条告警投递事件`);
   };
   const load = async (t: string, pushHistory = false) => {
     const seq = ++loadSeq.current;
@@ -3332,7 +3368,23 @@ function App() {
                   >
                     <Download />{isPending("alert-history-export") ? "导出中…" : "导出全部 CSV"}
                   </button>
+                  {isPending("alert-history-export") && alertExportProgress && (
+                    <span className="bulk-export-status" role="status">
+                      {alertExportProgress.batchCount === 0
+                        ? "正在准备导出…"
+                        : `已导出 ${alertExportProgress.rowCount} 条 · 第 ${alertExportProgress.batchCount} 批${alertExportProgress.hasMore ? "，继续续导…" : ""}`}
+                    </span>
+                  )}
+                  {isPending("alert-history-export") && (
+                    <button type="button" className="ghost bulk-export-cancel" onClick={() => alertExportAbort.current?.abort()}>取消导出</button>
+                  )}
                 </div>
+                {alertExportFailure && !isPending("alert-history-export") && (
+                  <div className="bulk-export-error" role="alert">
+                    <span>导出失败：{alertExportFailure.message}{alertExportFailure.detail ? `（${alertExportFailure.detail}）` : ""}</span>
+                    <button type="button" className="ghost" onClick={() => void task(() => exportAlertHistoryAllCsv(), "alert-history-export")}>重试导出</button>
+                  </div>
+                )}
                 <div className="alert-history-bars" role="list" aria-label="近 24 小时活跃小时">
                     {alertDeliveryHistory.buckets
                       .filter(bucket => bucket.notified + bucket.failed + bucket.exhausted + bucket.resolved + bucket.requeued > 0)
@@ -3619,8 +3671,24 @@ function App() {
                     <Download />{isPending("audit-export") ? "导出中…" : "导出全部 CSV"}
                   </button>
                   <button type="button" className="ghost" disabled={auditLoading} onClick={() => void task(searchAudit, "audit-search")}>刷新</button>
+                  {isPending("audit-export") && auditExportProgress && (
+                    <span className="bulk-export-status" role="status">
+                      {auditExportProgress.batchCount === 0
+                        ? "正在准备导出…"
+                        : `已导出 ${auditExportProgress.rowCount} 条 · 第 ${auditExportProgress.batchCount} 批${auditExportProgress.hasMore ? "，继续续导…" : ""}`}
+                    </span>
+                  )}
+                  {isPending("audit-export") && (
+                    <button type="button" className="ghost bulk-export-cancel" onClick={() => auditExportAbort.current?.abort()}>取消导出</button>
+                  )}
                 </div>
               </div>
+              {auditExportFailure && !isPending("audit-export") && (
+                <div className="bulk-export-error" role="alert">
+                  <span>导出失败：{auditExportFailure.message}{auditExportFailure.detail ? `（${auditExportFailure.detail}）` : ""}</span>
+                  <button type="button" className="ghost" onClick={() => void task(() => exportAuditAllCsv(), "audit-export")}>重试导出</button>
+                </div>
+              )}
               <form className="audit-filters" onSubmit={event => { event.preventDefault(); void task(searchAudit, "audit-search"); }}>
                 <label>动作前缀<input value={auditAction} maxLength={80} placeholder="如 org. 或 retry" onChange={event => setAuditAction(event.target.value)} /></label>
                 <label>操作账号<input value={auditActor} maxLength={128} placeholder="如 admin 或 worker" onChange={event => setAuditActor(event.target.value)} /></label>
