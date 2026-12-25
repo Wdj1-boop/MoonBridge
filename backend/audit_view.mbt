@@ -17,6 +17,8 @@ priv struct AuditQuery {
   action_prefix : String
   actor : String
   ref_id : String
+  from_date : String
+  to_date : String
   before : String
   limit : Int32
 }
@@ -49,6 +51,79 @@ fn audit_digits_ok(value : String, max_len : Int32) -> Bool {
     }
   }
   true
+}
+
+///|
+fn audit_leap_year(year : Int32) -> Bool {
+  (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+///|
+fn audit_days_in_month(year : Int32, month : Int32) -> Int32 {
+  match month {
+    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+    4 | 6 | 9 | 11 => 30
+    2 => if audit_leap_year(year) { 29 } else { 28 }
+    _ => 0
+  }
+}
+
+///|
+/// Validate an inclusive UTC calendar date in `YYYY-MM-DD` form. The query
+/// layer only accepts this canonical form so SQL never parses arbitrary text.
+fn audit_date_valid(value : String) -> Bool {
+  if value.length() != 10 {
+    return false
+  }
+  let chars = value.to_array()
+  if chars[4] != '-' || chars[7] != '-' {
+    return false
+  }
+  for index in [0, 1, 2, 3, 5, 6, 8, 9] {
+    if chars[index] < '0' || chars[index] > '9' {
+      return false
+    }
+  }
+  let year = (chars[0].to_int() - 48) * 1000 +
+    (chars[1].to_int() - 48) * 100 +
+    (chars[2].to_int() - 48) * 10 + (chars[3].to_int() - 48)
+  let month = (chars[5].to_int() - 48) * 10 + (chars[6].to_int() - 48)
+  let day = (chars[8].to_int() - 48) * 10 + (chars[9].to_int() - 48)
+  if year < 1970 || year > 2100 || month < 1 || month > 12 {
+    return false
+  }
+  day >= 1 && day <= audit_days_in_month(year, month)
+}
+
+///|
+fn audit_pad(value : Int32, width : Int32) -> String {
+  let text = value.to_string()
+  if text.length() >= width {
+    text
+  } else {
+    "0".repeat(width - text.length()) + text
+  }
+}
+
+///|
+/// Next UTC calendar day for the exclusive upper bound of an inclusive `to`
+/// date. Callers validate the input date before calling this helper.
+fn audit_next_date(value : String) -> String {
+  let chars = value.to_array()
+  let mut year = (chars[0].to_int() - 48) * 1000 +
+    (chars[1].to_int() - 48) * 100 +
+    (chars[2].to_int() - 48) * 10 + (chars[3].to_int() - 48)
+  let mut month = (chars[5].to_int() - 48) * 10 + (chars[6].to_int() - 48)
+  let mut day = (chars[8].to_int() - 48) * 10 + (chars[9].to_int() - 48) + 1
+  if day > audit_days_in_month(year, month) {
+    day = 1
+    month += 1
+    if month > 12 {
+      month = 1
+      year += 1
+    }
+  }
+  "\{audit_pad(year, 4)}-\{audit_pad(month, 2)}-\{audit_pad(day, 2)}"
 }
 
 ///|
@@ -109,6 +184,8 @@ fn parse_audit_query_with(
   let mut action_prefix = ""
   let mut actor = ""
   let mut ref_id = ""
+  let mut from_date = ""
+  let mut to_date = ""
   let mut before = ""
   let mut limit = default_limit
   if !query.is_empty() {
@@ -132,6 +209,14 @@ fn parse_audit_query_with(
             "ref" => {
               check(audit_ident_ok(value, 128, true), 422, "AUDIT_QUERY_INVALID")
               ref_id = value
+            }
+            "from" => {
+              check(audit_date_valid(value), 422, "AUDIT_QUERY_INVALID")
+              from_date = value
+            }
+            "to" => {
+              check(audit_date_valid(value), 422, "AUDIT_QUERY_INVALID")
+              to_date = value
             }
             "before" => {
               check(audit_digits_ok(value, 19), 422, "AUDIT_QUERY_INVALID")
@@ -164,7 +249,12 @@ fn parse_audit_query_with(
       }
     }
   }
-  { action_prefix, actor, ref_id, before, limit }
+  check(
+    from_date.is_empty() || to_date.is_empty() || from_date <= to_date,
+    422,
+    "AUDIT_QUERY_INVALID",
+  )
+  { action_prefix, actor, ref_id, from_date, to_date, before, limit }
 }
 
 ///|
@@ -184,10 +274,24 @@ fn parse_audit_export_query(query : String) -> AuditQuery raise {
 
 ///|
 fn audit_query_args(q : AuditQuery) -> Json {
+  let from_at = if q.from_date.is_empty() {
+    ""
+  } else {
+    q.from_date + "T00:00:00Z"
+  }
+  let to_at = if q.to_date.is_empty() {
+    ""
+  } else {
+    audit_next_date(q.to_date) + "T00:00:00Z"
+  }
   {
     "action": q.action_prefix,
     "actor": q.actor,
     "ref": q.ref_id,
+    "from": q.from_date,
+    "to": q.to_date,
+    "fromAt": from_at,
+    "toAt": to_at,
     "before": q.before,
     "limit": q.limit,
   }
@@ -222,6 +326,8 @@ fn audit_events(a : Json, query : String) -> Json raise {
       #|and ($1::jsonb->>'action'='' or left(action,length($1::jsonb->>'action'))=$1::jsonb->>'action')
       #|and ($1::jsonb->>'actor'='' or actor=$1::jsonb->>'actor')
       #|and ($1::jsonb->>'ref'='' or ref=$1::jsonb->>'ref')
+      #|and ($1::jsonb->>'fromAt'='' or at >= ($1::jsonb->>'fromAt')::timestamptz)
+      #|and ($1::jsonb->>'toAt'='' or at < ($1::jsonb->>'toAt')::timestamptz)
       #|order by seq desc limit (($1::jsonb->>'limit')::int + 1))t
     ),
     args=audit_query_args(q),
@@ -231,6 +337,8 @@ fn audit_events(a : Json, query : String) -> Json raise {
     "action": q.action_prefix,
     "actor": q.actor,
     "ref": q.ref_id,
+    "from": q.from_date,
+    "to": q.to_date,
     "before": q.before,
     "limit": q.limit,
     "returned": events.length(),
@@ -304,6 +412,8 @@ fn audit_events_export(a : Json, query : String) -> Json raise {
       #|and ($1::jsonb->>'action'='' or left(action,length($1::jsonb->>'action'))=$1::jsonb->>'action')
       #|and ($1::jsonb->>'actor'='' or actor=$1::jsonb->>'actor')
       #|and ($1::jsonb->>'ref'='' or ref=$1::jsonb->>'ref')
+      #|and ($1::jsonb->>'fromAt'='' or at >= ($1::jsonb->>'fromAt')::timestamptz)
+      #|and ($1::jsonb->>'toAt'='' or at < ($1::jsonb->>'toAt')::timestamptz)
       #|order by seq desc limit (($1::jsonb->>'limit')::int + 1))t
     ),
     args=audit_query_args(q),
@@ -317,6 +427,8 @@ fn audit_events_export(a : Json, query : String) -> Json raise {
     "action": q.action_prefix,
     "actor": q.actor,
     "ref": q.ref_id,
+    "from": q.from_date,
+    "to": q.to_date,
     "before": q.before,
     "limit": q.limit,
     "rows": count,
@@ -331,6 +443,12 @@ fn audit_events_export(a : Json, query : String) -> Json raise {
     "nextCursor": next_cursor,
     "hasMore": has_more,
     "truncated": truncated,
-    "filters": { "action": q.action_prefix, "actor": q.actor, "ref": q.ref_id },
+    "filters": {
+      "action": q.action_prefix,
+      "actor": q.actor,
+      "ref": q.ref_id,
+      "from": q.from_date,
+      "to": q.to_date,
+    },
   }
 }

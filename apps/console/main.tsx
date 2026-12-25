@@ -131,13 +131,31 @@ type ConsoleUrlState = {
   auditaction: string;
   auditactor: string;
   auditref: string;
+  auditfrom: string;
+  auditto: string;
   auditpages: number;
   outbox: OutboxStatus;
   outboxpages: number;
 };
+type AppliedAuditFilter = {
+  action: string;
+  actor: string;
+  ref: string;
+  from: string;
+  to: string;
+};
 const clampUrlPages = (value: string | null) => {
   const pages = Number(value || 1);
   return Number.isInteger(pages) && pages >= 1 && pages <= 20 ? pages : 1;
+};
+const auditDateParam = (value: string | null) => {
+  const text = (value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return "";
+  const year = Number(text.slice(0, 4));
+  if (year < 1970 || year > 2100) return "";
+  const date = new Date(text + "T00:00:00Z");
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== text) return "";
+  return text;
 };
 const readUrlState = (): ConsoleUrlState => {
   const params = new URL(location.href).searchParams;
@@ -162,6 +180,8 @@ const readUrlState = (): ConsoleUrlState => {
     auditaction: (params.get("auditaction") || "").trim().slice(0, 80),
     auditactor: (params.get("auditactor") || "").trim().slice(0, 128),
     auditref: (params.get("auditref") || "").trim().slice(0, 128),
+    auditfrom: auditDateParam(params.get("auditfrom")),
+    auditto: auditDateParam(params.get("auditto")),
     auditpages: clampUrlPages(params.get("auditpages")),
     outbox: outbox === "pending" || outbox === "delivered" ? outbox : "dead",
     outboxpages: clampUrlPages(params.get("outboxpages")),
@@ -189,6 +209,8 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
   set("auditaction", state.auditaction);
   set("auditactor", state.auditactor);
   set("auditref", state.auditref);
+  set("auditfrom", state.auditfrom);
+  set("auditto", state.auditto);
   set("auditpages", state.auditpages > 1 ? String(state.auditpages) : "");
   set("outbox", state.outbox === "dead" ? "" : state.outbox);
   set("outboxpages", state.outboxpages > 1 ? String(state.outboxpages) : "");
@@ -480,9 +502,11 @@ function App() {
   const [auditAction, setAuditAction] = useState(() => readUrlState().auditaction);
   const [auditActor, setAuditActor] = useState(() => readUrlState().auditactor);
   const [auditRef, setAuditRef] = useState(() => readUrlState().auditref);
-  const [auditApplied, setAuditApplied] = useState(() => {
+  const [auditFrom, setAuditFrom] = useState(() => readUrlState().auditfrom);
+  const [auditTo, setAuditTo] = useState(() => readUrlState().auditto);
+  const [auditApplied, setAuditApplied] = useState<AppliedAuditFilter>(() => {
     const urlState = readUrlState();
-    return { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref };
+    return { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref, from: urlState.auditfrom, to: urlState.auditto };
   });
   const auditSeq = useRef(0);
   const [auditPages, setAuditPages] = useState(() => readUrlState().auditpages);
@@ -931,17 +955,19 @@ function App() {
     if (metric.amounts) return Object.entries(metric.amounts).map(([currency, value]) => `${value} ${currency}`).join(" / ");
     return `${metric.value ?? "—"}${metric.unit || ""}`;
   };
-  const auditQuery = (filter: { action: string; actor: string; ref: string }, before = "") => {
+  const auditQuery = (filter: AppliedAuditFilter, before = "") => {
     const params = new URLSearchParams();
     if (filter.action) params.set("action", filter.action);
     if (filter.actor) params.set("actor", filter.actor);
     if (filter.ref) params.set("ref", filter.ref);
+    if (filter.from) params.set("from", filter.from);
+    if (filter.to) params.set("to", filter.to);
     if (before) params.set("before", before);
     const query = params.toString();
     return query ? `audit/events?${query}` : "audit/events";
   };
   const fetchAudit = async (
-    filter: { action: string; actor: string; ref: string },
+    filter: AppliedAuditFilter,
     before = "",
     append = false,
   ) => {
@@ -967,7 +993,7 @@ function App() {
     }
   };
   const fetchAuditPages = async (
-    filter: { action: string; actor: string; ref: string },
+    filter: AppliedAuditFilter,
     wantedPages: number,
   ) => {
     const seq = ++auditSeq.current;
@@ -1003,7 +1029,13 @@ function App() {
     }
   };
   const searchAudit = async () => {
-    const filter = { action: auditAction.trim(), actor: auditActor.trim(), ref: auditRef.trim() };
+    const filter = {
+      action: auditAction.trim(),
+      actor: auditActor.trim(),
+      ref: auditRef.trim(),
+      from: auditFrom.trim(),
+      to: auditTo.trim(),
+    };
     setAuditApplied(filter);
     setAuditPages(1);
     await fetchAudit(filter);
@@ -1039,6 +1071,8 @@ function App() {
       if (auditApplied.action) params.set("action", auditApplied.action);
       if (auditApplied.actor) params.set("actor", auditApplied.actor);
       if (auditApplied.ref) params.set("ref", auditApplied.ref);
+      if (auditApplied.from) params.set("from", auditApplied.from);
+      if (auditApplied.to) params.set("to", auditApplied.to);
       if (cursor) params.set("before", cursor);
       const query = params.toString();
       const result = await request<AuditExport>("audit/events/export" + (query ? "?" + query : ""));
@@ -1381,7 +1415,9 @@ function App() {
         setAuditAction("");
         setAuditActor("");
         setAuditRef("");
-        setAuditApplied({ action: "", actor: "", ref: "" });
+        setAuditFrom("");
+        setAuditTo("");
+        setAuditApplied({ action: "", actor: "", ref: "", from: "", to: "" });
         setAuditPages(1);
       }
     }
@@ -1454,10 +1490,12 @@ function App() {
     }
     if (t === "审计中心") {
       const urlState = readUrlState();
-      const filter = { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref };
+      const filter = { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref, from: urlState.auditfrom, to: urlState.auditto };
       setAuditAction(filter.action);
       setAuditActor(filter.actor);
       setAuditRef(filter.ref);
+      setAuditFrom(filter.from);
+      setAuditTo(filter.to);
       setAuditApplied(filter);
       const loaded = await Promise.all([fetchAuditPages(filter, urlState.auditpages), verifyAuditIntegrity()]);
       if (seq === loadSeq.current) setAuditPages(Math.max(1, loaded[0] || 1));
@@ -1503,6 +1541,8 @@ function App() {
       auditaction: tab === "审计中心" ? auditApplied.action : "",
       auditactor: tab === "审计中心" ? auditApplied.actor : "",
       auditref: tab === "审计中心" ? auditApplied.ref : "",
+      auditfrom: tab === "审计中心" ? auditApplied.from : "",
+      auditto: tab === "审计中心" ? auditApplied.to : "",
       auditpages: tab === "审计中心" ? auditPages : 1,
       outbox: tab === "运行监控" ? outboxStatus : "dead",
       outboxpages: tab === "运行监控" ? outboxPages : 1,
@@ -1525,11 +1565,13 @@ function App() {
       setAlertDeliveryCodeFilter(next.alertcode);
       setAlertDeliveryEventFilter(next.alertevent);
       setAlertDeliveryPages(next.alertpages);
-      const nextAudit = { action: next.auditaction, actor: next.auditactor, ref: next.auditref };
-      const auditChanged = nextAudit.action !== auditApplied.action || nextAudit.actor !== auditApplied.actor || nextAudit.ref !== auditApplied.ref;
+      const nextAudit = { action: next.auditaction, actor: next.auditactor, ref: next.auditref, from: next.auditfrom, to: next.auditto };
+      const auditChanged = nextAudit.action !== auditApplied.action || nextAudit.actor !== auditApplied.actor || nextAudit.ref !== auditApplied.ref || nextAudit.from !== auditApplied.from || nextAudit.to !== auditApplied.to;
       setAuditAction(nextAudit.action);
       setAuditActor(nextAudit.actor);
       setAuditRef(nextAudit.ref);
+      setAuditFrom(nextAudit.from);
+      setAuditTo(nextAudit.to);
       setAuditApplied(nextAudit);
       const outboxChanged = next.outbox !== outboxStatus;
       const outboxPagesChanged = next.outboxpages !== outboxPages;
@@ -3389,7 +3431,7 @@ function App() {
               <div className="row">
                 <div>
                   <h2><History />审计事件</h2>
-                  <p>按动作前缀、操作账号或关联资源检索最近审计事件；翻页使用序号游标，不会因新事件插入而重复；“导出全部 CSV”会按服务端游标分批导出全部匹配事件。</p>
+                  <p>按动作前缀、操作账号、关联资源或 UTC 日期区间（含首尾日期）检索最近审计事件；翻页使用序号游标，不会因新事件插入而重复；“导出全部 CSV”会按服务端游标分批导出全部匹配事件。</p>
                 </div>
                 <div className="actions">
                   <button type="button" className="ghost" disabled={!auditEvents.length} title={auditEvents.length ? "导出当前已加载的审计事件（CSV）" : "当前没有可导出的审计事件"} onClick={exportAuditCsv}>
@@ -3405,6 +3447,8 @@ function App() {
                 <label>动作前缀<input value={auditAction} maxLength={80} placeholder="如 org. 或 retry" onChange={event => setAuditAction(event.target.value)} /></label>
                 <label>操作账号<input value={auditActor} maxLength={128} placeholder="如 admin 或 worker" onChange={event => setAuditActor(event.target.value)} /></label>
                 <label>关联资源<input value={auditRef} maxLength={128} placeholder="资源编号或 settings" onChange={event => setAuditRef(event.target.value)} /></label>
+                <label>起始日期（UTC）<input type="date" value={auditFrom} onChange={event => setAuditFrom(event.target.value)} /></label>
+                <label>结束日期（UTC）<input type="date" value={auditTo} onChange={event => setAuditTo(event.target.value)} /></label>
                 <button className="primary" disabled={auditLoading}>查询</button>
               </form>
               {auditError && <PanelError title="审计事件加载失败" message={auditError.message} detail={auditError.detail} onRetry={() => void task(searchAudit, "audit-search")} />}

@@ -136,7 +136,7 @@ export type AuditExport = {
   nextCursor?: string;
   hasMore?: boolean;
   truncated: boolean;
-  filters: { action: string; actor: string; ref: string };
+  filters: { action: string; actor: string; ref: string; from?: string; to?: string };
 };
 export type OutboxStatus = "dead" | "pending" | "delivered";
 export type OutboxItem = {
@@ -690,7 +690,7 @@ export const alertHistoryExportFilename = (history: AlertHistoryExport, now = ne
     .filter(Boolean);
   return ["alert-history-all", stamp, ...suffix].join("-") + ".csv";
 };
-export type AuditFilter = { action?: string; actor?: string; ref?: string };
+export type AuditFilter = { action?: string; actor?: string; ref?: string; from?: string; to?: string };
 /**
  * Deterministic UTF-8 CSV (with BOM) for the currently loaded audit events.
  * Details use the same text shown in the audit list; every cell is quoted for
@@ -720,7 +720,7 @@ export const auditEventsCsv = (events: AuditEvent[]) => {
 };
 export const auditEventsCsvFilename = (filter: AuditFilter = {}, now = new Date()) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
-  const suffix = [filter.action, filter.actor, filter.ref]
+  const suffix = [filter.action, filter.actor, filter.ref, filter.from, filter.to]
     .filter(Boolean)
     .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
     .filter(Boolean);
@@ -728,7 +728,7 @@ export const auditEventsCsvFilename = (filter: AuditFilter = {}, now = new Date(
 };
 export const auditExportFilename = (filter: AuditFilter = {}, now = new Date()) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
-  const suffix = [filter.action, filter.actor, filter.ref]
+  const suffix = [filter.action, filter.actor, filter.ref, filter.from, filter.to]
     .filter(Boolean)
     .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
     .filter(Boolean);

@@ -239,3 +239,92 @@ test "audit CSV uses sequence fallback when no cursor is present" {
   let csv = audit_events_csv([row])
   assert_true(csv.contains("42,2026-12-23T00:00:00Z,run.create,admin,ref,\r\n"))
 }
+
+///|
+test "audit query date range validates calendar dates and bounds" {
+  assert_true(audit_date_valid("2026-12-31"))
+  assert_true(audit_date_valid("2028-02-29"))
+  assert_false(audit_date_valid("2026-02-29"))
+  assert_false(audit_date_valid("2100-02-29"))
+  assert_eq(audit_next_date("2026-12-31"), "2027-01-01")
+  assert_eq(audit_next_date("2028-02-28"), "2028-02-29")
+  assert_eq(audit_next_date("2028-02-29"), "2028-03-01")
+  assert_eq(audit_next_date("2100-02-28"), "2100-03-01")
+
+  let q = parse_audit_query("from=2026-12-01&to=2026-12-23&action=audit.")
+  assert_eq(q.from_date, "2026-12-01")
+  assert_eq(q.to_date, "2026-12-23")
+  let args = audit_query_args(q)
+  assert_eq(s(args, "from"), "2026-12-01")
+  assert_eq(s(args, "to"), "2026-12-23")
+  assert_eq(s(args, "fromAt"), "2026-12-01T00:00:00Z")
+  assert_eq(s(args, "toAt"), "2026-12-24T00:00:00Z")
+
+  let range_export = parse_audit_export_query("from=2028-02-29&to=2100-12-31")
+  assert_eq(range_export.from_date, "2028-02-29")
+  assert_eq(range_export.to_date, "2100-12-31")
+  let export_args = audit_query_args(range_export)
+  assert_eq(s(export_args, "fromAt"), "2028-02-29T00:00:00Z")
+  assert_eq(s(export_args, "toAt"), "2101-01-01T00:00:00Z")
+
+  let lower_only = parse_audit_query("from=2026-12-31")
+  assert_eq(lower_only.from_date, "2026-12-31")
+  assert_eq(lower_only.to_date, "")
+  let lower_args = audit_query_args(lower_only)
+  assert_eq(s(lower_args, "fromAt"), "2026-12-31T00:00:00Z")
+  assert_eq(s(lower_args, "toAt"), "")
+
+  let upper_only = parse_audit_query("to=2026-01-31")
+  assert_eq(upper_only.from_date, "")
+  assert_eq(upper_only.to_date, "2026-01-31")
+  let upper_args = audit_query_args(upper_only)
+  assert_eq(s(upper_args, "fromAt"), "")
+  assert_eq(s(upper_args, "toAt"), "2026-02-01T00:00:00Z")
+
+  let encoded = parse_audit_query("from=2026-12-01&to=2026-12-01")
+  assert_eq(encoded.from_date, "2026-12-01")
+  assert_eq(encoded.to_date, "2026-12-01")
+}
+
+///|
+test "audit query rejects malformed or reversed date ranges" {
+  for query in [
+    "from=2026-02-29",
+    "to=2026-02-30",
+    "from=2028-02-30",
+    "from=2100-02-29",
+    "from=2101-01-01",
+    "to=1969-12-31",
+    "from=2026-13-01",
+    "from=2026-00-10",
+    "from=2026-01-00",
+    "from=2026-1-01",
+    "from=20260101",
+    "from=2026-12-01T00:00:00Z",
+    "from=2026-12-32",
+    "from=2026-12-01&to=2026-11-30",
+    "from=2026-12-01&to=2026-12-01&from=2026-12-01",
+    "from=",
+    "to=",
+    "from=%E4%B8%AD",
+    "from=2026-12-01+",
+    "from=2026-12-01&to=2026-12-02&unknown=1",
+  ] {
+    let rejected = try {
+      ignore(parse_audit_query(query))
+      false
+    } catch {
+      Reject(422, "AUDIT_QUERY_INVALID") => true
+      _ => false
+    }
+    assert_true(rejected)
+    let rejected_export = try {
+      ignore(parse_audit_export_query(query))
+      false
+    } catch {
+      Reject(422, "AUDIT_QUERY_INVALID") => true
+      _ => false
+    }
+    assert_true(rejected_export)
+  }
+}

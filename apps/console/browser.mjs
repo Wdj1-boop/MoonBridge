@@ -667,10 +667,18 @@ export async function verify(base, users) {
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ csv, rowCount: chunk.length, maxRows: 5000, limit: 5000, nextCursor, hasMore: Boolean(nextCursor), truncated: false, filters: { action: url.searchParams.get("action") || "", actor: url.searchParams.get("actor") || "", ref: url.searchParams.get("ref") || "" } }),
+          body: JSON.stringify({ csv, rowCount: chunk.length, maxRows: 5000, limit: 5000, nextCursor, hasMore: Boolean(nextCursor), truncated: false, filters: { action: url.searchParams.get("action") || "", actor: url.searchParams.get("actor") || "", ref: url.searchParams.get("ref") || "", from: url.searchParams.get("from") || "", to: url.searchParams.get("to") || "" } }),
         });
       });
-      await restoredAuditPanel.locator(".audit-filters").getByRole("button", { name: "查询", exact: true }).click();
+      const auditDateFilters = restoredAuditPanel.locator(".audit-filters");
+      await auditDateFilters.getByLabel("起始日期（UTC）").fill("2026-12-01");
+      await auditDateFilters.getByLabel("结束日期（UTC）").fill("2026-12-23");
+      await auditDateFilters.getByRole("button", { name: "查询", exact: true }).click();
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("auditfrom") === "2026-12-01" && params.get("auditto") === "2026-12-23";
+      });
+      assert.ok(auditMockQueries.some(query => query.includes("from=2026-12-01") && query.includes("to=2026-12-23")), "audit date range filter must be sent to the audit API");
       await restoredAuditPanel.locator(".audit-item").filter({ hasText: "audit.page_one" }).first().waitFor();
       await page.waitForFunction(() => document.querySelectorAll(".audit-item").length === 2);
       assert.equal(new URL(page.url()).searchParams.get("auditpages"), null, "first audit page must not write auditpages");
@@ -684,7 +692,7 @@ export async function verify(base, users) {
       const auditCsvDownload = page.waitForEvent("download");
       await restoredAuditPanel.getByRole("button", { name: "导出 CSV", exact: true }).click();
       const auditCsv = await auditCsvDownload;
-      assert.match(auditCsv.suggestedFilename(), /^audit-events-\d{8}-\d{4}-audit\.csv$/, "audit CSV filename must include a timestamp and sanitized filter");
+      assert.match(auditCsv.suggestedFilename(), /^audit-events-\d{8}-\d{4}-audit-2026-12-01-2026-12-23\.csv$/, "audit CSV filename must include a timestamp and sanitized date/filter");
       const auditCsvText = await fs.readFile(await auditCsv.path(), "utf8");
       assert.ok(auditCsvText.startsWith("\uFEFF序号,时间,动作,操作账号,关联资源,详情"), "audit CSV must use a UTF-8 BOM and stable header");
       assert.ok(auditCsvText.includes("'=cmd|"), "audit CSV must neutralize spreadsheet formula injection");
@@ -693,12 +701,12 @@ export async function verify(base, users) {
       const auditAllCsvDownload = page.waitForEvent("download");
       await restoredAuditPanel.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
       const auditAllCsv = await auditAllCsvDownload;
-      assert.match(auditAllCsv.suggestedFilename(), /^audit-events-all-\d{8}-\d{4}-audit\.csv$/, "audit full CSV filename must include a timestamp and sanitized filter");
+      assert.match(auditAllCsv.suggestedFilename(), /^audit-events-all-\d{8}-\d{4}-audit-2026-12-01-2026-12-23\.csv$/, "audit full CSV filename must include a timestamp and sanitized date/filter");
       const auditAllCsvText = await fs.readFile(await auditAllCsv.path(), "utf8");
       assert.equal((auditAllCsvText.match(/\uFEFF/g) || []).length, 1, "audit full CSV must keep a single BOM");
       assert.equal((auditAllCsvText.match(/序号,时间,动作,操作账号,关联资源,详情/g) || []).length, 1, "audit full CSV must keep a single header");
       assert.equal(auditExportQueries.length, 2, "audit full CSV must continue with the returned cursor");
-      assert.ok(auditExportQueries[0].includes("action=audit."), "audit full CSV must carry the applied filter");
+      assert.ok(auditExportQueries[0].includes("action=audit.") && auditExportQueries[0].includes("from=2026-12-01") && auditExportQueries[0].includes("to=2026-12-23"), "audit full CSV must carry the applied date/filter");
       assert.ok(auditExportQueries[1].includes("before=9101"), "audit full CSV second batch must carry the cursor");
       assert.ok(auditAllCsvText.includes("audit.export_one") && auditAllCsvText.includes("audit.export_two"), "audit full CSV must merge every batch");
       assert.ok(auditAllCsvText.includes("'=cmd|"), "audit full CSV must neutralize spreadsheet formula injection");
@@ -716,9 +724,11 @@ export async function verify(base, users) {
       await page.waitForFunction(() => document.querySelectorAll(".audit-item").length === 3);
       assert.equal(new URL(page.url()).searchParams.get("auditpages"), "2", "audit loaded pages must restore from the URL after reload");
       assert.equal(await pagedAuditPanel.locator(".audit-filters").getByLabel("动作前缀").inputValue(), "audit.", "audit filter must remain after page restore");
+      assert.equal(await pagedAuditPanel.locator(".audit-filters").getByLabel("起始日期（UTC）").inputValue(), "2026-12-01", "audit from date must restore from the URL after reload");
+      assert.equal(await pagedAuditPanel.locator(".audit-filters").getByLabel("结束日期（UTC）").inputValue(), "2026-12-23", "audit to date must restore from the URL after reload");
       const restoredAuditQueries = auditMockQueries.slice(auditMockBeforeReload);
-      assert.ok(restoredAuditQueries.some(query => query.includes("action=audit.") && !query.includes("before=")), "audit restore must fetch the first page");
-      assert.ok(restoredAuditQueries.some(query => query.includes("before=audit-page-2")), "audit restore must fetch the second page using the saved page count");
+      assert.ok(restoredAuditQueries.some(query => query.includes("action=audit.") && query.includes("from=2026-12-01") && query.includes("to=2026-12-23") && !query.includes("before=")), "audit restore must fetch the first page with date filters");
+      assert.ok(restoredAuditQueries.some(query => query.includes("before=audit-page-2") && query.includes("from=2026-12-01") && query.includes("to=2026-12-23")), "audit restore must fetch the second page using the saved page count");
       await page.unroute("**/api/v1/audit/events**");
       assert.deepEqual(errs, []);
       if (process.env.SHOT_DIR)

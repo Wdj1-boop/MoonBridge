@@ -1305,11 +1305,38 @@ try {
   assert.ok(auditExport.rowCount >= 3, "audit server CSV export must include recorded audit.view events");
   assert.ok(auditExport.csv.startsWith(auditCsvHeader), "audit server CSV export must use a UTF-8 BOM and stable header");
   assert.ok(auditExport.csv.includes("audit.view") && auditExport.csv.includes('""action""'), "audit server CSV export must include action names and quoted JSON details");
-  assert.deepEqual(auditExport.filters, { action: "audit.view", actor: "", ref: "" }, "audit server CSV export must echo applied filters");
+  assert.deepEqual(auditExport.filters, { action: "audit.view", actor: "", ref: "", from: "", to: "" }, "audit server CSV export must echo applied filters");
   assert.equal(auditExport.hasMore, false, "small audit server CSV export must not report a following chunk");
   assert.equal(auditExport.truncated, false, "small audit server CSV export must not report cap truncation");
   const auditExportEncoded = await api("audit/events/export?action=audi%74.view");
   assert.equal(auditExportEncoded.rowCount, auditExport.rowCount, "audit server CSV export must decode encoded filters");
+  const auditRangeRef = "qa-audit-range-" + randomUUID().slice(0, 8);
+  await db.query("insert into bridge.events(eid,at,actor,ref,action,details) values($1,'2026-01-15T23:59:59Z','admin',$2,'qa.audit.range','{}'::jsonb)", [randomUUID(), auditRangeRef]);
+  const auditRange = await api("audit/events?from=2026-01-15&to=2026-01-15&ref=" + auditRangeRef);
+  assert.equal(auditRange.events.length, 1, "audit date range must include the matching UTC day");
+  const auditRangeLowerOnly = await api("audit/events?from=2026-01-16&ref=" + auditRangeRef);
+  assert.equal(auditRangeLowerOnly.events.length, 0, "audit from date must be an inclusive lower bound");
+  const auditRangeUpperOnly = await api("audit/events?to=2026-01-14&ref=" + auditRangeRef);
+  assert.equal(auditRangeUpperOnly.events.length, 0, "audit to date must be an inclusive upper bound");
+  const auditRangeEnd = await api("audit/events?from=2026-01-15&to=2026-01-15&ref=" + auditRangeRef + "&limit=1");
+  assert.equal(auditRangeEnd.events.length, 1, "audit to date must include the whole UTC day");
+  const auditRangeExport = await api("audit/events/export?from=2026-01-15&to=2026-01-15&ref=" + auditRangeRef);
+  assert.equal(auditRangeExport.rowCount, 1, "audit CSV export must honor the UTC date range");
+  assert.deepEqual(auditRangeExport.filters, { action: "", actor: "", ref: auditRangeRef, from: "2026-01-15", to: "2026-01-15" }, "audit CSV export must echo date range filters");
+  const auditRangeViewAudit = await api("audit/events?action=audit.view&limit=50");
+  assert.ok(auditRangeViewAudit.events.some(item => item.details && item.details.ref === auditRangeRef && item.details.from === "2026-01-15" && item.details.to === "2026-01-15"), "audit.view must record date range filters");
+  const auditRangeExportAudit = await api("audit/events?action=audit.export&limit=50");
+  assert.ok(auditRangeExportAudit.events.some(item => item.details && item.details.ref === auditRangeRef && item.details.from === "2026-01-15" && item.details.to === "2026-01-15"), "audit.export must record date range filters");
+  for (const invalidAuditRange of [
+    "audit/events?from=2026-02-30",
+    "audit/events?to=2026-13-01",
+    "audit/events?from=2026-12-02&to=2026-12-01",
+    "audit/events/export?from=2026-1-1",
+    "audit/events/export?from=2026-12-02&to=2026-12-01",
+  ]) {
+    const rejectedAuditRange = await api(invalidAuditRange, null, "sales", 422);
+    assert.equal(rejectedAuditRange.code, "AUDIT_QUERY_INVALID", "invalid audit date range must fail closed: " + invalidAuditRange);
+  }
   const auditPagedRows = [];
   let auditCursor = "";
   let auditPageCount = 0;

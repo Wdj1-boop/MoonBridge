@@ -1621,6 +1621,18 @@ paths:
           schema:
             type: string
             maxLength: 128
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
         - name: before
           in: query
           required: false
@@ -1766,6 +1778,18 @@ paths:
           schema:
             type: string
             maxLength: 128
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 10
         - name: before
           in: query
           required: false
