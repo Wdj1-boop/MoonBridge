@@ -1310,19 +1310,32 @@ try {
   assert.equal(auditExport.truncated, false, "small audit server CSV export must not report cap truncation");
   const auditExportEncoded = await api("audit/events/export?action=audi%74.view");
   assert.equal(auditExportEncoded.rowCount, auditExport.rowCount, "audit server CSV export must decode encoded filters");
-  const auditExportPage1 = await api("audit/events/export?action=audit.view&limit=2");
-  assert.equal(auditExportPage1.rowCount, 2, "paged audit server CSV export must honor the requested chunk size");
-  assert.equal(auditExportPage1.limit, 2, "paged audit server CSV export must echo the effective chunk limit");
-  assert.equal(auditExportPage1.hasMore, true, "paged audit server CSV export must report more rows");
-  assert.equal(auditExportPage1.truncated, false, "explicit chunk paging must not be reported as cap truncation");
-  assert.ok(typeof auditExportPage1.nextCursor === "string" && auditExportPage1.nextCursor.length > 0, "paged audit server CSV export must return a continuation cursor");
-  assert.ok(auditExportPage1.csv.startsWith(auditCsvHeader), "each audit server CSV export chunk must carry a BOM and header");
-  const auditExportPage2 = await api("audit/events/export?action=audit.view&limit=2&before=" + auditExportPage1.nextCursor);
-  assert.ok(auditExportPage2.rowCount >= 1, "second audit server CSV export chunk must continue after the cursor");
-  assert.equal(auditExportPage2.hasMore, false, "last audit server CSV export chunk must not report more rows");
-  assert.equal(auditExportPage2.truncated, false, "last audit server CSV export chunk must not report truncation");
-  assert.equal(auditExportPage2.nextCursor, "", "last audit server CSV export chunk must clear the cursor");
-  const auditPagedRows = [...auditCsvDataRows(auditExportPage1), ...auditCsvDataRows(auditExportPage2)];
+  const auditPagedRows = [];
+  let auditCursor = "";
+  let auditPageCount = 0;
+  for (;;) {
+    const page = await api("audit/events/export?action=audit.view&limit=2" + (auditCursor ? "&before=" + auditCursor : ""));
+    if (auditPageCount === 0) {
+      assert.equal(page.rowCount, 2, "paged audit server CSV export must honor the requested chunk size");
+      assert.equal(page.limit, 2, "paged audit server CSV export must echo the effective chunk limit");
+      assert.equal(page.hasMore, true, "paged audit server CSV export must report more rows");
+      assert.equal(page.truncated, false, "explicit chunk paging must not be reported as cap truncation");
+      assert.ok(typeof page.nextCursor === "string" && page.nextCursor.length > 0, "paged audit server CSV export must return a continuation cursor");
+      assert.ok(page.csv.startsWith(auditCsvHeader), "each audit server CSV export chunk must carry a BOM and header");
+    }
+    if (!page.hasMore) {
+      assert.equal(page.truncated, false, "last audit server CSV export chunk must not report truncation");
+      assert.equal(page.nextCursor, "", "last audit server CSV export chunk must clear the cursor");
+      auditPagedRows.push(...auditCsvDataRows(page));
+      break;
+    }
+    assert.ok(typeof page.nextCursor === "string" && page.nextCursor.length > 0 && page.nextCursor !== auditCursor, "audit CSV export cursor must advance");
+    auditPagedRows.push(...auditCsvDataRows(page));
+    auditPageCount += 1;
+    assert.ok(auditPageCount < 200, "audit CSV export cursor continuation must terminate");
+    auditCursor = page.nextCursor;
+  }
+  assert.ok(auditPageCount >= 1, "audit CSV export must continue across multiple chunks");
   const auditFullRows = auditCsvDataRows(auditExport);
   assert.equal(auditPagedRows.length, auditFullRows.length, "audit cursor continuation must return every matching row");
   assert.equal(new Set(auditPagedRows).size, auditPagedRows.length, "audit cursor continuation must not duplicate rows");
