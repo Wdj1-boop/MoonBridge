@@ -1,0 +1,229 @@
+///|
+test "startup origin configuration fails closed" {
+  let keys = ["MB_MODE", "MB_ORIGIN"]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+
+  // Production accepts exact HTTPS origins (with or without an explicit port).
+  @env.set_env_var("MB_MODE", "production")
+  for good in [
+    "https://bridge.example.test",
+    "https://bridge.example.test:8443",
+  ] {
+    @env.set_env_var("MB_ORIGIN", good)
+    ignore(startup_origin_validate())
+  }
+  // Malformed, non-exact or internal origins fail startup instead of breaking
+  // Origin checks and metadata URLs at request time.
+  for bad in [
+    "",
+    "http://bridge.example.test",
+    "https://bridge.example.test/",
+    "https://bridge.example.test/path",
+    "https://user:pass@bridge.example.test",
+    "https://bridge.example.test?x=1",
+    "https://bridge.example.test#frag",
+    "https://127.0.0.1",
+    "https://localhost",
+    "https://169.254.169.254",
+    "https://bridge.example.test\nX",
+    " https://bridge.example.test",
+  ] {
+    @env.set_env_var("MB_ORIGIN", bad)
+    if bad == "" {
+      ignore(startup_origin_validate())
+      // Empty production origin is rejected by the existing proxy gate, not this check.
+      continue
+    }
+    assert_eq(
+      vault_test_error(() => startup_origin_validate()),
+      "ORIGIN_CONFIGURATION_INVALID",
+    )
+  }
+
+  // Test mode allows an explicit-port loopback HTTP fixture, still rejects
+  // malformed values, and leaves an unset origin to the existing test setup.
+  @env.set_env_var("MB_MODE", "test")
+  @env.unset_env_var("MB_ORIGIN")
+  ignore(startup_origin_validate())
+  for good in [
+    "http://127.0.0.1:3210",
+    "http://localhost:18080",
+    "https://bridge.example.test",
+  ] {
+    @env.set_env_var("MB_ORIGIN", good)
+    ignore(startup_origin_validate())
+  }
+  for bad in [
+    "http://127.0.0.1",
+    "http://example.test:8080",
+    "http://127.0.0.1:3210/",
+    "https://bridge.example.test/",
+  ] {
+    @env.set_env_var("MB_ORIGIN", bad)
+    assert_eq(
+      vault_test_error(() => startup_origin_validate()),
+      "ORIGIN_CONFIGURATION_INVALID",
+    )
+  }
+}
+
+///|
+test "startup issuer metadata configuration fails closed" {
+  let keys = ["MB_MODE", "MB_ISSUER"]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+
+  // MCP authentication stays optional; an unset issuer is left to the
+  // existing per-request MCP_NOT_CONFIGURED / OAUTH_UNAVAILABLE behavior.
+  @env.set_env_var("MB_MODE", "production")
+  @env.unset_env_var("MB_ISSUER")
+  ignore(startup_issuer_validate())
+
+  for good in [
+    "https://issuer.example.test",
+    "https://issuer.example.test/tenant/v2.0",
+  ] {
+    @env.set_env_var("MB_ISSUER", good)
+    ignore(startup_issuer_validate())
+  }
+  for bad in [
+    "http://issuer.example.test",
+    "https://127.0.0.1",
+    "https://localhost",
+    "https://169.254.169.254",
+    "https://user:pass@issuer.example.test",
+    "https://issuer.example.test?x=1",
+    "https://issuer.example.test#frag",
+    "https://issuer.example.test\nX",
+    " https://issuer.example.test",
+  ] {
+    @env.set_env_var("MB_ISSUER", bad)
+    assert_eq(
+      vault_test_error(() => startup_issuer_validate()),
+      "ISSUER_CONFIGURATION_INVALID",
+    )
+  }
+}
+
+///|
+test "local demo startup validates credentials and environment" {
+  let keys = [
+    "MB_MODE",
+    "MB_ORIGIN",
+    "MB_LOCAL_DEMO",
+    "MB_LOCAL_ADMIN",
+    "MB_LOCAL_SALES",
+    "MB_LOCAL_FINANCE",
+    "MB_LOCAL_PASSWORD",
+    "PGHOST",
+    "PGDATABASE",
+  ]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+  let admin = "a".repeat(64)
+  let sales = "b".repeat(64)
+  let finance = "c".repeat(64)
+  @env.set_env_var("MB_MODE", "test")
+  @env.set_env_var("MB_ORIGIN", "http://127.0.0.1:3210")
+  @env.set_env_var("PGHOST", "127.0.0.1")
+  @env.set_env_var("PGDATABASE", "moonbridge_local")
+  @env.set_env_var("MB_LOCAL_ADMIN", admin)
+  @env.set_env_var("MB_LOCAL_SALES", sales)
+  @env.set_env_var("MB_LOCAL_FINANCE", finance)
+  @env.set_env_var("MB_LOCAL_PASSWORD", "Demo@12345")
+
+  // Disabled or blank demo flag leaves normal test startup untouched.
+  ignore(local_demo_config_validate())
+  @env.set_env_var("MB_LOCAL_DEMO", "0")
+  ignore(local_demo_config_validate())
+  @env.set_env_var("MB_LOCAL_DEMO", "yes")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+
+  @env.set_env_var("MB_LOCAL_DEMO", "1")
+  ignore(local_demo_config_validate())
+
+  // Missing, short, whitespace or duplicate identity tokens fail startup.
+  @env.unset_env_var("MB_LOCAL_ADMIN")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_ADMIN", "short")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_ADMIN", admin[:16].to_owned() + " " + admin[17:].to_owned())
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_ADMIN", admin)
+  @env.set_env_var("MB_LOCAL_FINANCE", admin)
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_FINANCE", finance)
+
+  // Missing, weak or control-character passwords fail startup.
+  @env.unset_env_var("MB_LOCAL_PASSWORD")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_PASSWORD", "short")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_PASSWORD", "Demo@12345\nX")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_PASSWORD", "Demo@12345")
+
+  // The demo flag must stay scoped to the isolated loopback test database and
+  // carry an explicit browser origin.
+  @env.set_env_var("PGDATABASE", "other")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("PGDATABASE", "moonbridge_local")
+  @env.set_env_var("PGHOST", "db.internal")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("PGHOST", "127.0.0.1")
+  @env.set_env_var("MB_ORIGIN", "")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_ORIGIN", "http://127.0.0.1:3210")
+
+  // Production must never accept the demo flag.
+  @env.set_env_var("MB_MODE", "production")
+  assert_eq(
+    vault_test_error(() => local_demo_config_validate()),
+    "LOCAL_DEMO_CONFIGURATION",
+  )
+  @env.set_env_var("MB_LOCAL_DEMO", "")
+  ignore(local_demo_config_validate())
+}

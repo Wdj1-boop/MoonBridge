@@ -237,6 +237,9 @@ pub async fn serve() -> Unit {
     503,
     "PROXY_CONFIGURATION_REQUIRED",
   )
+  startup_origin_validate()
+  startup_issuer_validate()
+  local_demo_config_validate()
   if oidc_login_enabled() {
     ignore(oidc_login_config())
   }
