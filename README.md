@@ -1,209 +1,217 @@
-# MoonBridge Native
+# MoonBridge
 
-[中文](README.zh-CN.md) | English
+[中文](README.zh-CN.md) | **English**
 
-## Run the Native console
+> A permission-bound enterprise AI execution and integration platform built with MoonBit, React, and PostgreSQL.
 
-Run `npm start` or `.\start.ps1` in the repository root. Open [MoonBridge Native](http://127.0.0.1:3210/). Local demo accounts `admin`, `sales` and `finance` share the password `Demo@12345`.
+MoonBridge gives employees one AI assistant for company questions and business tasks. The server selects the configured default model and automatically chooses only the interfaces, tools, Agents, and knowledge bases that the current user is allowed to use. Administrators configure service contracts, credentials, models, organization permissions, and runtime components without exposing those choices to employees.
 
-The default **AI assistant** resumes the latest conversation, or creates one only when none exists. Follow-up questions and page reloads keep the same conversation and recent context; only the explicit **New conversation** button starts another. Employees can ask “Show Zhongxing's orders, shipments and gross profit for last month” without selecting a model, knowledge base or business capability. The server derives the effective user/Agent permissions, selects only authorized published capabilities and department-scoped knowledge, executes read-only plans, and returns live metrics with evidence. R2 writes only create a preview for independent approval; the AI never commits them. Conversations can be deleted while task evidence remains available for audit. The previous **My Business** page remains available as a manual fallback.
+The API and Worker are MoonBit native applications, the console is React, and PostgreSQL is the system of record. The repository contains one product and one application entry point.
 
-The demo includes customer order/shipment/gross-profit queries, supplier procurement queries and customer-note previews, plus five Native enterprise workspaces:
+## Highlights
 
-- **Interface orchestration**: register service/module/interface GET and POST contracts, JSON Schema, bearer credentials, and department response mappings. The backend validates every argument, write contracts return previews only, and every external HTTP step leaves evidence. When a fixed capability cannot handle a question, the current AI conversation falls back to generic interface orchestration and writes shared state back to the same conversation.
-- **Knowledge & RAG**: import TXT, Markdown, HTML, JSON, CSV, PDF, and DOCX; use hybrid chunking with structural boundaries, bounded chunk sizes, and overlapping context (legacy fixed and semantic modes remain compatible); call bge-m3 or another OpenAI-compatible embedding provider, with an explicitly labeled local keyword-vector fallback and vector-plus-keyword reranking.
-- **Multi-Agent collaboration**: register coordinator, executor, and summarizer Agents, generate ordered permission-bounded steps, and persist shared state, per-step I/O, and failures.
-- **Organization & RBAC**: role inheritance, explicit denies, department-scoped delegation, and Binding refresh. Client and Agent delegations remain hard upper bounds.
-- **Middleware**: configure Embedding, Qdrant, Redis, MinIO, RabbitMQ, and Nacos with encrypted secrets, enable/disable lifecycle state, parameter validation, HTTP health checks, or TCP connection checks.
+| Area | What is included |
+| --- | --- |
+| AI assistant | Automatic conversation creation and continuity, streaming responses, deletable conversations, context compression, reusable session memory, structured intent recognition, low-confidence clarification, multi-intent subtasks, answerability checks, and answer feedback. Employees do not select models, tools, or knowledge bases manually. |
+| Cross-system orchestration | Service → module → interface catalogs, GET/POST contracts, JSON Schema argument validation, response mappings, credentials, and multi-step read-only task plans. |
+| Knowledge and RAG | TXT, Markdown, HTML, JSON, CSV, PDF, and DOCX import; fixed, semantic, and hybrid chunking; OpenAI-compatible embeddings; vector plus keyword retrieval and reranking. |
+| Multi-Agent collaboration | Coordinator, executor, and summarizer registration, ordered steps, shared state, per-step input/output, and permission-bounded execution. Task orchestration provides a flow directory beside independent canvases, merges Agent call/callback relations within each flow, and opens node details in an anchored popover while remaining synchronized with step state. |
+| Organization and RBAC | Custom roles, inheritance, explicit denies, department-scoped delegation, Agent permission ceilings, and server-side authorization. System administrators have full business permissions by default. |
+| Model providers | Multiple OpenAI-compatible remote APIs and local Ollama providers, model discovery, connection tests, encrypted credentials, enable/disable controls, and one default provider. |
+| Integration and scanning | OpenAPI/document import, remote Git/Docker project scanning, generated service contracts, and read-only T100/ERP metadata adapters. Manual document import remains available as a fallback. |
+| Middleware | Configuration and health checks for Embedding, Qdrant, Redis, MinIO, RabbitMQ, and Nacos, with lifecycle state and redacted secrets. |
+| Operations and audit | Approval workflows, idempotent commands, transactional outbox, Worker recovery, alerts, audit pagination, and an online audit hash-chain integrity check. |
+| User feedback | Actionable Chinese messages, role-aware next steps, sanitized diagnostics, trace IDs, and consistent retry states without exposing secrets or raw stacks. |
 
-Other systems still require a registered interface and a verified connector contract; Native is not an unrestricted arbitrary-URL executor. Administrators can open **Model configuration** to register multiple OpenAI-compatible remote APIs or local Ollama providers, edit credentials, enable or disable providers, test connections, switch the unique default, and delete non-default providers. Employees continue to use the backend-selected default without seeing a model selector. Base URLs may be the service root, `/v1`, or a full `/chat/completions` endpoint. Each provider's API key is encrypted in PostgreSQL and never returned to the browser. `MB_MODEL_CONFIG_KEY` protects stored credentials in production; the local supervisor generates a machine-local key. Environment variables `MB_MODEL_ENABLED`, `MB_MODEL_URL`, `MB_MODEL_NAME` and `MB_MODEL_TOKEN` remain a fallback when no administrator configuration exists.
+## Execution model
 
-The model receives the question, recent conversation text, authorized capability metadata and permission-scoped knowledge—never ERP credentials or raw business rows. It can answer knowledge questions and plan subsequent tool calls. Messages identify whether the default model or the bounded local planner was used. If the model is disabled or fails, the local planner is used and every plan is validated again by the server.
+```text
+Employee question
+      │
+      ▼
+Identity + department + role + Agent permission intersection
+      │
+      ▼
+Structured IntentFrame → confidence and permission validation → response routing
+      │
+      ├── Direct answer / focused clarification / capability guidance
+      ├── Authorized knowledge retrieval → reranking → answerability checks → cited context
+      ├── Authorized service/module/interface selection → schema-valid arguments
+      └── Authorized Skills, MCP tools, and registered capabilities
+      │
+      ▼
+Read-only execution → normalized results → evidence → AI answer
+      │
+      └── R2/R3 writes → preview → independent approval → controlled commit → reconciliation
+```
 
-The MoonBit Native API serves React locally. A separate Native worker processes jobs in PostgreSQL, including registered interfaces and document indexing. The local ERP uses synthetic records. Production uses enterprise authentication and a draft, independent review and publish flow for generic interfaces. See the [setup and deployment guide](deploy/README.md), [release checklist](docs/design/06-release-checks.md) and [ERP contract](deploy/ERP.md).
+MoonBridge is **not an unrestricted arbitrary-URL executor**. External systems must have a registered interface and a verified connector contract. Write operations are disabled by default in the local demo; previews never imply that an external change has been committed.
 
----
+## Quick start
 
-# Archived MoonBridge Control prototype
+### Validated local environment
 
-The instructions below apply only to the legacy `apps/web` server on port 3210.
+- Windows x64 with PowerShell 7
+- Node.js 22.13 or newer; Node.js 24 is recommended
+- MoonBit toolchain
+- PostgreSQL 17 server tools, including `initdb`, `pg_ctl`, and `libpq`
+- MSVC x64 build tools and Windows SDK for native compilation
+- Chrome for optional browser acceptance tests
 
-MoonBridge Control is a runnable legacy-system capability gateway, authorization console, and multi-Agent orchestration workspace. The repository includes the original MoonBit P0 deterministic safety kernel and a complete Web P1 application.
-
-## Quick Start
-
-Requirements: **Node.js 22.13+ (Node.js 24 recommended)**. The default setup uses SQLite and local middleware, so no external services are required.
+The launcher looks for MoonBit in `%LOCALAPPDATA%\MoonBridge-dev\moon` or `PATH`, and PostgreSQL in `%LOCALAPPDATA%\MoonBridge-dev\pg\bin`. Set `MOON_HOME` and `MB_LOCAL_PG_BIN` when using different locations.
 
 ```powershell
+git clone https://github.com/Wdj1-boop/MoonBridge.git
 cd MoonBridge
-.\start.ps1 -Mode legacy -WithTests
+npm ci
+npm --prefix apps/console ci
+
+# Optional: non-default tool locations
+# $env:MOON_HOME = 'C:\path\to\moonbit'
+# $env:MB_LOCAL_PG_BIN = 'C:\Program Files\PostgreSQL\17\bin'
+
+npm start
 ```
 
-You can also run:
+You can also run `.\start.ps1` or `npm run dev`. The first start compiles the Native API and Worker, builds the console, initializes an isolated PostgreSQL cluster, applies all migrations, and loads synthetic demo data.
 
-```bash
-npm run start:legacy
-```
+Open **http://127.0.0.1:3210/**.
 
-Open **http://127.0.0.1:3210**. To enable the optional legacy demo API, run `.\start-legacy.ps1` in a second terminal (port 9001).
+| Account | Intended demo role | Password |
+| --- | --- | --- |
+| `admin` | System administrator | `Demo@12345` |
+| `sales` | Sales employee | `Demo@12345` |
+| `finance` | Finance reviewer | `Demo@12345` |
 
-| Demo identity | Username | Password | Purpose |
-|---|---|---|---|
-| System administrator | `admin` | `Demo@12345` | Configure permissions, interfaces, Agents, and middleware |
-| Customer operations | `sales` | `Demo@12345` | Exercise department-scoped business and Agent workflows |
-| Finance operations | `finance` | `Demo@12345` | Verify cross-department access isolation |
+These credentials are only for the loopback demo database. Never expose the demo port or reuse these credentials in production.
 
-> This is a P1 full-stack demo and a foundation for further development, not a production GA release. Before exposing it to other users, disable demo mode, replace the default identities, and complete a production security review.
+### Local services
 
-## Included Capabilities
+| Port | Service |
+| --- | --- |
+| `3210` | React console and Native API |
+| `3211` | Remote Worker |
+| `3212` | Read-only T100 adapter |
+| `55439` | Isolated local PostgreSQL instance |
 
-- **Real business workflows**: create, query, update, soft-delete, optimistic versioning, idempotent writes, and audit trails for customer and asset records.
-- **Durable task execution**: queued runs recover across processes through atomic claims, lease heartbeats, and fencing tokens; expired in-flight runs become UNKNOWN rather than replaying automatically.
-- **Write-operation safety**: internal and contracted HTTP writes support non-executing dry runs with approvals bound to parameter hashes, record versions, interface contracts, and identity versions. R2 requires one approval, R3 requires two distinct approvers, and production rejects direct R2/R3 writes.
-- **Reconciliation workbench**: preview, approve, commit, and reconcile UNKNOWN operations with distinct SUCCEEDED, NOT_EXECUTED, and MANUAL_REQUIRED outcomes.
-- **Contract-bound compensation**: compensate creates with deletion, restore previous values after updates, and restore soft-deleted records through fresh Dry Run and approval workflows; stale compensation is rejected.
-- **Explicit tenant boundary**: production uses an explicit single-tenant mode until full tenant migration is available, rejecting unsupported identities in both password sessions and OIDC.
-- **Reliable events and recovery**: transactional outbox with stable event IDs, retries, read-only step recovery, and operational metrics.
-- **Semantic orchestration**: configure metrics, keywords, dependencies, count and money semantics in `requestMapping.semantic` without changing planner code; native capability definitions accept optional `keywords` and metric `label`/`keywords` for config-only deterministic planning and human-readable metric labels; native interfaces can declare entities, metrics and relations in `responseMapping.semantic` to derive multi-entity query DAGs with dependency bindings and deterministic explanations, and write interfaces can produce cross-system write-preview DAGs that extract declared `valueFields` from the goal but always remain preview-only (`PREVIEW_REQUIRED`) and never execute, keeping the legacy fallback when unconfigured.
-- **Enterprise identity and evidence integrity**: optional OIDC RS256/JWKS authentication and sequence/previous/content hash verification for audit events.
-- **Visual authorization**: independent department, user, and Agent grants, a real-time permission evaluator, and row-level scopes.
-- **Strict Agent access control**: `effective = user ∩ agent ∩ row scope`; Agents never inherit department permissions from users.
-- **Multi-Agent orchestration**: registry, DAG plans, shared state, tool invocation, cancellation, result aggregation, and evidence download.
-- **Legacy-system connectors**: internal Repository APIs or allowlisted HTTP APIs with authorization headers and row-level response validation.
-- **Configurable middleware**: provider selection, validation, initialization, fallback, and health checks for databases, Redis, embedding models, Qdrant, MinIO, RabbitMQ, and Nacos. Administrators can edit or delete ignored `config/app.local.json` overrides; secrets remain redacted and validated changes take effect after restart with audit records.
-- **Automatic capability codes**: the backend generates unique codes from service, module, entity, and action metadata, appends a sequence on conflicts, and preserves codes during editing.
-- **Interface editing and reassignment**: update contracts, status, connectors, services, and modules while keeping capability codes stable for permissions and Agent references.
-- **Service → Module → Interface hierarchy**: organize capabilities by service and module with a service tree, module-scoped filtering, service/module management, and import target branches. All-services mode groups only by service, while a selected service is grouped by module.
-- **Service and module import scopes**: create a new service with automatic module assignment, or select a target module and import any subset of endpoints, with navigation to the actual target branch.
-- **Multi-format interface import**: import OpenAPI/Swagger (JSON/YAML), Postman, Apifox, Markdown, HTML, and Word with parsing previews, missing type creation, duplicate strategies, and transactional commits.
-- **Model provider management**: OpenAI-compatible APIs, Ollama, DeepSeek, Qwen, Doubao, and Azure OpenAI with encrypted keys, connection tests, model discovery, default routing, and per-Agent provider/model binding. Set MODEL_CONFIG_ENCRYPTION_KEY in production.
-- **Knowledge ingestion and RAG**: import TXT, Markdown, HTML, DOCX, PDF, JSON, and CSV; preview fixed-length or embedding-based semantic chunks; run asynchronous ingestion with model/dimension validation; store knowledge vectors in SQLite or Qdrant; and test HTTP or fallback reranking with citations.
-- **AI conversations and memory**: chat with Agents through a unified run workflow, inspect retrieval evidence and context snapshots, compress long histories without deleting source messages, and reuse repeated entities through permission-scoped, expiring memory objects.
-- **Automatic orchestration**: a unified AI session entry routes each task to an authorized Agent and matching knowledge bases without manual model or knowledge selection, with built-in skills, optional MCP JSON-RPC tools, and capability-mismatch explanations.
-- **Tool lifecycle governance**: register interface-backed temporary tools, track versioned usage, trigger approval from configurable thresholds, promote tools to a project pool after administrator approval, and preserve suspension, deprecation, and upgrade history.
-- **Industrial organization authorization**: arbitrary group/company/department/team hierarchies, cross-department memberships, position/role separation, inheritance and explicit denies, batch and temporary grants, sensitive-change approval, separation of duties, custom data scopes, effective-permission queries, and expiry-aware caches.
-- **Role-aware UI and API enforcement**: server-driven menus and capabilities, route guards, operation-level buttons, centralized authorization, scoped audit/data filtering, and direct-API denial for hidden or cross-department actions.
-- **Role-scoped base data**: administrators manage all dictionaries, department managers receive business and delegation dictionaries, and members receive only authorized business types and basic states. `/api/base-data` and `/api/bootstrap` apply the same server-side visibility rules.
-- **Base-data driven options**: administrators manage business types, risk levels, interface actions, HTTP methods, record states, Agent roles, permission scopes, and runtime labels, with all page dropdowns populated from the same source.
-- **Unified filtering and pagination**: consistent page controls, a fixed 10-item page size, totals, and reset behavior across business, knowledge, Agents, runs, tools, interfaces, models, base data, and integration catalogs. Primary data sources use server-side pagination after authorization filtering.
-- **Production-style console**: responsive pages, accessible native dialogs, keyboard focus management, loading and error feedback, and mobile layouts.
+All local listeners use `127.0.0.1`. Press `Ctrl+C` to stop the application processes. The local database remains available for the next start.
 
-## Cross-System Integration Demo
+## Five-minute demo
 
-Start the Web application and the real demo ERP in separate terminals:
+1. Sign in as `admin` and open **Setup guide** to inspect environment, base data, interface, credential, and verification readiness.
+2. Open **Model providers** to register an OpenAI-compatible API or Ollama, discover models, test the connection, and select the default. Without an external provider, the local deterministic planner remains available and is clearly identified.
+3. Open **Services & interfaces** and browse the service → module → interface hierarchy. Inspect request schemas, scopes, response mappings, and credentials.
+4. Import a document in **Knowledge**, choose an embedding provider, preview chunking, and build the searchable knowledge index.
+5. Review roles and department grants in **Organization & permissions**.
+6. Open **AI assistant** and ask: `Show customer C-102's orders, shipments, and gross profit for 2026-11.` The synthetic demo contains **2 valid orders, 1 shipment, and 650.00 in posted gross profit**. Supplier `V-102` has one purchase in the same month.
+7. Inspect the returned evidence and execution details. If simulated writes are enabled by an administrator, create a customer-note preview and use a different reviewer account to approve it; self-approval is rejected.
+
+## Model configuration
+
+The console is the recommended way to manage providers. For a local process-level bootstrap, the launcher also accepts:
 
 ```powershell
-# Terminal 1
-npm run start:legacy
-# Terminal 2
-.\start-legacy.ps1
+$env:MB_MODEL_ENABLED = 'true'
+$env:MB_MODEL_URL = 'https://model.example.com/v1/chat/completions'
+$env:MB_MODEL_NAME = '<model-name>'
+$env:MB_MODEL_TOKEN = '<api-key>'
+npm start
 ```
 
-Sign in to MoonBridge as `admin / Demo@12345`, open **Service Authentication**, configure the demo ERP credential `admin / admin123` (local demo only), and then open **Integration Tasks** to run:
+Remote model endpoints must use HTTPS; HTTP is accepted only for loopback development. Provider forms accept a service root, `/v1`, or a full `/chat/completions` URL where supported. Employees always use the backend-selected default and never see API keys.
 
-> 帮我看下中兴公司客户在ERP系统中总共的下了多少订单，利润是多少，另外对应多少笔出货单
+## Connecting business systems
 
-MoonBridge builds a DAG from the same **Service → Module → Interface** catalog: it resolves the customer and `customerId`, then queries orders, shipments, and finance in parallel. The demo returns **3 orders, 2 shipments, and 34000.25 CNY profit**. The same task in AI Conversation uses the identical execution path and links its evidence.
+Each callable interface should define:
 
-- JSON Schema and `requestMapping` constrain generated parameters; `responseMapping` normalizes responses. Special authentication, nested payloads, and vendor-specific fields require an explicit adapter mapping rather than a claim of universal compatibility.
-- Credentials are user-owned. Passwords and tokens are encrypted with AES-256-GCM and are never returned to the browser or added to model context. Replace `MODEL_CONFIG_ENCRYPTION_KEY` in production.
-- Every call checks user, Agent, row scope, interface status, and the HTTP origin allowlist. Empty/ambiguous results, missing credentials, timeouts, and partial failures produce explicit step evidence.
-- Monetary totals use integer cents and BigInt, never floating-point accumulation. Knowledge bases provide semantics, not real-time business figures.
-- A configured OpenAI-compatible model can assist goal extraction and summarization. Deterministic planning and summaries remain available as a fallback; remote model failure never replaces real API results with invented numbers.
+- Service identity and base URL, module, interface name, method, and path.
+- Request JSON Schema, required fields, response mapping, and permission scope.
+- Authentication method and user-authorized credentials where required.
+- Read-only or write risk level, preview/commit contract, and verification status.
 
-Key APIs: `GET /api/integration/catalog`, `POST /api/integration/plans:preview`, `POST /api/integration/runs`, `GET /api/integration/runs/:id/evidence`, `PUT/GET/DELETE /api/integration/services/:serviceId/credential`, and `POST .../credential/test`.
+The Agent derives candidate arguments from the task and interface contract, validates them on the server, and executes only interfaces inside the effective permission set. Missing schemas, credentials, permissions, or verified contracts produce explicit errors instead of guessed requests.
 
-## Agent Executors and Models
+Knowledge retrieval follows the same boundary: the backend selects knowledge bases from the user's role, department, and knowledge permissions. Unauthorized knowledge is removed before retrieval and is not sent to a model.
 
-Agent registration stores three distinct concerns: identity and department, independent tool permissions, and executor/model configuration. Registering an Agent does not create model weights.
+## Configuration and secrets
 
-- **Local deterministic executor (default)**: `deterministic-dag`; no external LLM is called. Tool planning and summaries are deterministic and constrained by the permission candidate set.
-- **OpenAI-compatible model**: after setting `agentModel.provider=openai-compatible`, the configured server-side model appears in the registration dialog and can be used for natural-language tool planning and result summaries.
+Production configuration is environment-based. See [`deploy/.env.example`](deploy/.env.example) for PostgreSQL, OIDC, model, remote Worker, Vault, alert, OpenTelemetry, outbound protection, and audit settings. Supported secrets can be supplied through protected `<NAME>_FILE` mounts; Vault KV v2 and Transit bootstrap options are also available.
 
-Natural-language tasks first reduce the tool catalog to the intersection of user and Agent permissions. The selected executor then creates a plan, but the Gateway independently authorizes the actual call. Update and delete tasks must include an explicit record ID. Model fallback is recorded in run state. Embedding models and Agent chat models are separate configurations.
 
-Configure production models with `AGENT_MODEL_BASE_URL`, `AGENT_MODEL_API_KEY`, and `AGENT_MODEL`; see `config/app.external.example.json`. The backend discovers models through `/v1/models`, with an optional comma-separated `AGENT_MODELS` allowlist. For providers without a models endpoint, set `agentModel.modelDiscovery=false` to use the configured model information directly with chat/completions.
-
-## Suggested Demo Flow
-
-1. Sign in with the `admin` demo identity.
-2. On the overview page, run **Agent unauthorized delete prevention** and observe `AGENT_PERMISSION_DENIED` while an independent Agent confirms that the original record remains unchanged.
-3. Run the **multi-Agent business workflow** to observe the writer → reader → auditor → coordinator DAG.
-4. Open **Permission Policies** and evaluate the default case: the user is allowed, the Agent is denied, and the final decision is DENY.
-5. Create, edit, and delete a business record, then inspect its request ID and authorization evidence in the Audit Center.
-6. Switch between `sales` and `finance` to compare visible records and effective permissions.
-
-## Configuration
-
-Default configuration: [`config/app.json`](config/app.json). Bootstrap data: [`config/bootstrap.json`](config/bootstrap.json). External middleware example: [`config/app.external.example.json`](config/app.external.example.json). Production configuration template: [`config/app.production.example.json`](config/app.production.example.json).
-
-See the [production hardening design](docs/architecture/production-hardening.zh-CN.md) and [production runbook](docs/architecture/production-runbook.zh-CN.md) (Chinese).
-
-Set `NODE_ENV=production` or `MOONBRIDGE_ENV=production` to enable fail-closed startup checks for demo authentication, default/short encryption keys, external-database fallback to local SQLite, and cleartext non-loopback model or legacy-system URLs. Production also requires `MOONBRIDGE_BOOTSTRAP` to reference bootstrap data without the `Demo@12345` default password. These checks are a security baseline, not a substitute for OIDC, full tenant isolation, or production high-availability acceptance.
-
-```json
-{
-  "database": { "provider": "postgres", "fallback": "sqlite" },
-  "cache": { "provider": "redis", "fallback": "memory" },
-  "vectorStore": { "provider": "qdrant", "fallback": "sqlite" },
-  "objectStore": { "provider": "minio", "fallback": "local" },
-  "queue": { "provider": "rabbitmq", "fallback": "local" },
-  "registry": { "provider": "nacos", "fallback": "static" }
-}
-```
-
-Provide connection parameters and secrets through environment variables:
-
-```powershell
-$env:MOONBRIDGE_CONFIG = 'D:\MoonBridge\config\app.external.example.json'
-$env:DB_PASSWORD = '<secret>'
-$env:REDIS_URL = 'redis://127.0.0.1:6379'
-$env:MINIO_ACCESS_KEY = '<access-key>'
-$env:MINIO_SECRET_KEY = '<secret-key>'
-npm run start:legacy
-```
-
-Install optional external drivers only when needed:
-
-```bash
-npm install pg mysql2 redis minio amqplib
-```
-
-Configuration supports `extends`, `${ENV_NAME:-default}` interpolation, validation, initialization, fallback, and coordinated shutdown. The console only returns redacted configuration values.
-
-## Project Layout
-
-- `apps/web/app.mjs`: composition root; creates services, wires dependencies, and owns HTTP startup/shutdown only.
-- `apps/web/interfaces/`: API layer. `routes/api-router.mjs` registers HTTP endpoints; `http/response.mjs` handles request bodies, responses, authentication tokens, and pagination helpers.
-- `apps/web/domain/`: business layer, split into `identity/`, `interfaces/`, `agents/`, `conversations/`, `knowledge/`, `integrations/`, `tools/`, and `configuration/` by business responsibility.
-- `apps/web/models/`: model layer. Contains provider management, Agent model selection, OpenAI-compatible Agent adapters, and local/remote vector-model adapters.
-- `apps/web/infrastructure/`: data-access and external-call layer. Contains `persistence/` (SQLite/PostgreSQL/MySQL store), `connectors/` (legacy HTTP), `middleware/` (component lifecycle), and `vectors/` (vector persistence/search).
-- `apps/web/config/`: configuration loading and validation; `apps/web/common/`: shared utilities; `apps/web/public/`: browser resources; `apps/web/tests/`: API and browser verification.
-- `apps/core-demo`: runnable MoonBit P0 demonstration.
-- `kernel`: MoonBit safety kernel, white-box tests, and machine-readable contracts.
-- `config`: runtime configuration and bootstrap data.
-
-Dependency direction is API routes → domain services → model/infrastructure adapters. Business rules do not belong in HTTP handlers, model adapters do not own API routes, and no legacy forwarding copies are retained.
+Never commit populated `.env` files, local machine configuration, database files, API keys, passwords, private keys, or production scan results.
 
 ## Verification
 
-```bash
-npm run check          # JavaScript syntax checks
-npm test               # 97 API, organization, inline editing, role inheritance, onboarding, Worker, OIDC, audit, and RAG tests
-npm run test:browser   # requires a running Web service and local Chrome
-npm run test:integration-browser # self-contained Chrome integration workflow
-npm run test:operations-browser # self-contained Chrome Dry Run, approval and Commit workflow
-npm run test:organization-browser # self-contained Chrome organization, position and grant workflow
-npm run test:setup-browser      # self-contained Chrome setup dependencies, locking and progress workflow
+```powershell
+# Static JavaScript and shared permission-vector checks
+npm run check
+
+# Disposable application environment: build, migrations, API, Workers, and browser acceptance
+npm run test:local
+
+# Migration and QA regression entry point
+npm run test:console
+
+# Migration manifest unit tests
+npm test
 ```
 
-MoonBit kernel:
+`npm run test:local` uses temporary directories, dynamic ports, and a disposable PostgreSQL instance. It does not modify the everyday port-3210 demo database. Set `CHROME_PATH` if Chrome is not auto-detected.
+
+For a manual MoonBit build:
 
 ```powershell
-.\start.ps1 -Mode core -Target wasm -WithTests
-# Or: moon test --target js / wasm / wasm-gc
+moon check --target native --deny-warn
+moon test --target native kernel backend catalog connector apps/core-demo apps/audit-verify apps/backup-drill apps/connector-sdk apps/definition-migrate
+moon build --release --target native apps/api apps/worker apps/audit-verify apps/backup-drill apps/connector-sdk apps/definition-migrate
+npm --prefix apps/console run build
 ```
 
-## Production Boundary
+## Production deployment
 
-The default server binds to `127.0.0.1`, enables demo sign-in, and uses a local worker. Before a production rollout, you must implement or validate OIDC, tenant isolation, KMS, PostgreSQL high availability, distributed worker fencing, UNKNOWN-operation reconciliation, audit retention, penetration testing, backup and recovery, and capacity acceptance. Provider implementations in the source tree do not prove that an external cluster has passed deployment acceptance.
+The root `Dockerfile` and `deploy/Dockerfile` provide API, Worker, console, offline tools, and remote-worker targets. The production API and Worker are native executables; Node.js is used for the remote Worker and build tooling, not as the API runtime.
+
+1. Read the [delivery and operations runbook](deploy/README.md) and [production hardening guide](docs/architecture/production-hardening.zh-CN.md).
+2. Create a protected environment file from `deploy/.env.example` and configure PostgreSQL, HTTPS/OIDC, independent secrets, remote Worker, and audit retention.
+3. Validate the Compose configuration before starting services:
+
+```powershell
+docker compose --env-file deploy/.env -f deploy/compose.yaml config
+docker compose --env-file deploy/.env -f deploy/compose.yaml up --build -d
+```
+
+Use one enterprise identity domain and one isolated database per deployment. Production rollout still requires environment-specific acceptance: OIDC verification, tenant isolation, KMS/Vault, PostgreSQL high availability, distributed Worker fencing, UNKNOWN-operation reconciliation, independent audit archival, backup/restore drills, penetration testing, and capacity testing. Source-level controls do not prove that an external cluster or connector is production-ready.
+
+## Project structure
+
+```text
+apps/
+  api/                 Native HTTP API entry point
+  worker/              Native background Worker entry point
+  console/             React console, local launcher, migrations, and acceptance tests
+  remote-worker/       Node.js remote scan and read-only ERP adapter service
+  audit-verify/        Offline audit archive verification
+  backup-drill/        Disposable backup/restore rehearsal
+  connector-sdk/       Connector contract verification
+  definition-migrate/  Definition migration and compatibility checks
+  core-demo/           Small MoonBit kernel demonstration
+backend/               Native HTTP, AI, RAG, integration, IAM, security, and operations logic
+kernel/                Authorization, execution state machine, audit, protocol, and safety kernel
+catalog/               Capability catalog and query DAG validation
+connector/             Connector scaffolding and contract validation
+migrations/            Ordered PostgreSQL schema migrations
+deploy/                Compose, container files, OpenAPI, backup, and production runbooks
+docs/                  Architecture and design references
+examples/              Synthetic integration and T100 examples
+scripts/               Source and permission-vector checks
+```
+
+## Documentation and license
+
+- [Delivery and operations runbook](deploy/README.md)
+- [OpenAPI specification](deploy/openapi.yaml)
+- [ERP connector contract](deploy/ERP.md)
+- [Architecture and design index](docs/README.md)
+- [Release acceptance matrix](docs/design/06-release-checks.md)
+
+Licensed under [Apache License 2.0](LICENSE).

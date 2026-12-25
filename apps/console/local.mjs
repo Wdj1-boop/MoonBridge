@@ -300,7 +300,7 @@ async function main() {
   if (env.MB_MODE === "production")
     throw Error("Local demo disabled in production. Use deploy/README.md");
   const existing = await health();
-  if (!isolated && existing?.localDemo && existing?.service === "MoonBridge Native" && existing?.version === "1.0.0") {
+  if (!isolated && existing?.localDemo && existing?.service === "MoonBridge" && existing?.version === "1.0.0") {
     if ((await remoteHealth())?.service !== "MoonBridge Remote Worker") {
       const child = spawn(process.execPath, ["apps/remote-worker/index.mjs"], {
         windowsHide: true,
@@ -318,16 +318,16 @@ async function main() {
       await modelSmoke(origin);
       await enterpriseSmoke(origin);
     }
-    console.log("MoonBridge Native already running at " + origin);
+    console.log("MoonBridge already running at " + origin);
     return;
   }
-  if (existing?.localDemo) throw Error("Port " + port + " serves an incompatible MoonBridge Native version; stop that identified instance first");
+  if (existing?.localDemo) throw Error("Port " + port + " serves an incompatible MoonBridge version; stop that identified instance first");
   await new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.once("error", () =>
       reject(
         Error(
-          "Port " + port + " is occupied by another service. Identify and stop that service before starting MoonBridge Native.",
+          "Port " + port + " is occupied by another service. Identify and stop that service before starting MoonBridge.",
         ),
       ),
     );
@@ -450,7 +450,7 @@ async function main() {
     if ((await health())?.localDemo && (await fetch(origin + "/ready")).ok) {
       launch("worker");
       console.log(
-        "MoonBridge Native | " +
+        "MoonBridge | " +
           origin +
           " | local demo: admin / Demo@12345 | Ctrl+C to stop",
       );

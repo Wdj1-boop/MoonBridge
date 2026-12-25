@@ -97,7 +97,7 @@ async fn dispatch(
       200,
       {
         "status": "ok",
-        "service": "MoonBridge Native",
+        "service": "MoonBridge",
         "version": env("MB_BUILD_VERSION", fallback="1.0.0"),
         "localDemo": local_demo(),
       },
@@ -310,6 +310,15 @@ pub async fn serve() -> Unit {
             _ => queue_orchestration(req, input)
           }
           (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans"].contains(routePath) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
+        } else if ["/api/v1/assistant/intent:analyze", "/api/v1/assistant/respond", "/api/v1/assistant/intent:confirm"].contains(routePath) && req.meth == Post {
+          check(header(req, "Origin") == "" || header(req, "Origin") == env("MB_ORIGIN"), 403, "ORIGIN_DENIED")
+          check(json_request(req), 415, "JSON_REQUIRED")
+          let output = match routePath {
+            "/api/v1/assistant/intent:analyze" => assistant_intent_analyze_api(req, input)
+            "/api/v1/assistant/respond" => assistant_respond_api(req, input)
+            _ => assistant_intent_confirm_api(req, input)
+          }
+          (200, output)
         } else if routePath == "/api/v1/model-config/test" && req.meth == Post {
           check(
             header(req, "Origin") == "" ||

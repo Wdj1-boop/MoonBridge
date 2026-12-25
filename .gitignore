@@ -29,3 +29,8 @@ kernel/spec/data-model.md
 
 # Machine-specific runtime configuration
 config/*.local.json
+
+# Local QA reports and UI review evidence (not product source)
+QA-FULL-TEST-REPORT-*.md
+UI-UX-REVIEW-REPORT-*.md
+ui-review-evidence-*/

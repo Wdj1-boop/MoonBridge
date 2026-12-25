@@ -1,9 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, Bot, Boxes, BrainCircuit, Building2, ChevronLeft, ChevronRight, Clock3, Database, Eye, FileText, ListChecks, Network, Play, Plus, Save, Search, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { Confirm, Empty, LoadingPanel, Modal, navigateTabs, type Confirmation } from "./elements";
-import { actorLabel, errorMessage, fmt, label, type Actor } from "./model";
+import { actorLabel, errorDetail as errorDiagnostic, errorMessage, fmt, label, type Actor } from "./model";
 import { documentText } from "./documents";
 import { ScanImport } from "./ScanImport";
+import { AgentFlowCanvas } from "./AgentFlowCanvas";
+import { buildAgentFlowGroups } from "./agentFlow";
 import "./enterprise.css";
 
 type Api = <T = any>(path: string, body?: unknown) => Promise<T>;
@@ -14,7 +16,11 @@ const parse = (value: string, fallback: any = {}) => value.trim() ? JSON.parse(v
 
 function useFeedback() {
   const [error, setErrorState] = useState("");
-  const setError = (reason: unknown) => setErrorState(errorMessage(reason));
+  const [errorDetail, setErrorDetail] = useState("");
+  const setError = (reason: unknown) => {
+    setErrorState(reason ? errorMessage(reason) : "");
+    setErrorDetail(reason ? errorDiagnostic(reason) : "");
+  };
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const run = async (work: () => Promise<void>, success = "操作已完成") => {
@@ -30,13 +36,13 @@ function useFeedback() {
       setBusy(false);
     }
   };
-  return { error, notice, busy, run, setError };
+  return { error, errorDetail, notice, busy, run, setError };
 }
 
-function FeedbackNotice({ error, notice, busy }: { error: string; notice: string; busy: boolean }) {
+function FeedbackNotice({ error, errorDetail, notice, busy }: { error: string; errorDetail?: string; notice: string; busy: boolean }) {
   return <div className="feedback-region" aria-live="polite">
     {busy && <span className="feedback-loading" role="status">正在处理，请稍候…</span>}
-    {error && <p role="alert" className="enterprise-error">{error}</p>}
+    {error && <p role="alert" className="enterprise-error"><span>{error}</span>{errorDetail && <small>{errorDetail}</small>}</p>}
     {!error && notice && <p role="status" className="enterprise-notice">{notice}</p>}
   </div>;
 }
@@ -128,7 +134,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
   const [iface, setIface] = useState<any>();
   const [debug, setDebug] = useState<any>({ interfaceId: "", input: "{}" });
   const [result, setResult] = useState("");
-  const { error, notice, busy, run, setError } = useFeedback();
+  const { error, errorDetail, notice, busy, run, setError } = useFeedback();
   const { confirmation, confirmAction, closeConfirmation } = useConfirmation(run);
   const load = async () => setCatalog(await api("integration/catalog"));
   const scopeName = (code: string) => scopeLabel(me, code);
@@ -140,7 +146,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
   const invoke = (row: any) => { setDebug({ interfaceId: row.id, input: pretty(row.requestSchema?.example || {}) }); setResult(""); };
   return <div className="enterprise-page">
     <PageActions action={<div className="entity-actions">{selectedModuleName ? <><button onClick={() => setSelectedModuleName("")}>返回模块目录</button><button className="primary" onClick={() => newInterface(selectedService.id, selectedModuleName)}><Plus />新增接口</button></> : selectedService ? <><button onClick={() => { setSelectedServiceId(""); setSelectedModuleName(""); }}>返回服务目录</button><button onClick={() => setService({ ...selectedService, baseUrl: selectedService.base_url, authType: selectedService.auth_type, credential: "" })}>编辑服务</button></> : <><ScanImport api={api} onApplied={load} /><button onClick={() => setService({ id: "", name: "", baseUrl: "", authType: "none", credential: "", status: "active" })}><Plus />新增服务</button></>}</div>} />
-    <FeedbackNotice error={service || iface ? "" : error} notice={notice} busy={busy} />
+    <FeedbackNotice error={service || iface ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
     {selectedService && <div className="service-breadcrumb"><button onClick={() => { setSelectedServiceId(""); setSelectedModuleName(""); }}>服务目录</button><ChevronRight /><button onClick={() => setSelectedModuleName("")}>{selectedService.name}</button>{selectedModuleName && <><ChevronRight /><span>{selectedModuleName}</span></>}<small>{selectedService.base_url}</small></div>}
     {!selectedService && <section className="enterprise-grid service-directory">
       {catalog.services.map((row: any) => <article className="enterprise-card service-directory-card" key={row.id}>
@@ -198,6 +204,11 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
 
 function KnowledgePage({ api, me }: { api: Api; me: Actor }) {
   const [documents, setDocuments] = useState<any[]>([]);
+  const [documentSearchInput, setDocumentSearchInput] = useState("");
+  const [documentSearch, setDocumentSearch] = useState("");
+  const [documentStatusFilter, setDocumentStatusFilter] = useState("");
+  const [documentScopeFilter, setDocumentScopeFilter] = useState("");
+  const [documentPage, setDocumentPage] = useState(1);
   const [section, setSection] = useState<"search" | "import">("search");
   const [file, setFile] = useState<File>();
   const [title, setTitle] = useState("");
@@ -206,7 +217,7 @@ function KnowledgePage({ api, me }: { api: Api; me: Actor }) {
   const [query, setQuery] = useState("客户订单和毛利如何统计？");
   const [result, setResult] = useState<any>({ items: [] });
   const [preview, setPreview] = useState<any>();
-  const { error, notice, busy, run, setError } = useFeedback();
+  const { error, errorDetail, notice, busy, run, setError } = useFeedback();
   const { confirmation, confirmAction, closeConfirmation } = useConfirmation(run);
   const load = async () => setDocuments(await api("rag/documents"));
   useEffect(() => { void load().catch(e => setError(e)); }, []);
@@ -214,12 +225,29 @@ function KnowledgePage({ api, me }: { api: Api; me: Actor }) {
   const admin = me.rights.includes("catalog");
   const selectedCapability = me.capabilities.find(cap => cap.code === scope);
   const scopeName = (code: string) => scopeLabel(me, code);
+  const documentScopes = [...new Set(documents.map(doc => doc.scope).filter(Boolean))];
+  const filteredDocuments = documents.filter(doc => {
+    const haystack = `${doc.title || ""} ${doc.fileName || ""} ${doc.embeddingModel || ""} ${scopeName(doc.scope)}`.toLowerCase();
+    return (!documentSearch || haystack.includes(documentSearch.trim().toLowerCase())) && (!documentStatusFilter || doc.status === documentStatusFilter) && (!documentScopeFilter || doc.scope === documentScopeFilter);
+  });
+  const documentPageSize = 12;
+  const documentPageCount = Math.max(1, Math.ceil(filteredDocuments.length / documentPageSize));
+  const currentDocumentPage = Math.min(documentPage, documentPageCount);
+  const visibleDocuments = filteredDocuments.slice((currentDocumentPage - 1) * documentPageSize, currentDocumentPage * documentPageSize);
+  const resetDocumentFilters = () => {
+    setDocumentSearchInput("");
+    setDocumentSearch("");
+    setDocumentStatusFilter("");
+    setDocumentScopeFilter("");
+    setDocumentPage(1);
+  };
+
   return <div className="enterprise-page">
     <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="知识库工作区">
       <button role="tab" tabIndex={section === "search" ? 0 : -1} aria-selected={section === "search"} className={section === "search" ? "active" : ""} onClick={() => setSection("search")}><Search />知识检索</button>
       {admin && <button role="tab" tabIndex={section === "import" ? 0 : -1} aria-selected={section === "import"} className={section === "import" ? "active" : ""} onClick={() => setSection("import")}><Upload />文档导入与管理 <span>{documents.length}</span></button>}
     </div>
-    <FeedbackNotice error={error} notice={notice} busy={busy} />
+    <FeedbackNotice error={error} errorDetail={errorDetail} notice={notice} busy={busy} />
     {admin && section === "import" && <section className="upload-panel"><div><span className="eyebrow">文档导入</span><h3>导入企业文档</h3><p>支持 TXT、Markdown、HTML、JSON、CSV、PDF、DOCX；Embedding 在基础组件中配置。</p></div>
       <div className="form-grid"><label>知识标题<input value={title} onChange={e => setTitle(e.target.value)} placeholder={file?.name || "例如：客户经营统计口径"} /></label><label className="permission-field">知识访问范围<div className="permission-control"><ShieldCheck /><select aria-label="知识访问范围" title={selectedCapability?.code} value={scope} onChange={e => setScope(e.target.value)}>{me.capabilities.map(cap => <option key={cap.code} value={cap.code}>{cap.name}</option>)}</select></div><small className="permission-help">仅具有“{selectedCapability?.name || "未分配权限"}”权限的员工可以检索和使用这份文档。</small></label></div>
       <div className="form-grid"><div className="chunk-policy"><strong>智能混合切分</strong><small>标题、段落和句子边界优先，单块最长约 900 字符，相邻块保留 150 字符重叠上下文。</small></div><label>文档文件<input type="file" accept=".txt,.md,.markdown,.html,.htm,.json,.csv,.log,.pdf,.docx" onChange={e => setFile(e.target.files?.[0])} /></label></div>
@@ -230,9 +258,12 @@ function KnowledgePage({ api, me }: { api: Api; me: Actor }) {
       {section === "search" && !result.items.length && <Empty title="输入问题，检索权限内知识">系统会自动完成权限校验、向量匹配和精排。</Empty>}
       {section === "search" && result.items.map((item: any) => <article className="enterprise-card" key={`${item.document_id}-${item.seq}`}><div className="entity-head"><span className="entity-icon"><FileText /></span><div><strong>{item.title}</strong><small>知识块 #{item.seq + 1} · 相关度 {item.score}%</small></div><span className="scope-chip">{scopeName(item.scope)}</span></div><p>{item.content}</p></article>)}
     </section>}
-    {section === "import" && <section className="enterprise-grid">
-      {documents.map((doc: any) => <article className="enterprise-card" key={doc.id}><div className="entity-head"><span className="entity-icon"><FileText /></span><div><strong>{doc.title}</strong><small>{doc.fileName} · {doc.chunkCount} 块 · {doc.embeddingModel}</small></div><span className={"badge " + (doc.status === "ready" ? "green" : doc.status === "failed" ? "red" : "amber")}>{label(doc.status)}</span></div><div className="entity-meta"><span>{doc.splitMethod === "hybrid" ? "智能混合切分" : doc.splitMethod === "fixed" ? "固定长度（兼容）" : "语义切分（兼容）"}</span><span>{scopeName(doc.scope)}</span><span>版本 {doc.revision} · {fmt(doc.created)}</span></div>{doc.error && <p role="alert">{doc.error}</p>}{admin && doc.status !== "revoked" && <div className="entity-actions"><button className="danger" onClick={() => confirmAction("撤销文档发布", "撤销后，该文档及其分块将不再出现在助手和知识搜索结果中，历史审计记录仍会保留。", async () => { await api("rag/documents/delete", { id: doc.id }); await load(); })}><Trash2 />撤销发布</button></div>}<button className="document-preview-button" aria-label={`预览文档 ${doc.title}`} title="预览完整文档" onClick={() => previewDocument(doc)}><Eye /></button></article>)}
+    {section === "import" && <section className="document-query-panel"><form onSubmit={event => { event.preventDefault(); setDocumentSearch(documentSearchInput.trim()); setDocumentPage(1); }}><div className="document-query-head"><span><Search /><strong>文档查询</strong></span><small>{filteredDocuments.length} / {documents.length} 份文档</small></div><div className="document-query-grid"><label>文档关键词<div className="search-line"><input value={documentSearchInput} onChange={event => { setDocumentSearchInput(event.target.value); setDocumentPage(1); }} placeholder="输入标题、文件名、向量模型或权限名称" /><button className="primary" type="submit"><Search />查询文档</button></div></label><label>发布状态<select value={documentStatusFilter} onChange={event => { setDocumentStatusFilter(event.target.value); setDocumentPage(1); }}><option value="">全部状态</option><option value="ready">可检索</option><option value="processing">处理中</option><option value="failed">失败</option><option value="revoked">已撤销</option></select></label><label>访问范围<select value={documentScopeFilter} onChange={event => { setDocumentScopeFilter(event.target.value); setDocumentPage(1); }}><option value="">全部范围</option>{documentScopes.map(code => <option key={code} value={code}>{scopeName(code)}</option>)}</select></label><button type="button" onClick={resetDocumentFilters}>重置筛选</button></div></form></section>}
+    {section === "import" && <section className="enterprise-grid document-list">
+      {visibleDocuments.map((doc: any) => <article className="enterprise-card" key={doc.id}><div className="entity-head"><span className="entity-icon"><FileText /></span><div><strong>{doc.title}</strong><small>{doc.fileName} · {doc.chunkCount} 块 · {doc.embeddingModel}</small></div><span className={"badge " + (doc.status === "ready" ? "green" : doc.status === "failed" ? "red" : "amber")}>{label(doc.status)}</span></div><div className="entity-meta"><span>{doc.splitMethod === "hybrid" ? "智能混合切分" : doc.splitMethod === "fixed" ? "固定长度（兼容）" : "语义切分（兼容）"}</span><span>{scopeName(doc.scope)}</span><span>版本 {doc.revision} · {fmt(doc.created)}</span></div>{doc.error && <p role="alert">{doc.error}</p>}{admin && doc.status !== "revoked" && <div className="entity-actions"><button className="danger" onClick={() => confirmAction("撤销文档发布", "撤销后，该文档及其分块将不再出现在助手和知识搜索结果中，历史审计记录仍会保留。", async () => { await api("rag/documents/delete", { id: doc.id }); await load(); })}><Trash2 />撤销发布</button></div>}<button className="document-preview-button" aria-label={`预览文档 ${doc.title}`} title="预览完整文档" onClick={() => previewDocument(doc)}><Eye /></button></article>)}
+      {!visibleDocuments.length && <Empty title="没有匹配的文档">调整关键词、发布状态或访问范围后重新查询。</Empty>}
     </section>}
+    {section === "import" && filteredDocuments.length > 0 && <div className="run-pagination document-pagination" aria-label="文档分页"><button disabled={currentDocumentPage <= 1} onClick={() => setDocumentPage(currentDocumentPage - 1)}><ChevronLeft />上一页</button><span>每页 {documentPageSize} 份 · 第 {currentDocumentPage} / {documentPageCount} 页 · 共 {filteredDocuments.length} 份</span><button disabled={currentDocumentPage >= documentPageCount} onClick={() => setDocumentPage(currentDocumentPage + 1)}>下一页<ChevronRight /></button></div>}
     {preview && <Modal title={`${preview.title} · 文档预览`} side close={() => setPreview(undefined)}><div className="document-preview-modal"><div className="document-preview-meta"><span><FileText />{preview.fileName}</span><small>{scopeName(preview.scope)} · {preview.status}</small></div>{preview.reconstructed ? <p className="document-preview-note">当前内容按知识分块顺序重组，可能与原始文件的换行和分块边界不同。</p> : <p className="document-preview-note">{preview.contentSource === "upload" ? "展示原始上传文本内容。" : "展示旧知识库保存的完整文本内容。"} PDF、DOCX 等格式展示的是解析后的文本。</p>}<pre className="document-preview-content">{preview.content}</pre></div></Modal>}
     {confirmation && <Confirm data={confirmation} finish={ok => { closeConfirmation(); if (ok) void confirmation.resolve(ok); }} />}
   </div>;
@@ -243,18 +274,26 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
   const [catalog, setCatalog] = useState<any>({ interfaces: [] });
   const [runs, setRuns] = useState<any[]>([]);
   const [apps, setApps] = useState<any[]>([]);
-  const [section, setSection] = useState<"launch" | "tasks" | "agents" | "apps">("tasks");
+  const [section, setSection] = useState<"launch" | "tasks" | "flow" | "agents" | "apps">("tasks");
   const [editor, setEditor] = useState<any>();
   const [goal, setGoal] = useState("查询中兴公司客户订单、出货和毛利并汇总");
   const [selectedRunId, setSelectedRunId] = useState("");
   const [filter, setFilter] = useState("");
   const [stateFilter, setStateFilter] = useState("");
   const [page, setPage] = useState(1);
-  const { error, notice, busy, run, setError } = useFeedback();
+  const [flowFilter, setFlowFilter] = useState("");
+  const [flowStateFilter, setFlowStateFilter] = useState("");
+  const [flowLimit, setFlowLimit] = useState(20);
+  const [flowFocusRunId, setFlowFocusRunId] = useState("");
+  const [activeFlowId, setActiveFlowId] = useState("");
+  const loadSeq = useRef(0);
+  const { error, errorDetail, notice, busy, run, setError } = useFeedback();
   const { confirmation, confirmAction, closeConfirmation } = useConfirmation(run);
   const admin = me.rights.includes("catalog");
   const load = async () => {
+    const requestId = ++loadSeq.current;
     const [agentRows, runRows, interfaceRows, appRows] = await Promise.all([api("agents"), api("orchestrations"), api("integration/catalog"), admin ? api("orchestration/apps") : Promise.resolve([])]);
+    if (requestId !== loadSeq.current) return;
     setAgents(agentRows);
     setRuns(runRows);
     setCatalog(interfaceRows);
@@ -274,15 +313,30 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
   const selectedRun = runs.find(item => item.id === selectedRunId) || visibleRuns[0];
   const interfaceName = (id: string) => catalog.interfaces.find((item: any) => item.id === id)?.name || "历史接口（已移除）";
   const agentName = (id: string) => agents.find(agent => agent.id === id)?.name || id;
+  const flowSource = flowFocusRunId ? [...runs].sort((left, right) => Number(right.id === flowFocusRunId) - Number(left.id === flowFocusRunId)) : runs;
+  const flowRuns = flowSource.filter(item => (!flowFilter || item.goal.toLowerCase().includes(flowFilter.toLowerCase()) || item.id.includes(flowFilter)) && (!flowStateFilter || item.state === flowStateFilter)).slice(0, flowLimit);
+  const flowGroups = buildAgentFlowGroups(flowRuns);
+  const flowGroupIds = flowGroups.map(group => group.id).join("|");
+  useEffect(() => {
+    if (!flowGroups.some(group => group.id === activeFlowId)) setActiveFlowId(flowGroups[0]?.id || "");
+  }, [flowGroupIds, activeFlowId]);
+  const activeFlow = flowGroups.find(group => group.id === activeFlowId) || flowGroups[0];
+  const runGoals = Object.fromEntries(flowRuns.map(item => [item.id, item.goal]));
+  const openRun = (runId: string) => {
+    setSelectedRunId(runId);
+    setFlowFocusRunId("");
+    setSection("tasks");
+  };
   return <div className="enterprise-page">
     <PageActions action={section === "agents" && admin ? <button onClick={() => setEditor({ id: "", name: "", role: "executor", providerId: "", model: "", scopes: ["sales.customer_month"], status: "active" })}><Plus />注册 Agent</button> : undefined} />
     <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="Agent 工作区">
       <button role="tab" tabIndex={section === "launch" ? 0 : -1} aria-selected={section === "launch"} className={section === "launch" ? "active" : ""} onClick={() => setSection("launch")}><Play />下发任务</button>
       <button role="tab" tabIndex={section === "tasks" ? 0 : -1} aria-selected={section === "tasks"} className={section === "tasks" ? "active" : ""} onClick={() => setSection("tasks")}><ListChecks />任务记录</button>
+      <button role="tab" tabIndex={section === "flow" ? 0 : -1} aria-selected={section === "flow"} className={section === "flow" ? "active" : ""} onClick={() => setSection("flow")}><Network />Agent 图编排</button>
       <button role="tab" tabIndex={section === "agents" ? 0 : -1} aria-selected={section === "agents"} className={section === "agents" ? "active" : ""} onClick={() => setSection("agents")}><Bot />Agent 管理 <span>{agents.length}</span></button>
       {admin && <button role="tab" tabIndex={section === "apps" ? 0 : -1} aria-selected={section === "apps"} className={section === "apps" ? "active" : ""} onClick={() => setSection("apps")}><ListChecks />编排应用 <span>{apps.length}</span></button>}
     </div>
-    <FeedbackNotice error={editor ? "" : error} notice={notice} busy={busy} />
+    <FeedbackNotice error={editor ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
     {section === "launch" && <section className="task-launcher"><label>任务目标<textarea rows={3} value={goal} onChange={e => setGoal(e.target.value)} /></label><button className="primary" onClick={() => run(async () => { const queued = await api("orchestrations", { goal }); const planned = await waitForResource(api, "runs/" + queued.planningRunId); if (!planned.result?.orchestrationId) throw Error(planned.result?.answer || "当前权限内没有可执行步骤"); setSelectedRunId(planned.result.orchestrationId); setSection("tasks"); await load(); })}><Play />自动规划并执行</button></section>}
     {section === "tasks" && <>
       <div className="run-filters">
@@ -291,28 +345,48 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
         <span>{filteredRuns.length} 条记录</span>
       </div>
       <section className="run-browser">
-        <aside className="run-history" aria-label="任务记录">
+        <div className="run-history" aria-label="任务记录">
           {visibleRuns.map(item => <button key={item.id} className={"run-history-item " + (selectedRun?.id === item.id ? "active" : "")} onClick={() => setSelectedRunId(item.id)}>
             <span className="run-history-top"><strong>{item.goal}</strong><span className={"badge " + (item.state === "COMPLETED" ? "green" : item.state === "FAILED" ? "red" : "amber")}>{label(item.state)}</span></span>
             <small><Clock3 />{fmt(item.created)} · #{item.id.slice(0, 8)}</small>
           </button>)}
           {!visibleRuns.length && <Empty title="没有匹配的任务">调整筛选条件，或下发一个新任务。</Empty>}
           <div className="run-pagination"><button disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft />上一页</button><span>{currentPage} / {pageCount}</span><button disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页<ChevronRight /></button></div>
-        </aside>
+        </div>
         <article className="run-detail">
           {selectedRun ? <>
             <div className="run-detail-head"><div><span className="eyebrow">任务详情</span><h3>{selectedRun.goal}</h3><small title={selectedRun.id}>任务 #{selectedRun.id.slice(0, 8)} · {fmt(selectedRun.created)}</small></div><span className={"badge " + (selectedRun.state === "COMPLETED" ? "green" : "amber")}>{label(selectedRun.state)}</span></div>
             <p className="run-answer">{selectedRun.answer}</p>
             <div className="run-summary"><div><small>任务步骤</small><strong>{selectedRun.steps.length}</strong></div><div><small>成功步骤</small><strong>{selectedRun.steps.filter((step: any) => step.state === "SUCCEEDED").length}</strong></div><div><small>预检／异常</small><strong>{selectedRun.steps.filter((step: any) => step.state !== "SUCCEEDED").length}</strong></div></div>
+            <div className="run-detail-views"><button onClick={() => { setFlowFilter(""); setFlowStateFilter(""); setFlowFocusRunId(selectedRun.id); setSection("flow"); }}><Network />查看 Agent 协作图</button></div>
             <section className="step-section"><div className="step-section-head"><h4>执行时间线</h4><small>展开单步可查看输入输出</small></div><div className="step-timeline">
-              {selectedRun.steps.map((step: any) => <details key={step.id} className="step-item"><summary><span className="step-index">{step.seq + 1}</span><div><strong>{interfaceName(step.interface_id)}</strong><small>{agentName(step.agent_id)}</small></div><span className={"badge " + (step.state === "SUCCEEDED" ? "green" : "amber")}>{step.state === "SUCCEEDED" ? "已完成" : label(step.state)}</span></summary><div className="step-technical">接口编码 <code>{step.interface_id}</code></div><pre>{pretty(step.output || step.error)}</pre></details>)}
+              {selectedRun.steps.map((step: any) => <details key={step.id} data-step-seq={step.seq} className="step-item"><summary><span className="step-index">{step.seq + 1}</span><div><strong>{interfaceName(step.interface_id)}</strong><small>{agentName(step.agent_id)}</small></div><span className={"badge " + (step.state === "SUCCEEDED" ? "green" : "amber")}>{step.state === "SUCCEEDED" ? "已完成" : label(step.state)}</span></summary><div className="step-technical">接口编码 <code>{step.interface_id}</code></div><pre>{pretty(step.output || step.error)}</pre></details>)}
             </div></section>
             {Object.keys(selectedRun.shared_state || {}).length > 0 && <details className="shared-state"><summary>查看共享状态与汇总结果</summary><pre>{pretty(selectedRun.shared_state)}</pre></details>}
           </> : <Empty title="选择一个任务">从左侧任务记录中选择一项查看执行时间线和证据。</Empty>}
         </article>
       </section>
     </>}
-    {section === "apps" && <section className="enterprise-grid">{apps.map(app => <article className="enterprise-card role-card" key={app.id}><div className="entity-head"><span className="entity-icon"><ListChecks /></span><div><strong>{app.name}</strong><small>{app.serviceName} · {app.coordinatorName}</small></div><span className="badge green">{label(app.status)}</span></div><p>{app.description}</p><div className="entity-meta"><span>{app.steps.length} 个编排步骤</span><span>{app.permissionScopes.length} 项权限</span></div><PermissionOverview row={{ ...app, scopes: app.permissionScopes || [], denied: [] }} me={me} catalog={catalog} />{!!app.steps.length && <details><summary>查看编排步骤</summary><div className="step-timeline">{app.steps.map((step: any, index: number) => <div className="step-item" key={`${step.interfaceId}-${index}`}><div className="step-item summary"><span className="step-index">{index + 1}</span><div><strong>{interfaceName(step.interfaceId)}</strong><small>{agentName(step.agentId)}</small></div></div></div>)}</div></details>}</article>)}</section>}
+    {section === "flow" && <section className="agent-flow-workspace">
+      <div className="run-filters">
+        <label>筛选聚合任务<input value={flowFilter} onChange={e => setFlowFilter(e.target.value)} placeholder="输入任务目标或编号" /></label>
+        <label>任务状态<select value={flowStateFilter} onChange={e => setFlowStateFilter(e.target.value)}><option value="">全部状态</option><option value="COMPLETED">已完成</option><option value="PARTIAL">部分完成</option><option value="FAILED">失败</option><option value="RUNNING">执行中</option></select></label>
+        <label>聚合数量<select value={flowLimit} onChange={e => setFlowLimit(Number(e.target.value))}><option value={10}>最近 10 个任务</option><option value={20}>最近 20 个任务</option><option value={50}>最近 50 个任务</option></select></label>
+        <span>{flowRuns.length} 个任务 · {flowGroups.length} 条流程</span>
+      </div>
+      <div className="agent-flow-workspace-note"><Network /><div><strong>跨任务 Agent 协作图</strong><small>左侧选择独立流程，右侧查看画布；点击节点在旁侧显示悬浮说明。</small></div></div>
+      <div className="agent-flow-workspace-main">
+        <div className="agent-flow-directory">
+          <div className="agent-flow-directory-head"><strong>图编排目录</strong><span>{flowGroups.length} 条流程</span></div>
+          <div className="agent-flow-process-tabs" role="list" aria-label="图编排目录">{flowGroups.map(group => <button role="option" aria-selected={activeFlow?.id === group.id} className={"agent-flow-process-tab " + (activeFlow?.id === group.id ? "active" : "")} key={group.id} onClick={() => setActiveFlowId(group.id)}><span><strong>{group.title}</strong><small>{group.taskCount} 个任务 · {group.agentCount} 个 Agent · {group.callCount} 次调用</small></span><span className={"badge " + (group.state === "SUCCEEDED" ? "green" : group.state === "FAILED" ? "red" : "amber")}>{label(group.state)}</span></button>)}</div>
+        </div>
+        <div className="agent-flow-canvas-panel">
+          {activeFlow && <div className="agent-flow-active-summary"><div><span>当前流程</span><strong>{activeFlow.title}</strong></div><span>{activeFlow.taskCount} 个任务 · {activeFlow.agentCount} 个 Agent · {activeFlow.callCount} 次调用</span></div>}
+          {activeFlow && <AgentFlowCanvas key={activeFlow.id} graph={activeFlow.graph} onOpenRun={openRun} runGoals={runGoals} />}
+        </div>
+      </div>
+    </section>}
+    {section === "apps" && <section className="enterprise-grid">{apps.map(app => <article className="enterprise-card role-card" key={app.id}><div className="entity-head"><span className="entity-icon"><ListChecks /></span><div><strong>{app.name}</strong><small>{app.serviceName} · {app.coordinatorName}</small></div><span className="badge green">{label(app.status)}</span></div><p>{app.description}</p><div className="entity-meta"><span>{app.steps.length} 个编排步骤</span><span>{app.permissionScopes.length} 项权限</span></div><PermissionOverview row={{ ...app, scopes: app.permissionScopes || [], denied: [] }} me={me} catalog={catalog} />{!!app.steps.length && <details><summary>查看编排步骤</summary><div className="step-timeline">{app.steps.map((step: any, index: number) => <div className="step-item" key={step.interfaceId + "-" + index}><div className="step-item summary"><span className="step-index">{index + 1}</span><div><strong>{interfaceName(step.interfaceId)}</strong><small>{agentName(step.agentId)}</small></div></div></div>)}</div></details>}{!!app.agentGraph?.nodes?.length && <details className="app-agent-graph"><summary>查看 Agent 图编排</summary><AgentFlowCanvas graph={app.agentGraph} /></details>}</article>)}</section>}
     {section === "agents" && <section className="enterprise-grid">{agents.map(agent => <article className="enterprise-card role-card" key={agent.id}><div className="entity-head"><span className="entity-icon"><Bot /></span><div><strong>{agent.name}</strong><small>{agentRoleLabel(agent.role)} · {agent.model || "默认模型"}</small></div><span className="badge green">{label(agent.status)}</span></div><PermissionOverview row={{ ...agent, denied: [] }} me={me} catalog={catalog} />{admin && <div className="entity-actions"><button onClick={() => setEditor(agent)}>编辑</button><button className="danger" onClick={() => confirmAction("删除 Agent", "删除后，该 Agent 将不再参与新的任务编排，已有任务记录和证据不受影响。", async () => { await api("agents/delete", { id: agent.id }); await load(); })}>删除</button></div>}</article>)}</section>}
     {editor && <Modal title={editor.id ? "编辑 Agent" : "注册 Agent"} close={() => setEditor(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("agents/save", editor); setEditor(undefined); await load(); }); }}><label>Agent 名称<input required value={editor.name} onChange={e => setEditor({ ...editor, name: e.target.value })} /></label><div className="form-grid"><label>角色<input required value={editor.role} onChange={e => setEditor({ ...editor, role: e.target.value })} placeholder="coordinator / executor / summarizer" /></label><label>状态<select value={editor.status} onChange={e => setEditor({ ...editor, status: e.target.value })}><option value="active">启用</option><option value="disabled">停用</option></select></label></div><div className="form-grid"><label>模型供应商 ID<input value={editor.providerId} onChange={e => setEditor({ ...editor, providerId: e.target.value })} placeholder="留空使用系统默认" /></label><label>模型名称<input value={editor.model} onChange={e => setEditor({ ...editor, model: e.target.value })} placeholder="留空使用供应商默认模型" /></label></div><label>接口权限范围（逗号分隔）<input value={editor.scopes.join(", ")} onChange={e => setEditor({ ...editor, scopes: csv(e.target.value) })} /><small className="permission-help">列表中会按中文业务名称展示权限范围。</small></label><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setEditor(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存 Agent"}</button></div></form></Modal>}
     {confirmation && <Confirm data={confirmation} finish={ok => { closeConfirmation(); if (ok) void confirmation.resolve(ok); }} />}
@@ -359,7 +433,7 @@ function OrgPage({ api, me }: { api: Api; me: Actor }) {
   const [section, setSection] = useState<"roles" | "members" | "changes">("roles");
   const [role, setRole] = useState<any>();
   const [assignment, setAssignment] = useState<any>({ subject: "sales", department: me.department, roleId: "" });
-  const { error, notice, busy, run, setError } = useFeedback();
+  const { error, errorDetail, notice, busy, run, setError } = useFeedback();
   const { confirmation, confirmAction, closeConfirmation } = useConfirmation(run);
   const load = async () => {
     const [roleData, changeRows] = await Promise.all([api("org/roles"), api("org/changes")]);
@@ -384,7 +458,7 @@ function OrgPage({ api, me }: { api: Api; me: Actor }) {
       <button role="tab" tabIndex={section === "members" ? 0 : -1} aria-selected={section === "members"} className={section === "members" ? "active" : ""} onClick={() => setSection("members")}>成员授权 <span>{data.assignments.length}</span></button>
       <button role="tab" tabIndex={section === "changes" ? 0 : -1} aria-selected={section === "changes"} className={section === "changes" ? "active" : ""} onClick={() => setSection("changes")}><Clock3 />变更记录 <span>{changes.length}</span></button>
     </div>
-    <FeedbackNotice error={role ? "" : error} notice={notice} busy={busy} />
+    <FeedbackNotice error={role ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
     {section === "roles" && <section className="enterprise-grid">{data.roles.map((row: any) => <article className="enterprise-card role-card" key={row.id}><div className="entity-head"><span className="entity-icon"><Building2 /></span><div><strong>{row.name}</strong><small title={row.id}>角色层级 {row.level}{row.parent_id ? ` · 继承 ${data.roles.find((parent: any) => parent.id === row.parent_id)?.name || row.parent_id}` : " · 基础角色"}</small></div><span className="badge green">{label(row.status)}</span></div><PermissionOverview row={row} me={me} catalog={catalog} /><div className="entity-actions"><button onClick={() => setRole({ ...row, parentId: row.parent_id || "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除角色", "仅当没有成员或其他角色引用时才允许删除。相关授权版本会同步更新。", async () => { await api("org/roles/delete", { id: row.id }); await load(); })}>删除</button></div></article>)}</section>}
     {section === "members" && <>
       <div className="model-security-note"><ShieldCheck /><span>部门负责人只能调整本部门成员，且只能授予自身被允许委派的权限。</span></div>
@@ -401,7 +475,7 @@ function MiddlewarePage({ api }: { api: Api }) {
   const [items, setItems] = useState<any[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [editor, setEditor] = useState<any>();
-  const { error, notice, busy, run, setError } = useFeedback();
+  const { error, errorDetail, notice, busy, run, setError } = useFeedback();
   const { confirmation, confirmAction, closeConfirmation } = useConfirmation(run);
   const load = async () => {
     try { setItems(await api("middleware")); }
@@ -417,7 +491,7 @@ function MiddlewarePage({ api }: { api: Api }) {
   useEffect(() => { void load().catch(e => setError(e)); }, []);
   return <div className="enterprise-page">
     <PageActions action={items.length ? <button onClick={newEditor}><Plus />新增配置</button> : undefined} />
-    <FeedbackNotice error={editor ? "" : error} notice={notice} busy={busy} />
+    <FeedbackNotice error={editor ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
     <section className="enterprise-grid">{items.map(row => <article className="enterprise-card" key={row.id}><div className="entity-head"><span className="entity-icon">{row.kind === "embedding" ? <BrainCircuit /> : <Database />}</span><div><strong>{middlewareKindLabel(row.kind)} · {row.provider}</strong><small>{row.url}{row.model && ` · ${row.model}`}</small></div><span className={"badge " + (row.enabled ? "green" : "grey")}>{row.enabled ? "已启用" : "已停用"}</span></div><div className="entity-meta"><span>{row.health === "ready" ? "连接正常" : row.health === "error" ? "连接失败" : row.health === "configured" ? "配置校验通过" : row.health === "unknown" ? "尚未测试" : row.health}</span><span>{row.secretConfigured ? "密钥已加密" : "无密钥"}</span><span>{fmt(row.updated)}</span></div><div className="entity-actions"><button onClick={() => run(async () => { const result = await api("middleware/test", { id: row.id }); if (!result.healthy) throw Error("连接或响应校验失败"); await load(); })}><Activity />测试连接</button><button onClick={() => setEditor({ ...row, secret: "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除组件配置", "删除后，该组件配置及其密钥引用将被移除，相关业务功能可能无法继续使用。", async () => { await api("middleware/delete", { id: row.id }); await load(); })}>删除</button></div></article>)}</section>
     {initialLoading && <LoadingPanel text="正在加载组件配置…" />}
     {!initialLoading && !items.length && <Empty title="尚未配置基础组件">可配置常见基础组件，也可自定义 Elasticsearch、Kafka、ClickHouse 等其他组件。<br /><button className="primary" onClick={newEditor}><Plus />新增配置</button></Empty>}
@@ -429,7 +503,7 @@ function SetupPage({ api, navigate }: { api: Api; navigate: (tab: string) => voi
   const [data, setData] = useState<any>({ steps: [], ready: false, completed: false });
   const [initialLoading, setInitialLoading] = useState(true);
   const [selectedStepId, setSelectedStepId] = useState("");
-  const { error, notice, busy, run, setError } = useFeedback();
+  const { error, errorDetail, notice, busy, run, setError } = useFeedback();
   const load = async () => {
     try { setData(await api("setup")); }
     finally { setInitialLoading(false); }
@@ -451,7 +525,7 @@ function SetupPage({ api, navigate }: { api: Api; navigate: (tab: string) => voi
   ][index] || "完成当前阶段的配置并继续检查依赖。";
   const stepIcon = (index: number) => [<Building2 />, <ShieldCheck />, <Network />, <Boxes />, <Play />][index] || <ListChecks />;
   return <div className="enterprise-page setup-page">
-    <FeedbackNotice error={error} notice={notice} busy={busy} />
+    <FeedbackNotice error={error} errorDetail={errorDetail} notice={notice} busy={busy} />
     {initialLoading && <LoadingPanel text="正在检查接入依赖…" />}
     {!initialLoading && <>
       <section className="setup-flow-summary" aria-label="接入进度">

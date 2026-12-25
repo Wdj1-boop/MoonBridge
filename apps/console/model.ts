@@ -206,11 +206,11 @@ const titles: Record<string, string> = {
   operations: "变更申请",
   jobs: "预检任务",
   tickets: "人工办理",
-  LOGIN_REQUIRED: "请先登录",
-  RATE_LIMITED: "操作过于频繁，请稍后重试",
-  STORE_UNAVAILABLE: "暂时无法连接数据库，请稍后重试",
+  LOGIN_REQUIRED: "登录状态已失效，请重新登录",
+  RATE_LIMITED: "当前操作过于频繁，请稍后重试",
+  STORE_UNAVAILABLE: "系统暂时无法保存或读取数据，请稍后重试；若持续出现请联系管理员",
   AMBIGUOUS_OR_MISSING: "未找到唯一匹配的业务对象，请核对编号",
-  NOT_FOUND: "记录不存在或不可见",
+  NOT_FOUND: "未找到该记录，可能已删除或不在当前权限范围内",
   SESSION_EXPIRED: "会话已过期，请重新登录",
   POLICY_CHANGED: "权限或写入策略已变化，请重新预检",
   CANARY_ACTIVE: "该能力已有灰度中的版本，请先转正或取消",
@@ -234,6 +234,26 @@ const titles: Record<string, string> = {
   PREVIEWED: "预检完成",
   PREVIEW_REQUIRED: "需要预检",
   ORCHESTRATE_REQUIRED: "待编排",
+  ORCHESTRATION_REQUIRED: "待编排",
+  CLARIFICATION_REQUIRED: "需要补充信息",
+  EVIDENCE_INSUFFICIENT: "证据不足",
+  UNSUPPORTED: "暂不支持",
+  CAPABILITY_OR_INPUT_REQUIRED: "缺少可执行的接口能力或必要参数，请补充信息后重试",
+  PLANNING_RUN_INVALID: "任务计划标识无效，请重新发送问题",
+  PLANNING_RUN_NOT_READY: "任务计划尚未完成，请稍后重试",
+  PLANNING_RUN_MISMATCH: "任务计划与当前问题不一致，请重新发送",
+  INTENT_MODEL_INVALID: "模型返回的意图格式无效，已切换为本地规则",
+  INTENT_CAPABILITY_DENIED: "意图包含未授权能力，已阻止执行",
+  INTENT_THRESHOLD_INVALID: "阈值需满足：自动执行 ≥ 检索评估 ≥ 澄清，且均在 0 至 100 之间",
+  INTENT_SUBTASK_LIMIT: "子任务数量只能设置为 1 至 3",
+  INTENT_CONFIRMATION_NOT_REQUIRED: "该轮次无需澄清确认，或已由其他请求处理",
+  FEEDBACK_OWNER_REQUIRED: "只能反馈当前账号自己的助手回答",
+  FEEDBACK_RATING_INVALID: "反馈评分无效",
+  FEEDBACK_CATEGORY_INVALID: "反馈分类无效",
+  FEEDBACK_COMMENT_INVALID: "反馈内容不能超过 1000 字，且不能包含控制字符",
+  EVALUATION_CASE_LIMIT: "每次评测需包含 1 至 50 条用例",
+  EVALUATION_INTENT_INVALID: "评测用例的期望意图无效",
+  EVALUATION_ROUTE_INVALID: "评测用例的期望路由无效",
   ANSWERED: "已回答",
   active: "启用",
   disabled: "停用",
@@ -266,7 +286,7 @@ const titles: Record<string, string> = {
   BLOCKED: "不支持该条件",
   NEEDS_INPUT: "请补全条件",
   UNSUPPORTED_FILTER: "存在不支持的筛选条件",
-  NOT_AUTHORIZED: "当前身份无此权限",
+  NOT_AUTHORIZED: "当前账号没有执行此操作的权限，请联系部门负责人调整授权",
   REVISION_CHANGED: "版本已变化，请刷新后重新核对",
   INVALID_IDENTITY: "请重新登录",
   INVALID_LOGIN: "账号或密码有误，请重新输入",
@@ -305,7 +325,7 @@ const titles: Record<string, string> = {
   REMOTE_WORKER_NOT_FOUND: "远程扫描 Worker 接口不存在",
   REMOTE_SNAPSHOT_INCOMPLETE: "项目快照不完整，请重新扫描",
   REMOTE_USERNAME_INVALID: "SSH 用户名格式不正确",
-  T100_SQLPLUS_DISABLED: "当前容器未启用 SQL*Plus 连接方式，请改用 T100 适配器或 WebService",
+  T100_SQLPLUS_DISABLED: "当前未启用 T100 数据库直连，请改用 T100 适配器或 WebService",
   T100_SCHEMA_INVALID: "T100 连接模式仅支持大写字母、数字和下划线",
   T100_CONNECTION_PARAMETER_INVALID: "T100 连接参数格式不正确，请检查用户名、密码、主机和端口",
   T100_CONNECTION_FAILED: "无法连接 T100 元数据服务，请检查地址和网络",
@@ -326,7 +346,7 @@ const titles: Record<string, string> = {
   REMOTE_REPOSITORY_INVALID: "Git SSH 仓库地址格式不正确",
   REMOTE_HOST_INVALID: "SSH 主机地址格式不正确",
   REMOTE_PORT_INVALID: "SSH 端口必须在 1 至 65535 之间",
-  SSH_PRIVATE_KEY_AND_HOST_REQUIRED: "远程扫描必须配置 SSH 私钥和 known_hosts",
+  SSH_PRIVATE_KEY_AND_HOST_REQUIRED: "请配置 SSH 私钥和主机指纹（known_hosts）后再扫描",
   LOCAL_SOURCE_DISABLED: "本地目录扫描仅在本地演示环境开放",
   REMOTE_PROJECT_EMPTY: "项目中没有找到可分析的接口或配置文件",
   REMOTE_SCAN_NOT_FOUND: "扫描任务不存在或不在当前部门",
@@ -335,12 +355,21 @@ const titles: Record<string, string> = {
   REMOTE_RESULT_NOT_FOUND: "远程扫描结果不存在或不在当前部门",
   REMOTE_RESULT_ACTION_INVALID: "扫描结果仅支持启用或停用操作",
   WRITE_PAUSED: "写入已暂停",
-  DRYRUN_PAUSED: "新的 Dry Run 已停止，请稍后再试或联系管理员",
-  TASKS_PAUSED: "新的查询与执行任务已停止，请稍后再试或联系管理员",
+  DRYRUN_PAUSED: "变更预检已暂停，请联系管理员确认后再试",
+  TASKS_PAUSED: "新的查询与执行任务已暂停，请稍后再试或联系管理员",
   CAPABILITY_PAUSED: "该能力的预检与提交已被停写，请联系管理员",
+  AGENT_OR_INTERFACE_DENIED: "当前 Agent 或接口未获得访问授权，请联系部门负责人或系统管理员",
+  ORCHESTRATION_NO_MATCH: "当前权限内没有可完成该任务的能力，请联系部门负责人配置接口和 Agent",
+  ORCHESTRATION_INVALID_STEP: "任务步骤配置不完整或已失效，请重新生成任务编排",
+  AGENT_FLOW_INVALID: "Agent 协作图生成失败，请重新生成任务编排",
+  AGENT_FLOW_AGENT_MISSING: "任务步骤缺少执行 Agent，请重新生成任务编排",
+  AGENT_FLOW_STEP_LINK_INVALID: "Agent 调用关系无效，请重新生成任务编排",
+  AGENT_FLOW_SNAPSHOT_MISMATCH: "Agent 图与任务步骤不一致，请刷新后重试；若持续出现请联系管理员",
+  INVALID_DATA: "提交的数据格式不正确，请检查后重试",
+  INVALID_SQL: "系统数据处理失败，请联系管理员",
   INVALID_CONTROL: "控制参数无效，请检查开关或能力编码",
   KEY_CONFLICT: "请求与已有操作冲突",
-  CONFLICT: "操作冲突，请刷新后重试",
+  CONFLICT: "当前数据已被其他操作更新，请刷新后重试",
   OUTBOX_QUERY_INVALID: "发件箱查询条件无效",
   OUTBOX_ALREADY_DELIVERED: "该事件已投递，无需重放",
   OUTBOX_NOT_DEAD: "该事件当前不是死信，无法重放",
@@ -354,7 +383,7 @@ const titles: Record<string, string> = {
   AUDIT_CHAIN_UNAVAILABLE: "审计链状态暂不可用，请稍后重试",
   AUDIT_CHAIN_HASH_FAILED: "审计链哈希计算失败",
   AUDIT_CHAIN_BATCH_INVALID: "审计链批次参数无效",
-  REQUEST_FAILED: "请求未完成，请稍后重试",
+  REQUEST_FAILED: "本次请求未完成，请检查网络后重试",
   SERVICE_URL_INVALID: "服务地址无效，请输入合法的 HTTPS 地址，本地演示可使用回环 HTTP 地址",
   SERVICE_AUTH_INVALID: "服务认证方式不受支持",
   SERVICE_IN_USE: "该服务仍包含接口，请先移除相关接口",
@@ -372,32 +401,32 @@ const titles: Record<string, string> = {
   MODEL_PROVIDER_NOT_FOUND: "模型供应商不存在或已被删除",
   MODEL_PROVIDER_UNAVAILABLE: "该模型供应商未启用，无法设为默认",
   MIDDLEWARE_URL_INVALID: "组件连接地址无效，请检查协议和主机",
-  MIDDLEWARE_TLS_REQUIRED: "远程组件连接必须使用 TLS 加密",
+  MIDDLEWARE_TLS_REQUIRED: "远程组件连接必须使用加密连接（TLS），请修改地址后重试",
   MIDDLEWARE_KIND_INVALID: "组件类型不受支持",
   MIDDLEWARE_SECRET_LIMIT: "组件密钥长度超出限制",
   ROLE_IN_USE: "该角色仍被成员或其他角色引用，无法删除",
   ROLE_PARENT_INVALID: "上级角色无效，请重新选择",
   ROLE_HIERARCHY_BROKEN: "角色继承关系不完整，请检查上级角色",
   ROLE_HIERARCHY_CYCLE: "角色继承关系存在循环，请重新设置上级角色",
-  UNEXPECTED_FIELDS: "请求包含不支持的字段，请刷新表单后重试",
-  INTERNAL: "服务内部错误，请稍后重试或联系管理员",
-  INTERNAL_ERROR: "服务内部错误，请稍后重试或联系管理员",
+  UNEXPECTED_FIELDS: "提交内容包含无效字段，请刷新表单后重新填写",
+  INTERNAL: "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员",
+  INTERNAL_ERROR: "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员",
   OAUTH_UNAVAILABLE: "企业身份认证服务暂不可用，请稍后重试",
   AUTH_JWKS_UNAVAILABLE: "企业身份认证服务暂不可用，请稍后重试",
   AUTH_CHANGED: "登录状态已变化，请重新登录",
-  MODEL_STREAM_BROKEN: "模型流式响应中断，请重试或联系管理员",
+  MODEL_STREAM_BROKEN: "模型回答连接中断，请重新发送；若持续出现请联系管理员",
   HISTORY_BACKEND_DOWN: "任务历史记录服务暂不可用，请稍后重试",
   MODEL_UNAVAILABLE: "模型服务暂不可用，请稍后重试",
   MODEL_RESPONSE: "模型返回内容无法解析，请重试",
-  MODEL_CONFIGURATION: "模型服务配置不完整，请联系管理员",
-  MODEL_UPSTREAM_STATUS: "模型服务返回异常状态，请稍后重试",
+  MODEL_CONFIGURATION: "模型服务配置不完整，请联系管理员检查默认模型和 API 密钥",
+  MODEL_UPSTREAM_STATUS: "模型服务暂时返回异常，请稍后重试；若持续出现请联系管理员",
   MODEL_UPSTREAM_LIMIT: "模型服务请求过于频繁，请稍后重试",
-  MODEL_BUDGET_EXCEEDED: "本月模型调用预算已用尽，已切换为本地能力或请稍后重试",
+  MODEL_BUDGET_EXCEEDED: "本月模型调用额度已用完，请联系管理员调整预算或使用本地能力",
   COST_CONFIG_INVALID: "模型成本治理配置无效，请联系管理员",
   AUDIT_QUERY_INVALID: "审计查询条件无效，请检查筛选内容（仅支持字母、数字和 . _ - @）",
-  SOURCE_UNAVAILABLE: "业务系统暂不可用，请稍后重试",
+  SOURCE_UNAVAILABLE: "业务系统暂时无法访问，请稍后重试；若持续出现请联系管理员",
   CONNECTOR_CONFIGURATION: "业务系统连接配置不完整，请联系管理员",
-  UPSTREAM_STATUS: "业务系统返回异常状态，请稍后重试",
+  UPSTREAM_STATUS: "业务系统返回异常，请稍后重试；若持续出现请联系管理员",
   UPSTREAM_LIMIT: "业务系统请求过于频繁，请稍后重试",
   METHOD_NOT_ALLOWED: "当前操作方式不受支持",
   REQUEST_TIMEOUT: "请求超时，请稍后重试",
@@ -424,11 +453,17 @@ export const errorDetail = (reason: unknown) => {
   if (typeof data.status === "number" && data.status > 0) parts.push(`HTTP ${data.status}`);
   return parts.join(" · ");
 };
-export const errorMessage = (reason: unknown) => {
+const unsafeUserMessage = (message: string) => /(password|passwd|secret|api[_-]?key|access[_-]?token|select\s+\w+|insert\s+into|update\s+\w+\s+set|delete\s+from|https?:\/\/|[A-Za-z]:\\|\/home\/|SQLSTATE|ORA-\d+|stack\s?trace|\bat\s+\w+\()/i.test(message);
+export const errorMessage = (reason: unknown): string => {
   if (reason instanceof SyntaxError) return "JSON 格式有误，请检查字段引号、逗号和括号";
   if (reason instanceof TypeError) return "请求失败或超时，请检查网络后重试";
+  if (reason && typeof reason === "object" && !(reason instanceof Error)) {
+    const candidate = (reason as Record<string, unknown>).message || (reason as Record<string, unknown>).code;
+    if (candidate) return errorMessage(String(candidate));
+  }
   const raw = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "操作失败，请检查后重试";
-  return errorLabel(raw || "操作失败，请检查后重试");
+  const friendly = errorLabel(raw || "操作失败，请检查后重试");
+  return friendly === raw && unsafeUserMessage(raw) ? "系统返回了无法识别的错误，请稍后重试或联系管理员" : friendly;
 };
 export const errorInfo = (reason: unknown): ErrorInfo => ({ message: errorMessage(reason), detail: errorDetail(reason) });
 export const fmt = (x: string) =>
@@ -453,6 +488,37 @@ export type ChatAttachment = {
   previewUrl?: string;
   truncated?: boolean;
 };
+export type AssistantIntent = {
+  schemaVersion?: string;
+  primaryIntent: string;
+  primaryLabel?: string;
+  confidence?: number;
+  confidencePercent?: number;
+  route?: string;
+  routeLabel?: string;
+  status?: string;
+  clarificationRequired?: boolean;
+  clarificationQuestion?: string;
+  plannerMode?: string;
+  degraded?: boolean;
+  answerability?: { status?: string; score?: number; gaps?: string[] };
+};
+export type AssistantSubtask = {
+  id?: string;
+  type: string;
+  label?: string;
+  text?: string;
+  content?: string;
+  status?: string;
+  runId?: string;
+  operationId?: string;
+  errorCode?: string;
+  needsKnowledge?: boolean;
+  needsRealtime?: boolean;
+  entities?: { type: string; value: string }[];
+  timeRange?: { text?: string; month?: string };
+  requestedMetrics?: string[];
+};
 export type AssistantMessage = {
   id: number;
   role: "user" | "assistant" | "system";
@@ -470,6 +536,11 @@ export type AssistantMessage = {
     run?: Item;
     operation?: Item;
     knowledge?: { id: string; title: string; content: string; scope: string }[];
+    turnId?: string;
+    intent?: AssistantIntent;
+    subtasks?: AssistantSubtask[];
+    answerability?: AssistantIntent["answerability"];
+    evidenceGaps?: string[];
   };
 };
 

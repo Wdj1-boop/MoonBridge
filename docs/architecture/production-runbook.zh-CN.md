@@ -4,20 +4,20 @@
 
 已实现并验证：权限与字段交集、持久化 Worker、只读恢复、outbox、写操作预检/审批/提交/对账、通用语义编排、HTTP Dry Run、OIDC、审计哈希链和运行指标。
 
-默认配置仍是演示。生产当前显式使用 `security.tenantMode=single` 和 `tenantId=default`，不支持的租户身份会被拒绝。高可用、KMS、备份恢复、渗透测试、容量和完整多租户迁移必须在目标环境另行验收，不能直接视为免验收 GA。
+本地启动器与演示账号仅用于回环开发环境。生产部署使用 `deploy/compose.yaml`、独立 PostgreSQL 数据库和企业身份域，并通过 `deploy/.env.example` 中的 `MB_*`、`PG*` 与 OIDC 变量完成配置。高可用、KMS、备份恢复、渗透测试、容量和完整多租户迁移必须在目标环境另行验收，不能直接视为免验收 GA。
 
 ## 启动前
 
-1. 使用 Node.js 24。
-2. 设置非默认 `MODEL_CONFIG_ENCRYPTION_KEY`。
-3. 设置不含 `Demo@12345` 的 `MOONBRIDGE_BOOTSTRAP`。
-4. 设置 `NODE_ENV=production` 和 `MOONBRIDGE_CONFIG=config/app.production.example.json`。
-5. 保持 `operations.enforcePreparedWrites=true`。
-6. 老系统使用 HTTPS origin；HTTP 写入配置独立 `connector.dryRun.path`。
+1. 按 `deploy/README.md` 构建 MoonBit API、Worker、控制台和 Remote Worker。
+2. 配置独立 PostgreSQL 17 数据库及受保护的 `PG*` 连接秘密。
+3. 设置非默认 `MB_MODEL_CONFIG_KEY`，或按运行手册使用 Vault 托管秘密。
+4. 配置企业 HTTPS/OIDC，禁用本地演示登录，不转发演示端口。
+5. 写入保持默认关闭；仅在连接器契约、审批和对账验证完成后设置 `MB_WRITE_CONTRACT=verified`。
+6. 外部业务系统使用 HTTPS origin，并按连接器契约配置独立的预览、提交和查证端点。
 
 ## OIDC
 
-在 `auth.oidc` 配置 `enabled=true`、`issuer`、`audience`、`jwksUrl`、`usernameClaim=preferred_username`、`tenantClaim=tenant_id`。当前支持 RS256。用户必须预先登记，JWT 不自动创建账号或权限；租户与身份版本声明必须和本地一致。
+OIDC 通过 `MB_ISSUER`、`MB_OIDC_JWKS_URL`、`MB_OIDC_AUDIENCE`、`MB_OIDC_SUBJECT_CLAIM` 等环境变量配置，机器客户端可使用 RFC 7662 introspection 或本地 RS256/JWKS 验证。用户必须预先登记，JWT 不自动创建账号或权限；租户、部门与身份版本必须和本地授权记录一致。
 
 原生 API 另提供可选的 OIDC Authorization Code + PKCE 交互登录编排：配置 `MB_OIDC_AUTHORIZE_URL`、`MB_OIDC_TOKEN_URL`、`MB_OIDC_LOGIN_CLIENT_ID`（可选 `MB_OIDC_LOGIN_CLIENT_SECRET`）、`MB_OIDC_ISSUER` 与 `MB_OIDC_JWKS_URL` 后，`GET /api/v1/auth/oidc/login?redirect=/` 发起登录、`GET /api/v1/auth/oidc/callback` 消费一次性 state 并签发 HttpOnly `mb_session` 会话 Cookie，`POST /api/v1/auth/oidc/logout` 撤销会话并清除 Cookie。state、nonce 与 PKCE verifier 保存在 `bridge.oidc_login_states`（迁移 `034`），会话仅以哈希保存于 `bridge.oidc_sessions`；授权/令牌/JWKS 端点必须 HTTPS 且经出站 DNS 校验与地址钉扎，配置不完整或越界使 API 启动失败 `OAUTH_CONFIG_INVALID`，未配置时端点返回 `OAUTH_LOGIN_DISABLED`。默认 Compose 仍由 oauth2-proxy 保护入口；切换原生会话前须允许 `/api/v1/auth/oidc/*` 公开访问并向 API 透传 Cookie，并在目标环境验证真实 IdP 登录与退出。
 配置秘密可由 Vault KV v2 在启动时引导：设置 `MB_VAULT_ADDR`、`MB_VAULT_TOKEN`（或 `MB_VAULT_TOKEN_FILE`）与 `MB_VAULT_SECRET_PATH` 后，API/Worker 启动校验前读取一次 KV v2 秘密对象，仅注入白名单中的 `MB_*` 秘密变量；显式环境变量与 `*_FILE` 优先。配置或读取失败会阻止启动（`VAULT_CONFIG_INVALID`、`VAULT_UNAVAILABLE`、`VAULT_RESPONSE_INVALID`），不会部分生效，细节见 `deploy/README.md`。此机制不替代数据库凭据加密密钥的 KMS 托管/轮换与 mTLS（见下段）。
@@ -32,11 +32,11 @@
 - API 响应头 `traceparent` 按 W3C Trace Context 传播：合法上游上下文沿用 trace-id 并签发新 span-id，非法或缺失时生成新的 root 上下文，供 OpenTelemetry 兼容采集器串联。
 - 配置 `MB_OTLP_ENDPOINT` 后，API 将每个已完成 JSON 请求的 SERVER span 导出至 `<endpoint>/v1/traces`，Worker 按 `MB_OTLP_INTERVAL_SECONDS`（默认 60 秒）将运行指标与告警评估以 OTLP gauge 导出至 `<endpoint>/v1/metrics`；可选 `MB_OTLP_TOKEN` 作为 Bearer 头发送，`MB_OTLP_SERVICE_NAME` 默认 `moonbridge`。地址须 HTTPS 且经出站 DNS 校验与地址钉扎，非法配置使进程启动失败 `OTLP_CONFIG_INVALID`。
 - `GET /api/v1/audit/events`：按序号倒序返回审计事件，需要 console 身份与 `audit` 权限；可选查询参数 `action`（动作前缀）、`actor`（操作账号）、`ref`（关联资源）、`before`（上一页最后一条序号游标）与 `limit`（1–200，默认 50），查询串先按 `application/x-www-form-urlencoded` 解码再校验，过滤值仅允许 `A-Za-z0-9._-`（账号与关联资源可含 `@`），非法编码或参数返回 `AUDIT_QUERY_INVALID`（422）。每次读取会记录 `audit.view` 事件（仅含筛选条件与返回条数），Native 控制台“审计中心”页签提供同一查询与“加载更多”翻页。审计数据仍通过归档与 `apps/audit-verify` 做离线完整性校验。
-- `GET /api/v1/audit/integrity`：原生审计哈希链在线校验，需要 console 身份与 `audit` 权限。Worker 每秒将已提交事件按序号封入 `bridge.audit_chain_entries`（迁移 `039`，SHA-256 链接上一条哈希并覆盖规范化事件字段），接口重放整条链并与当前 `bridge.events` 行比较，返回 `moonbridge-audit-chain-report/1` 的 `verify`、`entries`、`checked`、`events`、`unsealed`、`lastHash`、`error`、`failedChainSeq` 与 `complete`；每次调用记录 `audit.chain.verify` 事件。封链后的事件被修改/删除返回 `FAIL`（`AUDIT_ENTRY_TAMPERED`/`AUDIT_EVENT_MISSING` 等）。本地链不能阻止同时改写事件与链表的特权管理员，外部 WORM/异地归档仍需单独配置。
+- `GET /api/v1/audit/integrity`：原生审计哈希链在线校验，需要 console 身份与 `audit` 权限。Worker 在任务轮询中每秒（空闲轮询间隔 200ms，长任务期间顺延到任务轮次之间）将已提交事件按序号封入 `bridge.audit_chain_entries`（迁移 `039`，SHA-256 链接上一条哈希并覆盖规范化事件字段），接口重放整条链并与当前 `bridge.events` 行比较，返回 `moonbridge-audit-chain-report/1` 的 `verify`、`entries`、`checked`、`events`、`unsealed`、`lastHash`、`error`、`failedChainSeq` 与 `complete`；每次调用记录 `audit.chain.verify` 事件。封链后的事件被修改/删除返回 `FAIL`（`AUDIT_ENTRY_TAMPERED`/`AUDIT_EVENT_MISSING` 等）。本地链不能阻止同时改写事件与链表的特权管理员，外部 WORM/异地归档仍需单独配置。
 - `GET /api/v1/outbox`：发件箱队列与死信运维查询，需要 console 身份与 `operate` 权限；可选 `status=dead|pending|delivered`（默认 `dead`）、`before` 事件序号游标与 `limit`（1–200，默认 50），返回 `items`、`nextCursor` 与 pending/dead/delivered 汇总，非法或未知参数返回 `OUTBOX_QUERY_INVALID`（422），每次读取记录 `outbox.view` 审计事件。
 - `POST /api/v1/outbox/{eid}/retry`：重放单个未投递死信（空对象请求体、幂等键，需要 `operate` 权限），仅将 `dead`、`attempts`、`lease`、`due` 重置为可投递状态并保留事件与审计，记录 `outbox.retry`；不存在返回 404，已投递返回 `OUTBOX_ALREADY_DELIVERED`（409），非死信返回 `OUTBOX_NOT_DEAD`（409）。
 - 出站服务保护：ERP 连接器、通用接口服务、模型供应商与远程 Worker 的出站调用按目标源站（`scheme://host:port`）实施并发舱壁、失败熔断与可选每分钟配额，配置 `MB_OUTBOUND_MAX_CONCURRENCY`（默认 16，1–128）、`MB_OUTBOUND_FAILURE_THRESHOLD`（默认 5，1–100）、`MB_OUTBOUND_COOLDOWN_SECONDS`（默认 30，1–3600）、`MB_OUTBOUND_RATE_LIMIT_PER_MINUTE`（默认 0 关闭，0–100000）、`MB_OUTBOUND_SHARED_RATE_LIMIT`、`MB_OUTBOUND_SHARED_CIRCUIT`、`MB_OUTBOUND_SHARED_BULKHEAD`（均默认 false，接受 true/false/1/0）与 `MB_OUTBOUND_BULKHEAD_LEASE_SECONDS`（默认 300，30–3600，应大于最长出站调用超时），非法值使 API/Worker 启动失败 `OUTBOUND_CONFIG_INVALID`。仅 5xx、超时与传输异常计入熔断（4xx 视为上游可达）；熔断打开返回 503 `OUTBOUND_CIRCUIT_OPEN`，冷却后仅放行单个半开探测；并发饱和返回 503 `OUTBOUND_BULKHEAD_FULL` 且不计入熔断；配额超限返回 429 `OUTBOUND_RATE_LIMITED`。默认舱壁与统计按实例保存（上限 1024 个目标）；默认熔断状态按实例保存，配置 `MB_OUTBOUND_SHARED_CIRCUIT=true` 后熔断状态与单个半开探测租约通过 `bridge.outbound_circuits`（迁移 037）跨 API/Worker 实例共享，探测租约等于冷却时长、实例崩溃后可被回收，本地舱壁/配额拒绝会释放未执行的探测租约，存储不可用返回 503 `OUTBOUND_GUARD_UNAVAILABLE` 失败关闭，回写失败计入 `sharedWriteFailures`；当 `MB_OUTBOUND_SHARED_RATE_LIMIT=true` 且每分钟配额大于 0 时，配额窗口通过 `bridge.outbound_rate_windows`（迁移 036）以原子 upsert 跨 API/Worker 实例共享，窗口按数据库 UTC 分钟对齐，存储不可用或畸形结果返回 503 `OUTBOUND_GUARD_UNAVAILABLE` 失败关闭且不占用舱壁、不计入熔断；配置 `MB_OUTBOUND_SHARED_BULKHEAD=true` 后并发舱壁槽位以唯一租约行保存在 `bridge.outbound_bulkhead_slots`（迁移 038），获取槽位时在事务内按目标键持咨询锁回收过期租约、计数并插入槽位，达到 `MB_OUTBOUND_MAX_CONCURRENCY` 返回 503 `OUTBOUND_BULKHEAD_FULL`，租约由 `MB_OUTBOUND_BULKHEAD_LEASE_SECONDS` 控制、实例崩溃后过期可被回收，后续配额拒绝会释放已占用槽位，存储不可用返回 503 `OUTBOUND_GUARD_UNAVAILABLE` 失败关闭，槽位释放失败计入 `sharedWriteFailures`；Worker 定期清理 10 分钟前的窗口、过期舱壁租约与 24 小时未更新的熔断行；`/api/v1/metrics` 的 `outboundGuard` 返回配置（含 `sharedRateLimit`、`sharedCircuit`、`sharedBulkhead`、`bulkheadLeaseMs`）、汇总、拒绝计数（含 `rejected.sharedUnavailable`）、`sharedWriteFailures` 与最多 50 个目标状态。
-- `GET /api/audit/verify`：旧版审计链完整性，需要 `audit.read`；原生主入口对应 `GET /api/v1/audit/integrity`。
+- `GET /api/v1/audit/integrity`：审计哈希链完整性校验，需要 console 身份与 `audit` 权限。
 
 写操作必须在“写操作中心”完成 Dry Run、审批和提交。R2 单审批，R3 双审批且禁止自审。UNKNOWN 只能只读对账；NOT_EXECUTED 需要重新预检；MANUAL_REQUIRED 必须人工核对，禁止重放。
 
@@ -83,4 +83,4 @@ backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enr
 - 上线前还需 IdP/JWKS 故障演练、KMS 密钥轮换、数据库与队列高可用、在目标环境按计划执行 `apps/backup-drill` 备份恢复演练并记录 RTO/RPO、容量压测、SSRF/提示词注入测试，以及完整多租户隔离验收。
 
 
-组织层级、岗位角色、批量授权和审批的操作说明见[工业级组织与权限模型](industrial-iam.zh-CN.md)。生产旧版敏感授权接口会返回 `IAM_APPROVAL_REQUIRED`，必须使用新审批流程。
+组织层级、岗位角色、批量授权和审批的操作说明见[工业级组织与权限模型](industrial-iam.zh-CN.md)。生产敏感授权必须执行审批流程，并由后端校验部门范围、角色层级和显式拒绝规则。

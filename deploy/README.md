@@ -1,19 +1,19 @@
-# MoonBridge Native 交付与运行手册
+# MoonBridge 交付与运行手册
 
 **发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [发布验收矩阵](../docs/design/06-release-checks.md) 和客户签字记录决定。
 
-当前项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动新版本地演示，固定使用 3210。根 Dockerfile 与 deploy/Dockerfile 保持一致，均包含 Native API、Worker、离线校验与迁移工具、独立控制台镜像及 remote-worker 目标，apps/web 只通过显式 legacy 命令保留。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。旧数据、授权及审批不自动迁移。
+项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动本地演示，固定使用 3210。根 Dockerfile 与 deploy/Dockerfile 保持一致，均包含 API、Worker、离线校验与迁移工具、独立控制台镜像及 remote-worker 目标。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。既有数据、授权及审批必须按迁移手册处理，不会在部署时静默改写。
 
 ## 本地演示
 
 使用下节列出的 Windows 编译环境，安装 PostgreSQL 17 服务端工具。启动器默认从 `%LOCALAPPDATA%\MoonBridge-dev\moon\bin` 或 PATH 查找 moon，默认从 `%LOCALAPPDATA%\MoonBridge-dev\pg\bin` 查找 PostgreSQL。若另行安装，可将 `MB_LOCAL_PG_BIN` 设为含 initdb.exe、pg_ctl.exe 和 libpq.dll 的目录。无需配置生产 PG 连接或 ERP 密钥。
 
-在仓库根目录执行 `npm start`、`npm run dev`、`.\start.ps1` 或 `.\start-web.ps1`。首次启动将安装控制台依赖、编译、初始化仅监听 127.0.0.1 的独立数据库实例（55439）、执行迁移并启动 API 和 Worker。打开 [本地工作台](http://127.0.0.1:3210/)。日常新版固定使用 `3210`，动态端口只用于隔离验收。重复启动会复用运行中的服务。前台运行时按 Ctrl+C 关闭 API 和 Worker，数据库保留在后台。仅在没有其他测试使用该实例时，通过对应的 pg_ctl 执行 `pg_ctl -D "$env:LOCALAPPDATA\MoonBridge-dev\db" stop -m fast`。请保护本机目录中的 dbpass 和 local-key。
+在仓库根目录执行 `npm start`、`npm run dev` 或 `.\start.ps1`。首次启动将安装控制台依赖、编译、初始化仅监听 127.0.0.1 的独立数据库实例（55439）、执行迁移并启动 API 和 Worker。打开 [本地工作台](http://127.0.0.1:3210/)。日常使用固定端口 `3210`，动态端口只用于隔离验收。重复启动会复用运行中的服务。前台运行时按 Ctrl+C 关闭 API 和 Worker，数据库保留在后台。仅在没有其他测试使用该实例时，通过对应的 pg_ctl 执行 `pg_ctl -D "$env:LOCALAPPDATA\MoonBridge-dev\db" stop -m fast`。请保护本机目录中的 dbpass 和 local-key。
 
 - `admin` 管理、`sales` 业务、`finance` 审批。仅本机演示密码为 `Demo@12345`，只适用于独立的 moonbridge_local 数据库。演示登录须同时启用测试模式、本地开关和回环地址。不要转发演示端口。
 - 客户 C-102 在 2026-11 有 2 笔有效订单、1 笔出货、650.00 元已入账毛利。供应商 V-102 同月有 1 笔采购。演示数据来自合成样例。首次运行仅开放查询，管理员可在运行监控中开放模拟写入。发起人不得审批自己的变更。
 - `npm run test:local` 使用独立临时目录、动态端口和一次性 PostgreSQL 实例执行 MoonBit 检查及完整浏览器验收，覆盖登录、权限、模型、查询、会话、扫描和响应式布局。日常 `3210` 服务及其数据库保持运行且不被测试修改，结束后自动停止临时数据库并清理临时文件。使用本机 Chrome 或设置 CHROME_PATH。
-- 旧版保留在 `npm run start:legacy` 或 `.\start.ps1 -Mode legacy`，默认端口同为 3210，需先停止新版再启动旧版。旧版数据与新版互不迁移。
+
 
 ## 一、构建与验证
 
@@ -149,7 +149,7 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 
 ## 原生审计哈希链与在线完整性校验
 
-`bridge.events` 保持追加写。Worker 每秒从已提交但尚未封链的事件中按序号取最多 500 条，写入 `bridge.audit_chain_entries`（迁移 `039`）并推进 `bridge.audit_chain_state`。每条链记录把规范化事件字段与上一条 `entry_hash` 做 SHA-256 并形成从 1 连续编号的链；封链事务锁定状态行，多 Worker 不会分配重复链序号。归档流程不会删除源事件行。
+`bridge.events` 保持追加写。Worker 在任务轮询中每秒（空闲轮询间隔 200ms，长任务期间顺延到任务轮次之间）从已提交但尚未封链的事件中按序号取最多 500 条，写入 `bridge.audit_chain_entries`（迁移 `039`）并推进 `bridge.audit_chain_state`。每条链记录把规范化事件字段与上一条 `entry_hash` 做 SHA-256 并形成从 1 连续编号的链；封链事务锁定状态行，多 Worker 不会分配重复链序号。归档流程不会删除源事件行。
 
 `GET /api/v1/audit/integrity`（console 身份 + `audit` 权限）重放整条链并与当前 `bridge.events` 行逐条比较，每次调用记录 `audit.chain.verify` 审计事件。返回 `moonbridge-audit-chain-report/1`：`verify`（`PASS`/`FAIL`）、`entries`、`checked`、`events`、`unsealed`、`lastHash`、`error`、`failedChainSeq` 与 `complete`。封链后的行被修改或删除时返回 `FAIL`（`AUDIT_ENTRY_TAMPERED`、`AUDIT_EVENT_MISSING`、`AUDIT_CHAIN_PREVIOUS_HASH`、`AUDIT_CHAIN_STATE_*` 等）；`unsealed` 是尚未被 Worker 封链的尾部事件数，`complete` 要求没有未封链事件。响应不包含事件正文或凭据。
 

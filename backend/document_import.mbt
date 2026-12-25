@@ -400,10 +400,20 @@ fn apply_integration_import(a : Json, input : Json) -> Json raise {
 ///|
 fn orchestration_app_list(a : Json) -> Json raise {
   enterprise_admin(a)
-  db(
+  let apps = arr(db(
     "select coalesce(jsonb_agg(jsonb_build_object('id',a.id,'name',a.name,'description',a.description,'serviceId',a.service_id,'serviceName',s.name,'coordinatorAgentId',a.coordinator_agent_id,'coordinatorName',g.name,'steps',a.steps,'permissionScopes',a.permission_scopes,'status',a.status,'sourceImport',a.source_import,'updated',a.updated) order by a.updated desc),'[]') from bridge.orchestration_apps a join bridge.service_catalog s on s.id=a.service_id join bridge.agent_registry g on g.id=a.coordinator_agent_id where a.department=$1::jsonb->>'department'",
     args={ "department": s(a, "department") },
-  )
+  ))
+  let agents = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a"))
+  Json::array(apps.map(app => {
+    let steps = arr(get(app, "steps"))
+    let graph : Json = if steps.is_empty() {
+      { "schemaVersion": 1, "planHash": "", "nodes": Json::array([]), "edges": Json::array([]) }
+    } else {
+      compile_agent_graph(steps, agents)
+    }
+    join(app, { "agentGraph": graph })
+  }))
 }
 
 ///|

@@ -1000,6 +1000,35 @@ try {
   assert.equal(assistantReplay.planningRunId, assistantFirst.planningRunId);
   const assistantPlanned = await poll("runs/" + assistantFirst.planningRunId, ["COMPLETED"]);
   assert.deepEqual(assistantPlanned.result.plan.metrics, ["order_count"]);
+  const helpIntent = await api("assistant/intent:analyze", { message: "你能做什么", conversationId: "", attachments: [] }, "sales");
+  assert.equal(helpIntent.intent.primaryIntent, "HELP");
+  assert.equal(helpIntent.intent.route, "DIRECT_ANSWER");
+  const clarified = await api("assistant/respond", { message: "查一下", conversationId: "", attachments: [] }, "sales");
+  assert.equal(clarified.state, "CLARIFICATION_REQUIRED");
+  assert.ok(clarified.turnId);
+  assert.equal(clarified.intent.clarificationRequired, true);
+  const clarificationTurn = await api("assistant/turns/" + clarified.turnId, null, "sales");
+  assert.equal(clarificationTurn.status, "CLARIFICATION_REQUIRED");
+  assert.ok(clarificationTurn.subtasks.length > 0);
+  const confirmed = await api("assistant/intent:confirm", { turnId: clarified.turnId, answer: "查询 C-102 在 2026-11 的订单", attachments: [] }, "sales");
+  assert.equal(confirmed.confirmedTurnId, clarified.turnId);
+  assert.ok(confirmed.turnId && confirmed.turnId !== clarified.turnId);
+  assert.ok(confirmed.runId);
+  const feedback = await api("assistant/feedback", { turnId: confirmed.turnId, rating: 1, category: "ANSWER", comment: "意图与结果清晰" }, "sales");
+  assert.equal(feedback.saved, true);
+  const intentPolicy = await api("assistant/intent-policy", null, "sales");
+  assert.equal(intentPolicy.maxSubtasks, 3);
+  const savedIntentPolicy = await api("assistant/intent-policy", { autoExecuteThreshold: 80, retrieveThreshold: 60, clarifyThreshold: 40, maxSubtasks: 3, enabled: true }, "sales");
+  assert.equal(savedIntentPolicy.autoExecuteThreshold, 80);
+  const evaluation = await api("assistant/evaluations", { cases: [
+    { question: "你能做什么", expectedIntent: "HELP", expectedRoute: "DIRECT_ANSWER" },
+    { question: "公司的请假制度是什么", expectedIntent: "KNOWLEDGE_QA", expectedRoute: "KNOWLEDGE" },
+    { question: "查询 C-102 在 2026-11 的订单", expectedIntent: "BUSINESS_QUERY", expectedRoute: "BUSINESS" },
+    { question: "查一下", expectedIntent: "BUSINESS_QUERY", expectedRoute: "CLARIFY" },
+  ] }, "sales");
+  assert.equal(evaluation.metrics.passed, 4);
+  assert.equal((await api("assistant/evaluations", null, "sales"))[0].metrics.passRate, 100);
+  console.log("Assistant intent, clarification, decision evidence, feedback and evaluation APIs passed");
   await db.query("insert into bridge.agent_registry(id,name,role,scopes) values('review-agent','Review agent','executor',array[$1])", [cap]);
   for (const worker of workers) worker.kill();
   env.MB_MODEL_ENABLED = "false";
@@ -1019,6 +1048,19 @@ try {
     await wait(100);
     if (i === 89) throw Error("orchestration did not complete");
   }
+  const graphRun = (await api("orchestrations")).find(item => item.id === orchestrationId);
+  assert.ok(graphRun?.agentGraph?.planHash?.startsWith("sha256:"));
+  assert.ok(graphRun.agentGraph.nodes.length > 0);
+  assert.ok(graphRun.agentGraph.nodes.every(node => node.state === "SUCCEEDED"));
+  const graphSeqs = graphRun.agentGraph.nodes.flatMap(node => node.stepSeqs).sort((a, b) => a - b);
+  assert.deepEqual(graphSeqs, graphRun.steps.map(step => step.seq).sort((a, b) => a - b));
+  assert.equal(JSON.stringify(graphRun.agentGraph).includes("interfaceId"), false);
+  assert.equal(JSON.stringify(graphRun.agentGraph).includes("interface_id"), false);
+  await db.query("update bridge.orchestration_runs set agent_graph='{}' where id=$1", [orchestrationId]);
+  const rebuiltRun = (await api("orchestrations")).find(item => item.id === orchestrationId);
+  assert.equal(rebuiltRun.agentGraph.reconstructed, true);
+  assert.deepEqual(rebuiltRun.agentGraph.nodes.flatMap(node => node.stepSeqs).sort((a, b) => a - b), graphSeqs);
+  console.log("Special-route idempotency, asynchronous planning and Agent graph consistency passed");
   console.log("Special-route idempotency and asynchronous planning passed");
   await api("integration/interfaces/save", {
     id: "review.write", serviceId: "review-erp", module: "sales", name: "通用备注写入",

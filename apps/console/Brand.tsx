@@ -16,7 +16,7 @@ export function Brand() {
           strokeLinecap="round"
         />
       </svg>
-      MoonBridge<span>Native</span>
+      MoonBridge
     </div>
   );
 }

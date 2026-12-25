@@ -340,15 +340,28 @@ fn rag_import(req : @http.RequestHeader, input : Json) -> Json raise {
 fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, queryVector~ : Json = @json.null, queryModel~ : String = "local-keywords-v1") -> Array[Json] raise {
   let granted = strings(get(a, "person_scopes")).filter(item => allowed(a, item))
   let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope,d.embedding_model from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready' and ($1::jsonb->>'systemAdmin'='true' or d.scope in (select jsonb_array_elements_text($1::jsonb->'granted'))) and ($1::jsonb->>'scope'='' or d.scope=$1::jsonb->>'scope') limit 5000)x",
+    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope,d.embedding_model,d.created,d.revision,d.index_version,(d.created<now()-interval '365 days') as stale from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready' and ($1::jsonb->>'systemAdmin'='true' or d.scope in (select jsonb_array_elements_text($1::jsonb->'granted'))) and ($1::jsonb->>'scope'='' or d.scope=$1::jsonb->>'scope') limit 5000)x",
     args={ "department": s(a, "department"), "granted": granted, "scope": scope, "systemAdmin": system_admin(a) },
   ))
   let vector = if queryVector == @json.null { keyword_embedding(query) } else { queryVector }
-  let help = question_is_help(query)
+  let contentVariants : Map[String, Array[String]] = Map([])
+  let seenDocuments : Map[String, Bool] = Map([])
+  for row in rows {
+    let key = s(row, "scope") + "\n" + s(row, "title")
+    let documentKey = key + "\n" + s(row, "document_id")
+    if !seenDocuments.get(documentKey).unwrap_or(false) {
+      seenDocuments[documentKey] = true
+      let variants = contentVariants.get(key).unwrap_or([])
+      let content = s(row, "content")
+      if !variants.contains(content) { variants.push(content) }
+      contentVariants[key] = variants
+    }
+  }
   let scored : Array[Json] = []
   for row in rows {
     let haystack = s(row, "title") + s(row, "content")
-    let lexical = help || embedding_keywords.iter().any(keyword => query.contains(keyword) && haystack.contains(keyword))
+    let conflict = contentVariants.get(s(row, "scope") + "\n" + s(row, "title")).unwrap_or([]).length() > 1
+    let lexical = embedding_keywords.iter().any(keyword => query.contains(keyword) && haystack.contains(keyword))
     let score = if s(row, "embedding_model") == queryModel {
       similarity_score(vector, get(row, "embedding"), lexical)
     } else if lexical {
@@ -357,7 +370,7 @@ fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, quer
       0
     }
     if score >= 20 {
-      scored.push(join(select_fields(row, ["document_id", "seq", "content", "title", "file_name", "scope", "embedding_model"]), { "id": s(row, "document_id") + "#" + n(row, "seq").to_string(), "score": score }))
+      scored.push(join(select_fields(row, ["document_id", "seq", "content", "title", "file_name", "scope", "embedding_model", "created", "revision", "index_version", "stale"]), { "id": s(row, "document_id") + "#" + n(row, "seq").to_string(), "score": score, "conflict": conflict }))
     }
   }
   scored.sort_by((left, right) => n(right, "score") - n(left, "score"))
@@ -375,11 +388,6 @@ async fn knowledge_query_remote(a : Json, query : String, scope : String, limit 
   let vector = arr(get(embedded, "vectors"))[0]
   let model = s(embedded, "model")
   (knowledge_query(a, query, scope, limit, queryVector=vector, queryModel=model), model)
-}
-
-///|
-fn question_is_help(query : String) -> Bool {
-  ["帮助", "你能做什么", "如何使用"].iter().any(keyword => query.contains(keyword))
 }
 
 ///|

@@ -3,25 +3,19 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "MoonBit Native enterprise AI execution platform with controlled connectors, approvals, evidence and recovery.",
+  "description": "Enterprise AI execution platform with controlled connectors, permissions, approvals, evidence, and recovery.",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
     "start": "node apps/console/local.mjs",
     "dev": "node apps/console/local.mjs",
-    "start:legacy": "node apps/web/server.mjs",
     "test:local": "node apps/console/isolated-local-test.mjs",
-    "test": "node --test --test-concurrency=1 apps/web/tests/*.test.mjs",
+    "test": "node --test --test-concurrency=1 apps/console/migrations.test.mjs",
     "test:console": "npm --prefix apps/console ci --no-audit --no-fund && node --test --test-concurrency=1 apps/console/migrations.test.mjs && node apps/console/qa-regression.mjs",
     "test:migrations": "node apps/console/migration-verify.mjs",
     "test:legacy-import": "node apps/console/legacy-import-verify.mjs",
-    "check": "node scripts/check-source.mjs && node --check apps/web/public/app.js && node scripts/permission-vectors.mjs",
-    "test:browser": "node apps/web/tests/browser-smoke.mjs",
-    "test:integration-browser": "node apps/web/tests/integration-browser-smoke.mjs",
-    "test:operations-browser": "node apps/web/tests/operations-browser-smoke.mjs",
-    "test:organization-browser": "node apps/web/tests/organization-browser-smoke.mjs",
-    "test:setup-browser": "node apps/web/tests/setup-browser-smoke.mjs",
+    "check": "node scripts/check-source.mjs && node scripts/permission-vectors.mjs",
     "test:qa": "node apps/console/qa-regression.mjs"
   },
   "license": "Apache-2.0",
@@ -30,9 +24,6 @@
     "playwright": "^1.66.0"
   },
   "dependencies": {
-    "fflate": "^0.8.4",
-    "node-html-parser": "^9.0.22",
-    "pdfjs-dist": "^6.5.438",
     "yaml": "^2.9.1"
   }
 }

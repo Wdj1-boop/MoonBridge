@@ -483,3 +483,31 @@ dialog:has(.debug-modal) { width: min(780px, 94vw); max-height: 92dvh; }
   .enterprise-page-actions,
   .enterprise-page-actions > .entity-actions { width: 100%; justify-content: flex-start; }
 }
+
+.enterprise-error > span { display: block; line-height: 1.65; }
+.enterprise-error > small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+
+.document-query-panel { padding: 15px 17px; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; }
+.document-query-panel form { display: grid; gap: 13px; }
+.document-query-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.document-query-head > span { display: inline-flex; align-items: center; gap: 7px; color: var(--text); }
+.document-query-head svg { width: 17px; color: var(--mint); }
+.document-query-head small { color: var(--muted); font-size: 11px; }
+.document-query-grid { display: grid; grid-template-columns: minmax(280px, 1.6fr) 150px minmax(170px, .8fr) auto; align-items: end; gap: 11px; }
+.document-query-grid > button { min-height: 38px; white-space: nowrap; }
+.document-list { height: min(66vh, 720px); min-height: 420px; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; scrollbar-gutter: stable; }
+.document-pagination { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 12px; padding: 12px 0 0; background: var(--surface); border-top: 1px solid var(--line); }
+.document-pagination span { flex: 1; color: var(--muted); text-align: center; }
+@media (max-width: 1050px) {
+  .document-query-grid { grid-template-columns: minmax(0, 1fr) 150px minmax(160px, .7fr); }
+  .document-query-grid > label:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 680px) {
+  .document-query-grid { grid-template-columns: 1fr; }
+  .document-query-grid > label:first-child { grid-column: auto; }
+  .document-query-grid > button { width: 100%; }
+  .document-query-head { align-items: flex-start; flex-direction: column; }
+  .document-list { height: 62vh; min-height: 360px; }
+  .document-pagination { flex-wrap: wrap; }
+  .document-pagination span { order: -1; flex-basis: 100%; }
+}

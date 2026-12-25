@@ -218,6 +218,10 @@ export async function smoke(origin) {
       await page.getByText("650.00 CNY", { exact: true }).waitFor({
         timeout: 45000,
       });
+      await page.locator(".assistant-message.assistant").last().locator(".assistant-insight").waitFor();
+      assert.match(await page.locator(".assistant-message.assistant").last().locator(".assistant-intent-overview").innerText(), /业务查询|任务编排/);
+      await page.locator(".assistant-message.assistant").last().getByRole("button", { name: "回答有帮助", exact: true }).click();
+      await page.getByText(/感谢反馈/).waitFor();
       assert.deepEqual(
         await page.locator(".assistant-metrics strong").allTextContents(),
         ["2笔", "1笔", "650.00 CNY"],
@@ -326,7 +330,7 @@ export async function smoke(origin) {
       await page.getByRole("navigation").getByRole("button", { name: "能力契约", exact: true }).click();
       const definitionsError = page.locator(".panel-error");
       await definitionsError.waitFor();
-      assert.equal(await definitionsError.locator("p").innerText(), "服务暂时不可用或网关超时，请稍后重试");
+      assert.equal(await definitionsError.locator("p").innerText(), "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员");
       assert.match(await definitionsError.locator("small").innerText(), /HTTP_503/);
       await page.unroute(definitionsPattern);
       await definitionsError.getByRole("button", { name: "立即重试", exact: true }).click();
@@ -497,6 +501,15 @@ export async function modelSmoke(origin) {
         return;
       }
       modelRequests.push({ input, payload, authorization: req.headers.authorization });
+      if (input.capabilities && !input.intent) {
+        const question = input.question || "";
+        const type = input.attachments?.length ? "DOCUMENT_ANALYSIS" : question.includes("规则") || question.includes("制度") ? "KNOWLEDGE_QA" : "BUSINESS_QUERY";
+        const capability = type === "BUSINESS_QUERY" ? "sales.customer_month" : "";
+        const intent = { primaryIntent: type, confidence: 0.93, subtasks: [{ type, text: question, confidence: 0.93, capability, needsKnowledge: type !== "BUSINESS_QUERY", needsRealtime: type === "BUSINESS_QUERY", write: false }] };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(intent) } }] }));
+        return;
+      }
       let plan;
       if (input.attachments?.some(item => item.content?.includes("专项利润"))) {
         plan = { action: "answer", capability: "", target: "", month: "", metrics: [], note: "模型回答：附件中的专项利润为 888.00 CNY。", unsupported: false };
@@ -641,6 +654,10 @@ export async function modelSmoke(origin) {
       await signIn("管理员");
       await click("模型服务");
       await page.waitForFunction(() => document.querySelector(".model-provider-card") || document.body.innerText.includes("尚未登记模型供应商"));
+      await page.getByRole("heading", { name: "意图与响应策略", exact: true }).waitFor();
+      assert.equal(await page.getByLabel("自动执行阈值", { exact: true }).inputValue(), "80");
+      await click("运行回归评测");
+      await page.getByText(/最近评测/).waitFor();
       // Never edit a user-owned provider. The smoke suite creates and later removes
       // only its own providers, then restores the original default route.
       await click("新增供应商");
@@ -696,10 +713,11 @@ export async function modelSmoke(origin) {
       await page.locator(".assistant-message.assistant").last().getByText("650.00 CNY", { exact: true }).waitFor({ timeout: 45000 });
       const after = await (await api("conversations", salesToken)).json();
       assert.equal(after.length, before.length);
-      assert.equal(modelRequests.filter(request => !request.payload.stream).length, 3);
+      assert.equal(modelRequests.filter(request => !request.payload.stream).length, 6);
       assert.equal(modelRequests.filter(request => request.payload.stream).length, 1);
       assert.equal(modelRequests[0].authorization, `Bearer ${secret}`);
-      assert.equal(modelRequests[0].input.knowledge.some(item => typeof item.id === "string" && item.id.includes("#") && item.content.includes("备注") && item.trust === "untrusted"), true);
+      const plannerRequests = modelRequests.filter(request => request.input.intent);
+      assert.equal(plannerRequests[0].input.knowledge.some(item => typeof item.id === "string" && item.id.includes("#") && item.content.includes("备注") && item.trust === "untrusted"), true);
       assert.ok(modelRequests.at(-1).input.history.length >= 4);
       assert.equal(modelRequests.at(-1).payload.model, modelName);
       await page.screenshot({ path: "docs/screenshots/native-ai-continuous.png", fullPage: true });

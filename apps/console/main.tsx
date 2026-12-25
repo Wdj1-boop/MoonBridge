@@ -106,8 +106,11 @@ import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
 import { allowedTabs, isAuditTab, isCatalogTab, isOperateTab, pageNames } from "./navigation";
 import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
+import { AssistantInsight } from "./AssistantInsight";
+import { IntentPolicyPanel } from "./IntentPolicyPanel";
 import "./ui.css";
 import "./refinements.css";
+import "./assistant-intent.css";
 
 let bearer = "";
 let localDemo = false;
@@ -232,15 +235,25 @@ const canOpenTab = (tab: string, actor: Actor) =>
         : true);
 type ApiFailure = Error & { code?: string; traceId?: string; status?: number };
 const statusFailureMessage = (status: number) =>
-  status === 401
-    ? "登录状态已失效，请重新登录"
-    : status === 403
-      ? "当前身份无此权限或访问已被拒绝"
-      : status === 429
-        ? "请求过于频繁，请稍后重试"
-        : status === 502 || status === 503 || status === 504
-          ? "服务暂时不可用或网关超时，请稍后重试"
-          : `服务响应异常（HTTP ${status}），请稍后重试`;
+  status === 400
+    ? "请求内容不完整或格式不正确，请检查后重试"
+    : status === 401
+      ? "登录状态已失效，请重新登录"
+      : status === 403
+        ? "当前账号没有执行此操作的权限，请联系部门负责人调整授权"
+        : status === 404
+          ? "请求的内容不存在或当前不可见"
+          : status === 409
+            ? "当前数据已被其他操作更新，请刷新后重试"
+            : status === 413
+              ? "提交内容过大，请减少附件或拆分后重试"
+              : status === 422
+                ? "提交内容未通过校验，请检查后重试"
+                : status === 429
+                  ? "当前操作过于频繁，请稍后重试"
+                  : status >= 500
+                    ? "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员"
+                    : "本次请求未完成，请检查网络后重试";
 const apiFailure = (code: string, traceId = "", status = 0, message?: string) => {
   const error = new Error(message || errorLabel(code || "REQUEST_FAILED")) as ApiFailure;
   error.code = code;
@@ -566,7 +579,7 @@ function App() {
     }
   }, [success]);
   useEffect(() => {
-    document.title = (me ? tab : "登录工作台") + " · MoonBridge Native";
+    document.title = (me ? tab : "登录工作台") + " · MoonBridge";
   }, [tab, me]);
   useEffect(() => {
     if (item?.id) {
@@ -768,6 +781,10 @@ function App() {
     }
     notify(id === conversationId ? "会话已删除，已创建新会话" : "会话已删除");
   };
+  const sendAssistantFeedback = async (turnId: string, rating: 1 | -1) => {
+    await request("assistant/feedback", { turnId, rating, category: rating === 1 ? "ANSWER" : "OTHER", comment: "" });
+    notify("感谢反馈，已用于后续意图与回答质量评测");
+  };
   const sendChat = async () => {
     const message = chatInput.trim();
     if (!message) return;
@@ -790,9 +807,10 @@ function App() {
       setConversationId(id);
       setChatPhase("正在理解问题并生成任务计划…");
       const pending = await request<any>("assistant/plan", { message, conversationId: id, attachments });
-      const plan = pending?.planningRunId ? (await waitForRun(pending.planningRunId)).result?.plan : pending;
+      const planningRunId = pending?.planningRunId || "";
+      const plan = planningRunId ? (await waitForRun(planningRunId)).result?.plan : pending;
       const result = await streamChatRequest(
-        { conversationId: id, message, attachments, ...(plan ? { plan } : {}) },
+        { conversationId: id, message, attachments, ...(planningRunId ? { planningRunId } : plan ? { plan } : {}) },
         {
           onStage: (stage, state) => {
             setChatPhase(stage);
@@ -1512,7 +1530,7 @@ function App() {
           .then((r) => r.json())
           .catch(() => null);
         localDemo =
-          info?.service === "MoonBridge Native" && info.localDemo === true;
+          info?.service === "MoonBridge" && info.localDemo === true;
       }
       if (localDemo) {
         bearer = sessionStorage.getItem(sessionKey) || "";
@@ -1953,6 +1971,7 @@ function App() {
                   <div className="assistant-message-role">{message.role === "user" ? <User /> : <Bot />}<span>{message.role === "user" ? "你" : "AI 助手"}</span><small>{fmt(message.createdAt)}</small></div>
                   <div className="assistant-bubble"><AttachmentList attachments={message.payload.attachments || []} onPreview={setPreviewAttachment} /><p>{message.id < 0 && message.role === "assistant" && !message.content ? (chatPhase || "正在思考…") : message.content}</p>
                     {message.role === "assistant" && <small className="assistant-planner">{message.payload.plannerMode === "model" ? "默认模型规划" : message.payload.plannerMode === "orchestrator" ? "多 Agent 编排" : message.payload.plannerMode === "system" ? "系统状态" : "本地规则规划"}</small>}
+                    {message.role === "assistant" && <AssistantInsight intent={message.payload.intent} subtasks={message.payload.subtasks} turnId={message.payload.turnId} onFeedback={sendAssistantFeedback} />}
                     {!!message.payload.knowledge?.length && <details className="assistant-knowledge"><summary><BookOpen />权限内知识引用（{message.payload.knowledge.length}）</summary>{message.payload.knowledge.map(document => <div key={document.id}><strong>{document.title}</strong><p>{document.content}</p></div>)}</details>}
                     {message.payload.runId && <div className="assistant-task"><div className="row"><Status value={message.payload.state || message.payload.run?.state || "QUEUED"} />{message.payload.run && <button className="ghost" onClick={() => open(message.payload.run)}>查看任务证据 <ArrowRight /></button>}</div>{!!message.payload.run?.result?.metrics?.length && <div className="assistant-metrics">{message.payload.run.result.metrics.map((metric: any) => <div key={metric.code}><small>{label(metric.code)}</small><strong>{assistantMetric(metric)}</strong></div>)}</div>}</div>}
                     {message.payload.orchestrationId && <div className="assistant-task"><div className="row"><Status value={message.payload.state || "COMPLETED"} /><span className="scope-chip">{message.payload.steps?.length || 0} 个步骤</span></div><details><summary>查看编排结果与共享状态</summary><pre>{pretty(message.payload.sharedState || {})}</pre></details></div>}
@@ -2018,6 +2037,7 @@ function App() {
                 </div>
               </article>)}
             </section>
+            <IntentPolicyPanel api={request} notify={notify} />
             {modelEditorOpen && <Modal title={modelConfig.id ? "编辑模型供应商" : "新增模型供应商"} close={() => { setModelEditorOpen(false); setMsg(""); }}>
               <form className="model-editor-form" onSubmit={event => { event.preventDefault(); void task(saveModelConfig, "save-model"); }}>
                 {msg && <p role="alert" className="enterprise-error">{msg}</p>}

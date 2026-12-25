@@ -487,9 +487,14 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
 fn orchestration_runs(a : Json) -> Json raise {
   console_only(a)
   let runs = arr(db("select coalesce(jsonb_agg(to_jsonb(r) order by created desc),'[]') from (select * from bridge.orchestration_runs where binding=($1::jsonb->>'binding')::uuid order by created desc limit 50)r", args={ "binding": s(a, "id") }))
-  Json::array(runs.map(run => join(run, {
-    "steps": db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'id')::uuid", args={ "id": s(run, "id") }),
-  })))
+  let agents = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a"))
+  Json::array(runs.map(run => {
+    let steps = arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'id')::uuid", args={ "id": s(run, "id") }))
+    join(run, {
+      "steps": Json::array(steps),
+      "agentGraph": agent_graph_view(run, steps, agents),
+    })
+  }))
 }
 
 ///|
@@ -565,13 +570,16 @@ fn create_orchestration_from_plan(
   steps : Array[Json],
   explanation~ : Array[Json] = [],
   summary~ : String = "",
+  agent_calls~ : Json = @json.null,
 ) -> Json raise {
   transaction(() => {
     validate_orchestration_steps(a, steps)
+    let agents = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a"))
+    let graph = compile_agent_graph(steps, agents, agent_calls~)
     if !conversation.is_empty() { ignore(conversation_row(a, conversation)) }
     let run = db(
-      "insert into bridge.orchestration_runs(binding,department,goal,state,conversation_id) select ($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'goal','QUEUED',nullif($1::jsonb->>'conversation','')::uuid returning jsonb_build_object('id',id,'state',state)",
-      args={ "binding": s(a, "id"), "department": s(a, "department"), "goal": goal, "conversation": conversation },
+      "insert into bridge.orchestration_runs(binding,department,goal,state,conversation_id,agent_graph) select ($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'goal','QUEUED',nullif($1::jsonb->>'conversation','')::uuid,$1::jsonb->'agentGraph' returning jsonb_build_object('id',id,'state',state)",
+      args={ "binding": s(a, "id"), "department": s(a, "department"), "goal": goal, "conversation": conversation, "agentGraph": graph },
     )
     let runId = s(run, "id")
     let first = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id'", args={ "id": s(steps[0], "interfaceId") })
@@ -619,6 +627,7 @@ fn create_orchestration_from_plan(
       "answer": "任务已排队，执行期间会逐步保存结果。",
       "explanation": Json::array(explanation),
       "summary": summary,
+      "agentGraph": graph,
     }
     if !conversation.is_empty() {
       ignore(append_assistant_message(conversation, "assistant", s(result, "answer"), { "orchestrationId": runId, "state": "QUEUED", "plannerMode": "orchestrator" }))
@@ -655,6 +664,7 @@ async fn execute_orchestration_plan_job(r : Json) -> Json {
       "messages": if conversation.is_empty() { [] } else { conversation_messages(a, conversation) },
       "explanation": Json::array(explanation),
       "summary": summary,
+
     }
   }
   create_orchestration_from_plan(
@@ -664,6 +674,7 @@ async fn execute_orchestration_plan_job(r : Json) -> Json {
     steps,
     explanation~,
     summary~,
+    agent_calls=get(plan, "agentCalls"),
   )
 }
 
@@ -704,6 +715,7 @@ async fn execute_orchestration(r : Json) -> Json {
     if ["SUCCEEDED", "PREVIEW_REQUIRED"].contains(s(step, "state")) { continue }
     let interfaceId = s(step, "interface_id")
     let stepKey = n(step, "seq").to_string() + ":" + interfaceId
+    ignore(db("update bridge.orchestration_steps set state='RUNNING',started_at=coalesce(started_at,now()),updated=now() where id=($1::jsonb->>'id')::int and state='PENDING'", args={ "id": n(step, "id") }))
     let output = try {
       let a = actor("id", s(r, "binding"))
       check(n(a, "epoch") == n(r, "epoch") && s(a, "department") == s(r, "department"), 409, "AUTH_OR_EXPIRY_CHANGED")
@@ -750,13 +762,13 @@ async fn execute_orchestration(r : Json) -> Json {
     }
     if s(output, "failed") != "" {
       failed = s(output, "failed")
-      ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "error": failed }))
+      ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',finished_at=now(),updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "error": failed }))
       break
     }
     let state = if s(output, "state") == "PREVIEW_REQUIRED" { "PREVIEW_REQUIRED" } else { "SUCCEEDED" }
     shared[stepKey] = output
     ignore(transaction(() => {
-      ignore(db("update bridge.orchestration_steps set state=$1::jsonb->>'state',output=$1::jsonb->'output',checkpoint=checkpoint||jsonb_build_object('stepKey',$1::jsonb->>'stepKey','completed',true),updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "state": state, "output": output, "stepKey": stepKey }))
+      ignore(db("update bridge.orchestration_steps set state=$1::jsonb->>'state',output=$1::jsonb->'output',checkpoint=checkpoint||jsonb_build_object('stepKey',$1::jsonb->>'stepKey','completed',true),finished_at=now(),updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "state": state, "output": output, "stepKey": stepKey }))
       ignore(db("update bridge.orchestration_runs set shared_state=$1::jsonb->'shared',updated=now() where id=($1::jsonb->>'run')::uuid", args={ "shared": Json::object(shared), "run": runId }))
       @json.null
     }))
@@ -1018,7 +1030,7 @@ fn fail_orchestration(r : Json, reason : String) -> Unit raise {
   if s(r, "capability") != "orchestration.run" { return }
   let runId = s(get(get(r, "data"), "input"), "orchestrationId")
   if runId.is_empty() { return }
-  ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',updated=now() where run_id=($1::jsonb->>'run')::uuid and seq=(select min(seq) from bridge.orchestration_steps where run_id=($1::jsonb->>'run')::uuid and state not in ('SUCCEEDED','PREVIEW_REQUIRED','FAILED'))", args={ "run": runId, "error": reason }))
+  ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',started_at=coalesce(started_at,now()),finished_at=now(),updated=now() where run_id=($1::jsonb->>'run')::uuid and seq=(select min(seq) from bridge.orchestration_steps where run_id=($1::jsonb->>'run')::uuid and state not in ('SUCCEEDED','PREVIEW_REQUIRED','FAILED'))", args={ "run": runId, "error": reason }))
   let run = db("update bridge.orchestration_runs as o set state='FAILED',answer=$1::jsonb->>'answer',updated=now() where id=($1::jsonb->>'run')::uuid returning to_jsonb(o)", args={ "run": runId, "answer": "任务已停止，已完成步骤保留。失败原因：" + reason })
   event("worker", runId, "orchestration.failed", details={ "error": reason })
   if run != @json.null && !s(run, "conversation_id").is_empty() {

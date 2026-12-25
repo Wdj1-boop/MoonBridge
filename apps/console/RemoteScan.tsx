@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bot, CheckCircle2, ChevronRight, FileCode2, FolderGit2, LoaderCircle, Network, Play, Plus, Save, Server, ShieldCheck, Trash2, X } from "lucide-react";
 import { Modal, navigateTabs } from "./elements";
+import { errorMessage } from "./model";
 
 type Api = <T = any>(path: string, body?: unknown) => Promise<T>;
 const blank = { id: "", name: "", description: "", sourceType: "git_ssh", host: "", port: 22, username: "", repository: "", rootPath: ".", repoRef: "main", baseUrl: "", authType: "none", knownHosts: "", privateKey: "", includeRules: [], excludeRules: ["node_modules", "dist", "build", "target"], enabled: true };
@@ -12,7 +13,7 @@ const pageSize = 10;
 function JobDetail({ data, review }: { data: any; review: (job: any) => void }) {
   const job = data.job || {};
   const draft = job.draft;
-  return <div className="remote-job-detail-content"><div className="remote-job-detail-title"><div><span className="eyebrow">执行详情</span><h3>{data.name || "远程项目"}</h3><small>#{job.id?.slice(0, 12)}</small></div><span className={"badge " + (job.status === "review" || job.status === "completed" ? "green" : job.status === "failed" ? "red" : "blue")}>{stageLabels[job.status] || job.status}</span></div><div className="remote-detail-metrics"><span>阶段 <b>{job.stage || "—"}</b></span><span>文件 <b>{job.files_scanned ?? 0}</b></span><span>接口 <b>{job.interfaces_found ?? 0}</b></span><span>快照 <code>{job.commit_sha?.slice(0, 10) || job.snapshot_hash?.slice(0, 10) || "—"}</code></span></div>{job.error && <p role="alert" className="enterprise-error">{job.error}</p>}<section><h4>执行信息</h4><div className="remote-detail-line"><span>开始时间</span><small>{job.started || job.created || "—"}</small></div><div className="remote-detail-line"><span>完成时间</span><small>{job.finished || "进行中"}</small></div></section>{draft?.analysisWarning && <p className="remote-scan-notice" role="status">{draft.analysisWarning}</p>}{draft && <section><h4>扫描草稿摘要</h4><div className="remote-detail-metrics"><span>服务 <b>{draft.service?.name || "—"}</b></span><span>接口 <b>{draft.interfaces?.length || 0}</b></span><span>Agent <b>{draft.agents?.length || 0}</b></span></div><div className="remote-detail-interface-list">{(draft.interfaces || []).map((row: any) => <div className="remote-detail-line" key={row.id}><div><strong>{row.name}</strong><small>{row.module} · {row.method} {row.path}</small></div><code>{row.scope}</code></div>)}</div></section>}<section><h4>文件证据</h4><div className="remote-evidence-list">{(job.evidence || []).slice(0, 30).map((file: any, index: number) => <div className="remote-detail-line" key={`${file.path}-${index}`}><span>{file.path}</span><small>{file.size ? `${file.size} B` : file.type || "证据"}</small></div>)}{!job.evidence?.length && <p className="remote-detail-muted">暂无可展示的文件证据</p>}</div></section>{job.status === "review" && <button className="primary" onClick={() => review(job)}>审核并调整权限</button>}</div>;
+  return <div className="remote-job-detail-content"><div className="remote-job-detail-title"><div><span className="eyebrow">执行详情</span><h3>{data.name || "远程项目"}</h3><small>#{job.id?.slice(0, 12)}</small></div><span className={"badge " + (job.status === "review" || job.status === "completed" ? "green" : job.status === "failed" ? "red" : "blue")}>{stageLabels[job.status] || job.status}</span></div><div className="remote-detail-metrics"><span>阶段 <b>{job.stage || "—"}</b></span><span>文件 <b>{job.files_scanned ?? 0}</b></span><span>接口 <b>{job.interfaces_found ?? 0}</b></span><span>快照 <code>{job.commit_sha?.slice(0, 10) || job.snapshot_hash?.slice(0, 10) || "—"}</code></span></div>{job.error && <p role="alert" className="enterprise-error">{errorMessage(job.error)}</p>}<section><h4>执行信息</h4><div className="remote-detail-line"><span>开始时间</span><small>{job.started || job.created || "—"}</small></div><div className="remote-detail-line"><span>完成时间</span><small>{job.finished || "进行中"}</small></div></section>{draft?.analysisWarning && <p className="remote-scan-notice" role="status">{draft.analysisWarning}</p>}{draft && <section><h4>扫描草稿摘要</h4><div className="remote-detail-metrics"><span>服务 <b>{draft.service?.name || "—"}</b></span><span>接口 <b>{draft.interfaces?.length || 0}</b></span><span>Agent <b>{draft.agents?.length || 0}</b></span></div><div className="remote-detail-interface-list">{(draft.interfaces || []).map((row: any) => <div className="remote-detail-line" key={row.id}><div><strong>{row.name}</strong><small>{row.module} · {row.method} {row.path}</small></div><code>{row.scope}</code></div>)}</div></section>}<section><h4>文件证据</h4><div className="remote-evidence-list">{(job.evidence || []).slice(0, 30).map((file: any, index: number) => <div className="remote-detail-line" key={`${file.path}-${index}`}><span>{file.path}</span><small>{file.size ? `${file.size} B` : file.type || "证据"}</small></div>)}{!job.evidence?.length && <p className="remote-detail-muted">暂无可展示的文件证据</p>}</div></section>{job.status === "review" && <button className="primary" onClick={() => review(job)}>审核并调整权限</button>}</div>;
 }
 
 export function RemoteScan({ api, onReview }: { api: Api; onReview: (result: { importId: string; draft: any }) => void }) {
@@ -43,16 +44,16 @@ export function RemoteScan({ api, onReview }: { api: Api; onReview: (result: { i
     setResults(Array.isArray(resultRows) ? resultRows : []);
     setSelected(current => normalizedSources.some((row: any) => row.id === current) ? current : normalizedSources.find((row: any) => row.enabled)?.id || normalizedSources[0]?.id || "");
   };
-  useEffect(() => { if (open) void load().catch(cause => setError(cause.message)); }, [open]);
+  useEffect(() => { if (open) void load().catch(cause => setError(errorMessage(cause))); }, [open]);
   useEffect(() => {
     if (!open || !jobs.some(job => ["queued", "fetching", "analyzing"].includes(job.status))) return;
-    const timer = setInterval(() => { void load().catch(cause => setError(cause.message)); }, 800);
+    const timer = setInterval(() => { void load().catch(cause => setError(errorMessage(cause))); }, 800);
     return () => clearInterval(timer);
   }, [open, jobs]);
   const run = async (kind: string, work: () => Promise<void>) => {
     if (busy) return;
     setBusy(kind); setError(""); setNotice("");
-    try { await work(); } catch (cause: any) { setError(cause?.message || "操作失败"); } finally { setBusy(""); }
+    try { await work(); } catch (cause: any) { setError(errorMessage(cause)); } finally { setBusy(""); }
   };
   const save = () => run("save", async () => {
     const rows = await api("integration/remote-sources/save", editor);
@@ -167,7 +168,7 @@ export function RemoteScan({ api, onReview }: { api: Api; onReview: (result: { i
               <div className="remote-job-head" onClick={() => openJobDetail(job)}><div><strong>{job.sourceName || sources.find(row => row.id === job.sourceId)?.name || "远程项目"}</strong><small>#{job.id.slice(0, 8)}</small></div><span className={"badge " + (job.status === "completed" ? "green" : job.status === "failed" ? "red" : job.status === "review" ? "blue" : "amber")}>{stageLabels[job.status] || job.status}</span></div>
               <div className="remote-job-stage">{["queued", "fetching", "analyzing"].includes(job.status) && <LoaderCircle className="spin" />}<span>{job.stage}</span></div>
               <div className="remote-job-stats"><span>{job.filesScanned} 个文件</span><span>{job.interfacesFound} 个接口</span>{job.commitSha && <span title={job.commitSha}>{job.commitSha.slice(0, 8)}</span>}</div>
-              {job.error && <p role="alert">{job.error}</p>}
+              {job.error && <p role="alert" className="enterprise-error">{errorMessage(job.error)}</p>}
               <div className="remote-job-actions" onClick={event => event.stopPropagation()}>{job.status === "review" && <button className="primary" onClick={() => review(job)}>审核并调整权限<ChevronRight /></button>}{job.status === "completed" && <button onClick={() => review(job)}>查看已发布草稿</button>}{["queued", "fetching", "analyzing"].includes(job.status) && <button onClick={() => run("cancel", async () => { await api("integration/remote-scans/cancel", { id: job.id }); await load(); })}><X />取消任务</button>}</div>
             </article>)}
             {!jobs.length && <div className="remote-empty"><FileCode2 /><strong>等待第一次扫描</strong><p>扫描会依次完成快照获取、静态解析、AI 语义分析和权限草稿生成。</p></div>}
