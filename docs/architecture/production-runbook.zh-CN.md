@@ -83,4 +83,4 @@ backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enr
 - 上线前还需 IdP/JWKS 故障演练、KMS 密钥轮换、数据库与队列高可用、在目标环境按计划执行 `apps/backup-drill` 备份恢复演练并记录 RTO/RPO、容量压测、SSRF/提示词注入测试，以及完整多租户隔离验收。
 
 
-组织层级、岗位角色、批量授权和审批的操作说明见[工业级组织与权限模型](industrial-iam.zh-CN.md)。生产敏感授权必须执行审批流程，并由后端校验部门范围、角色层级和显式拒绝规则。
+组织层级、岗位角色、批量授权和审批的操作说明见[工业级组织与权限模型](industrial-iam.zh-CN.md)。生产敏感授权必须执行审批流程，并由后端校验部门范围、角色层级和显式拒绝规则。角色保存时拒绝缺失上级、循环继承与超过 12 层的继承链（`ROLE_PARENT_INVALID`、`ROLE_HIERARCHY_CYCLE`、`ROLE_HIERARCHY_DEPTH`）；成员授权与撤销按目标部门解析成员绑定，多部门成员在任一已授权部门都可正常管理。

@@ -5,17 +5,26 @@ fn enterprise_admin(a : Json) -> Unit raise {
 }
 
 ///|
+/// Maximum number of roles in one inheritance chain (the role itself plus
+/// ancestors). Closure evaluation and save-time validation share this bound so
+/// a stored hierarchy can never exceed what evaluation accepts.
+const ROLE_HIERARCHY_MAX_ROLES : Int32 = 12
+
+///|
 fn role_closure(roles : Array[Json], id : String) -> Json raise {
   let scopes : Array[String] = []
   let denied : Array[String] = []
+  let seen : Array[String] = []
   let mut current = id
-  let mut depth = 0
   let mut rootDisabled = false
-  while !current.is_empty() && depth < 12 {
+  while !current.is_empty() {
+    check(!seen.contains(current), 422, "ROLE_HIERARCHY_CYCLE")
+    seen.push(current)
+    check(seen.length() <= ROLE_HIERARCHY_MAX_ROLES, 422, "ROLE_HIERARCHY_DEPTH")
     let found = roles.filter(role => s(role, "id") == current)
     check(!found.is_empty(), 422, "ROLE_HIERARCHY_BROKEN")
     let role = found[0]
-    if depth == 0 && s(role, "status") != "active" { rootDisabled = true }
+    if seen.length() == 1 && s(role, "status") != "active" { rootDisabled = true }
     if s(role, "status") == "active" {
       for scope in strings(get(role, "scopes")) {
         if !scopes.contains(scope) { scopes.push(scope) }
@@ -25,10 +34,32 @@ fn role_closure(roles : Array[Json], id : String) -> Json raise {
       }
     }
     current = s(role, "parent_id")
-    depth += 1
   }
-  check(current.is_empty(), 422, "ROLE_HIERARCHY_CYCLE")
   if rootDisabled { { "scopes": [], "denied": denied } } else { { "scopes": scopes, "denied": denied } }
+}
+
+///|
+/// Depth of the candidate role chain after applying `parent_id` to
+/// `role_id`, including the role itself. Rejects missing parents, cycles and
+/// chains longer than the evaluation bound before anything is stored.
+fn role_chain_depth(
+  roles : Array[Json],
+  role_id : String,
+  parent_id : String,
+) -> Int32 raise {
+  let seen : Array[String] = [role_id]
+  let mut depth = 1
+  let mut current = parent_id
+  while !current.is_empty() {
+    check(!seen.contains(current), 422, "ROLE_HIERARCHY_CYCLE")
+    seen.push(current)
+    depth += 1
+    check(depth <= ROLE_HIERARCHY_MAX_ROLES, 422, "ROLE_HIERARCHY_DEPTH")
+    let found = roles.filter(role => s(role, "id") == current)
+    check(!found.is_empty(), 422, "ROLE_PARENT_INVALID")
+    current = s(found[0], "parent_id")
+  }
+  depth
 }
 
 ///|
@@ -61,6 +92,20 @@ fn org_roles(a : Json) -> Json raise {
 }
 
 ///|
+/// Resolve the console binding of the target subject inside the exact
+/// department being managed. A multi-department identity must not be resolved
+/// through its default department, or assignments in every other department
+/// would be rejected as missing.
+fn org_target_binding(subject : String, department : String) -> Json raise {
+  let binding = db(
+    "select to_jsonb(b)-'token_hash' from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department' and b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() limit 1 for share",
+    args={ "subject": subject, "department": department },
+  )
+  check(binding != @json.null, 404, "NOT_FOUND")
+  binding
+}
+
+///|
 fn save_org_role(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
   exact(b, ["id", "parentId", "name", "level", "scopes", "denied", "status"])
@@ -70,9 +115,11 @@ fn save_org_role(a : Json, b : Json) -> Json raise {
   check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_ROLE_STATUS")
   check(strings(get(b, "scopes")).length() <= 200 && strings(get(b, "denied")).length() <= 200, 422, "ROLE_SCOPE_LIMIT")
   let id = if s(b, "id").is_empty() { "role-" + uuid() } else { s(b, "id") }
-  if !s(b, "parentId").is_empty() {
-    let parent = db("select to_jsonb(r) from bridge.org_roles r where id=$1::jsonb->>'id'", args={ "id": s(b, "parentId") })
-    check(parent != @json.null && s(parent, "id") != id, 422, "ROLE_PARENT_INVALID")
+  let parentId = s(b, "parentId")
+  if !parentId.is_empty() {
+    check(parentId != id, 422, "ROLE_PARENT_INVALID")
+    let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+    ignore(role_chain_depth(roles, id, parentId))
   }
   let input = join(b, { "id": id })
   ignore(db(
@@ -104,8 +151,7 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
   let roleId = required(b, "roleId")
   let manager = allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department)
   check(manager, 403, "ORG_SCOPE_DENIED")
-  let target = actor("subject", subject)
-  check(s(target, "department") == department, 404, "NOT_FOUND")
+  let target = org_target_binding(subject, department)
   let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
   let closure = role_closure(roles, roleId)
   if !allowed(a, "catalog") {
@@ -132,8 +178,7 @@ fn delete_org_assignment(a : Json, b : Json) -> Json raise {
   let subject = required(b, "subject")
   let department = required(b, "department")
   check(allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department), 403, "ORG_SCOPE_DENIED")
-  let target = actor("subject", subject)
-  check(s(target, "department") == department, 404, "NOT_FOUND")
+  let target = org_target_binding(subject, department)
   ignore(db("delete from bridge.org_assignments where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'", args=b))
   ignore(db("update bridge.bindings set person_scopes=array(select scope from unnest(client_scopes) as scope where scope<>'org.manage'),denied='{}' where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'", args=b))
   event(s(a, "subject"), s(target, "id"), "org.assignment.delete")

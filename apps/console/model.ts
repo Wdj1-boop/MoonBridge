@@ -408,6 +408,7 @@ const titles: Record<string, string> = {
   ROLE_PARENT_INVALID: "上级角色无效，请重新选择",
   ROLE_HIERARCHY_BROKEN: "角色继承关系不完整，请检查上级角色",
   ROLE_HIERARCHY_CYCLE: "角色继承关系存在循环，请重新设置上级角色",
+  ROLE_HIERARCHY_DEPTH: "角色继承层级超过最大深度 12 层",
   UNEXPECTED_FIELDS: "提交内容包含无效字段，请刷新表单后重新填写",
   INTERNAL: "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员",
   INTERNAL_ERROR: "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员",

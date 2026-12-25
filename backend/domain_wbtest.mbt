@@ -695,3 +695,91 @@ test "aggregate carries configured metric label" {
   assert_eq(s(unlabeled, "label"), "")
   assert_eq(n(unlabeled, "value"), 1)
 }
+
+///|
+fn role_error_code(f : () -> Unit raise) -> String {
+  try {
+    f()
+    "OK"
+  } catch {
+    Reject(_, code) => code
+    _ => "OTHER"
+  }
+}
+
+///|
+test "role hierarchy validation catches cycles, gaps and over-deep chains" {
+  let roles : Array[Json] = [
+    { "id": "root", "parent_id": "", "status": "active", "scopes": ["a"], "denied": [] },
+    { "id": "middle", "parent_id": "root", "status": "active", "scopes": ["b"], "denied": [] },
+    { "id": "leaf", "parent_id": "middle", "status": "active", "scopes": ["c"], "denied": [] },
+  ]
+  assert_eq(role_chain_depth(roles, "new", ""), 1)
+  assert_eq(role_chain_depth(roles, "new", "root"), 2)
+  assert_eq(role_chain_depth(roles, "new", "leaf"), 4)
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_chain_depth(roles, "root", "leaf"))
+    }),
+    "ROLE_HIERARCHY_CYCLE",
+  )
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_chain_depth(roles, "new", "missing"))
+    }),
+    "ROLE_PARENT_INVALID",
+  )
+  let cyclic : Array[Json] = [
+    join(roles[0], { "parent_id": "leaf" }),
+    roles[1],
+    roles[2],
+  ]
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_closure(cyclic, "leaf"))
+    }),
+    "ROLE_HIERARCHY_CYCLE",
+  )
+  let chain : Array[Json] = []
+  for i in 0..<ROLE_HIERARCHY_MAX_ROLES {
+    let parent = if i == 0 { "" } else { "role-\{i - 1}" }
+    chain.push(
+      {
+        "id": "role-\{i}",
+        "parent_id": parent,
+        "status": "active",
+        "scopes": [],
+        "denied": [],
+      },
+    )
+  }
+  ignore(role_closure(chain, "role-\{ROLE_HIERARCHY_MAX_ROLES - 1}"))
+  assert_eq(
+    role_chain_depth(chain, "role-new", "role-\{ROLE_HIERARCHY_MAX_ROLES - 2}"),
+    ROLE_HIERARCHY_MAX_ROLES,
+  )
+  assert_eq(
+    role_error_code(() => {
+      ignore(
+        role_chain_depth(chain, "role-new", "role-\{ROLE_HIERARCHY_MAX_ROLES - 1}"),
+      )
+    }),
+    "ROLE_HIERARCHY_DEPTH",
+  )
+  let extended = chain.copy()
+  extended.push(
+    {
+      "id": "role-\{ROLE_HIERARCHY_MAX_ROLES}",
+      "parent_id": "role-\{ROLE_HIERARCHY_MAX_ROLES - 1}",
+      "status": "active",
+      "scopes": [],
+      "denied": [],
+    },
+  )
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_closure(extended, "role-\{ROLE_HIERARCHY_MAX_ROLES}"))
+    }),
+    "ROLE_HIERARCHY_DEPTH",
+  )
+}
