@@ -190,6 +190,7 @@ const users = {
   other: randomUUID(),
   agent: randomUUID(),
   denied: randomUUID(),
+  orgManager: randomUUID(),
 };
 const cap = "sales.customer_month",
   write = "crm.customer_note_update",
@@ -342,6 +343,7 @@ try {
   );
   for (const [user, token] of Object.entries(users)) {
     const bot = ["agent", "denied"].includes(user);
+    const scopes = user === "orgManager" ? ["org.manage"] : rights;
     await db.query(
       "insert into bridge.bindings(subject,department,client,agent,token_hash,person_scopes,client_scopes,agent_scopes,valid_until) values($1,$2,$3,$4,sha256(convert_to($5,'UTF8')),$6,$6,$7,now()+interval '2 hours')",
       [
@@ -350,8 +352,8 @@ try {
         bot ? "mcp" : "console",
         bot ? user : "",
         token,
-        rights,
-        bot ? (user === "denied" ? [] : [cap, write]) : rights,
+        scopes,
+        bot ? (user === "denied" ? [] : [cap, write]) : scopes,
       ],
     );
   }
@@ -1222,7 +1224,19 @@ try {
   console.log("Interface review and dependency-checked setup passed");
   if (process.env.UI_TEST)
     await (await import("./browser.mjs")).verify(base, users);
+  const salesEpochBefore = (await db.query("select epoch from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent=''")).rows[0].epoch;
+  await api("org/roles/save", { id: "qa-noop-role", parentId: "", name: "QA no-op role", level: 1, scopes: [], denied: [], status: "active" }, "reviewer");
+  const salesEpochAfter = (await db.query("select epoch from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent=''")).rows[0].epoch;
+  assert.equal(salesEpochAfter, salesEpochBefore, "unrelated role save must not bump unchanged binding epoch");
+  await api("org/roles/delete", { id: "qa-noop-role" }, "reviewer");
   await api("org/roles/save", { id: "qa-extra-role", parentId: "", name: "QA extra scope", level: 1, scopes: ["qa.extra.scope"], denied: [], status: "active" }, "reviewer");
+  await api("org/roles/save", { id: "qa-bad-scope", parentId: "", name: "QA bad scope", level: 1, scopes: ["catalog", "bad scope"], denied: [], status: "active" }, "reviewer", 422);
+  await api("org/roles/save", { id: "qa-bad-scope", parentId: "", name: "QA bad scope", level: 1, scopes: ["catalog", "catalog"], denied: [], status: "active" }, "reviewer", 422);
+  await api("org/roles/save", { id: "qa-bad-deny", parentId: "", name: "QA bad deny", level: 1, scopes: ["catalog"], denied: ["bad scope"], status: "active" }, "reviewer", 422);
+  await api("org/roles/save", { id: "bad role", parentId: "", name: "QA bad id", level: 1, scopes: ["catalog"], denied: [], status: "active" }, "reviewer", 422);
+  assert.equal((await db.query("select count(*)::int c from bridge.org_roles where id in ('qa-bad-scope','qa-bad-deny')")).rows[0].c, 0);
+  let rolesView = await api("org/roles", null, "reviewer");
+  assert.ok(rolesView.members.some(m => m.subject === "sales" && m.department === "sales-east"));
   await api("org/assignments/save", { subject: "reviewer", department: "sales-east", roleId: "qa-extra-role" }, "reviewer");
   let grantedScopes = (await db.query("select person_scopes from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
   assert.ok(grantedScopes.includes("catalog") && grantedScopes.includes("qa.extra.scope"));
@@ -1236,9 +1250,22 @@ try {
   await api("org/roles/delete", { id: "qa-cycle-b" }, "reviewer");
   await api("org/roles/delete", { id: "qa-cycle-a" }, "reviewer");
   await db.query("insert into bridge.bindings(subject,department,client,agent,person_scopes,client_scopes,agent_scopes,valid_until) values('qa-multi','finance-only','console','',array[$1],array[$1],array[$1],now()+interval '2 hours'),('qa-multi','sales-east','console','',array[$1],array[$1],array[$1],now()+interval '2 hours')", [cap]);
+  rolesView = await api("org/roles", null, "reviewer");
+  assert.ok(rolesView.members.some(m => m.subject === "qa-multi" && m.department === "finance-only"));
+  assert.ok(rolesView.members.some(m => m.subject === "qa-multi" && m.department === "sales-east"));
+  const managerRoles = await api("org/roles", null, "orgManager");
+  assert.ok(managerRoles.members.length > 0, "department manager should see own department members");
+  assert.ok(managerRoles.members.every(m => m.department === "sales-east"), "department manager must only see own department members");
+  assert.ok(managerRoles.members.some(m => m.subject === "qa-multi" && m.department === "sales-east"));
+  assert.ok(managerRoles.assignments.every(a => a.department === "sales-east"));
+  await api("org/assignments/save", { subject: "qa-multi", department: "sales-east", roleId: "qa-extra-role" }, "orgManager", 403);
   await api("org/assignments/save", { subject: "qa-multi", department: "sales-east", roleId: "qa-extra-role" }, "reviewer");
   let multiScopes = (await db.query("select person_scopes from bridge.bindings where subject='qa-multi' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
   assert.ok(multiScopes.includes("qa.extra.scope"));
+  await api("org/assignments/save", { subject: "qa-multi", department: "finance-only", roleId: "qa-extra-role" }, "reviewer");
+  const managerChanges = await api("org/changes", null, "orgManager");
+  assert.ok(managerChanges.some(row => row.action === "org.assignment.save" && row.details?.department === "sales-east" && row.details?.subject === "qa-multi"));
+  assert.equal(managerChanges.some(row => row.action === "org.assignment.save" && row.details?.department === "finance-only"), false, "department manager must not see other department assignment changes");
   await api("org/assignments/delete", { subject: "qa-multi", department: "sales-east" }, "reviewer");
   multiScopes = (await db.query("select person_scopes from bridge.bindings where subject='qa-multi' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
   assert.ok(!multiScopes.includes("qa.extra.scope"));

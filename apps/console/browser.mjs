@@ -88,7 +88,7 @@ export async function verify(base, users) {
       assert.match(await page.locator(".definition-pagination").innerText(), /每页 8 条/);
       if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/definition-pagination-" + width + ".png" });
       const hostScope = "192.168.10.250.getemployee";
-      await page.route("**/api/v1/org/roles", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ roles: [{ id: "qa-host-role", name: "T100 测试角色", level: 10, parent_id: "", scopes: [hostScope], denied: [], status: "active" }], assignments: [] }) }));
+      await page.route("**/api/v1/org/roles", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ roles: [{ id: "qa-host-role", name: "T100 测试角色", level: 10, parent_id: "", scopes: [hostScope], denied: [], status: "active" }], assignments: [], members: [{ subject: "sales", department: "sales-east" }, { subject: "qa-multi", department: "sales-east" }, { subject: "qa-multi", department: "finance-only" }] }) }));
       await page.route("**/api/v1/org/changes", route => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
       await page.route("**/api/v1/integration/catalog", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ services: [{ id: "t100-demo", name: "T100 演示服务" }], interfaces: [{ scope: hostScope, name: "员工信息查询", service_id: "t100-demo", module: "人力资源", action: "read" }] }) }));
       await openNavigation();
@@ -105,6 +105,16 @@ export async function verify(base, users) {
       await permissionDialog.getByText(hostScope, { exact: true }).waitFor();
       await permissionDialog.getByRole("button", { name: "关闭弹窗", exact: true }).click();
       if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/organization-permissions-" + width + ".png" });
+      await page.getByRole("tab", { name: /成员授权/ }).click();
+      const subjectSelect = page.getByLabel("人员", { exact: true });
+      const departmentSelect = page.getByLabel("部门", { exact: true });
+      await subjectSelect.waitFor();
+      const subjectValues = await subjectSelect.locator("option").evaluateAll(nodes => nodes.map(node => node.value));
+      assert.ok(subjectValues.includes("sales") && subjectValues.includes("qa-multi"), "member selector must come from API members instead of hardcoded demo users");
+      await subjectSelect.selectOption("qa-multi");
+      await page.locator('select[aria-label="部门"] option[value="finance-only"]').waitFor();
+      const departmentValues = await departmentSelect.locator("option").evaluateAll(nodes => nodes.map(node => node.value));
+      assert.deepEqual(departmentValues.sort(), ["finance-only", "sales-east"]);
       await page.unroute("**/api/v1/org/roles");
       await page.unroute("**/api/v1/org/changes");
       await page.route("**/api/v1/agents", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([{ id: "qa-agent", name: "T100 协调 Agent", role: "coordinator", model: "", scopes: [hostScope], status: "active" }]) }));

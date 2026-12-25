@@ -783,3 +783,82 @@ test "role hierarchy validation catches cycles, gaps and over-deep chains" {
     "ROLE_HIERARCHY_DEPTH",
   )
 }
+
+///|
+test "role scope and id validation reject malformed values" {
+  let list = role_scope_list(
+    {
+      "scopes": ["catalog", "qa.extra.scope", "192.168.10.250.getemployee"],
+      "denied": [],
+    },
+    "scopes",
+  )
+  assert_eq(list.length(), 3)
+  assert_eq(role_scope_list({ "denied": [] }, "scopes").length(), 0)
+  assert_eq(
+    role_scope_list(
+      {
+        "scopes": ["catalog"],
+        "denied": ["sales.customer_month#posted_gross_profit"],
+      },
+      "denied",
+    ).length(),
+    1,
+  )
+  for bad in ["", " ", "bad scope", "catalog,approve", "*", "a\tb", "角色", "..."] {
+    assert_eq(
+      role_error_code(() => {
+        ignore(role_scope_list({ "scopes": [bad] }, "scopes"))
+      }),
+      "INVALID_ROLE_SCOPE",
+    )
+  }
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_scope_list({ "scopes": "catalog" }, "scopes"))
+    }),
+    "INVALID_ROLE_SCOPE",
+  )
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_scope_list({ "scopes": [1] }, "scopes"))
+    }),
+    "INVALID_ROLE_SCOPE",
+  )
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_scope_list({ "scopes": null }, "scopes"))
+    }),
+    "INVALID_ROLE_SCOPE",
+  )
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_scope_list({ "scopes": ["catalog", "catalog"] }, "scopes"))
+    }),
+    "DUPLICATE_ROLE_SCOPE",
+  )
+  let long = StringBuilder()
+  while long.to_string().length() < 161 {
+    long.write_string("a")
+  }
+  assert_eq(
+    role_error_code(() => {
+      ignore(role_scope_list({ "scopes": [long.to_string()] }, "scopes"))
+    }),
+    "INVALID_ROLE_SCOPE",
+  )
+  assert_true(valid_role_id("role-123e4567-e89b-12d3-a456-426614174000"))
+  assert_true(valid_role_id("qa-cycle-a"))
+  assert_false(valid_role_id(""))
+  assert_false(valid_role_id("bad role"))
+  assert_false(valid_role_id("role/child"))
+  let longId = StringBuilder()
+  while longId.to_string().length() < 129 {
+    longId.write_string("a")
+  }
+  assert_false(valid_role_id(longId.to_string()))
+  assert_true(valid_role_scope("192.168.10.250.getemployee"))
+  assert_true(valid_role_scope("org.manage"))
+  assert_true(valid_role_scope("sales.customer_month#posted_gross_profit"))
+  assert_false(valid_role_scope("..."))
+}

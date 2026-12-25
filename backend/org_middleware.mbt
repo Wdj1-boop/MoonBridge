@@ -63,17 +63,90 @@ fn role_chain_depth(
 }
 
 ///|
+/// Role identifiers are technical keys (generated `role-<uuid>` or imported
+/// test ids). Reject blank, control or oversized values before storage.
+fn valid_role_id(id : String) -> Bool {
+  if id.is_empty() || id.length() > 128 { return false }
+  id.iter().all(c =>
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+    (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':'
+  )
+}
+
+///|
+/// Role scopes are technical permission codes (system scopes, capability
+/// codes or interface scopes). Reject blank, wildcard, whitespace/control and
+/// over-long entries so a stored role always round-trips through the console
+/// and cannot silently gain a wildcard by typo.
+fn valid_role_scope(scope : String) -> Bool {
+  let chars = scope.to_array()
+  if chars.is_empty() || chars.length() > 160 { return false }
+  let mut has_name = false
+  for c in chars {
+    let code = c.to_int()
+    if code <= 32 || code >= 127 { return false }
+    if c == ',' || c == '*' || c == '"' || c == '\'' || c == '\\' {
+      return false
+    }
+    if c != '.' { has_name = true }
+  }
+  has_name
+}
+
+///|
+fn role_scope_list(value : Json, field : String) -> Array[String] raise {
+  let raw = get(value, field)
+  if raw == @json.null {
+    check(!obj(value).contains(field), 422, "INVALID_ROLE_SCOPE")
+    return []
+  }
+  let items = match raw {
+    Array(items) => items
+    _ => raise Reject(422, "INVALID_ROLE_SCOPE")
+  }
+  let output : Array[String] = []
+  for item in items {
+    match item {
+      String(text) => {
+        check(valid_role_scope(text), 422, "INVALID_ROLE_SCOPE")
+        check(!output.contains(text), 422, "DUPLICATE_ROLE_SCOPE")
+        output.push(text)
+      }
+      _ => raise Reject(422, "INVALID_ROLE_SCOPE")
+    }
+  }
+  output
+}
+
+///|
+/// Apply a role closure to the bindings of one assignment and return how
+/// many bindings actually changed. Unchanged bindings are left untouched so
+/// the epoch trigger does not invalidate unrelated sessions, plans or pending
+/// approvals when a role edit has no effect on them.
+fn apply_role_closure_to_bindings(
+  closure : Json,
+  subject : String,
+  department : String,
+) -> Int32 raise {
+  let changed = db(
+    "with target as (select b.id,array(select distinct scope from (select scope from unnest(b.client_scopes) as scope where scope<>'org.manage' union select jsonb_array_elements_text($1::jsonb->'scopes')) x) as person_scopes,array(select jsonb_array_elements_text($1::jsonb->'denied')) as denied from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department'),updated as (update bridge.bindings b set person_scopes=t.person_scopes,denied=t.denied from target t where b.id=t.id and not (b.person_scopes @> t.person_scopes and t.person_scopes @> b.person_scopes and coalesce(b.denied,'{}'::text[]) @> t.denied and t.denied @> coalesce(b.denied,'{}'::text[])) returning b.id) select coalesce(jsonb_agg(id),'[]') from updated",
+    args=join(closure, { "subject": subject, "department": department }),
+  )
+  arr(changed).length()
+}
+
+///|
 fn refresh_assigned_bindings() -> Int32 raise {
   let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
   let assignments = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.org_assignments a"))
   let mut affected = 0
   for assignment in assignments {
     let closure = role_closure(roles, s(assignment, "role_id"))
-    let changed = db(
-      "with updated as (update bridge.bindings set person_scopes=array(select distinct scope from (select scope from unnest(client_scopes) as scope where scope<>'org.manage' union select jsonb_array_elements_text($1::jsonb->'scopes')) x),denied=array(select jsonb_array_elements_text($1::jsonb->'denied')) where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department' returning id) select coalesce(jsonb_agg(id),'[]') from updated",
-      args=join(closure, { "subject": s(assignment, "subject"), "department": s(assignment, "department") }),
+    affected += apply_role_closure_to_bindings(
+      closure,
+      s(assignment, "subject"),
+      s(assignment, "department"),
     )
-    affected += arr(changed).length()
   }
   affected
 }
@@ -88,7 +161,12 @@ fn org_roles(a : Json) -> Json raise {
   } else {
     arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by subject,department),'[]') from bridge.org_assignments a where department=$1::jsonb->>'department'", args={ "department": s(a, "department") }))
   }
-  { "roles": roles, "assignments": assignments }
+  let members = if allowed(a, "catalog") {
+    arr(db("select coalesce(jsonb_agg(jsonb_build_object('subject',subject,'department',department) order by department,subject),'[]') from (select distinct subject,department from bridge.bindings where client='console' and agent='' and active and valid_until>clock_timestamp() order by department,subject limit 500) m"))
+  } else {
+    arr(db("select coalesce(jsonb_agg(jsonb_build_object('subject',subject,'department',department) order by subject),'[]') from (select distinct subject,department from bridge.bindings where client='console' and agent='' and active and valid_until>clock_timestamp() and department=$1::jsonb->>'department' order by subject limit 500) m", args={ "department": s(a, "department") }))
+  }
+  { "roles": roles, "assignments": assignments, "members": members }
 }
 
 ///|
@@ -113,21 +191,25 @@ fn save_org_role(a : Json, b : Json) -> Json raise {
   let level = n(b, "level")
   check(level >= 1 && level <= 100, 422, "INVALID_ROLE_LEVEL")
   check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_ROLE_STATUS")
-  check(strings(get(b, "scopes")).length() <= 200 && strings(get(b, "denied")).length() <= 200, 422, "ROLE_SCOPE_LIMIT")
-  let id = if s(b, "id").is_empty() { "role-" + uuid() } else { s(b, "id") }
+  let scopes = role_scope_list(b, "scopes")
+  let denied = role_scope_list(b, "denied")
+  check(scopes.length() <= 200 && denied.length() <= 200, 422, "ROLE_SCOPE_LIMIT")
+  let rawId = s(b, "id")
+  let id = if rawId.is_empty() { "role-" + uuid() } else { rawId }
+  check(valid_role_id(id), 422, "INVALID_ROLE_ID")
   let parentId = s(b, "parentId")
   if !parentId.is_empty() {
-    check(parentId != id, 422, "ROLE_PARENT_INVALID")
+    check(valid_role_id(parentId) && parentId != id, 422, "ROLE_PARENT_INVALID")
     let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
     ignore(role_chain_depth(roles, id, parentId))
   }
   let input = join(b, { "id": id })
   ignore(db(
-    "insert into bridge.org_roles(id,parent_id,name,level,scopes,denied,status) select $1::jsonb->>'id',nullif($1::jsonb->>'parentId',''),$1::jsonb->>'name',($1::jsonb->>'level')::int,array(select jsonb_array_elements_text($1::jsonb->'scopes')),array(select jsonb_array_elements_text($1::jsonb->'denied')),$1::jsonb->>'status' on conflict(id) do update set parent_id=excluded.parent_id,name=excluded.name,level=excluded.level,scopes=excluded.scopes,denied=excluded.denied,status=excluded.status,updated=now()",
+    "insert into bridge.org_roles(id,parent_id,name,level,scopes,denied,status) select $1::jsonb->>'id',nullif($1::jsonb->>'parentId',''),$1::jsonb->>'name',($1::jsonb->>'level')::int,array(select jsonb_array_elements_text(coalesce($1::jsonb->'scopes','[]'::jsonb))),array(select jsonb_array_elements_text(coalesce($1::jsonb->'denied','[]'::jsonb))),$1::jsonb->>'status' on conflict(id) do update set parent_id=excluded.parent_id,name=excluded.name,level=excluded.level,scopes=excluded.scopes,denied=excluded.denied,status=excluded.status,updated=now()",
     args=input,
   ))
   let affected = refresh_assigned_bindings()
-  event(s(a, "subject"), id, "org.role.save", details={ "name": s(b, "name"), "level": level, "affectedBindings": affected })
+  event(s(a, "subject"), id, "org.role.save", details={ "name": s(b, "name"), "level": level, "scopeCount": scopes.length(), "deniedCount": denied.length(), "affectedBindings": affected })
   org_roles(a)
 }
 
@@ -163,11 +245,8 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
     "insert into bridge.org_assignments(subject,department,role_id,updated_by) values($1::jsonb->>'subject',$1::jsonb->>'department',$1::jsonb->>'roleId',$1::jsonb->>'actor') on conflict(subject,department) do update set role_id=excluded.role_id,updated_by=excluded.updated_by,updated=now()",
     args=join(b, { "actor": s(a, "subject") }),
   ))
-  ignore(db(
-    "update bridge.bindings set person_scopes=array(select distinct scope from (select scope from unnest(client_scopes) as scope where scope<>'org.manage' union select jsonb_array_elements_text($1::jsonb->'scopes')) x),denied=array(select jsonb_array_elements_text($1::jsonb->'denied')) where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'",
-    args=join(closure, { "subject": subject, "department": department }),
-  ))
-  event(s(a, "subject"), s(target, "id"), "org.assignment.save", details={ "roleId": roleId, "department": department })
+  let affected = apply_role_closure_to_bindings(closure, subject, department)
+  event(s(a, "subject"), s(target, "id"), "org.assignment.save", details={ "roleId": roleId, "subject": subject, "department": department, "affectedBindings": affected })
   org_roles(a)
 }
 
@@ -180,8 +259,8 @@ fn delete_org_assignment(a : Json, b : Json) -> Json raise {
   check(allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department), 403, "ORG_SCOPE_DENIED")
   let target = org_target_binding(subject, department)
   ignore(db("delete from bridge.org_assignments where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'", args=b))
-  ignore(db("update bridge.bindings set person_scopes=array(select scope from unnest(client_scopes) as scope where scope<>'org.manage'),denied='{}' where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'", args=b))
-  event(s(a, "subject"), s(target, "id"), "org.assignment.delete")
+  ignore(db("with target as (select b.id,array(select scope from unnest(b.client_scopes) as scope where scope<>'org.manage') as person_scopes from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department'),updated as (update bridge.bindings b set person_scopes=t.person_scopes,denied='{}'::text[] from target t where b.id=t.id and not (b.person_scopes @> t.person_scopes and t.person_scopes @> b.person_scopes and coalesce(b.denied,'{}'::text[]) = '{}'::text[]) returning b.id) select coalesce(jsonb_agg(id),'[]') from updated", args=b))
+  event(s(a, "subject"), s(target, "id"), "org.assignment.delete", details={ "subject": subject, "department": department })
   org_roles(a)
 }
 
@@ -373,5 +452,9 @@ async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
 fn org_changes(a : Json) -> Json raise {
   console_only(a)
   check(allowed(a, "catalog") || allowed(a, "org.manage"), 403, "ORG_SCOPE_DENIED")
-  db("select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select seq,at,actor,ref,action,details from bridge.events where action like 'org.%' order by seq desc limit 50)x")
+  if allowed(a, "catalog") {
+    db("select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select seq,at,actor,ref,action,details from bridge.events where action like 'org.%' order by seq desc limit 50)x")
+  } else {
+    db("select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select seq,at,actor,ref,action,details from bridge.events where action like 'org.%' and (action in ('org.role.save','org.role.delete') or (details->>'department')=($1::jsonb->>'department')) order by seq desc limit 50)x", args={ "department": s(a, "department") })
+  }
 }
