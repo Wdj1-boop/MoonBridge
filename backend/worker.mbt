@@ -141,9 +141,8 @@ fn complete(job : Json, answer : Json) -> Json raise {
 }
 
 ///|
-async fn deliver() -> Unit {
-  let url = env("MB_EVENTS_URL")
-  if url == "" {
+async fn deliver(endpoint : EventsEndpoint) -> Unit {
+  if endpoint.url.is_empty() {
     return
   }
   let ev = db(
@@ -159,11 +158,7 @@ async fn deliver() -> Unit {
     return
   }
   let ok = try {
-    let reply = post(
-      url,
-      env_secret("MB_EVENTS_TOKEN", "CONNECTOR_CONFIGURATION"),
-      ev,
-    )
+    let reply = post(endpoint.url, endpoint.token, ev)
     s(reply, "eventId") == s(ev, "eventId")
   } catch {
     _ => false
@@ -177,10 +172,10 @@ async fn deliver() -> Unit {
 }
 
 ///|
-async fn tick() -> Unit {
+async fn tick(endpoint : EventsEndpoint) -> Unit {
   let job = transaction(claim)
   if job == @json.null {
-    deliver()
+    deliver(endpoint)
     @async.sleep(200)
     return
   }
@@ -239,6 +234,9 @@ pub async fn worker() -> Unit {
     _ => ()
   }
   ignore(alert_webhook_config())
+  // Outbox event dispatch is optional, but a partial or malformed endpoint
+  // must stop the Worker instead of silently dead-lettering every event.
+  let eventsEndpoint = events_endpoint_config()
   let otel = otel_config()
   check(
     env("MB_MODE") != "production" || connector_url_valid(env("MB_ERP_URL")),
@@ -374,7 +372,7 @@ pub async fn worker() -> Unit {
         }
         last_notify = @env.now()
       }
-      tick() catch {
+      tick(eventsEndpoint) catch {
         Reject(_, code) => {
           log_event("worker.error", code)
           @async.sleep(500)
