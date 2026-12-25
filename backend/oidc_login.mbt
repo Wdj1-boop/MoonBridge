@@ -20,8 +20,10 @@
 ///
 /// Configuration is fail closed: partial, unsafe or unbounded settings are
 /// rejected at startup (`OAUTH_CONFIG_INVALID`) instead of silently disabling
-/// interactive login. When no login setting is present the endpoints answer
-/// `OAUTH_LOGIN_DISABLED` and the legacy proxy/bearer paths are unchanged.
+/// interactive login. A lone client secret (variable or `_FILE`) counts as a
+/// login setting so it also fails startup rather than being ignored. When no
+/// login setting is present the endpoints answer `OAUTH_LOGIN_DISABLED` and
+/// the legacy proxy/bearer paths are unchanged.
 
 ///|
 priv struct OidcLoginConfig {
@@ -72,7 +74,9 @@ fn oidc_login_origin() -> String {
 fn oidc_login_enabled() -> Bool {
   !env("MB_OIDC_AUTHORIZE_URL").trim().is_empty() ||
   !env("MB_OIDC_TOKEN_URL").trim().is_empty() ||
-  !env("MB_OIDC_LOGIN_CLIENT_ID").trim().is_empty()
+  !env("MB_OIDC_LOGIN_CLIENT_ID").trim().is_empty() ||
+  !env("MB_OIDC_LOGIN_CLIENT_SECRET").is_empty() ||
+  !env("MB_OIDC_LOGIN_CLIENT_SECRET_FILE").is_empty()
 }
 
 ///|

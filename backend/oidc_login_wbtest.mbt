@@ -236,6 +236,7 @@ test "oidc login configuration is fail closed and validates every bound" {
     "MB_OIDC_JWKS_URL",
     "MB_OIDC_LOGIN_CLIENT_ID",
     "MB_OIDC_LOGIN_CLIENT_SECRET",
+    "MB_OIDC_LOGIN_CLIENT_SECRET_FILE",
     "MB_OIDC_LOGIN_SCOPE",
     "MB_OIDC_LOGIN_SUBJECT_CLAIM",
     "MB_OIDC_LOGIN_POST_PATH",
@@ -256,6 +257,37 @@ test "oidc login configuration is fail closed and validates every bound" {
     }),
     "OAUTH_LOGIN_DISABLED",
   )
+  // Optional tuning defaults shipped by .env.example/Compose even when the
+  // native login is off must not by themselves enable validation.
+  @env.set_env_var("MB_OIDC_LOGIN_SCOPE", "openid profile email")
+  @env.set_env_var("MB_OIDC_LOGIN_POST_PATH", "/")
+  @env.set_env_var("MB_OIDC_LOGIN_TTL_SECONDS", "300")
+  @env.set_env_var("MB_OIDC_SESSION_TTL_SECONDS", "3600")
+  assert_false(oidc_login_enabled())
+  // A lone client secret (variable or mounted secret file) is a partial
+  // configuration: enable validation so startup fails closed instead of
+  // silently disabling interactive login.
+  @env.set_env_var("MB_OIDC_LOGIN_CLIENT_SECRET", "console-secret-1234567890")
+  assert_true(oidc_login_enabled())
+  assert_eq(
+    oidc_login_test_error(() => {
+      ignore(oidc_login_config())
+    }),
+    "OAUTH_CONFIG_INVALID",
+  )
+  @env.unset_env_var("MB_OIDC_LOGIN_CLIENT_SECRET")
+  @env.set_env_var(
+    "MB_OIDC_LOGIN_CLIENT_SECRET_FILE",
+    "/nonexistent/moonbridge-oidc-secret",
+  )
+  assert_true(oidc_login_enabled())
+  assert_eq(
+    oidc_login_test_error(() => {
+      ignore(oidc_login_config())
+    }),
+    "OAUTH_CONFIG_INVALID",
+  )
+  @env.unset_env_var("MB_OIDC_LOGIN_CLIENT_SECRET_FILE")
   // A partial configuration is enabled but invalid, never silently disabled.
   @env.set_env_var("MB_OIDC_AUTHORIZE_URL", "https://idp.example.test/authorize")
   assert_true(oidc_login_enabled())
