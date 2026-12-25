@@ -444,6 +444,8 @@ function App() {
   const outboxSeq = useRef(0);
   const [alertDeliveryItems, setAlertDeliveryItems] = useState<AlertDeliveryItem[]>([]);
   const [alertDeliveryHistory, setAlertDeliveryHistory] = useState<AlertDeliveryHistory>();
+  const [alertDeliveryCodeFilter, setAlertDeliveryCodeFilter] = useState("");
+  const [alertDeliveryEventFilter, setAlertDeliveryEventFilter] = useState("");
   const [alertDeliveryAttemptLimit, setAlertDeliveryAttemptLimit] = useState(6);
   const [alertDeliveryLoading, setAlertDeliveryLoading] = useState(false);
   const [alertDeliveryError, setAlertDeliveryError] = useState<ErrorInfo>();
@@ -987,11 +989,15 @@ function App() {
     notify("死信已重新入队");
     await Promise.all([fetchOutbox(outboxStatus), fetchMetrics()]);
   };
-  const fetchAlertDeliveries = async () => {
+  const fetchAlertDeliveries = async (code = alertDeliveryCodeFilter, eventFilter = alertDeliveryEventFilter) => {
     const seq = ++alertDeliverySeq.current;
     setAlertDeliveryLoading(true);
     try {
-      const page = await request<AlertDeliveryPage>("alerts/deliveries");
+      const params = new URLSearchParams();
+      if (code) params.set("code", code);
+      if (eventFilter) params.set("event", eventFilter);
+      const query = params.toString();
+      const page = await request<AlertDeliveryPage>("alerts/deliveries" + (query ? "?" + query : ""));
       if (seq !== alertDeliverySeq.current) return;
       setAlertDeliveryItems(page.items || []);
       setAlertDeliveryHistory(page.history);
@@ -2610,13 +2616,66 @@ function App() {
                   <div className="alert-history-head">
                     <div>
                       <h3>近 {alertDeliveryHistory.windowHours} 小时投递趋势</h3>
-                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
+                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；可按告警码或事件筛选趋势与最近事件；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
                     </div>
                     <small className="alert-history-totals">
                       已通知 {alertDeliveryHistory.totals.notified} · 失败 {alertDeliveryHistory.totals.failed} · 耗尽 {alertDeliveryHistory.totals.exhausted} · 解除 {alertDeliveryHistory.totals.resolved} · 重新通知 {alertDeliveryHistory.totals.requeued}
                     </small>
                   </div>
-                  <div className="alert-history-bars" role="list" aria-label="近 24 小时活跃小时">
+                  <div className="alert-history-filters">
+                  <label>告警码
+                    <select
+                      aria-label="按告警码筛选"
+                      value={alertDeliveryCodeFilter}
+                      disabled={alertDeliveryLoading}
+                      onChange={event => {
+                        const value = event.target.value;
+                        setAlertDeliveryCodeFilter(value);
+                        void task(() => fetchAlertDeliveries(value, alertDeliveryEventFilter), "alert-delivery-filter");
+                      }}
+                    >
+                      <option value="">全部告警码</option>
+                      {Array.from(new Set([
+                        ...alertDeliveryItems.map(item => item.code),
+                        ...(alertDeliveryCodeFilter ? [alertDeliveryCodeFilter] : []),
+                      ])).sort().map(code => (
+                        <option key={code} value={code}>{alertLabel(code)}（{code}）</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>事件
+                    <select
+                      aria-label="按投递事件筛选"
+                      value={alertDeliveryEventFilter}
+                      disabled={alertDeliveryLoading}
+                      onChange={event => {
+                        const value = event.target.value;
+                        setAlertDeliveryEventFilter(value);
+                        void task(() => fetchAlertDeliveries(alertDeliveryCodeFilter, value), "alert-delivery-filter");
+                      }}
+                    >
+                      <option value="">全部事件</option>
+                      {["notified", "failed", "exhausted", "resolved", "requeued"].map(event => (
+                        <option key={event} value={event}>{alertHistoryEventLabel(event)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {(alertDeliveryCodeFilter || alertDeliveryEventFilter) && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={alertDeliveryLoading}
+                      onClick={() => {
+                        setAlertDeliveryCodeFilter("");
+                        setAlertDeliveryEventFilter("");
+                        void task(() => fetchAlertDeliveries("", ""), "alert-delivery-filter");
+                      }}
+                    >
+                      清除筛选
+                    </button>
+                  )}
+                </div>
+                <div className="alert-history-bars" role="list" aria-label="近 24 小时活跃小时">
                     {alertDeliveryHistory.buckets
                       .filter(bucket => bucket.notified + bucket.failed + bucket.exhausted + bucket.resolved + bucket.requeued > 0)
                       .map(bucket => (
@@ -2628,6 +2687,9 @@ function App() {
                   </div>
                   {alertDeliveryHistory.buckets.every(bucket => bucket.notified + bucket.failed + bucket.exhausted + bucket.resolved + bucket.requeued === 0) && (
                     <small className="alert-history-empty">近 {alertDeliveryHistory.windowHours} 小时暂无投递事件。</small>
+                  )}
+                  {alertDeliveryHistory.recent.length === 0 && (alertDeliveryCodeFilter || alertDeliveryEventFilter) && (
+                    <small className="alert-history-empty">当前筛选条件下没有匹配的投递事件。</small>
                   )}
                   {alertDeliveryHistory.recent.length > 0 && (
                     <ol className="audit-list alert-history-recent" aria-label="最近投递事件">

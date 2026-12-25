@@ -1345,6 +1345,41 @@ try {
   assert.ok(history.recent.some(item => item.code === alertHistoryCode && item.event === "notified" && item.attempt === 5), "recent history must keep events older than the 24 hour trend window");
   assert.ok(history.recent.every(item => typeof item.notificationId === "string" && typeof item.at === "string"), "recent history must expose time and notification id");
   assert.equal(JSON.stringify(history).includes("alert-webhook"), false, "history must not expose webhook configuration");
+  const historyFilteredByCode = (await api("alerts/deliveries?code=" + alertHistoryCode)).history;
+  assert.deepEqual(historyFilteredByCode.filters, { code: alertHistoryCode, event: "" }, "history must echo the applied code filter");
+  assert.equal(historyFilteredByCode.totals.notified, 1, "code filter must keep the in-window notified count");
+  assert.equal(historyFilteredByCode.totals.failed, 1, "code filter must keep the in-window failed count");
+  assert.equal(historyFilteredByCode.totals.exhausted, 1, "code filter must keep the in-window exhausted count");
+  assert.equal(historyFilteredByCode.totals.resolved, 0, "code filter must exclude other alert codes from totals");
+  assert.equal(historyFilteredByCode.totals.requeued, 0, "code filter must exclude other alert codes from requeued totals");
+  assert.ok(historyFilteredByCode.recent.length >= 3 && historyFilteredByCode.recent.every(item => item.code === alertHistoryCode), "code filter must restrict recent events to the selected alert");
+  const historyFilteredByEvent = (await api("alerts/deliveries?event=failed")).history;
+  assert.deepEqual(historyFilteredByEvent.filters, { code: "", event: "failed" }, "history must echo the applied event filter");
+  assert.ok(historyFilteredByEvent.totals.failed >= 1, "event filter must keep matching failed events");
+  assert.equal(historyFilteredByEvent.totals.notified, 0, "event filter must exclude other event types from totals");
+  assert.equal(historyFilteredByEvent.totals.exhausted, 0, "event filter must exclude exhausted events when filtering failed");
+  assert.equal(historyFilteredByEvent.totals.resolved, 0, "event filter must exclude resolved events when filtering failed");
+  assert.equal(historyFilteredByEvent.totals.requeued, 0, "event filter must exclude requeued events when filtering failed");
+  assert.ok(historyFilteredByEvent.recent.length > 0 && historyFilteredByEvent.recent.every(item => item.event === "failed"), "event filter must restrict recent events to the selected event");
+  const historyFilteredCombined = (await api("alerts/deliveries?code=" + alertHistoryCode + "&event=noti%66ied")).history;
+  assert.deepEqual(historyFilteredCombined.filters, { code: alertHistoryCode, event: "notified" }, "history must decode and echo combined filters");
+  assert.equal(historyFilteredCombined.totals.notified, 1, "combined filter must keep only matching notified events in the window");
+  assert.equal(historyFilteredCombined.totals.failed, 0, "combined filter must exclude failed events");
+  assert.equal(historyFilteredCombined.recent.length, 3, "combined filter must keep all recent events for the selected alert and event");
+  const historyEmptyFilter = (await api("alerts/deliveries?code=QA_NO_SUCH_ALERT")).history;
+  assert.equal(historyEmptyFilter.recent.length, 0, "unknown alert code filter must return no recent events");
+  assert.equal(historyEmptyFilter.totals.notified, 0, "unknown alert code filter must return zero totals");
+  for (const invalidFilter of [
+    "alerts/deliveries?event=unknown",
+    "alerts/deliveries?code=dead_letters",
+    "alerts/deliveries?code=DEAD_LETTERS&code=QUEUE_AGE",
+    "alerts/deliveries?unknown=1",
+  ]) {
+    const rejectedFilter = await api(invalidFilter, null, "sales", 422);
+    assert.equal(rejectedFilter.code, "ALERT_QUERY_INVALID", "invalid alert history filter must fail closed: " + invalidFilter);
+  }
+  const filteredAlertAudit = await api("audit/events?action=alert.delivery.&limit=20");
+  assert.ok(filteredAlertAudit.events.some(item => item.action === "alert.delivery.view" && item.details && item.details.code === alertHistoryCode && item.details.event === "notified"), "alert delivery view audit must record history filter parameters");
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertHistoryCode]]);
   await db.query("delete from bridge.alert_deliveries where code = any($1::text[])", [alertCodes]);
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [alertCodes]);

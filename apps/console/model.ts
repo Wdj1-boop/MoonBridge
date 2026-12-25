@@ -576,6 +576,7 @@ export type AlertDeliveryHistory = {
   windowHours: number;
   retentionDays: number;
   recentLimit: number;
+  filters: { code: string; event: string };
   buckets: AlertDeliveryHistoryBucket[];
   recent: AlertDeliveryHistoryEvent[];
   totals: AlertDeliveryHistoryTotals;

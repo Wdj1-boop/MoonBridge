@@ -27,6 +27,100 @@ fn alert_delivery_code_valid(code : String) -> Bool {
 }
 
 ///|
+priv struct AlertDeliveryQuery {
+  code : String
+  event : String
+}
+
+///|
+fn alert_delivery_event_valid(value : String) -> Bool {
+  ["notified", "failed", "exhausted", "resolved", "requeued"].contains(value)
+}
+
+///|
+fn alert_hex(c : Char) -> Int32 {
+  let n = c.to_int()
+  if n >= 48 && n <= 57 {
+    n - 48
+  } else if n >= 65 && n <= 70 {
+    n - 55
+  } else if n >= 97 && n <= 102 {
+    n - 87
+  } else {
+    -1
+  }
+}
+
+///|
+/// Decode application/x-www-form-urlencoded escapes for one alert history
+/// filter key or value; only printable ASCII is accepted and `+` is rejected.
+fn alert_decode(raw : String) -> String raise {
+  let chars = raw.to_array()
+  let out : Array[Char] = []
+  let mut i = 0
+  while i < chars.length() {
+    let c = chars[i]
+    if c == '%' {
+      check(i + 2 < chars.length(), 422, "ALERT_QUERY_INVALID")
+      let hi = alert_hex(chars[i + 1])
+      let lo = alert_hex(chars[i + 2])
+      check(hi >= 0 && lo >= 0, 422, "ALERT_QUERY_INVALID")
+      let code = hi * 16 + lo
+      check(code >= 32 && code < 127, 422, "ALERT_QUERY_INVALID")
+      match code.to_char() {
+        Some(ch) => out.push(ch)
+        None => raise Reject(422, "ALERT_QUERY_INVALID")
+      }
+      i += 3
+    } else if c == '+' {
+      raise Reject(422, "ALERT_QUERY_INVALID")
+    } else {
+      out.push(c)
+      i += 1
+    }
+  }
+  String::from_array(out)
+}
+
+///|
+fn parse_alert_delivery_query(query : String) -> AlertDeliveryQuery raise {
+  check(query.length() <= 192, 422, "ALERT_QUERY_INVALID")
+  let mut code = ""
+  let mut event = ""
+  if !query.is_empty() {
+    let seen : Map[String, Bool] = Map([])
+    for pair in query.split("&") {
+      match pair.split_once("=") {
+        Some((rawKey, rawValue)) => {
+          let key = alert_decode(rawKey.to_owned())
+          let value = alert_decode(rawValue.to_owned())
+          check(!seen.contains(key), 422, "ALERT_QUERY_INVALID")
+          seen[key] = true
+          match key {
+            "code" => {
+              check(alert_delivery_code_valid(value), 422, "ALERT_QUERY_INVALID")
+              code = value
+            }
+            "event" => {
+              check(alert_delivery_event_valid(value), 422, "ALERT_QUERY_INVALID")
+              event = value
+            }
+            _ => raise Reject(422, "ALERT_QUERY_INVALID")
+          }
+        }
+        None => raise Reject(422, "ALERT_QUERY_INVALID")
+      }
+    }
+  }
+  { code, event }
+}
+
+///|
+fn alert_delivery_query_args(q : AlertDeliveryQuery) -> Json {
+  { "code": q.code, "event": q.event }
+}
+
+///|
 fn alert_delivery_state(row : Json) -> String {
   if !flag(row, "active") {
     "resolved"
@@ -84,7 +178,8 @@ fn alert_history_totals(buckets : Json) -> Json {
 /// Bounded 24 hour history for the alert webhook: hourly UTC buckets (always
 /// exactly 24 rows, oldest first, zero-filled) plus the most recent recorded
 /// events. Only delivery metadata is exposed, never the webhook URL or token.
-fn alert_delivery_history() -> Json raise {
+fn alert_delivery_history(q : AlertDeliveryQuery) -> Json raise {
+  let query_args = alert_delivery_query_args(q)
   let buckets = db(
     (
       #|with bounds as (
@@ -103,6 +198,8 @@ fn alert_delivery_history() -> Json raise {
       #|    count(*) filter (where event='requeued') as requeued
       #|  from bridge.alert_delivery_history
       #|  where at >= (select ((top - interval '23 hours') at time zone 'UTC') from bounds)
+      #|  and ($1::jsonb->>'code'='' or code=$1::jsonb->>'code')
+      #|  and ($1::jsonb->>'event'='' or event=$1::jsonb->>'event')
       #|  group by 1
       #|)
       #|select coalesce(jsonb_agg(jsonb_build_object(
@@ -115,6 +212,7 @@ fn alert_delivery_history() -> Json raise {
       #|) order by h.bucket),'[]'::jsonb)
       #|from hours h left join counts c on c.bucket=h.bucket
     ),
+    args=query_args,
   )
   let recent = db(
     (
@@ -126,14 +224,18 @@ fn alert_delivery_history() -> Json raise {
       #|from (
       #|  select id,at,code,event,attempt,error,episode
       #|  from bridge.alert_delivery_history
+      #|  where ($1::jsonb->>'code'='' or code=$1::jsonb->>'code')
+      #|  and ($1::jsonb->>'event'='' or event=$1::jsonb->>'event')
       #|  order by at desc, id desc limit 50
       #|) t
     ),
+    args=query_args,
   )
   {
     "windowHours": alert_number(24),
     "retentionDays": alert_number(30),
     "recentLimit": alert_number(50),
+    "filters": query_args,
     "buckets": buckets,
     "recent": recent,
     "totals": alert_history_totals(buckets),
@@ -141,9 +243,10 @@ fn alert_delivery_history() -> Json raise {
 }
 
 ///|
-fn alert_deliveries(a : Json) -> Json raise {
+fn alert_deliveries(a : Json, query : String) -> Json raise {
   console_only(a)
   need(a, "operate")
+  let q = parse_alert_delivery_query(query)
   let rows = db(
     (
       #|select coalesce(jsonb_agg(jsonb_build_object(
@@ -165,9 +268,11 @@ fn alert_deliveries(a : Json) -> Json raise {
   )
   let items = arr(rows).map(row => join(row, { "state": alert_delivery_state(row) }))
   let summary = alert_delivery_summary()
-  let history = alert_delivery_history()
+  let history = alert_delivery_history(q)
   event(s(a, "subject"), "alerts", "alert.delivery.view", details={
     "returned": items.length(),
+    "code": q.code,
+    "event": q.event,
   })
   {
     "items": Json::array(items),

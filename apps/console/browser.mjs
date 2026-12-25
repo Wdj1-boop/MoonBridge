@@ -182,6 +182,7 @@ export async function verify(base, users) {
         });
       });
       let alertRetryCount = 0;
+      const alertDeliveryQueries = [];
       const alertDeliveryItems = [
         {
           code: "DEAD_LETTERS", severity: "critical", active: true, state: "exhausted",
@@ -243,10 +244,18 @@ export async function verify(base, users) {
             body: JSON.stringify({ requeued: true, code, severity: target.severity, active: true, state: "pending", attempts: 0, due: target.due, notificationId: target.notificationId }),
           });
         }
+        const codeFilter = url.searchParams.get("code") || "";
+        const eventFilter = url.searchParams.get("event") || "";
+        alertDeliveryQueries.push(url.search);
+        const history = {
+          ...alertHistoryPayload,
+          filters: { code: codeFilter, event: eventFilter },
+          recent: alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter)),
+        };
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ items: alertDeliveryItems, summary: { active: 1, pending: 1, delivered: 0, exhausted: 0 }, history: alertHistoryPayload, attemptLimit: 6, maxItems: 200 }),
+          body: JSON.stringify({ items: alertDeliveryItems, summary: { active: 1, pending: 1, delivered: 0, exhausted: 0 }, history, attemptLimit: 6, maxItems: 200 }),
         });
       });
       const metricsPayload = {
@@ -329,6 +338,20 @@ export async function verify(base, users) {
       assert.ok((await historySection.locator(".alert-history-bar").innerText()).includes("23:00"), "trend row must be labelled by UTC hour");
       assert.ok((await historySection.locator(".alert-history-recent").innerText()).includes("DELIVERY_EXHAUSTED"), "recent history must keep the delivery failure reason");
       assert.ok((await historySection.locator(".alert-history-event").count()) >= 2, "recent history must list recorded delivery events");
+      assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "", "alert code filter must start empty");
+      assert.equal(await historySection.getByLabel("按投递事件筛选").inputValue(), "", "alert event filter must start empty");
+      await historySection.getByLabel("按投递事件筛选").selectOption("exhausted");
+      await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 1);
+      assert.ok(alertDeliveryQueries.some(query => query.includes("event=exhausted")), "event filter must be sent to the alert history API");
+      const filteredRecentText = await historySection.locator(".alert-history-recent").innerText();
+      assert.ok(filteredRecentText.includes("投递耗尽") && !filteredRecentText.includes("已通知"), "event filter must narrow recent events");
+      await historySection.getByLabel("按告警码筛选").selectOption("QUEUE_AGE");
+      await historySection.getByText("当前筛选条件下没有匹配的投递事件。", { exact: true }).waitFor();
+      assert.ok(alertDeliveryQueries.some(query => query.includes("code=QUEUE_AGE") && query.includes("event=exhausted")), "combined filters must be sent to the alert history API");
+      await historySection.getByRole("button", { name: "清除筛选", exact: true }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 2);
+      assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "", "clearing filters must reset the alert code filter");
+      assert.equal(await historySection.getByLabel("按投递事件筛选").inputValue(), "", "clearing filters must reset the event filter");
       assert.ok((await deliveryDetail.innerText()).includes("达到最大重试次数"));
       await deliveryDetail.getByRole("button", { name: "重新通知", exact: true }).click();
       const alertDialog = page.getByRole("dialog", { name: "重新通知告警", exact: true });

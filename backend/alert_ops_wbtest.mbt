@@ -178,3 +178,79 @@ test "alert webhook status reports configured and invalid states without secrets
   assert_false(flag(bad_token, "valid"))
   assert_eq(s(bad_token, "reason"), "TOKEN_INVALID")
 }
+
+///|
+test "alert delivery query defaults and valid filters" {
+  let empty = parse_alert_delivery_query("")
+  assert_eq(empty.code, "")
+  assert_eq(empty.event, "")
+  assert_eq(s(alert_delivery_query_args(empty), "code"), "")
+  assert_eq(s(alert_delivery_query_args(empty), "event"), "")
+
+  let q = parse_alert_delivery_query("code=DEAD_LETTERS&event=failed")
+  assert_eq(q.code, "DEAD_LETTERS")
+  assert_eq(q.event, "failed")
+  let args = alert_delivery_query_args(q)
+  assert_eq(s(args, "code"), "DEAD_LETTERS")
+  assert_eq(s(args, "event"), "failed")
+
+  let encoded = parse_alert_delivery_query(
+    "code=QA%5FALERT%5FHISTORY&event=noti%66ied",
+  )
+  assert_eq(encoded.code, "QA_ALERT_HISTORY")
+  assert_eq(encoded.event, "notified")
+  let code_only = parse_alert_delivery_query("code=QUEUE_AGE")
+  assert_eq(code_only.code, "QUEUE_AGE")
+  assert_eq(code_only.event, "")
+  let event_only = parse_alert_delivery_query("event=requeued")
+  assert_eq(event_only.code, "")
+  assert_eq(event_only.event, "requeued")
+}
+
+///|
+test "alert delivery query rejects malformed or unknown filters" {
+  let invalid = [
+    "code=",
+    "code=dead_letters",
+    "code=DEAD-LETTERS",
+    "code=1DEAD",
+    "code=%",
+    "code=%2",
+    "code=%ZZ",
+    "code=%00",
+    "code=%7F",
+    "code=%E4%B8%AD",
+    "code=DEAD+LETTERS",
+    "event=",
+    "event=unknown",
+    "event=FAILED",
+    "event=%",
+    "event=noti+ied",
+    "unknown=1",
+    "code=DEAD_LETTERS&code=QUEUE_AGE",
+    "code=DEAD_LETTERS&%63ode=QUEUE_AGE",
+    "event=failed&event=notified",
+    "=value",
+    "code",
+    "code=DEAD_LETTERS&",
+  ]
+  for query in invalid {
+    let rejected = try {
+      ignore(parse_alert_delivery_query(query))
+      false
+    } catch {
+      Reject(422, "ALERT_QUERY_INVALID") => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  let long = "code=" + "A".repeat(200)
+  let rejected_long = try {
+    ignore(parse_alert_delivery_query(long))
+    false
+  } catch {
+    Reject(422, "ALERT_QUERY_INVALID") => true
+    _ => false
+  }
+  assert_true(rejected_long)
+}
