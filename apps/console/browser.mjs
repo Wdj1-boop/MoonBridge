@@ -23,7 +23,11 @@ export async function verify(base, users) {
     for (const width of [1280, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       const errs = [];
+      const auditQueries = [];
       page.on("pageerror", (err) => errs.push(err.message));
+      page.on("request", (request) => {
+        if (request.url().includes("/api/v1/audit/events")) auditQueries.push(new URL(request.url()).search);
+      });
       page.setDefaultTimeout(45000);
       page.setDefaultNavigationTimeout(60000);
       const openNavigation = async () => {
@@ -363,6 +367,13 @@ export async function verify(base, users) {
         return params.get("alertcode") === "QUEUE_AGE" && params.get("alertevent") === "exhausted";
       });
       assert.equal(await historySection.getByRole("button", { name: "导出 CSV", exact: true }).isDisabled(), true, "CSV export must be disabled when the filtered history is empty");
+      const outboxPanelEarly = page.locator(".outbox-panel");
+      await outboxPanelEarly.locator(".outbox-item").waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("outbox"), null, "default dead outbox status must not be written to the URL");
+      await outboxPanelEarly.getByRole("button", { name: "已投递", exact: true }).click();
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("outbox") === "delivered");
+      await outboxPanelEarly.getByText("暂无已投递事件", { exact: true }).waitFor();
+      const outboxStatusesBeforeReload = outboxStatuses.length;
       const queriesBeforeReload = alertDeliveryQueries.length;
       await page.reload();
       const reloginToken = page.locator("input[type=password]");
@@ -373,6 +384,10 @@ export async function verify(base, users) {
       assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "QUEUE_AGE", "alert code filter must restore from the URL after reload");
       assert.equal(await historySection.getByLabel("按投递事件筛选").inputValue(), "exhausted", "alert event filter must restore from the URL after reload");
       assert.ok(alertDeliveryQueries.slice(queriesBeforeReload).some(query => query.includes("code=QUEUE_AGE") && query.includes("event=exhausted")), "restored URL filters must be sent to the alert history API after reload");
+      const restoredOutboxPanel = page.locator(".outbox-panel");
+      await restoredOutboxPanel.getByText("暂无已投递事件", { exact: true }).waitFor();
+      assert.equal(await restoredOutboxPanel.getByRole("button", { name: "已投递", exact: true }).getAttribute("aria-pressed"), "true", "outbox status must restore from the URL after reload");
+      assert.ok(outboxStatuses.slice(outboxStatusesBeforeReload).includes("delivered"), "restored outbox status must be sent to the outbox API after reload");
       await historySection.getByRole("button", { name: "清除筛选", exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 2);
       assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "", "clearing filters must reset the alert code filter");
@@ -399,6 +414,7 @@ export async function verify(base, users) {
       if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/monitor-alerts-" + width + ".png" });
       await page.unroute("**/api/v1/metrics");
       const outboxPanel = page.locator(".outbox-panel");
+      await outboxPanel.getByRole("button", { name: "死信", exact: true }).click();
       await outboxPanel.locator(".outbox-item").waitFor();
       assert.ok((await outboxPanel.locator(".outbox-summary").innerText()).includes("死信 1"));
       assert.ok((await outboxPanel.locator(".outbox-item").innerText()).includes("outbox.qa_dead"));
@@ -416,6 +432,7 @@ export async function verify(base, users) {
       await page.unroute("**/api/v1/alerts/deliveries**");
       await openNavigation();
       await page.getByRole("button", { name: "审计中心", exact: true }).click();
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("outbox") === null);
       const integrityPanel = page.locator(".integrity-panel");
       await integrityPanel.getByText("校验通过", { exact: true }).waitFor();
       assert.ok((await integrityPanel.locator(".integrity-grid").innerText()).includes("已封链条目"));
@@ -428,6 +445,28 @@ export async function verify(base, users) {
       await integrityPanel.getByText("校验失败", { exact: true }).waitFor();
       await integrityPanel.getByText(/错误码 AUDIT_ENTRY_TAMPERED/).waitFor();
       await page.unroute("**/api/v1/audit/integrity");
+      const auditPanel = page.locator(".audit-panel");
+      const auditFilters = auditPanel.locator(".audit-filters");
+      await auditFilters.getByLabel("动作前缀").fill("audit.");
+      await auditFilters.getByRole("button", { name: "查询", exact: true }).click();
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("auditaction") === "audit.");
+      assert.ok(auditQueries.some(query => query.includes("action=audit.")), "audit filter query must be sent to the audit API");
+      await auditPanel.locator(".audit-item").first().waitFor();
+      assert.ok((await auditPanel.locator(".audit-list").innerText()).includes("audit."), "audit action filter must show matching audit events");
+      await auditFilters.getByLabel("操作账号").fill("draft-not-applied");
+      assert.equal(new URL(page.url()).searchParams.get("auditactor"), null, "unsubmitted audit draft must not be written to the URL");
+      await auditFilters.getByLabel("操作账号").fill("");
+      const auditBeforeReload = auditQueries.length;
+      await page.reload();
+      const auditToken = page.locator("input[type=password]");
+      await auditToken.waitFor();
+      await auditToken.fill(users.sales);
+      await page.getByText("连接测试服务").click();
+      const restoredAuditPanel = page.locator(".audit-panel");
+      await restoredAuditPanel.locator(".audit-item").first().waitFor();
+      assert.equal(await restoredAuditPanel.locator(".audit-filters").getByLabel("动作前缀").inputValue(), "audit.", "audit action filter must restore from the URL after reload");
+      assert.equal(new URL(page.url()).searchParams.get("tab"), "审计中心", "audit deep link tab must restore after reload");
+      assert.ok(auditQueries.slice(auditBeforeReload).some(query => query.includes("action=audit.")), "restored audit filter must be sent to the audit API after reload");
       assert.deepEqual(errs, []);
       if (process.env.SHOT_DIR)
         await page.screenshot({

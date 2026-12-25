@@ -12,7 +12,7 @@
 
 ## 运行监控
 
-- 展示运行指标与写入开关，并接入事务型发件箱运维：摘要显示死信、待投递与已投递数量，列表支持 `dead`/`pending`/`delivered` 状态切换与序号游标“加载更多”。
+- 展示运行指标与写入开关，并接入事务型发件箱运维：摘要显示死信、待投递与已投递数量，列表支持 `dead`/`pending`/`delivered` 状态切换与序号游标“加载更多”；状态筛选同步写入地址栏 query 参数 `outbox`（默认 `dead` 不写入，非法值回退为 `dead`），刷新、分享链接或浏览器后退后自动恢复，离开运行监控页签时清除。
 - `GET /api/v1/outbox` 每次查看记录 `outbox.view` 审计事件；死信仅在确认弹窗后通过 `POST /api/v1/outbox/{eventId}/retry` 重新入队，并记录 `outbox.retry`。
 - 列表区分加载中、空态、刷新失败保留上次结果与首次加载失败四种状态，避免把故障显示成空列表。
 - 顶部展示运行告警：从 `GET /api/v1/metrics` 读取服务端按阈值评估的 `alerts` 与 `alertSummary`，显示正常/警告/严重状态、严重与警告数量，可按级别筛选并查看中文告警说明、当前指标值与阈值。
@@ -20,13 +20,13 @@
 - 展示告警 Webhook 投递摘要（活动、待投递、已通知、投递耗尽、近 24 小时已通知/失败/已解除、最近尝试与最近成功通知时间）与当前生效的告警阈值；刷新失败时保留上次结果并允许重试。
 - 展示告警 Webhook 配置状态（`GET /api/v1/metrics` 的 `alertWebhook.configured/valid/reason`，不返回地址与令牌；状态由 Worker 持久化在 `bridge.settings.alert_webhook`，API 与 Worker 环境分离时仍可准确展示）：未配置时明确提示仅记录投递状态而不外发；配置无效时提示对应原因并说明 Worker 将失败关闭。
 - 运行监控支持可配置自动刷新（关闭/5/15/30/60 秒，保存在浏览器会话中）：自动刷新仅重新读取 `/api/v1/metrics`，不重复写入 `outbox.view` 或 `alert.delivery.view` 审计事件；页面隐藏时暂停，恢复可见后立即刷新一次，并在页面顶部显示最近一次成功刷新时间与“完整刷新”入口。
-- 告警投递明细通过 `GET /api/v1/alerts/deliveries`（需要 console 身份与 `operate` 权限）展示每个告警活动时段的严重级别、状态（待投递/已通知/投递耗尽/已解除）、尝试次数、活动时段、最后尝试时间、最近错误与通知编号；查看记录 `alert.delivery.view` 审计事件。活动告警经确认后可“重新通知”，调用 `POST /api/v1/alerts/deliveries/{code}/retry` 生成新的通知编号并重置重试次数，记录 `alert.delivery.requeue` 审计事件；投递中返回 409 `ALERT_DELIVERY_IN_FLIGHT`，已解除返回 409 `ALERT_DELIVERY_INACTIVE`，告警码非法或不存在返回 404。同一响应附带 `history`：24 个 UTC 整点小时桶（`buckets`，含 notified/failed/exhausted/resolved/requeued 计数，空小时补 0）、窗口汇总 `totals` 与最近 50 条原始事件 `recent`（时间、告警码、事件、尝试次数、错误码与通知编号）；`history` 支持 `code` 与 `event` 查询参数按告警码和事件类型同时筛选趋势、汇总与最近事件，参数非法、重复或未知时返回 422 `ALERT_QUERY_INVALID`，响应 `filters` 回显实际筛选，`alert.delivery.view` 审计记录筛选参数；控制台在趋势区域提供告警码与事件下拉筛选及清除入口，空筛选结果给出明确提示；筛选条件同步写入地址栏 query 参数 `alertcode` 与 `alertevent`（非法值忽略），刷新或分享链接后自动恢复；可将当前筛选下的最近事件（最多 50 条）导出为带 UTF-8 BOM 的 CSV，单元格按 RFC 4180 转义并对以 `= + - @` 开头的内容加前缀中和表格公式注入。历史由 Worker 在每次投递结果与重新通知时写入 `bridge.alert_delivery_history`（迁移 043，保留 30 天，不保存 Webhook 地址、令牌或载荷正文）。
+- 告警投递明细通过 `GET /api/v1/alerts/deliveries`（需要 console 身份与 `operate` 权限）展示每个告警活动时段的严重级别、状态（待投递/已通知/投递耗尽/已解除）、尝试次数、活动时段、最后尝试时间、最近错误与通知编号；查看记录 `alert.delivery.view` 审计事件。活动告警经确认后可“重新通知”，调用 `POST /api/v1/alerts/deliveries/{code}/retry` 生成新的通知编号并重置重试次数，记录 `alert.delivery.requeue` 审计事件；投递中返回 409 `ALERT_DELIVERY_IN_FLIGHT`，已解除返回 409 `ALERT_DELIVERY_INACTIVE`，告警码非法或不存在返回 404。同一响应附带 `history`：24 个 UTC 整点小时桶（`buckets`，含 notified/failed/exhausted/resolved/requeued 计数，空小时补 0）、窗口汇总 `totals` 与最近 50 条原始事件 `recent`（时间、告警码、事件、尝试次数、错误码与通知编号）；`history` 支持 `code` 与 `event` 查询参数按告警码和事件类型同时筛选趋势、汇总与最近事件，参数非法、重复或未知时返回 422 `ALERT_QUERY_INVALID`，响应 `filters` 回显实际筛选，`alert.delivery.view` 审计记录筛选参数；控制台在趋势区域提供告警码与事件下拉筛选及清除入口，空筛选结果给出明确提示；筛选条件同步写入地址栏 query 参数 `alertcode` 与 `alertevent`（非法值忽略，离开运行监控页签时清除），刷新或分享链接后自动恢复；可将当前筛选下的最近事件（最多 50 条）导出为带 UTF-8 BOM 的 CSV，单元格按 RFC 4180 转义并对以 `= + - @` 开头的内容加前缀中和表格公式注入。历史由 Worker 在每次投递结果与重新通知时写入 `bridge.alert_delivery_history`（迁移 043，保留 30 天，不保存 Webhook 地址、令牌或载荷正文）。
 
 ## 审计中心
 
 - 仅具备 `audit` 权限的控制台身份可见（直接访问无权限页签时展示明确的无权限提示）。
 - 页面顶部展示审计链完整性校验：调用 `GET /api/v1/audit/integrity` 重放哈希链，展示校验通过/失败、全部已封链/未封链条数、已封链与已核对条目、审计事件总数、链头哈希以及失败链序号与错误码；每次校验本身记录 `audit.chain.verify`。
-- 调用 `GET /api/v1/audit/events` 按动作前缀、操作账号、关联资源筛选，默认每页 50 条（最大 200），使用序号游标“加载更多”，避免新事件插入导致重复。
+- 调用 `GET /api/v1/audit/events` 按动作前缀、操作账号、关联资源筛选，默认每页 50 条（最大 200），使用序号游标“加载更多”，避免新事件插入导致重复。提交查询后已应用的筛选条件同步写入地址栏 query 参数 `auditaction`、`auditactor`、`auditref`（输入中的未提交草稿不写入，超长值按输入上限截断，离开审计中心页签时清除），刷新、分享链接或浏览器后退后自动恢复并重新查询。
 - 覆盖加载、空态、错误重试与详情展示；读取行为本身记录 `audit.view` 审计事件。
 
 ## 步骤依赖

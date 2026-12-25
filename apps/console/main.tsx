@@ -118,12 +118,17 @@ type ConsoleUrlState = {
   taskpage: number;
   alertcode: string;
   alertevent: string;
+  auditaction: string;
+  auditactor: string;
+  auditref: string;
+  outbox: OutboxStatus;
 };
 const readUrlState = (): ConsoleUrlState => {
   const params = new URL(location.href).searchParams;
   const requested = params.get("tab") || "AI 助手";
   const alertcode = params.get("alertcode") || "";
   const alertevent = params.get("alertevent") || "";
+  const outbox = params.get("outbox");
   return {
     tab: pageNames.includes(requested) ? requested : "AI 助手",
     view: params.get("view") === "records" ? "records" : "",
@@ -137,6 +142,10 @@ const readUrlState = (): ConsoleUrlState => {
     taskpage: Math.max(0, Number(params.get("taskpage") || 0) || 0),
     alertcode: alertHistoryCodeValid(alertcode) ? alertcode : "",
     alertevent: alertHistoryEvents.includes(alertevent) ? alertevent : "",
+    auditaction: (params.get("auditaction") || "").trim().slice(0, 80),
+    auditactor: (params.get("auditactor") || "").trim().slice(0, 128),
+    auditref: (params.get("auditref") || "").trim().slice(0, 128),
+    outbox: outbox === "pending" || outbox === "delivered" ? outbox : "dead",
   };
 };
 const writeUrlState = (state: ConsoleUrlState, push = false) => {
@@ -157,6 +166,10 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
   set("taskpage", state.taskpage > 0 ? String(state.taskpage) : "");
   set("alertcode", state.alertcode);
   set("alertevent", state.alertevent);
+  set("auditaction", state.auditaction);
+  set("auditactor", state.auditactor);
+  set("auditref", state.auditref);
+  set("outbox", state.outbox === "dead" ? "" : state.outbox);
   const next = url.pathname + url.search + url.hash;
   const current = location.pathname + location.search + location.hash;
   if (next === current) return;
@@ -442,14 +455,17 @@ function App() {
   const [auditNextCursor, setAuditNextCursor] = useState("");
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<ErrorInfo>();
-  const [auditAction, setAuditAction] = useState("");
-  const [auditActor, setAuditActor] = useState("");
-  const [auditRef, setAuditRef] = useState("");
-  const [auditApplied, setAuditApplied] = useState({ action: "", actor: "", ref: "" });
+  const [auditAction, setAuditAction] = useState(() => readUrlState().auditaction);
+  const [auditActor, setAuditActor] = useState(() => readUrlState().auditactor);
+  const [auditRef, setAuditRef] = useState(() => readUrlState().auditref);
+  const [auditApplied, setAuditApplied] = useState(() => {
+    const urlState = readUrlState();
+    return { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref };
+  });
   const auditSeq = useRef(0);
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [outboxSummary, setOutboxSummary] = useState<OutboxSummary>();
-  const [outboxStatus, setOutboxStatus] = useState<OutboxStatus>("dead");
+  const [outboxStatus, setOutboxStatus] = useState<OutboxStatus>(() => readUrlState().outbox);
   const [outboxNextCursor, setOutboxNextCursor] = useState("");
   const [outboxLoading, setOutboxLoading] = useState(false);
   const [outboxError, setOutboxError] = useState<ErrorInfo>();
@@ -1048,6 +1064,19 @@ function App() {
     setTab(t);
     setDenied(undefined);
     if (t !== "AI 助手") setContextOpen(false);
+    if (t !== tab) {
+      if (tab === "运行监控") {
+        setOutboxStatus("dead");
+        setAlertDeliveryCodeFilter("");
+        setAlertDeliveryEventFilter("");
+      }
+      if (tab === "审计中心") {
+        setAuditAction("");
+        setAuditActor("");
+        setAuditRef("");
+        setAuditApplied({ action: "", actor: "", ref: "" });
+      }
+    }
     if (pushHistory && t !== tab) {
       const next = readUrlState();
       next.tab = t;
@@ -1104,10 +1133,17 @@ function App() {
     }
     if (t === "运行监控") {
       const urlState = readUrlState();
-      await Promise.all([fetchMetrics(), fetchOutbox(outboxStatus), fetchAlertDeliveries(urlState.alertcode, urlState.alertevent)]);
+      setOutboxStatus(urlState.outbox);
+      await Promise.all([fetchMetrics(), fetchOutbox(urlState.outbox), fetchAlertDeliveries(urlState.alertcode, urlState.alertevent)]);
     }
     if (t === "审计中心") {
-      await Promise.all([fetchAudit(auditApplied), verifyAuditIntegrity()]);
+      const urlState = readUrlState();
+      const filter = { action: urlState.auditaction, actor: urlState.auditactor, ref: urlState.auditref };
+      setAuditAction(filter.action);
+      setAuditActor(filter.actor);
+      setAuditRef(filter.ref);
+      setAuditApplied(filter);
+      await Promise.all([fetchAudit(filter), verifyAuditIntegrity()]);
     }
   };
   useEffect(() => trackUnsavedEdits(), []);
@@ -1146,8 +1182,12 @@ function App() {
       taskpage: historyPanelVisible ? historyPage : 0,
       alertcode: tab === "运行监控" ? alertDeliveryCodeFilter : "",
       alertevent: tab === "运行监控" ? alertDeliveryEventFilter : "",
+      auditaction: tab === "审计中心" ? auditApplied.action : "",
+      auditactor: tab === "审计中心" ? auditApplied.actor : "",
+      auditref: tab === "审计中心" ? auditApplied.ref : "",
+      outbox: tab === "运行监控" ? outboxStatus : "dead",
     });
-  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter]);
+  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, outboxStatus]);
   useEffect(() => {
     if (!me) return;
     const restore = () => {
@@ -1163,12 +1203,26 @@ function App() {
       const alertFiltersChanged = next.alertcode !== alertDeliveryCodeFilter || next.alertevent !== alertDeliveryEventFilter;
       setAlertDeliveryCodeFilter(next.alertcode);
       setAlertDeliveryEventFilter(next.alertevent);
+      const nextAudit = { action: next.auditaction, actor: next.auditactor, ref: next.auditref };
+      const auditChanged = nextAudit.action !== auditApplied.action || nextAudit.actor !== auditApplied.actor || nextAudit.ref !== auditApplied.ref;
+      setAuditAction(nextAudit.action);
+      setAuditActor(nextAudit.actor);
+      setAuditRef(nextAudit.ref);
+      setAuditApplied(nextAudit);
+      const outboxChanged = next.outbox !== outboxStatus;
+      setOutboxStatus(next.outbox);
       if (next.tab !== tab) {
         void task(() => load(next.tab));
         return;
       }
       if (tab === "运行监控" && alertFiltersChanged) {
         void task(() => fetchAlertDeliveries(next.alertcode, next.alertevent), "alert-delivery-filter");
+      }
+      if (tab === "运行监控" && outboxChanged) {
+        void task(() => selectOutboxStatus(next.outbox), `outbox-filter-${next.outbox}`);
+      }
+      if (tab === "审计中心" && auditChanged) {
+        void task(() => fetchAudit(nextAudit), "audit-search");
       }
       if (next.id !== (item?.id || "")) {
         const found = next.id ? itemsRef.current.find(v => v.id === next.id) : undefined;
@@ -1177,7 +1231,7 @@ function App() {
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter]);
+  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, outboxStatus]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
