@@ -1,4 +1,8 @@
 // Native transport only. One connection per process, never suspended in a transaction.
+// Transactions must stay synchronous on the cooperative event loop; a suspended
+// transaction would let another coroutine run inside the open transaction and
+// commit or roll it back. The BEGIN/COMMIT/ROLLBACK state check below fails
+// closed on nested transactions instead of silently joining the outer one.
 // Use the stable libpq ABI. SQL and its JSON parameter are always separate.
 #include <moonbit.h>
 #include <string.h>
@@ -51,13 +55,17 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mb_sql(moonbit_bytes_t sql,moonbit_bytes_t da
     if(!db && tx){if(!strcmp(query,"ROLLBACK")) tx=0;return copy_result("!connection");}
     if(!db) db=connectdb("connect_timeout=3 application_name=moonbridge options='-c statement_timeout=4000 -c lock_timeout=1500 -c idle_in_transaction_session_timeout=6000 -c timezone=UTC'");
     if(!db || status(db)!=0) return copy_result("!connection");
+    int is_begin=!strcmp(query,"BEGIN");
+    int is_end=!strcmp(query,"COMMIT")||!strcmp(query,"ROLLBACK");
+    if(is_begin && tx) return copy_result("!transaction:nested");
+    if(is_end && !tx) return copy_result("!transaction:inactive");
     PGresult *r=execParams(db,query,*param?1:0,NULL,&param,NULL,NULL,0);
     if(!r) return copy_result("!connection");
     int code=resultStatus(r);
     moonbit_bytes_t out;
     if(code==1 || code==2){
-        if(!strcmp(query,"BEGIN")) tx=1;
-        if(!strcmp(query,"COMMIT")||!strcmp(query,"ROLLBACK")) tx=0;
+        if(is_begin) tx=1;
+        if(is_end) tx=0;
         out=copy_result(code==2&&ntuples(r)?getvalue(r,0,0):"null");
     }else{
         const char *state=resultErrorField(r,'C');

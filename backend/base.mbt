@@ -113,6 +113,12 @@ fn db(sql : String, args? : Json) -> Json raise {
   if out == "!conflict" {
     raise Reject(409, "CONFLICT")
   }
+  if out == "!transaction:nested" {
+    raise Reject(503, "TRANSACTION_NESTED")
+  }
+  if out == "!transaction:inactive" {
+    raise Reject(503, "TRANSACTION_INACTIVE")
+  }
   if out.has_prefix("!state:22") {
     raise Reject(422, "INVALID_DATA")
   }
@@ -126,7 +132,41 @@ fn db(sql : String, args? : Json) -> Json raise {
 }
 
 ///|
+/// Guards against nested transactions on the process-wide connection.
+let transaction_active : Array[Bool] = [false]
+
+///|
+/// Enter the transaction guard. The process shares one PostgreSQL connection
+/// (`backend/postgres.c`) and MoonBit async tasks are cooperative, so a
+/// transaction must never suspend: every statement in the closure is a
+/// synchronous `db()` call, which also makes nested or interleaved transactions
+/// impossible. The closure type `() -> Json raise` enforces at compile time
+/// that no `async` function can be awaited inside it; this runtime guard and
+/// the SQL-level `BEGIN`/`COMMIT` state check fail closed if a future caller
+/// still attempts to nest transactions.
+fn transaction_enter() -> Unit raise {
+  check(!transaction_active[0], 503, "TRANSACTION_NESTED")
+  transaction_active[0] = true
+}
+
+///|
+fn transaction_leave() -> Unit {
+  transaction_active[0] = false
+}
+
+///|
+/// Run `f` inside one synchronous transaction on the shared connection.
+///
+/// The closure must stay synchronous: never call an `async` function or
+/// `@async.sleep` from inside `f`, because the single connection would remain
+/// inside `BEGIN` while other coroutines run queries (and could commit or roll
+/// back someone else's work). The compiler rejects direct async calls; the
+/// guard below plus the native transaction state check reject nesting.
 fn transaction(f : () -> Json raise) -> Json raise {
+  transaction_enter()
+  defer {
+    transaction_leave()
+  }
   ignore(db("BEGIN"))
   errdefer ignore(db("ROLLBACK") catch { _ => @json.null })
   let out = f()

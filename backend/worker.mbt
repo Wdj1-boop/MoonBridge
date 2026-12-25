@@ -308,7 +308,75 @@ pub async fn worker() -> Unit {
           Reject(_, code) => log_event("alert.dispatch.error", code)
           _ => log_event("alert.dispatch.error", "INTERNAL")
         }
-        @async.sleep(30000)
+        @async.sleep(ALERT_DISPATCH_INTERVAL_MS)
+      }
+    })
+    // Periodic maintenance runs on its own scheduler coroutine. A long-running
+    // job (up to 300 seconds for a remote scan) must not stall audit-chain
+    // sealing, retention cleanup or overdue notifications. Each action is
+    // synchronous inside its own transaction, so it never overlaps another
+    // coroutine's transaction on the shared connection.
+    group.spawn_bg(no_wait=true, () => {
+      let mut last_notify = 0UL
+      let mut lastGuardCleanup = 0UL
+      let mut lastChainSeal = 0UL
+      let mut lastAlertHistoryCleanup = 0UL
+      let mut lastHeartbeatCleanup = 0UL
+      while true {
+        let now = @env.now()
+        if maintenance_due(now, lastChainSeal, AUDIT_CHAIN_SEAL_INTERVAL_MS) {
+          ignore(
+            seal_audit_chain_batch() catch {
+              Reject(_, code) => {
+                log_event("audit.chain.seal.error", code)
+                @json.null
+              }
+              _ => {
+                log_event("audit.chain.seal.error", "INTERNAL")
+                @json.null
+              }
+            },
+          )
+          lastChainSeal = @env.now()
+        }
+        if (guardConfig.shared_rate_limit || guardConfig.shared_circuit ||
+          guardConfig.shared_bulkhead) &&
+          maintenance_due(now, lastGuardCleanup, OUTBOUND_CLEANUP_INTERVAL_MS) {
+          outbound_shared_cleanup() catch {
+            Reject(_, code) => log_event("outbound.guard.cleanup.error", code)
+            _ => log_event("outbound.guard.cleanup.error", "INTERNAL")
+          }
+          lastGuardCleanup = @env.now()
+        }
+        if maintenance_due(
+          now,
+          lastHeartbeatCleanup,
+          WORKER_HEARTBEAT_PRUNE_INTERVAL_MS,
+        ) {
+          worker_heartbeat_prune(heartbeatTtl) catch {
+            Reject(_, code) => log_event("worker.heartbeat.cleanup.error", code)
+            _ => log_event("worker.heartbeat.cleanup.error", "INTERNAL")
+          }
+          lastHeartbeatCleanup = @env.now()
+        }
+        if maintenance_due(
+          now,
+          lastAlertHistoryCleanup,
+          ALERT_HISTORY_CLEANUP_INTERVAL_MS,
+        ) {
+          alert_history_cleanup() catch {
+            Reject(_, code) => log_event("alert.history.cleanup.error", code)
+            _ => log_event("alert.history.cleanup.error", "INTERNAL")
+          }
+          lastAlertHistoryCleanup = @env.now()
+        }
+        if maintenance_due(now, last_notify, OVERDUE_NOTIFY_INTERVAL_MS) {
+          notify_overdue() catch {
+            _ => log_event("notify.failed", "store")
+          }
+          last_notify = @env.now()
+        }
+        @async.sleep(WORKER_MAINTENANCE_TICK_MS)
       }
     })
     if !otel.endpoint.is_empty() {
@@ -323,56 +391,7 @@ pub async fn worker() -> Unit {
         }
       })
     }
-    let mut last_notify = 0UL
-    let mut lastGuardCleanup = 0UL
-    let mut lastChainSeal = 0UL
-    let mut lastAlertHistoryCleanup = 0UL
-    let mut lastHeartbeatCleanup = 0UL
     while true {
-      if @env.now() - lastChainSeal > 1000UL {
-        ignore(
-          seal_audit_chain_batch() catch {
-            Reject(_, code) => {
-              log_event("audit.chain.seal.error", code)
-              @json.null
-            }
-            _ => {
-              log_event("audit.chain.seal.error", "INTERNAL")
-              @json.null
-            }
-          },
-        )
-        lastChainSeal = @env.now()
-      }
-      if (guardConfig.shared_rate_limit || guardConfig.shared_circuit ||
-        guardConfig.shared_bulkhead) &&
-        @env.now() - lastGuardCleanup > 60000UL {
-        outbound_shared_cleanup() catch {
-          Reject(_, code) => log_event("outbound.guard.cleanup.error", code)
-          _ => log_event("outbound.guard.cleanup.error", "INTERNAL")
-        }
-        lastGuardCleanup = @env.now()
-      }
-      if @env.now() - lastHeartbeatCleanup > 30000UL {
-        worker_heartbeat_prune(heartbeatTtl) catch {
-          Reject(_, code) => log_event("worker.heartbeat.cleanup.error", code)
-          _ => log_event("worker.heartbeat.cleanup.error", "INTERNAL")
-        }
-        lastHeartbeatCleanup = @env.now()
-      }
-      if @env.now() - lastAlertHistoryCleanup > 3600000UL {
-        alert_history_cleanup() catch {
-          Reject(_, code) => log_event("alert.history.cleanup.error", code)
-          _ => log_event("alert.history.cleanup.error", "INTERNAL")
-        }
-        lastAlertHistoryCleanup = @env.now()
-      }
-      if @env.now() - last_notify > 30000UL {
-        notify_overdue() catch {
-          _ => log_event("notify.failed", "store")
-        }
-        last_notify = @env.now()
-      }
       tick(eventsEndpoint) catch {
         Reject(_, code) => {
           log_event("worker.error", code)

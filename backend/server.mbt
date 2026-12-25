@@ -215,6 +215,11 @@ pub async fn serve() -> Unit {
   ignore(cost_config())
   ignore(outbound_guard_config())
   ignore(remote_worker_endpoint_config())
+  // The metrics endpoint evaluates alerts and heartbeat retention on demand;
+  // validate their limits at startup so a malformed value never surfaces as a
+  // per-request failure after the API already reports ready.
+  ignore(alert_thresholds())
+  ignore(worker_heartbeat_ttl_seconds())
   check(
     env("MB_WRITE_CONTRACT") != "verified" || env("MB_ERP_ID") != "",
     503,
@@ -231,6 +236,9 @@ pub async fn serve() -> Unit {
   )
   if oidc_login_enabled() {
     ignore(oidc_login_config())
+  }
+  if !env("MB_OIDC_JWKS_URL").trim().is_empty() {
+    ignore(oidc_config())
   }
   let otel = otel_config()
   let spanBuffer : OtelSpanBuffer = { spans: [] }
