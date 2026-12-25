@@ -1407,6 +1407,47 @@ try {
   const filteredAlertAudit = await api("audit/events?action=alert.delivery.&limit=20");
   assert.ok(filteredAlertAudit.events.some(item => item.action === "alert.delivery.view" && item.details && item.details.code === alertHistoryCode && item.details.event === "notified"), "alert delivery view audit must record history filter parameters");
   assert.ok(filteredAlertAudit.events.some(item => item.action === "alert.delivery.view" && item.details && item.details.limit === 2 && typeof item.details.before === "string"), "alert delivery view audit must record history pagination parameters");
+  const historyExport = await api("alerts/deliveries/export?code=" + alertHistoryCode);
+  assert.equal(historyExport.rowCount, 5, "server CSV export must include all filtered events beyond a single loaded page");
+  assert.equal(historyExport.maxRows, 5000, "server CSV export must report its row cap");
+  assert.equal(historyExport.truncated, false, "server CSV export under the cap must not report truncation");
+  assert.equal(historyExport.retentionDays, 30, "server CSV export must report the retention window");
+  assert.deepEqual(historyExport.filters, { code: alertHistoryCode, event: "" }, "server CSV export must echo the applied filters");
+  assert.ok(historyExport.csv.startsWith("\uFEFF时间,告警码,告警名称,事件,事件说明,尝试次数,错误码,错误说明,通知编号\r\n"), "server CSV export must use a UTF-8 BOM and stable header");
+  assert.equal(historyExport.csv.trimEnd().split("\r\n").length, 6, "server CSV export must include a header plus every matching event");
+  assert.ok(historyExport.csv.includes("QA_ALERT_HISTORY") && historyExport.csv.includes("DELIVERY_HTTP_503") && historyExport.csv.includes("DELIVERY_EXHAUSTED"), "server CSV export must include failure codes and older events");
+  assert.ok(historyExport.csv.includes("Webhook 返回 HTTP 503") && historyExport.csv.includes("达到最大重试次数，自动投递已停止"), "server CSV export must include human readable error descriptions");
+  assert.equal(historyExport.csv.includes("alert-webhook"), false, "server CSV export must not expose webhook configuration");
+  const historyExportCombined = await api("alerts/deliveries/export?code=" + alertHistoryCode + "&event=noti%66ied");
+  assert.deepEqual(historyExportCombined.filters, { code: alertHistoryCode, event: "notified" }, "server CSV export must decode and echo combined filters");
+  assert.equal(historyExportCombined.rowCount, 3, "server CSV export must honor combined filters across all rows");
+  assert.ok(historyExportCombined.csv.includes("QA_ALERT_HISTORY") && !historyExportCombined.csv.includes("DELIVERY_HTTP_503"), "server CSV export must exclude events that do not match the filter");
+  const deniedAlertExport = await api("alerts/deliveries/export", null, "agent", 403);
+  assert.equal(deniedAlertExport.code, "INTERACTIVE_ONLY");
+  for (const invalidExport of [
+    "alerts/deliveries/export?limit=2",
+    "alerts/deliveries/export?before=1",
+    "alerts/deliveries/export?event=unknown",
+    "alerts/deliveries/export?code=dead_letters",
+    "alerts/deliveries/export?code=" + alertHistoryCode + "&code=QUEUE_AGE",
+    "alerts/deliveries/export?unknown=1",
+    "alerts/deliveries/export?code=" + alertHistoryCode + "&",
+  ]) {
+    const rejectedExport = await api(invalidExport, null, "sales", 422);
+    assert.equal(rejectedExport.code, "ALERT_QUERY_INVALID", "invalid alert export query must fail closed: " + invalidExport);
+  }
+  const csvInjectionCode = "QA_ALERT_CSV";
+  await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[csvInjectionCode]]);
+  await db.query(
+    "insert into bridge.alert_delivery_history(code,episode,event,attempt,error,at) values ($1,gen_random_uuid(),'failed',1,'=1+1',now())",
+    [csvInjectionCode],
+  );
+  const injectionExport = await api("alerts/deliveries/export?code=" + csvInjectionCode);
+  assert.equal(injectionExport.rowCount, 1, "server CSV export must return the matching injection fixture row");
+  assert.ok(injectionExport.csv.includes("'=1+1"), "server CSV export must neutralize spreadsheet formula injection");
+  await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[csvInjectionCode]]);
+  const exportAudit = await api("audit/events?action=alert.delivery.&limit=20");
+  assert.ok(exportAudit.events.some(item => item.action === "alert.delivery.export" && item.details && item.details.code === alertHistoryCode && item.details.event === "notified" && item.details.rows === 3 && item.details.truncated === false), "server CSV export must be audited with filters, row count and truncation");
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertHistoryCode]]);
   await db.query("delete from bridge.alert_deliveries where code = any($1::text[])", [alertCodes]);
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [alertCodes]);

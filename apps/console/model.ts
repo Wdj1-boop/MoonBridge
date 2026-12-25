@@ -591,6 +591,14 @@ export type AlertDeliveryPage = {
   attemptLimit: number;
   maxItems: number;
 };
+export type AlertHistoryExport = {
+  csv: string;
+  rowCount: number;
+  maxRows: number;
+  truncated: boolean;
+  retentionDays: number;
+  filters: { code: string; event: string };
+};
 export const alertHistoryEventLabel = (event: string) =>
   (
     {
@@ -649,6 +657,14 @@ export const alertHistoryCsvFilename = (history: AlertDeliveryHistory, now = new
     .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
     .filter(Boolean);
   return ["alert-history", stamp, ...suffix].join("-") + ".csv";
+};
+export const alertHistoryExportFilename = (history: AlertHistoryExport, now = new Date()) => {
+  const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
+  const suffix = [history.filters?.code, history.filters?.event]
+    .filter(Boolean)
+    .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
+    .filter(Boolean);
+  return ["alert-history-all", stamp, ...suffix].join("-") + ".csv";
 };
 export type AuditFilter = { action?: string; actor?: string; ref?: string };
 /**

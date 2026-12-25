@@ -322,3 +322,121 @@ test "alert history page returns at most limit rows and a trailing cursor" {
   assert_eq(missing.length(), 1)
   assert_eq(missing_cursor, "")
 }
+
+///|
+test "alert history export query accepts only code and event filters" {
+  let q = parse_alert_history_export_query("code=DEAD_LETTERS&event=failed")
+  assert_eq(q.code, "DEAD_LETTERS")
+  assert_eq(q.event, "failed")
+  assert_eq(q.before, "")
+  assert_eq(q.limit, 50)
+  let empty = parse_alert_history_export_query("")
+  assert_eq(empty.code, "")
+  assert_eq(empty.event, "")
+  let decoded = parse_alert_history_export_query(
+    "code=QA%5FALERT&event=noti%66ied",
+  )
+  assert_eq(decoded.code, "QA_ALERT")
+  assert_eq(decoded.event, "notified")
+  for query in [
+    "before=1",
+    "limit=2",
+    "limit=50",
+    "code=DEAD_LETTERS&before=1",
+    "code=DEAD_LETTERS&limit=10",
+    "code=DEAD_LETTERS&code=QUEUE_AGE",
+    "event=failed&event=notified",
+    "unknown=1",
+    "code=",
+    "event=",
+    "code=dead_letters",
+    "event=unknown",
+    "code=DEAD_LETTERS&",
+  ] {
+    let rejected = try {
+      ignore(parse_alert_history_export_query(query))
+      false
+    } catch {
+      Reject(422, "ALERT_QUERY_INVALID") => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+}
+
+///|
+test "alert history csv escapes cells and neutralizes formula injection" {
+  assert_eq(alert_csv_cell("plain"), "plain")
+  assert_eq(alert_csv_cell("a,b"), "\"a,b\"")
+  assert_eq(alert_csv_cell("a\"b"), "\"a\"\"b\"")
+  assert_eq(alert_csv_cell("line1\nline2"), "\"line1\nline2\"")
+  assert_eq(alert_csv_cell("=SUM(A1)"), "'=SUM(A1)")
+  assert_eq(alert_csv_cell("+1"), "'+1")
+  assert_eq(alert_csv_cell("-1"), "'-1")
+  assert_eq(alert_csv_cell("@cmd"), "'@cmd")
+  assert_eq(alert_csv_cell("=a,b"), "\"'=a,b\"")
+  assert_eq(alert_csv_cell(""), "")
+  assert_eq(alert_csv_cell("\tlead"), "'\tlead")
+}
+
+///|
+test "alert history csv renders header and metadata rows without secrets" {
+  let rows : Array[Json] = [
+    {
+      "at": "2026-12-25T01:02:03Z",
+      "code": "DEAD_LETTERS",
+      "event": "failed",
+      "attempt": 2,
+      "error": "DELIVERY_HTTP_503",
+      "notificationId": "11111111-1111-4111-8111-111111111111",
+    },
+    {
+      "at": "2026-12-25T00:00:00Z",
+      "code": "QA_CUSTOM",
+      "event": "requeued",
+      "attempt": 0,
+      "error": "",
+      "notificationId": "22222222-2222-4222-8222-222222222222",
+    },
+  ]
+  let csv = alert_history_csv(rows)
+  assert_true(
+    csv.has_prefix(
+      "\u{FEFF}时间,告警码,告警名称,事件,事件说明,尝试次数,错误码,错误说明,通知编号\r\n",
+    ),
+  )
+  assert_true(
+    csv.contains(
+      "DEAD_LETTERS,发件箱存在未处理死信,failed,投递失败,2,DELIVERY_HTTP_503,Webhook 返回 HTTP 503,11111111-1111-4111-8111-111111111111",
+    ),
+  )
+  assert_true(
+    csv.contains(
+      "QA_CUSTOM,运行指标触发告警,requeued,重新通知,0,,,22222222-2222-4222-8222-222222222222",
+    ),
+  )
+  assert_true(csv.has_suffix("\r\n"))
+  assert_eq(csv.split("\r\n").count(), 4)
+  assert_false(csv.contains("alert-webhook"))
+  let empty = alert_history_csv([])
+  assert_eq(empty.split("\r\n").count(), 2)
+  assert_true(empty.has_prefix("\u{FEFF}时间,告警码"))
+}
+
+///|
+test "alert history export bounds rows and reports truncation" {
+  let rows : Array[Json] = [{ "code": "A" }, { "code": "B" }, { "code": "C" }]
+  let (all, all_truncated) = alert_history_export_take(rows, 5)
+  assert_eq(all.length(), 3)
+  assert_false(all_truncated)
+  let (some, some_truncated) = alert_history_export_take(rows, 2)
+  assert_eq(some.length(), 2)
+  assert_true(some_truncated)
+  assert_eq(s(some[0], "code"), "A")
+  let (none, none_truncated) = alert_history_export_take(rows, 0)
+  assert_eq(none.length(), 0)
+  assert_true(none_truncated)
+  let (empty, empty_truncated) = alert_history_export_take([], 0)
+  assert_eq(empty.length(), 0)
+  assert_false(empty_truncated)
+}

@@ -207,6 +207,7 @@ export async function verify(base, users) {
       });
       let alertRetryCount = 0;
       const alertDeliveryQueries = [];
+      const alertDeliveryExportQueries = [];
       const alertDeliveryItems = [
         {
           code: "DEAD_LETTERS", severity: "critical", active: true, state: "exhausted",
@@ -248,6 +249,25 @@ export async function verify(base, users) {
       await page.route("**/api/v1/alerts/deliveries**", route => {
         const req = route.request();
         const url = new URL(req.url());
+        if (url.pathname === "/api/v1/alerts/deliveries/export") {
+          const codeFilter = url.searchParams.get("code") || "";
+          const eventFilter = url.searchParams.get("event") || "";
+          alertDeliveryExportQueries.push(url.search);
+          const filtered = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter));
+          const csvCell = value => {
+            let text = value === null || value === undefined ? "" : String(value);
+            if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+            return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+          };
+          const csvLine = item => [item.at, item.code, item.code, item.event, item.event, item.attempt, item.error || "", item.error || "", item.notificationId].map(csvCell).join(",");
+          const csvRows = filtered.map(csvLine);
+          const csv = "\uFEFF时间,告警码,告警名称,事件,事件说明,尝试次数,错误码,错误说明,通知编号\r\n" + (csvRows.length ? csvRows.join("\r\n") + "\r\n" : "");
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ csv, rowCount: filtered.length, maxRows: 5000, truncated: false, retentionDays: 30, filters: { code: codeFilter, event: eventFilter } }),
+          });
+        }
         if (req.method() === "POST") {
           const parts = url.pathname.split("/");
           const code = decodeURIComponent(parts[parts.length - 2] || "");
@@ -390,6 +410,13 @@ export async function verify(base, users) {
       assert.ok(eventCsv.suggestedFilename().includes("-exhausted.csv"), "filtered CSV filename must include the event filter");
       const eventCsvText = await fs.readFile(await eventCsv.path(), "utf8");
       assert.ok(eventCsvText.includes("DEAD_LETTERS") && !eventCsvText.includes("QUEUE_AGE"), "CSV export must contain only the filtered recent events");
+      const filteredAllCsvDownload = page.waitForEvent("download");
+      await historySection.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
+      const filteredAllCsv = await filteredAllCsvDownload;
+      assert.ok(filteredAllCsv.suggestedFilename().includes("-exhausted.csv"), "server CSV export filename must include the event filter");
+      const filteredAllCsvText = await fs.readFile(await filteredAllCsv.path(), "utf8");
+      assert.ok(filteredAllCsvText.includes("DEAD_LETTERS") && !filteredAllCsvText.includes("QUEUE_AGE"), "server CSV export must honor active filters");
+      assert.ok(alertDeliveryExportQueries.some(query => query.includes("event=exhausted")), "server CSV export must send the active filter query");
       await historySection.getByLabel("按告警码筛选").selectOption("QUEUE_AGE");
       await historySection.getByText("当前筛选条件下没有匹配的投递事件。", { exact: true }).waitFor();
       assert.ok(alertDeliveryQueries.some(query => query.includes("code=QUEUE_AGE") && query.includes("event=exhausted")), "combined filters must be sent to the alert history API");
@@ -398,6 +425,7 @@ export async function verify(base, users) {
         return params.get("alertcode") === "QUEUE_AGE" && params.get("alertevent") === "exhausted";
       });
       assert.equal(await historySection.getByRole("button", { name: "导出 CSV", exact: true }).isDisabled(), true, "CSV export must be disabled when the filtered history is empty");
+      assert.equal(await historySection.getByRole("button", { name: "导出全部 CSV", exact: true }).isDisabled(), true, "server CSV export must be disabled when the filtered history is empty");
       const outboxPanelEarly = page.locator(".outbox-panel");
       await outboxPanelEarly.locator(".outbox-item").filter({ hasText: "outbox.qa_dead" }).first().waitFor();
       assert.equal(new URL(page.url()).searchParams.get("outbox"), null, "default dead outbox status must not be written to the URL");
@@ -458,6 +486,15 @@ export async function verify(base, users) {
         return params.get("alertcode") === null && params.get("alertevent") === null;
       });
       assert.equal(new URL(page.url()).searchParams.get("alertpages"), null, "clearing alert filters on the first page must not write alertpages");
+      const allCsvDownload = page.waitForEvent("download");
+      await historySection.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
+      const allCsv = await allCsvDownload;
+      assert.match(allCsv.suggestedFilename(), /^alert-history-all-\d{8}-\d{4}\.csv$/, "server CSV export filename must include a timestamp");
+      const allCsvText = await fs.readFile(await allCsv.path(), "utf8");
+      assert.ok(allCsvText.startsWith("\uFEFF时间,告警码"), "server CSV export must use a UTF-8 BOM and stable header");
+      assert.ok(allCsvText.includes("DELIVERY_HTTP_503"), "server CSV export must include events beyond the loaded pages");
+      assert.ok(allCsvText.includes("QUEUE_AGE") && allCsvText.includes("DEAD_LETTERS"), "server CSV export must include all matching events");
+      assert.equal(alertDeliveryExportQueries.at(-1), "", "server CSV export without filters must not send filter params");
       await historySection.getByRole("button", { name: "加载更多历史事件", exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 3);
       await page.waitForFunction(() => new URL(location.href).searchParams.get("alertpages") === "2");

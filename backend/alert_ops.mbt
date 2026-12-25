@@ -8,6 +8,11 @@
 /// conflict. Viewing and requeueing are both audited.
 
 ///|
+/// Hard cap for the server-side filtered CSV export so a single request can
+/// never materialize an unbounded response. Truncation is reported explicitly.
+const ALERT_HISTORY_EXPORT_MAX_ROWS : Int32 = 5000
+
+///|
 fn alert_delivery_code_valid(code : String) -> Bool {
   let length = code.length()
   if length < 1 || length > 64 {
@@ -98,7 +103,10 @@ fn alert_decode(raw : String) -> String raise {
 }
 
 ///|
-fn parse_alert_delivery_query(query : String) -> AlertDeliveryQuery raise {
+fn parse_alert_delivery_query_with(
+  query : String,
+  allow_paging : Bool,
+) -> AlertDeliveryQuery raise {
   check(query.length() <= 512, 422, "ALERT_QUERY_INVALID")
   let mut code = ""
   let mut event = ""
@@ -123,6 +131,7 @@ fn parse_alert_delivery_query(query : String) -> AlertDeliveryQuery raise {
               event = value
             }
             "before" => {
+              check(allow_paging, 422, "ALERT_QUERY_INVALID")
               check(alert_delivery_digits_ok(value, 19), 422, "ALERT_QUERY_INVALID")
               let parsed : Int64 = @string.from_str(value) catch {
                 _ => raise Reject(422, "ALERT_QUERY_INVALID")
@@ -131,6 +140,7 @@ fn parse_alert_delivery_query(query : String) -> AlertDeliveryQuery raise {
               before = value
             }
             "limit" => {
+              check(allow_paging, 422, "ALERT_QUERY_INVALID")
               check(alert_delivery_digits_ok(value, 3), 422, "ALERT_QUERY_INVALID")
               let parsed : Int32 = @string.from_str(value) catch {
                 _ => raise Reject(422, "ALERT_QUERY_INVALID")
@@ -146,6 +156,16 @@ fn parse_alert_delivery_query(query : String) -> AlertDeliveryQuery raise {
     }
   }
   { code, event, before, limit }
+}
+
+///|
+fn parse_alert_delivery_query(query : String) -> AlertDeliveryQuery raise {
+  parse_alert_delivery_query_with(query, true)
+}
+
+///|
+fn parse_alert_history_export_query(query : String) -> AlertDeliveryQuery raise {
+  parse_alert_delivery_query_with(query, false)
 }
 
 ///|
@@ -306,6 +326,213 @@ fn alert_delivery_history(q : AlertDeliveryQuery) -> Json raise {
     "buckets": buckets,
     "recent": recent,
     "totals": alert_history_totals(buckets),
+  }
+}
+
+///|
+fn alert_delivery_code_label(code : String) -> String {
+  match code {
+    "DEAD_LETTERS" => "发件箱存在未处理死信"
+    "UNKNOWN_AGE" => "待核对操作超过时限"
+    "AUDIT_ARCHIVE_FAILURES" => "近 24 小时存在审计归档失败"
+    "MODEL_BUDGET_EXCEEDED" => "本月模型调用预算已用尽"
+    "STALE_WORKERS" => "Worker 心跳超时"
+    "OUTBOX_BACKLOG" => "发件箱待投递积压"
+    "UNRESOLVED_OPERATIONS" => "未决操作数量过多"
+    "QUEUE_AGE" => "最早排队任务等待超时"
+    "AUDIT_CHAIN_LAG" => "审计事件封链延迟"
+    "MODEL_BUDGET_WARNING" => "本月模型调用预算接近上限"
+    _ => "运行指标触发告警"
+  }
+}
+
+///|
+fn alert_history_event_label(event : String) -> String {
+  match event {
+    "notified" => "已通知"
+    "failed" => "投递失败"
+    "exhausted" => "投递耗尽"
+    "resolved" => "已解除"
+    "requeued" => "重新通知"
+    _ => event
+  }
+}
+
+///|
+fn alert_delivery_error_label(error : String) -> String {
+  if error.is_empty() {
+    ""
+  } else if error == "DELIVERY_EXHAUSTED" {
+    "达到最大重试次数，自动投递已停止"
+  } else if error == "DELIVERY_UNREACHABLE" {
+    "Webhook 连接失败或超时"
+  } else if error.has_prefix("DELIVERY_HTTP_") {
+    "Webhook 返回 HTTP " + error[14:].to_owned()
+  } else {
+    "Webhook 返回非成功状态"
+  }
+}
+
+///|
+/// RFC 4180 cell escaping with spreadsheet formula injection neutralization,
+/// mirroring the console's CSV export rules exactly.
+fn alert_csv_cell(value : String) -> String {
+  let chars = value.to_array()
+  let mut neutral = false
+  if chars.length() > 0 {
+    let first = chars[0]
+    neutral = first == '=' ||
+      first == '+' ||
+      first == '-' ||
+      first == '@' ||
+      first == '\t' ||
+      first == '\r'
+  }
+  let mut needs_quote = false
+  for c in chars {
+    if c == '"' || c == ',' || c == '\n' || c == '\r' {
+      needs_quote = true
+    }
+  }
+  let sb = StringBuilder()
+  if needs_quote {
+    sb.write_char('"')
+    if neutral {
+      sb.write_char('\'')
+    }
+    for c in chars {
+      if c == '"' {
+        sb.write_string("\"\"")
+      } else {
+        sb.write_char(c)
+      }
+    }
+    sb.write_char('"')
+  } else {
+    if neutral {
+      sb.write_char('\'')
+    }
+    sb.write_string(value)
+  }
+  sb.to_string()
+}
+
+///|
+fn alert_csv_row(cells : Array[String]) -> String {
+  cells.map(alert_csv_cell).join(",")
+}
+
+///|
+/// Deterministic UTF-8 CSV (with BOM) for alert delivery history rows. Only
+/// delivery metadata is rendered, never webhook URLs, tokens or payloads.
+fn alert_history_csv(rows : Array[Json]) -> String {
+  let header = [
+    "时间", "告警码", "告警名称", "事件", "事件说明", "尝试次数", "错误码", "错误说明", "通知编号",
+  ]
+  let sb = StringBuilder()
+  sb.write_string("\u{FEFF}")
+  sb.write_string(alert_csv_row(header))
+  sb.write_string("\r\n")
+  for row in rows {
+    let code = s(row, "code")
+    let event = s(row, "event")
+    let error = s(row, "error")
+    let cells = [
+      s(row, "at"),
+      code,
+      alert_delivery_code_label(code),
+      event,
+      alert_history_event_label(event),
+      n(row, "attempt").to_string(),
+      error,
+      if error.is_empty() { "" } else { alert_delivery_error_label(error) },
+      s(row, "notificationId"),
+    ]
+    sb.write_string(alert_csv_row(cells))
+    sb.write_string("\r\n")
+  }
+  sb.to_string()
+}
+
+///|
+/// Bound exported rows and report whether newer rows were cut off.
+fn alert_history_export_take(
+  rows : Array[Json],
+  max_rows : Int32,
+) -> (Array[Json], Bool) {
+  if max_rows < 1 {
+    return ([], rows.length() > 0)
+  }
+  let truncated = rows.length() > max_rows
+  let count = if truncated { max_rows } else { rows.length() }
+  let items : Array[Json] = []
+  for i in 0..<count {
+    items.push(rows[i])
+  }
+  (items, truncated)
+}
+
+///|
+/// Fetch up to max_rows + 1 matching history rows so truncation can be
+/// reported without a separate count query.
+fn alert_history_export_rows(
+  code : String,
+  event_filter : String,
+  max_rows : Int32,
+) -> Array[Json] raise {
+  let rows = db(
+    (
+      #|select coalesce(jsonb_agg(jsonb_build_object(
+      #|  'at', t.at, 'code', t.code, 'event', t.event,
+      #|  'attempt', t.attempt, 'error', t.error,
+      #|  'notificationId', t.episode::text
+      #|) order by t.at desc, t.id desc),'[]'::jsonb)
+      #|from (
+      #|  select h.id,h.at,h.code,h.event,h.attempt,h.error,h.episode
+      #|  from bridge.alert_delivery_history h
+      #|  where ($1::jsonb->>'code'='' or h.code=$1::jsonb->>'code')
+      #|  and ($1::jsonb->>'event'='' or h.event=$1::jsonb->>'event')
+      #|  order by h.at desc, h.id desc
+      #|  limit (($1::jsonb->>'maxRows')::int + 1)
+      #|) t
+    ),
+    args={ "code": code, "event": event_filter, "maxRows": max_rows },
+  )
+  arr(rows)
+}
+
+///|
+/// Server-side full CSV export for the filtered alert delivery history. The
+/// response is bounded to ALERT_HISTORY_EXPORT_MAX_ROWS rows and reports
+/// truncation explicitly; every export is audited with filters and row count.
+fn alert_history_export(a : Json, query : String) -> Json raise {
+  console_only(a)
+  need(a, "operate")
+  let q = parse_alert_history_export_query(query)
+  let rows = alert_history_export_rows(
+    q.code,
+    q.event,
+    ALERT_HISTORY_EXPORT_MAX_ROWS,
+  )
+  let (exported, truncated) = alert_history_export_take(
+    rows,
+    ALERT_HISTORY_EXPORT_MAX_ROWS,
+  )
+  let count = exported.length()
+  let csv = alert_history_csv(exported)
+  event(s(a, "subject"), "alerts", "alert.delivery.export", details={
+    "code": q.code,
+    "event": q.event,
+    "rows": count,
+    "truncated": truncated,
+  })
+  {
+    "csv": csv,
+    "rowCount": alert_number(count.to_int64()),
+    "maxRows": alert_number(ALERT_HISTORY_EXPORT_MAX_ROWS.to_int64()),
+    "truncated": truncated,
+    "retentionDays": alert_number(30),
+    "filters": { "code": q.code, "event": q.event },
   }
 }
 

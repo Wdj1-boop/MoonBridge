@@ -347,5 +347,10 @@
     "/api/v1/alerts/deliveries/{id}/retry",
     "重新通知告警投递",
     true
+  ],
+  [
+    "get",
+    "/api/v1/alerts/deliveries/export",
+    "按筛选导出告警投递历史 CSV"
   ]
 ]
