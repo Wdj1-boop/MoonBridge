@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { applyMigrations, migrationFiles } from "./migrations.mjs";
 import { scanSource, createRemoteWorker, remoteWorkerStartConfig } from "../remote-worker/index.mjs";
+import { t100AdapterStartConfig } from "../../examples/t100-adapter/index.mjs";
 
 const require = createRequire(new URL("./package.json", import.meta.url));
 const pg = require("pg");
@@ -240,7 +241,7 @@ try {
   // T100 adapter declares its real auth mode and validates the complete input schema.
   {
     const port = await freePort();
-    const token = "qa-t100-token-1234567890";
+    const token = "qa-t100-token-1234567890abcdefgh";
     const child = spawn(process.execPath, ["examples/t100-adapter/index.mjs"], { env: { ...envBase, T100_ADAPTER_PORT: String(port), T100_ALLOW_DEMO: "0", T100_ADAPTER_TOKEN: token }, stdio: "ignore" });
     children.push(child);
     for (let i = 0; i < 50; i++) {
@@ -256,6 +257,31 @@ try {
     assert.equal(response.status, 422);
     child.kill();
     pass("T100 adapter auth and input contract");
+  }
+  // T100 adapter startup configuration fails closed before binding.
+  {
+    const validToken = "t".repeat(32);
+    assert.deepEqual(t100AdapterStartConfig({ T100_ADAPTER_TOKEN: validToken }), { port: 3212, demo: false, token: validToken, publicUrl: "http://127.0.0.1:3212" });
+    assert.deepEqual(t100AdapterStartConfig({ T100_ADAPTER_TOKEN: validToken, T100_ADAPTER_PORT: "3213", T100_PUBLIC_URL: "https://adapter.example.com" }), { port: 3213, demo: false, token: validToken, publicUrl: "https://adapter.example.com" });
+    assert.deepEqual(t100AdapterStartConfig({ T100_ALLOW_DEMO: "1" }), { port: 3212, demo: true, token: "", publicUrl: "http://127.0.0.1:3212" });
+    for (const badPort of ["0", "03212", "65536", "abc", " 3212", "3212.0", "3212\n"]) {
+      assert.throws(() => t100AdapterStartConfig({ T100_ALLOW_DEMO: "1", T100_ADAPTER_PORT: badPort }), /T100_ADAPTER_PORT/);
+    }
+    for (const badToken of ["short", "t".repeat(513), validToken + " ", validToken + "\n", "中文".repeat(20)]) {
+      assert.throws(() => t100AdapterStartConfig({ T100_ADAPTER_TOKEN: badToken }), /T100_ADAPTER_TOKEN/);
+    }
+    assert.throws(() => t100AdapterStartConfig({}), /T100_ADAPTER_TOKEN/);
+    assert.throws(() => t100AdapterStartConfig({ T100_ADAPTER_TOKEN: validToken, T100_ALLOW_DEMO: "true" }), /T100_ALLOW_DEMO/);
+    for (const badUrl of ["ftp://adapter.example.com", "http://adapter.example.com", "https://user:pass@adapter.example.com", "https://adapter.example.com/?x=1", "https://adapter.example.com/#frag", "https://169.254.169.254", "not a url"]) {
+      assert.throws(() => t100AdapterStartConfig({ T100_ADAPTER_TOKEN: validToken, T100_PUBLIC_URL: badUrl }), /T100_PUBLIC_URL/);
+    }
+    assert.throws(() => t100AdapterStartConfig({ T100_ALLOW_DEMO: "1", T100_PUBLIC_URL: "https://adapter.example.com" }), /T100_PUBLIC_URL/);
+    const badStart = spawnSync(process.execPath, ["examples/t100-adapter/index.mjs"], {
+      env: { ...envBase, T100_ADAPTER_PORT: "0", T100_ALLOW_DEMO: "1" }, encoding: "utf8", timeout: 10000,
+    });
+    assert.notEqual(badStart.status, 0);
+    assert.match(badStart.stderr, /T100_ADAPTER_PORT/);
+    pass("T100 adapter startup configuration validation");
   }
   // Existing output directories fail before any build work starts (PowerShell-only test).
   const powershell = spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"], { encoding: "utf8" });

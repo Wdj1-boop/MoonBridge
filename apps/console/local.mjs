@@ -412,7 +412,7 @@ async function main() {
     T100_ALLOW_DEMO: "1",
     T100_ADAPTER_PORT: String(t100Port),
     T100_PUBLIC_URL: t100Origin,
-    T100_ADAPTER_TOKEN: "demo-t100-adapter-token-123456",
+    T100_ADAPTER_TOKEN: "demo-t100-adapter-token-1234567890",
   };
   const launch = (name, extra = {}) => {
     const child = spawn(

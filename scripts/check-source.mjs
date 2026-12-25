@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import YAML from 'yaml';
 
-const roots = ['apps/console', 'apps/remote-worker', 'deploy', 'scripts'];
+const roots = ['apps/console', 'apps/remote-worker', 'examples/t100-adapter', 'deploy', 'scripts'];
 
 function files(directory) {
   if (!fs.existsSync(directory)) return [];
