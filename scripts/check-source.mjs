@@ -27,4 +27,49 @@ for (const file of sources) {
   }
 }
 
+const compose = fs.readFileSync('deploy/compose.yaml', 'utf8');
+const envExample = fs.readFileSync('deploy/.env.example', 'utf8');
+const exampleKeys = [...envExample.matchAll(/^(MB_[A-Z0-9_]+)=/gm)].map(match => match[1]);
+// Host-side maintenance tools, one-off CLI inputs and per-replica identifiers
+// are intentionally not passed to Compose services.
+const composeExcluded = new Set([
+  'MB_WORKER_ID',
+  'MB_EXPECT_DATABASE',
+  'MB_AUDIT_ARCHIVE_DIR',
+  'MB_MODEL_CONFIG_KEY_NEXT',
+  'MB_MODEL_CONFIG_KEY_NEXT_FILE',
+]);
+const sharedRuntimeKeys = [
+  'MB_MODEL_COST_INPUT_MICROS_PER_MILLION',
+  'MB_MODEL_COST_OUTPUT_MICROS_PER_MILLION',
+  'MB_MODEL_MONTHLY_BUDGET_MICROS',
+  'MB_OUTBOUND_MAX_CONCURRENCY',
+  'MB_OUTBOUND_FAILURE_THRESHOLD',
+  'MB_OUTBOUND_COOLDOWN_SECONDS',
+  'MB_OUTBOUND_RATE_LIMIT_PER_MINUTE',
+  'MB_OUTBOUND_SHARED_RATE_LIMIT',
+  'MB_OUTBOUND_SHARED_CIRCUIT',
+  'MB_OUTBOUND_SHARED_BULKHEAD',
+  'MB_OUTBOUND_BULKHEAD_LEASE_SECONDS',
+];
+for (const key of exampleKeys) {
+  if (composeExcluded.has(key)) continue;
+  if (!compose.includes('${' + key + ':') && !compose.includes('${' + key + '}')) {
+    console.error('COMPOSE_ENV_NOT_PASSED: ' + key);
+    process.exit(1);
+  }
+}
+for (const key of sharedRuntimeKeys) {
+  if (!exampleKeys.includes(key)) {
+    console.error('ENV_EXAMPLE_MISSING: ' + key);
+    process.exit(1);
+  }
+  const references = (compose.match(new RegExp('\\$\\{' + key + '[:-][^}]*\\}', 'g')) || []).length;
+  if (references < 2) {
+    console.error('COMPOSE_SHARED_ENV_NOT_PASSED: ' + key + ' (' + references + ')');
+    process.exit(1);
+  }
+}
+
 console.log('All JavaScript modules passed syntax and relative-import checks (' + sources.length + ' files).');
+console.log('Compose passes through documented runtime environment keys (' + exampleKeys.length + ' checked).');

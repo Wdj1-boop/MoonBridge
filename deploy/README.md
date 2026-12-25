@@ -95,7 +95,7 @@ Vault Transit 凭据加密密钥托管与轮换：数据库凭据（模型 API K
 |---|---|
 | PGHOST、PGPORT、PGDATABASE、PGUSER、PGPASSWORD | libpq 使用的连接参数。远程库强制 PGSSLMODE=verify-full，PGSSLROOTCERT 指向可信 CA。Compose 的 PG_CA_FILE 为宿主机 CA 绝对路径 |
 | MB_LIBPQ | Windows 中 libpq.dll 完整可信路径，配套依赖 DLL 保持在 PostgreSQL bin 目录。Linux 使用 libpq.so.5 |
-| MB_MODE、MB_LISTEN | 生产设 production，默认仅 127.0.0.1:8321。Compose 内部端口不映射到公网。test 只允许回环 API，绝不在生产启用 |
+| MB_MODE、MB_LISTEN、MB_HTTP_LOG | 生产设 production，默认仅 127.0.0.1:8321。Compose 内部端口不映射到公网。test 只允许回环 API，绝不在生产启用。`MB_HTTP_LOG=true` 时 API 在标准输出记录 HTTP 方法与路由路径（默认 false，不记录请求体与查询串） |
 | MB_ORIGIN、MB_PROXY_SECRET | 外部 HTTPS 源，不带末尾斜线。代理共享秘密使用至少 32 字节的随机值编码为十六进制，仅代理和 API 持有。禁止不可信输入进入 nginx 配置 |
 | MB_PUBLIC_HOST | 不带协议和路径的公开主机名。nginx 拒绝其他 Host，MB_ORIGIN 必须与该主机及实际 HTTPS 端口一致 |
 | MB_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET、OIDC_COOKIE_SECRET、OIDC_EMAIL_DOMAIN | 企业身份源及 oauth2-proxy 注册配置。cookie 密钥用符合该代理要求的独立 32 字节随机密钥。回调路径 /oauth2/callback |
@@ -129,6 +129,8 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml up -d --scale worke
 docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 docker compose --env-file deploy/.env -f deploy/compose.yaml exec api curl -fsS http://127.0.0.1:8321/ready
 ```
+
+Compose 会将 `.env.example` 中 `api`/`worker` 使用的成本治理与出站保护变量（`MB_MODEL_COST_*`、`MB_MODEL_MONTHLY_BUDGET_MICROS`、`MB_OUTBOUND_*`）以及 `MB_HTTP_LOG` 透传到容器；多副本部署时在 `deploy/.env` 中设置 `MB_OUTBOUND_SHARED_RATE_LIMIT=true`、`MB_OUTBOUND_SHARED_CIRCUIT=true`、`MB_OUTBOUND_SHARED_BULKHEAD=true`（共享配额需同时配置大于 0 的 `MB_OUTBOUND_RATE_LIMIT_PER_MINUTE`）即可启用跨 API/Worker 实例的共享状态。`MB_WORKER_ID` 未配置时由 Worker 启动时自动生成，伸缩副本时不要统一固定为同一个值。
 
 上线前使用企业可信制品仓库复核编译器、依赖和基础镜像来源，锁定镜像摘要，扫描运行镜像。先验证无权限身份被拒绝，再以两个不同人员身份走读写，并检查企业身份服务退出与撤权。MCP 受保护资源发现路径为 /.well-known/oauth-protected-resource/mcp，采用 [MCP 授权](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)；令牌校验支持 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) 内省或配置 MB_OIDC_JWKS_URL 后的本地 RS256/JWKS JWT 验证（RFC 9068 访问令牌），两者均失败关闭。工作台依赖 [oauth2-proxy 配置](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/)，需确认真实代理返回的主体字段。尚未验证具体企业 IdP。
 
