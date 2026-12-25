@@ -212,6 +212,7 @@ pub async fn serve() -> Unit {
   )
   vault_load_secrets()
   credential_key_load()
+  model_env_validate()
   ignore(cost_config())
   ignore(outbound_guard_config())
   ignore(remote_worker_endpoint_config())

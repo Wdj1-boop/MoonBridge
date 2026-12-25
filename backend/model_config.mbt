@@ -11,6 +11,59 @@ fn model_config_key() -> String raise {
 }
 
 ///|
+/// Parses the environment model fallback switch. Unset or `false` disables the
+/// fallback; any other value than `true`/`false` fails closed instead of being
+/// silently treated as disabled.
+fn model_env_flag() -> Bool raise {
+  match env("MB_MODEL_ENABLED").trim() {
+    "" | "false" => false
+    "true" => true
+    _ => raise Reject(503, "MODEL_CONFIGURATION")
+  }
+}
+
+///|
+fn model_env_token_valid(token : String) -> Bool {
+  token.length() <= 4096 &&
+  token.iter().all(c => {
+    let code = c.to_int()
+    code > 32 && code < 127
+  })
+}
+
+///|
+/// Validates the environment-variable model fallback at API and Worker
+/// startup. When enabled, the URL must pass the same outbound policy as the
+/// runtime call path, the default model must be present and bounded, and a
+/// remote OpenAI-compatible endpoint requires a 24-4096 character printable
+/// ASCII bearer token (loopback Ollama may omit it). The token source is
+/// resolved even while disabled because `/api/v1/me` reads it regardless of the
+/// switch, so a conflicting `MB_MODEL_TOKEN`/`_FILE` or unreadable secret file
+/// must stop startup instead of failing every session request.
+fn model_env_validate() -> Unit raise {
+  let enabled = model_env_flag()
+  let token = env_secret("MB_MODEL_TOKEN", "MODEL_CONFIGURATION", fallback="")
+  if !enabled {
+    return
+  }
+  let url = env("MB_MODEL_URL")
+  let provider = if local_model_url(url) { "ollama" } else { "openai-compatible" }
+  let name = env("MB_MODEL_NAME")
+  check(
+    !url.trim().is_empty() &&
+    url.length() <= 1000 &&
+    valid_model_url(url, provider) &&
+    !name.trim().is_empty() &&
+    name.length() <= 190 &&
+    control_free(name) &&
+    model_env_token_valid(token) &&
+    (provider == "ollama" || token.length() >= 24),
+    503,
+    "MODEL_CONFIGURATION",
+  )
+}
+
+///|
 fn valid_model_url(url : String, provider : String) -> Bool {
   if !supported_model_provider(provider) {
     return false
@@ -90,17 +143,18 @@ fn model_config_view(a : Json, manage : Bool) -> Json raise {
     })
   }
   let url = env("MB_MODEL_URL")
+  let enabled = model_env_flag()
   {
     "id": "provider-default",
     "name": "环境变量模型",
-    "enabled": env("MB_MODEL_ENABLED") == "true",
+    "enabled": enabled,
     "providerType": if local_model_url(url) { "ollama" } else { "openai-compatible" },
     "baseUrl": if manage { url } else { "" },
     "defaultModel": env("MB_MODEL_NAME"),
     "allowedModels": [],
     "availableModels": [],
     "apiKeyConfigured": !env_secret("MB_MODEL_TOKEN", "MODEL_CONFIGURATION").is_empty(),
-    "status": if env("MB_MODEL_ENABLED") == "true" { "active" } else { "disabled" },
+    "status": if enabled { "active" } else { "disabled" },
     "isDefault": true,
     "healthStatus": "unknown",
     "healthError": "",
@@ -108,7 +162,7 @@ fn model_config_view(a : Json, manage : Bool) -> Json raise {
     "updatedAt": "",
     "source": if url.is_empty() { "none" } else { "environment" },
     "canManage": allowed(a, "catalog"),
-    "usable": env("MB_MODEL_ENABLED") == "true" && allowed(a, "model"),
+    "usable": enabled && allowed(a, "model"),
   }
 }
 
@@ -138,7 +192,7 @@ fn model_runtime_config() -> Json raise {
   {
     "id": "provider-default",
     "name": "环境变量模型",
-    "enabled": env("MB_MODEL_ENABLED") == "true",
+    "enabled": model_env_flag(),
     "providerType": if local_model_url(url) { "ollama" } else { "openai-compatible" },
     "baseUrl": url,
     "defaultModel": env("MB_MODEL_NAME"),

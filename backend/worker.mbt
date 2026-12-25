@@ -226,6 +226,7 @@ pub async fn worker() -> Unit {
   )
   vault_load_secrets()
   credential_key_load()
+  model_env_validate()
   ignore(cost_config())
   let guardConfig = outbound_guard_config()
   let heartbeatTtl = worker_heartbeat_ttl_seconds()
