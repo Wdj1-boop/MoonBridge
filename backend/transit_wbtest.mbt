@@ -369,3 +369,96 @@ async test "credential key bootstrap unwraps through Vault Transit and fails clo
     assert_eq(rewrapDisabled, "KMS_CONFIG_INVALID")
   })
 }
+
+///|
+async test "explicit credential key is validated at startup" {
+  let keys = [
+    "MB_MODE",
+    "MB_VAULT_ADDR",
+    "MB_VAULT_TOKEN",
+    "MB_VAULT_TOKEN_FILE",
+    "MB_VAULT_MOUNT",
+    "MB_VAULT_SECRET_PATH",
+    "MB_VAULT_NAMESPACE",
+    "MB_VAULT_TIMEOUT_SECONDS",
+    "MB_VAULT_TRANSIT_KEY",
+    "MB_VAULT_TRANSIT_MOUNT",
+    "MB_MODEL_CONFIG_KEY_WRAPPED",
+    "MB_MODEL_CONFIG_KEY_WRAPPED_FILE",
+    "MB_MODEL_CONFIG_KEY",
+    "MB_MODEL_CONFIG_KEY_FILE",
+  ]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+
+  // Disabled key configuration stays a no-op in non-production test setups.
+  @env.set_env_var("MB_MODE", "test")
+  credential_key_load()
+
+  // Production requires a sufficiently strong key at startup.
+  @env.set_env_var("MB_MODE", "production")
+  let missing = try {
+    credential_key_load()
+    "OK"
+  } catch {
+    Reject(_, code) => code
+    _ => "OTHER"
+  }
+  assert_eq(missing, "MODEL_CONFIG_KEY_REQUIRED")
+
+  // A configured key with invalid length, whitespace, control bytes or
+  // non-ASCII characters fails closed in every mode.
+  @env.set_env_var("MB_MODE", "test")
+  for bad in [
+    "short",
+    "a".repeat(31),
+    "a".repeat(129),
+    "a".repeat(16) + " " + "a".repeat(15),
+    "a".repeat(16) + "\n" + "a".repeat(16),
+    "é".repeat(32),
+  ] {
+    @env.set_env_var("MB_MODEL_CONFIG_KEY", bad)
+    let code = try {
+      credential_key_load()
+      "OK"
+    } catch {
+      Reject(_, code) => code
+      _ => "OTHER"
+    }
+    assert_eq(code, "MODEL_CONFIG_KEY_REQUIRED")
+  }
+
+  // The bounded printable ASCII key is accepted and remains unchanged.
+  let valid = "a".repeat(32)
+  @env.set_env_var("MB_MODEL_CONFIG_KEY", valid)
+  credential_key_load()
+  assert_eq(@env.get_env_var("MB_MODEL_CONFIG_KEY").unwrap_or(""), valid)
+  assert_eq(model_config_key(), valid)
+
+  // Runtime credential readers apply the same validation.
+  @env.set_env_var("MB_MODEL_CONFIG_KEY", "short")
+  let reader = try {
+    ignore(model_config_key())
+    "OK"
+  } catch {
+    Reject(_, code) => code
+    _ => "OTHER"
+  }
+  assert_eq(reader, "MODEL_CONFIG_KEY_REQUIRED")
+  @env.set_env_var("MB_MODEL_CONFIG_KEY", valid)
+
+  // Conflicting variable and file sources fail closed.
+  @env.set_env_var("MB_MODEL_CONFIG_KEY_FILE", "unused-key-file.txt")
+  let conflict = try {
+    credential_key_load()
+    "OK"
+  } catch {
+    Reject(_, code) => code
+    _ => "OTHER"
+  }
+  assert_eq(conflict, "MODEL_CONFIG_KEY_REQUIRED")
+  @env.unset_env_var("MB_MODEL_CONFIG_KEY_FILE")
+}

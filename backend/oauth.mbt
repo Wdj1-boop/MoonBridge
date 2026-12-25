@@ -13,6 +13,51 @@ fn resource_metadata() -> Json raise {
 // One client maps to exactly one agent for a given subject. No identity in tool input.
 
 ///|
+priv struct OAuthIntrospectionConfig {
+  url : String
+  issuer : String
+  id : String
+  secret : String
+}
+
+///|
+/// RFC 7662 introspection stays disabled when none of its variables are set.
+/// Once any of URL, client id or secret is configured, the complete endpoint
+/// must be valid (HTTPS identity provider issuer, URL policy, non-empty client
+/// id and a secret of at least 16 characters); partial or malformed configuration makes
+/// API startup fail closed instead of surfacing on the first production MCP
+/// request. Error transport is still reported as `OAUTH_UNAVAILABLE` at runtime.
+fn oauth_introspection_config() -> OAuthIntrospectionConfig raise {
+  let url = env("MB_INTROSPECT_URL").trim().to_owned()
+  let id = env("MB_INTROSPECT_ID")
+  let secretConfigured = !@env.get_env_var("MB_INTROSPECT_SECRET")
+    .unwrap_or("")
+    .is_empty() ||
+    !@env.get_env_var("MB_INTROSPECT_SECRET_FILE")
+    .unwrap_or("")
+    .is_empty()
+  if url.is_empty() && id.trim().is_empty() && !secretConfigured {
+    return { url: "", issuer: "", id: "", secret: "" }
+  }
+  let issuer = env("MB_ISSUER")
+  let secret = env_secret("MB_INTROSPECT_SECRET", "OAUTH_CONFIG_INVALID")
+  check(
+    !url.is_empty() &&
+    issuer.has_prefix("https://") &&
+    control_free(issuer) &&
+    oauth_introspect_url_valid(url) &&
+    !id.trim().is_empty() &&
+    id.length() <= 256 &&
+    control_free(id) &&
+    secret.length() >= 16 &&
+    control_free(secret),
+    503,
+    "OAUTH_CONFIG_INVALID",
+  )
+  { url, issuer, id, secret }
+}
+
+///|
 async fn introspect(req : @http.RequestHeader) -> Json {
   let h = header(req, "Authorization")
   check(
@@ -20,27 +65,22 @@ async fn introspect(req : @http.RequestHeader) -> Json {
     401,
     "TOKEN_REQUIRED",
   )
-  let url = env("MB_INTROSPECT_URL")
-  let issuer = env("MB_ISSUER")
-  let introspectSecret = env_secret("MB_INTROSPECT_SECRET", "OAUTH_UNAVAILABLE")
-  check(
-    issuer.has_prefix("https://") &&
-    oauth_introspect_url_valid(url) &&
-    introspectSecret.length() >= 16,
-    503,
-    "OAUTH_UNAVAILABLE",
-  )
+  let config = oauth_introspection_config() catch {
+    _ => raise Reject(503, "OAUTH_UNAVAILABLE")
+  }
+  check(!config.url.is_empty(), 503, "OAUTH_UNAVAILABLE")
+  let issuer = config.issuer
   let basic = @base64.encode(
     @utf8.encode(
-      @percent.encode(env("MB_INTROSPECT_ID")) +
+      @percent.encode(config.id) +
       ":" +
-      @percent.encode(introspectSecret),
+      @percent.encode(config.secret),
     ),
   )
   let info = try {
     @async.with_timeout(4000, () => {
-    let proxy = outbound_proxy(OutboundService, url)
-    let conn = @http.post_stream(url, headers={
+    let proxy = outbound_proxy(OutboundService, config.url)
+    let conn = @http.post_stream(config.url, headers={
       "Authorization": "Basic " + basic,
       "Content-Type": "application/x-www-form-urlencoded",
     }, proxy~)

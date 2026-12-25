@@ -240,6 +240,7 @@ pub async fn serve() -> Unit {
   if !env("MB_OIDC_JWKS_URL").trim().is_empty() {
     ignore(oidc_config())
   }
+  ignore(oauth_introspection_config())
   let otel = otel_config()
   let spanBuffer : OtelSpanBuffer = { spans: [] }
   let server = @http.Server(@socket.Addr::parse(listen))

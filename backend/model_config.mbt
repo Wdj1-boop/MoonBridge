@@ -5,7 +5,9 @@ fn supported_model_provider(provider : String) -> Bool {
 
 ///|
 fn model_config_key() -> String raise {
-  env_secret("MB_MODEL_CONFIG_KEY", "MODEL_CONFIG_KEY_REQUIRED")
+  let key = env_secret("MB_MODEL_CONFIG_KEY", "MODEL_CONFIG_KEY_REQUIRED")
+  check(credential_key_valid(key), 503, "MODEL_CONFIG_KEY_REQUIRED")
+  key
 }
 
 ///|

@@ -1326,7 +1326,8 @@ try {
     MB_ORIGIN: "https://example.invalid",
     MB_LISTEN: "127.0.0.1:" + prodPort,
     MB_PROXY_SECRET: secret,
-    MB_INTROSPECT_URL: "https://127.0.0.1:1",
+    MB_INTROSPECT_URL: "https://idp.example.invalid/introspect",
+    MB_INTROSPECT_ID: "qa-introspection-client",
     MB_INTROSPECT_SECRET: "qa-introspection-secret",
     MB_ISSUER: "https://issuer.example.invalid",
   };

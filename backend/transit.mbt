@@ -299,6 +299,19 @@ async fn credential_key_load() -> Unit raise {
   ).trim().to_owned()
   if transitKey.is_empty() {
     check(wrapped.is_empty(), 503, "KMS_CONFIG_INVALID")
+    // Validate the explicit key at startup. Production must always provide a
+    // strong key; a malformed configured key is rejected in every mode so a
+    // weak key can never silently encrypt database credentials.
+    let explicit = env_secret(
+      "MB_MODEL_CONFIG_KEY",
+      "MODEL_CONFIG_KEY_REQUIRED",
+      fallback="",
+    )
+    if !explicit.is_empty() {
+      check(credential_key_valid(explicit), 503, "MODEL_CONFIG_KEY_REQUIRED")
+    } else {
+      check(env("MB_MODE") != "production", 503, "MODEL_CONFIG_KEY_REQUIRED")
+    }
     return
   }
   let config = transit_config()
