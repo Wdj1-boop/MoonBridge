@@ -1297,6 +1297,62 @@ try {
   await api("audit/events?unknown=1", null, "sales", 422);
   await api("audit/events?actor=%E4%B8%AD", null, "sales", 422);
   await api("audit/events", null, "agent", 403);
+  const auditCsvHeader = "\uFEFF序号,时间,动作,操作账号,关联资源,详情\r\n";
+  const auditCsvDataRows = page => page.csv.replace(/^\uFEFF/, "").trimEnd().split("\r\n").slice(1);
+  const auditExport = await api("audit/events/export?action=audit.view");
+  assert.equal(auditExport.maxRows, 5000, "audit server CSV export must report its chunk cap");
+  assert.equal(auditExport.limit, 5000, "audit server CSV export must report the effective chunk limit");
+  assert.ok(auditExport.rowCount >= 3, "audit server CSV export must include recorded audit.view events");
+  assert.ok(auditExport.csv.startsWith(auditCsvHeader), "audit server CSV export must use a UTF-8 BOM and stable header");
+  assert.ok(auditExport.csv.includes("audit.view") && auditExport.csv.includes('""action""'), "audit server CSV export must include action names and quoted JSON details");
+  assert.deepEqual(auditExport.filters, { action: "audit.view", actor: "", ref: "" }, "audit server CSV export must echo applied filters");
+  assert.equal(auditExport.hasMore, false, "small audit server CSV export must not report a following chunk");
+  assert.equal(auditExport.truncated, false, "small audit server CSV export must not report cap truncation");
+  const auditExportEncoded = await api("audit/events/export?action=audi%74.view");
+  assert.equal(auditExportEncoded.rowCount, auditExport.rowCount, "audit server CSV export must decode encoded filters");
+  const auditExportPage1 = await api("audit/events/export?action=audit.view&limit=2");
+  assert.equal(auditExportPage1.rowCount, 2, "paged audit server CSV export must honor the requested chunk size");
+  assert.equal(auditExportPage1.limit, 2, "paged audit server CSV export must echo the effective chunk limit");
+  assert.equal(auditExportPage1.hasMore, true, "paged audit server CSV export must report more rows");
+  assert.equal(auditExportPage1.truncated, false, "explicit chunk paging must not be reported as cap truncation");
+  assert.ok(typeof auditExportPage1.nextCursor === "string" && auditExportPage1.nextCursor.length > 0, "paged audit server CSV export must return a continuation cursor");
+  assert.ok(auditExportPage1.csv.startsWith(auditCsvHeader), "each audit server CSV export chunk must carry a BOM and header");
+  const auditExportPage2 = await api("audit/events/export?action=audit.view&limit=2&before=" + auditExportPage1.nextCursor);
+  assert.ok(auditExportPage2.rowCount >= 1, "second audit server CSV export chunk must continue after the cursor");
+  assert.equal(auditExportPage2.hasMore, false, "last audit server CSV export chunk must not report more rows");
+  assert.equal(auditExportPage2.truncated, false, "last audit server CSV export chunk must not report truncation");
+  assert.equal(auditExportPage2.nextCursor, "", "last audit server CSV export chunk must clear the cursor");
+  const auditPagedRows = [...auditCsvDataRows(auditExportPage1), ...auditCsvDataRows(auditExportPage2)];
+  const auditFullRows = auditCsvDataRows(auditExport);
+  assert.equal(auditPagedRows.length, auditFullRows.length, "audit cursor continuation must return every matching row");
+  assert.equal(new Set(auditPagedRows).size, auditPagedRows.length, "audit cursor continuation must not duplicate rows");
+  assert.deepEqual([...auditPagedRows].sort(), [...auditFullRows].sort(), "concatenated audit CSV chunks must equal the full export");
+  const deniedAuditExport = await api("audit/events/export", null, "agent", 403);
+  assert.equal(deniedAuditExport.code, "INTERACTIVE_ONLY");
+  for (const invalidAuditExport of [
+    "audit/events/export?limit=0",
+    "audit/events/export?limit=5001",
+    "audit/events/export?limit=abc",
+    "audit/events/export?before=0",
+    "audit/events/export?before=abc",
+    "audit/events/export?before=1&before=2",
+    "audit/events/export?limit=2&limit=3",
+    "audit/events/export?action=a&action=b",
+    "audit/events/export?unknown=1",
+    "audit/events/export?action=%E4%B8%AD",
+    "audit/events/export?action=audit.&",
+  ]) {
+    const rejectedAuditExport = await api(invalidAuditExport, null, "sales", 422);
+    assert.equal(rejectedAuditExport.code, "AUDIT_QUERY_INVALID", "invalid audit export query must fail closed: " + invalidAuditExport);
+  }
+  const auditInjectionRef = "qa-audit-csv-" + randomUUID().slice(0, 8);
+  await db.query("insert into bridge.events(eid,actor,ref,action,details) values($1,'admin',$2,'qa.csv.inject',$3::jsonb)", [randomUUID(), auditInjectionRef, JSON.stringify("=1+1")]);
+  const auditInjectionExport = await api("audit/events/export?ref=" + auditInjectionRef);
+  assert.equal(auditInjectionExport.rowCount, 1, "audit CSV export must return the matching injection fixture row");
+  assert.ok(auditInjectionExport.csv.includes("'=1+1"), "audit CSV export must neutralize spreadsheet formula injection");
+  const auditExportAudit = await api("audit/events?action=audit.export&limit=20");
+  assert.ok(auditExportAudit.events.some(item => item.action === "audit.export" && item.details && item.details.action === "audit.view" && item.details.limit === 2 && item.details.before === "" && item.details.rows === 2 && item.details.hasMore === true), "audit CSV export must be audited with filters, paging parameters and row count");
+  assert.ok(auditExportAudit.events.some(item => item.action === "audit.export" && item.details && item.details.action === "audit.view" && item.details.before !== "" && item.details.hasMore === false), "paged audit CSV export must audit cursor continuation");
   let integrity;
   for (let attempt = 0; attempt < 40; attempt++) {
     integrity = await api("audit/integrity");

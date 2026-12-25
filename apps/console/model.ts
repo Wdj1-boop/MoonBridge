@@ -128,6 +128,16 @@ export type AuditPage = {
   hasMore: boolean;
   limit: number;
 };
+export type AuditExport = {
+  csv: string;
+  rowCount: number;
+  maxRows: number;
+  limit?: number;
+  nextCursor?: string;
+  hasMore?: boolean;
+  truncated: boolean;
+  filters: { action: string; actor: string; ref: string };
+};
 export type OutboxStatus = "dead" | "pending" | "delivered";
 export type OutboxItem = {
   seq: number;
@@ -685,8 +695,18 @@ export type AuditFilter = { action?: string; actor?: string; ref?: string };
  * Details use the same text shown in the audit list; every cell is quoted for
  * RFC 4180 and neutralized against spreadsheet formula injection.
  */
+const auditEventsCsvHeader = ["序号", "时间", "动作", "操作账号", "关联资源", "详情"];
+const auditEventsCsvHeaderLine = auditEventsCsvHeader.map(csvCell).join(",");
+/**
+ * Remove the UTF-8 BOM and header line from a server audit export chunk so
+ * chunks can be concatenated into one CSV file without repeating the header.
+ */
+export const auditExportCsvBody = (csv: string) => {
+  const text = csv.startsWith("\uFEFF") ? csv.slice(1) : csv;
+  const header = auditEventsCsvHeaderLine + "\r\n";
+  return text.startsWith(header) ? text.slice(header.length) : text;
+};
 export const auditEventsCsv = (events: AuditEvent[]) => {
-  const header = ["序号", "时间", "动作", "操作账号", "关联资源", "详情"];
   const rows = events.map(item => [
     item.seq,
     item.at,
@@ -695,7 +715,7 @@ export const auditEventsCsv = (events: AuditEvent[]) => {
     item.ref || "",
     item.details == null ? "" : typeof item.details === "string" ? item.details : JSON.stringify(item.details),
   ].map(csvCell).join(","));
-  return "\uFEFF" + [header.map(csvCell).join(","), ...rows].join("\r\n") + "\r\n";
+  return "\uFEFF" + [auditEventsCsvHeaderLine, ...rows].join("\r\n") + "\r\n";
 };
 export const auditEventsCsvFilename = (filter: AuditFilter = {}, now = new Date()) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
@@ -704,4 +724,12 @@ export const auditEventsCsvFilename = (filter: AuditFilter = {}, now = new Date(
     .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
     .filter(Boolean);
   return ["audit-events", stamp, ...suffix].join("-") + ".csv";
+};
+export const auditExportFilename = (filter: AuditFilter = {}, now = new Date()) => {
+  const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
+  const suffix = [filter.action, filter.actor, filter.ref]
+    .filter(Boolean)
+    .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
+    .filter(Boolean);
+  return ["audit-events-all", stamp, ...suffix].join("-") + ".csv";
 };

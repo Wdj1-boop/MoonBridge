@@ -641,6 +641,35 @@ export async function verify(base, users) {
         }
         return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ code: "AUDIT_QUERY_INVALID" }) });
       });
+      const auditExportQueries = [];
+      await page.route("**/api/v1/audit/events/export**", route => {
+        const url = new URL(route.request().url());
+        auditExportQueries.push(url.search);
+        const before = url.searchParams.get("before") || "";
+        const exportPages = {
+          "": [
+            { seq: 9102, at: "2026-12-23T00:00:02Z", actor: "qa", ref: "audit-export-1", action: "audit.export_one", details: "=cmd|' /C calc'!A0" },
+            { seq: 9101, at: "2026-12-23T00:00:01Z", actor: "qa", ref: "audit-export-1", action: "audit.export_one", details: { nested: "x,y" } },
+          ],
+          "9101": [
+            { seq: 9100, at: "2026-12-23T00:00:00Z", actor: "qa", ref: "audit-export-2", action: "audit.export_two", details: "plain" },
+          ],
+        };
+        const chunk = exportPages[before] || [];
+        const nextCursor = before === "" ? "9101" : "";
+        const csvCell = value => {
+          let text = value === null || value === undefined ? "" : String(value);
+          if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+          return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+        };
+        const csvLine = item => [item.seq, item.at, item.action, item.actor, item.ref, typeof item.details === "string" ? item.details : JSON.stringify(item.details)].map(csvCell).join(",");
+        const csv = "\uFEFF序号,时间,动作,操作账号,关联资源,详情\r\n" + (chunk.length ? chunk.map(csvLine).join("\r\n") + "\r\n" : "");
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ csv, rowCount: chunk.length, maxRows: 5000, limit: 5000, nextCursor, hasMore: Boolean(nextCursor), truncated: false, filters: { action: url.searchParams.get("action") || "", actor: url.searchParams.get("actor") || "", ref: url.searchParams.get("ref") || "" } }),
+        });
+      });
       await restoredAuditPanel.locator(".audit-filters").getByRole("button", { name: "查询", exact: true }).click();
       await restoredAuditPanel.locator(".audit-item").filter({ hasText: "audit.page_one" }).first().waitFor();
       await page.waitForFunction(() => document.querySelectorAll(".audit-item").length === 2);
@@ -661,6 +690,21 @@ export async function verify(base, users) {
       assert.ok(auditCsvText.includes("'=cmd|"), "audit CSV must neutralize spreadsheet formula injection");
       assert.ok(auditCsvText.includes('"{""nested"":""x,y""}"'), "audit CSV must quote nested JSON details");
       assert.ok(auditCsvText.includes("audit.page_two"), "audit CSV must include all loaded pages");
+      const auditAllCsvDownload = page.waitForEvent("download");
+      await restoredAuditPanel.getByRole("button", { name: "导出全部 CSV", exact: true }).click();
+      const auditAllCsv = await auditAllCsvDownload;
+      assert.match(auditAllCsv.suggestedFilename(), /^audit-events-all-\d{8}-\d{4}-audit\.csv$/, "audit full CSV filename must include a timestamp and sanitized filter");
+      const auditAllCsvText = await fs.readFile(await auditAllCsv.path(), "utf8");
+      assert.equal((auditAllCsvText.match(/\uFEFF/g) || []).length, 1, "audit full CSV must keep a single BOM");
+      assert.equal((auditAllCsvText.match(/序号,时间,动作,操作账号,关联资源,详情/g) || []).length, 1, "audit full CSV must keep a single header");
+      assert.equal(auditExportQueries.length, 2, "audit full CSV must continue with the returned cursor");
+      assert.ok(auditExportQueries[0].includes("action=audit."), "audit full CSV must carry the applied filter");
+      assert.ok(auditExportQueries[1].includes("before=9101"), "audit full CSV second batch must carry the cursor");
+      assert.ok(auditAllCsvText.includes("audit.export_one") && auditAllCsvText.includes("audit.export_two"), "audit full CSV must merge every batch");
+      assert.ok(auditAllCsvText.includes("'=cmd|"), "audit full CSV must neutralize spreadsheet formula injection");
+      assert.ok(auditAllCsvText.includes('"{""nested"":""x,y""}"'), "audit full CSV must quote nested JSON details");
+      assert.equal(auditAllCsvText.includes("audit.page_two"), false, "audit full CSV must not include rows from the list mock");
+      await page.unroute("**/api/v1/audit/events/export**");
       const auditMockBeforeReload = auditMockQueries.length;
       await page.reload();
       const auditPageToken = page.locator("input[type=password]");

@@ -7,6 +7,12 @@
 /// one extra row to detect a following page without a count query.
 
 ///|
+/// Per-request cap for the server-side filtered CSV export so a single
+/// response can never materialize unbounded output. Callers continue with the
+/// returned event sequence cursor to export the remaining matching events.
+const AUDIT_EXPORT_MAX_ROWS : Int32 = 5000
+
+///|
 priv struct AuditQuery {
   action_prefix : String
   actor : String
@@ -93,13 +99,18 @@ fn audit_decode(raw : String) -> String raise {
 }
 
 ///|
-fn parse_audit_query(query : String) -> AuditQuery raise {
+fn parse_audit_query_with(
+  query : String,
+  default_limit : Int32,
+  max_limit : Int32,
+  limit_digits : Int32,
+) -> AuditQuery raise {
   check(query.length() <= 512, 422, "AUDIT_QUERY_INVALID")
   let mut action_prefix = ""
   let mut actor = ""
   let mut ref_id = ""
   let mut before = ""
-  let mut limit = 50
+  let mut limit = default_limit
   if !query.is_empty() {
     let seen : Map[String, Bool] = Map([])
     for pair in query.split("&") {
@@ -131,11 +142,19 @@ fn parse_audit_query(query : String) -> AuditQuery raise {
               before = value
             }
             "limit" => {
-              check(audit_digits_ok(value, 3), 422, "AUDIT_QUERY_INVALID")
+              check(
+                audit_digits_ok(value, limit_digits),
+                422,
+                "AUDIT_QUERY_INVALID",
+              )
               let parsed : Int32 = @string.from_str(value) catch {
                 _ => raise Reject(422, "AUDIT_QUERY_INVALID")
               }
-              check(parsed >= 1 && parsed <= 200, 422, "AUDIT_QUERY_INVALID")
+              check(
+                parsed >= 1 && parsed <= max_limit,
+                422,
+                "AUDIT_QUERY_INVALID",
+              )
               limit = parsed
             }
             _ => raise Reject(422, "AUDIT_QUERY_INVALID")
@@ -146,6 +165,21 @@ fn parse_audit_query(query : String) -> AuditQuery raise {
     }
   }
   { action_prefix, actor, ref_id, before, limit }
+}
+
+///|
+fn parse_audit_query(query : String) -> AuditQuery raise {
+  parse_audit_query_with(query, 50, 200, 3)
+}
+
+///|
+fn parse_audit_export_query(query : String) -> AuditQuery raise {
+  parse_audit_query_with(
+    query,
+    AUDIT_EXPORT_MAX_ROWS,
+    AUDIT_EXPORT_MAX_ROWS,
+    4,
+  )
 }
 
 ///|
@@ -206,5 +240,97 @@ fn audit_events(a : Json, query : String) -> Json raise {
     "nextCursor": next_cursor,
     "hasMore": !next_cursor.is_empty(),
     "limit": q.limit,
+  }
+}
+
+///|
+fn audit_details_text(details : Json) -> String {
+  match details {
+    Null => ""
+    String(text) => text
+    _ => details.stringify()
+  }
+}
+
+///|
+fn audit_seq_text(row : Json) -> String {
+  let cursor = s(row, "cursor")
+  if cursor.is_empty() {
+    n(row, "seq").to_string()
+  } else {
+    cursor
+  }
+}
+
+///|
+/// Deterministic UTF-8 CSV (with BOM) for audit events. Cells use the same
+/// RFC 4180 escaping and spreadsheet formula neutralization as the alert
+/// delivery export; only fields already returned by the audit query are used.
+fn audit_events_csv(events : Array[Json]) -> String {
+  let header = ["序号", "时间", "动作", "操作账号", "关联资源", "详情"]
+  let sb = StringBuilder()
+  sb.write_string("\u{FEFF}")
+  sb.write_string(alert_csv_row(header))
+  sb.write_string("\r\n")
+  for item in events {
+    let cells = [
+      audit_seq_text(item),
+      s(item, "at"),
+      s(item, "action"),
+      s(item, "actor"),
+      s(item, "ref"),
+      audit_details_text(get(item, "details")),
+    ]
+    sb.write_string(alert_csv_row(cells))
+    sb.write_string("\r\n")
+  }
+  sb.to_string()
+}
+
+///|
+/// Server-side CSV export for filtered audit events. Each request returns at
+/// most `limit` rows (default and upper bound 5000) plus a `nextCursor` when
+/// older rows remain, so callers can continue until `hasMore` is false. Every
+/// chunk is audited with filters, paging parameters and row count.
+fn audit_events_export(a : Json, query : String) -> Json raise {
+  console_only(a)
+  need(a, "audit")
+  let q = parse_audit_export_query(query)
+  let rows = db(
+    (
+      #|select coalesce(jsonb_agg(to_jsonb(t) order by t.seq desc),'[]'::jsonb) from
+      #|(select seq,seq::text as cursor,at,actor,ref,action,details from bridge.events
+      #|where ($1::jsonb->>'before'='' or seq < ($1::jsonb->>'before')::bigint)
+      #|and ($1::jsonb->>'action'='' or left(action,length($1::jsonb->>'action'))=$1::jsonb->>'action')
+      #|and ($1::jsonb->>'actor'='' or actor=$1::jsonb->>'actor')
+      #|and ($1::jsonb->>'ref'='' or ref=$1::jsonb->>'ref')
+      #|order by seq desc limit (($1::jsonb->>'limit')::int + 1))t
+    ),
+    args=audit_query_args(q),
+  )
+  let (events, next_cursor) = audit_page(arr(rows), q.limit)
+  let has_more = !next_cursor.is_empty()
+  let truncated = has_more && q.limit >= AUDIT_EXPORT_MAX_ROWS
+  let count = events.length()
+  let csv = audit_events_csv(events)
+  event(s(a, "subject"), "audit", "audit.export", details={
+    "action": q.action_prefix,
+    "actor": q.actor,
+    "ref": q.ref_id,
+    "before": q.before,
+    "limit": q.limit,
+    "rows": count,
+    "truncated": truncated,
+    "hasMore": has_more,
+  })
+  {
+    "csv": csv,
+    "rowCount": alert_number(count.to_int64()),
+    "maxRows": alert_number(AUDIT_EXPORT_MAX_ROWS.to_int64()),
+    "limit": alert_number(q.limit.to_int64()),
+    "nextCursor": next_cursor,
+    "hasMore": has_more,
+    "truncated": truncated,
+    "filters": { "action": q.action_prefix, "actor": q.actor, "ref": q.ref_id },
   }
 }

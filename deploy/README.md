@@ -153,6 +153,8 @@ OpenAPI 由 `deploy/openapi-routes.json` 与 `deploy/openapi.yaml` 共同维护�
 
 `GET /api/v1/audit/integrity`（console 身份 + `audit` 权限）重放整条链并与当前 `bridge.events` 行逐条比较，每次调用记录 `audit.chain.verify` 审计事件。返回 `moonbridge-audit-chain-report/1`：`verify`（`PASS`/`FAIL`）、`entries`、`checked`、`events`、`unsealed`、`lastHash`、`error`、`failedChainSeq` 与 `complete`。封链后的行被修改或删除时返回 `FAIL`（`AUDIT_ENTRY_TAMPERED`、`AUDIT_EVENT_MISSING`、`AUDIT_CHAIN_PREVIOUS_HASH`、`AUDIT_CHAIN_STATE_*` 等）；`unsealed` 是尚未被 Worker 封链的尾部事件数，`complete` 要求没有未封链事件。响应不包含事件正文或凭据。
 
+`GET /api/v1/audit/events`（console 身份 + `audit` 权限）支持按 `action`（动作前缀）、`actor`、`ref` 筛选与 `before` 序号游标、`limit`（1–200，默认 50）分页并记录 `audit.view`；`GET /api/v1/audit/events/export` 接受同样的筛选与可选 `before` 游标、`limit`（1–5000，默认 5000），按事件序号降序分批返回带 UTF-8 BOM、RFC 4180 转义与表格公式注入中和的 CSV（`csv`/`rowCount`/`maxRows`/`limit`/`nextCursor`/`hasMore`/`truncated`/`filters`，`hasMore` 为 true 时以 `nextCursor` 作为下一批 `before` 继续），并记录 `audit.export` 审计事件（筛选、游标、批次大小、条数与是否继续）；非法、重复或未知查询参数返回 422 `AUDIT_QUERY_INVALID`。
+
 > 本地链只能发现封链后的行级篡改或删除，无法阻止同时改写事件与链表的数据库特权管理员；生产仍需只写/异地归档与独立校验（见下节 `audit-verify`）。
 
 ## 审计归档离线校验与保留清理

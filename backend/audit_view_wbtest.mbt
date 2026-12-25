@@ -122,3 +122,120 @@ test "audit page keeps the last item cursor when the probe row is exactly one" {
   assert_eq(items2.length(), 1)
   assert_eq(cursor2, "9")
 }
+
+///|
+test "audit export query defaults, limits and encoded filters" {
+  let defaults = parse_audit_export_query("")
+  assert_eq(defaults.action_prefix, "")
+  assert_eq(defaults.actor, "")
+  assert_eq(defaults.ref_id, "")
+  assert_eq(defaults.before, "")
+  assert_eq(defaults.limit, 5000)
+
+  let full = parse_audit_export_query(
+    "action=audit.&actor=admin%40corp&ref=settings&before=42&limit=5000",
+  )
+  assert_eq(full.action_prefix, "audit.")
+  assert_eq(full.actor, "admin@corp")
+  assert_eq(full.ref_id, "settings")
+  assert_eq(full.before, "42")
+  assert_eq(full.limit, 5000)
+
+  let small = parse_audit_export_query("limit=2&before=7")
+  assert_eq(small.limit, 2)
+  assert_eq(small.before, "7")
+
+  for query in [
+    "limit=0",
+    "limit=5001",
+    "limit=99999",
+    "limit=abc",
+    "before=0",
+    "before=abc",
+    "limit=2&limit=3",
+    "before=1&before=2",
+    "action=a&action=b",
+    "unknown=1",
+    "action=",
+    "action=a&",
+    "action=%",
+    "action=%ZZ",
+    "actor=admin+corp",
+    "action=%E4%B8%AD",
+  ] {
+    let rejected = try {
+      ignore(parse_audit_export_query(query))
+      false
+    } catch {
+      Reject(422, "AUDIT_QUERY_INVALID") => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  let long = "action=" + "a".repeat(600)
+  let rejected_long = try {
+    ignore(parse_audit_export_query(long))
+    false
+  } catch {
+    Reject(422, "AUDIT_QUERY_INVALID") => true
+    _ => false
+  }
+  assert_true(rejected_long)
+}
+
+///|
+test "audit CSV escaping, formula neutralization and detail rendering" {
+  let events : Array[Json] = [
+    {
+      "seq": 9001,
+      "cursor": "9001",
+      "at": "2026-12-23T00:00:00Z",
+      "actor": "admin@corp",
+      "ref": "settings",
+      "action": "audit.view",
+      "details": "=cmd|' /C calc'!A0",
+    },
+    {
+      "seq": 9000,
+      "cursor": "9000",
+      "at": "2026-12-22T23:59:59Z",
+      "actor": "worker",
+      "ref": "run,1",
+      "action": "audit.export",
+      "details": { "nested": "x,y" },
+    },
+    {
+      "seq": 8999,
+      "cursor": "8999",
+      "at": "2026-12-22T23:59:58Z",
+      "actor": "",
+      "ref": "",
+      "action": "audit.empty",
+      "details": @json.null,
+    },
+  ]
+  let csv = audit_events_csv(events)
+  assert_true(
+    csv.has_prefix("\u{FEFF}序号,时间,动作,操作账号,关联资源,详情\r\n"),
+  )
+  assert_true(csv.contains("'=cmd|' /C calc'!A0"))
+  assert_true(csv.contains("\"{\"\"nested\"\":\"\"x,y\"\"}\""))
+  assert_true(csv.contains("\"run,1\""))
+  assert_eq(csv.trim_end().split("\r\n").count(), 4)
+  let empty = audit_events_csv([])
+  assert_eq(empty, "\u{FEFF}序号,时间,动作,操作账号,关联资源,详情\r\n")
+}
+
+///|
+test "audit CSV uses sequence fallback when no cursor is present" {
+  let row : Json = {
+    "seq": 42,
+    "at": "2026-12-23T00:00:00Z",
+    "actor": "admin",
+    "ref": "ref",
+    "action": "run.create",
+    "details": @json.null,
+  }
+  let csv = audit_events_csv([row])
+  assert_true(csv.contains("42,2026-12-23T00:00:00Z,run.create,admin,ref,\r\n"))
+}

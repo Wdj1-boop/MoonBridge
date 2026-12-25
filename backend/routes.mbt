@@ -84,6 +84,7 @@ fn read_route(
     ["alerts", "deliveries"] => alert_deliveries(a, query)
     ["alerts", "deliveries", "export"] => alert_history_export(a, query)
     ["audit", "events"] => audit_events(a, query)
+    ["audit", "events", "export"] => audit_events_export(a, query)
     ["audit", "integrity"] => audit_chain_integrity(a)
     ["org", "roles"] => org_roles(a)
     ["org", "changes"] => org_changes(a)

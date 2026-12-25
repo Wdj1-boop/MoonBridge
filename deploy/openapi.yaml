@@ -1745,3 +1745,50 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
       summary: 按筛选导出告警投递历史 CSV
+  /api/v1/audit/events/export:
+    get:
+      parameters:
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 80
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+        - name: ref
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 19
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5000
+            default: 5000
+      responses:
+        "200":
+          description: 按筛选返回审计事件 CSV 与续导游标
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 按筛选导出审计事件 CSV

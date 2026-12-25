@@ -59,6 +59,7 @@ import {
   type ConversationSummary,
   type AuditEvent,
   type AuditPage,
+  type AuditExport,
   type OutboxItem,
   type OutboxPage,
   type OutboxStatus,
@@ -97,7 +98,9 @@ import {
   alertHistoryCsvFilename,
   alertHistoryExportFilename,
   auditEventsCsv,
+  auditExportCsvBody,
   auditEventsCsvFilename,
+  auditExportFilename,
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
@@ -242,7 +245,7 @@ async function request<T>(
     method: body ? "POST" : "GET",
     headers,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(path === "integration/document-import" ? 75000 : path === "model-config/test" ? 15000 : path.startsWith("alerts/deliveries/export") ? 30000 : 12000),
+    signal: AbortSignal.timeout(path === "integration/document-import" ? 75000 : path === "model-config/test" ? 15000 : path.startsWith("alerts/deliveries/export") || path.startsWith("audit/events/export") ? 30000 : 12000),
   });
   const contentType = r.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) throw statusFailure(r.status);
@@ -1023,6 +1026,46 @@ function App() {
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     notify(`已导出 ${auditEvents.length} 条审计事件`);
+  };
+  const exportAuditAllCsv = async () => {
+    const chunks: string[] = [];
+    const seenCursors = new Set<string>();
+    let cursor = "";
+    let rowCount = 0;
+    let batchCount = 0;
+    let last: AuditExport | undefined;
+    for (;;) {
+      const params = new URLSearchParams();
+      if (auditApplied.action) params.set("action", auditApplied.action);
+      if (auditApplied.actor) params.set("actor", auditApplied.actor);
+      if (auditApplied.ref) params.set("ref", auditApplied.ref);
+      if (cursor) params.set("before", cursor);
+      const query = params.toString();
+      const result = await request<AuditExport>("audit/events/export" + (query ? "?" + query : ""));
+      last = result;
+      chunks.push(batchCount === 0 ? result.csv : auditExportCsvBody(result.csv));
+      rowCount += result.rowCount;
+      batchCount += 1;
+      const next = result.nextCursor || "";
+      if (!result.hasMore || !next) break;
+      if (seenCursors.has(next)) throw Error("导出游标重复，已中止以避免重复数据");
+      seenCursors.add(next);
+      cursor = next;
+    }
+    if (!last) return;
+    const blob = new Blob([chunks.join("")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = auditExportFilename(auditApplied);
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify(batchCount > 1
+      ? `已导出 ${rowCount} 条审计事件（分 ${batchCount} 批续导）`
+      : `已导出 ${rowCount} 条审计事件`);
   };
   const outboxQuery = (status: OutboxStatus, before = "") => {
     const params = new URLSearchParams({ status, limit: "50" });
@@ -3346,11 +3389,14 @@ function App() {
               <div className="row">
                 <div>
                   <h2><History />审计事件</h2>
-                  <p>按动作前缀、操作账号或关联资源检索最近审计事件；翻页使用序号游标，不会因新事件插入而重复。</p>
+                  <p>按动作前缀、操作账号或关联资源检索最近审计事件；翻页使用序号游标，不会因新事件插入而重复；“导出全部 CSV”会按服务端游标分批导出全部匹配事件。</p>
                 </div>
                 <div className="actions">
                   <button type="button" className="ghost" disabled={!auditEvents.length} title={auditEvents.length ? "导出当前已加载的审计事件（CSV）" : "当前没有可导出的审计事件"} onClick={exportAuditCsv}>
                     <Download />导出 CSV
+                  </button>
+                  <button type="button" className="ghost" disabled={auditLoading || isPending("audit-export") || (!auditEvents.length && !auditNextCursor)} title={auditEvents.length || auditNextCursor ? "从服务端导出当前筛选下的全部审计事件（CSV，自动分批续导）" : "当前筛选下没有可导出的审计事件"} onClick={() => void task(() => exportAuditAllCsv(), "audit-export")}>
+                    <Download />{isPending("audit-export") ? "导出中…" : "导出全部 CSV"}
                   </button>
                   <button type="button" className="ghost" disabled={auditLoading} onClick={() => void task(searchAudit, "audit-search")}>刷新</button>
                 </div>
