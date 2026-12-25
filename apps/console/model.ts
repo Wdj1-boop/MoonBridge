@@ -598,6 +598,8 @@ export const alertHistoryEventLabel = (event: string) =>
       requeued: "重新通知",
     } as Record<string, string>
   )[event] || event;
+export const alertHistoryEvents = ["notified", "failed", "exhausted", "resolved", "requeued"];
+export const alertHistoryCodeValid = (code: string) => /^[A-Z][A-Z0-9_]{0,63}$/.test(code);
 export const alertHistoryHourLabel = (hour: string) => {
   const text = (hour || "").slice(5, 16);
   return text.includes("T") ? text.replace("T", " ") : text || "—";
@@ -610,4 +612,37 @@ export const alertDeliveryErrorLabel = (error: string) => {
   if (error === "DELIVERY_UNREACHABLE") return "Webhook 连接失败或超时";
   if (error.startsWith("DELIVERY_HTTP_")) return `Webhook 返回 HTTP ${error.slice("DELIVERY_HTTP_".length)}`;
   return "Webhook 返回非成功状态";
+};
+const csvCell = (value: unknown) => {
+  let text = value === null || value === undefined ? "" : String(value);
+  // Neutralize spreadsheet formula injection before optional CSV quoting.
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+/**
+ * Deterministic UTF-8 CSV (with BOM) for the filtered recent alert delivery
+ * events. Only metadata already returned by the audited view endpoint is used.
+ */
+export const alertHistoryCsv = (history: AlertDeliveryHistory) => {
+  const header = ["时间", "告警码", "告警名称", "事件", "事件说明", "尝试次数", "错误码", "错误说明", "通知编号"];
+  const rows = history.recent.map(item => [
+    item.at,
+    item.code,
+    alertLabel(item.code),
+    item.event,
+    alertHistoryEventLabel(item.event),
+    item.attempt,
+    item.error || "",
+    item.error ? alertDeliveryErrorLabel(item.error) : "",
+    item.notificationId,
+  ].map(csvCell).join(","));
+  return "\uFEFF" + [header.map(csvCell).join(","), ...rows].join("\r\n") + "\r\n";
+};
+export const alertHistoryCsvFilename = (history: AlertDeliveryHistory, now = new Date()) => {
+  const stamp = now.toISOString().replace(/[-:]/g, "").slice(0, 13).replace("T", "-");
+  const suffix = [history.filters?.code, history.filters?.event]
+    .filter(Boolean)
+    .map(value => String(value).replace(/[^A-Za-z0-9_-]/g, ""))
+    .filter(Boolean);
+  return ["alert-history", stamp, ...suffix].join("-") + ".csv";
 };

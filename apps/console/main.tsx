@@ -88,6 +88,10 @@ import {
   alertDeliveryErrorLabel,
   alertHistoryEventLabel,
   alertHistoryHourLabel,
+  alertHistoryEvents,
+  alertHistoryCodeValid,
+  alertHistoryCsv,
+  alertHistoryCsvFilename,
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
@@ -112,10 +116,14 @@ type ConsoleUrlState = {
   taskq: string;
   taskstate: string;
   taskpage: number;
+  alertcode: string;
+  alertevent: string;
 };
 const readUrlState = (): ConsoleUrlState => {
   const params = new URL(location.href).searchParams;
   const requested = params.get("tab") || "AI 助手";
+  const alertcode = params.get("alertcode") || "";
+  const alertevent = params.get("alertevent") || "";
   return {
     tab: pageNames.includes(requested) ? requested : "AI 助手",
     view: params.get("view") === "records" ? "records" : "",
@@ -127,6 +135,8 @@ const readUrlState = (): ConsoleUrlState => {
     taskq: params.get("taskq") || "",
     taskstate: params.get("taskstate") || "",
     taskpage: Math.max(0, Number(params.get("taskpage") || 0) || 0),
+    alertcode: alertHistoryCodeValid(alertcode) ? alertcode : "",
+    alertevent: alertHistoryEvents.includes(alertevent) ? alertevent : "",
   };
 };
 const writeUrlState = (state: ConsoleUrlState, push = false) => {
@@ -145,6 +155,8 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
   set("taskq", state.taskq);
   set("taskstate", state.taskstate);
   set("taskpage", state.taskpage > 0 ? String(state.taskpage) : "");
+  set("alertcode", state.alertcode);
+  set("alertevent", state.alertevent);
   const next = url.pathname + url.search + url.hash;
   const current = location.pathname + location.search + location.hash;
   if (next === current) return;
@@ -444,8 +456,8 @@ function App() {
   const outboxSeq = useRef(0);
   const [alertDeliveryItems, setAlertDeliveryItems] = useState<AlertDeliveryItem[]>([]);
   const [alertDeliveryHistory, setAlertDeliveryHistory] = useState<AlertDeliveryHistory>();
-  const [alertDeliveryCodeFilter, setAlertDeliveryCodeFilter] = useState("");
-  const [alertDeliveryEventFilter, setAlertDeliveryEventFilter] = useState("");
+  const [alertDeliveryCodeFilter, setAlertDeliveryCodeFilter] = useState(() => readUrlState().alertcode);
+  const [alertDeliveryEventFilter, setAlertDeliveryEventFilter] = useState(() => readUrlState().alertevent);
   const [alertDeliveryAttemptLimit, setAlertDeliveryAttemptLimit] = useState(6);
   const [alertDeliveryLoading, setAlertDeliveryLoading] = useState(false);
   const [alertDeliveryError, setAlertDeliveryError] = useState<ErrorInfo>();
@@ -1017,6 +1029,20 @@ function App() {
     notify("告警投递已重新入队");
     await Promise.all([fetchAlertDeliveries(), fetchMetrics()]);
   };
+  const exportAlertHistoryCsv = () => {
+    if (!alertDeliveryHistory) return;
+    const blob = new Blob([alertHistoryCsv(alertDeliveryHistory)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = alertHistoryCsvFilename(alertDeliveryHistory);
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify(`已导出 ${alertDeliveryHistory.recent.length} 条告警投递事件`);
+  };
   const load = async (t: string, pushHistory = false) => {
     const seq = ++loadSeq.current;
     setTab(t);
@@ -1077,7 +1103,8 @@ function App() {
       setBindings(nextBindings);
     }
     if (t === "运行监控") {
-      await Promise.all([fetchMetrics(), fetchOutbox(outboxStatus), fetchAlertDeliveries()]);
+      const urlState = readUrlState();
+      await Promise.all([fetchMetrics(), fetchOutbox(outboxStatus), fetchAlertDeliveries(urlState.alertcode, urlState.alertevent)]);
     }
     if (t === "审计中心") {
       await Promise.all([fetchAudit(auditApplied), verifyAuditIntegrity()]);
@@ -1117,8 +1144,10 @@ function App() {
       taskq: historyPanelVisible ? historySearch.trim() : "",
       taskstate: historyPanelVisible ? historyFilter : "",
       taskpage: historyPanelVisible ? historyPage : 0,
+      alertcode: tab === "运行监控" ? alertDeliveryCodeFilter : "",
+      alertevent: tab === "运行监控" ? alertDeliveryEventFilter : "",
     });
-  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage]);
+  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter]);
   useEffect(() => {
     if (!me) return;
     const restore = () => {
@@ -1131,9 +1160,15 @@ function App() {
       setHistoryFilter(next.taskstate);
       setHistoryPage(next.taskpage);
       setContextOpen(next.panel === "context");
+      const alertFiltersChanged = next.alertcode !== alertDeliveryCodeFilter || next.alertevent !== alertDeliveryEventFilter;
+      setAlertDeliveryCodeFilter(next.alertcode);
+      setAlertDeliveryEventFilter(next.alertevent);
       if (next.tab !== tab) {
         void task(() => load(next.tab));
         return;
+      }
+      if (tab === "运行监控" && alertFiltersChanged) {
+        void task(() => fetchAlertDeliveries(next.alertcode, next.alertevent), "alert-delivery-filter");
       }
       if (next.id !== (item?.id || "")) {
         const found = next.id ? itemsRef.current.find(v => v.id === next.id) : undefined;
@@ -1142,7 +1177,7 @@ function App() {
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, me?.name, item?.id]);
+  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -2616,7 +2651,7 @@ function App() {
                   <div className="alert-history-head">
                     <div>
                       <h3>近 {alertDeliveryHistory.windowHours} 小时投递趋势</h3>
-                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；可按告警码或事件筛选趋势与最近事件；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
+                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；筛选条件会写入地址栏以便刷新或分享后恢复，可导出当前筛选下的最近事件 CSV；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
                     </div>
                     <small className="alert-history-totals">
                       已通知 {alertDeliveryHistory.totals.notified} · 失败 {alertDeliveryHistory.totals.failed} · 耗尽 {alertDeliveryHistory.totals.exhausted} · 解除 {alertDeliveryHistory.totals.resolved} · 重新通知 {alertDeliveryHistory.totals.requeued}
@@ -2655,7 +2690,7 @@ function App() {
                       }}
                     >
                       <option value="">全部事件</option>
-                      {["notified", "failed", "exhausted", "resolved", "requeued"].map(event => (
+                      {alertHistoryEvents.map(event => (
                         <option key={event} value={event}>{alertHistoryEventLabel(event)}</option>
                       ))}
                     </select>
@@ -2674,6 +2709,15 @@ function App() {
                       清除筛选
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="ghost alert-history-export"
+                    disabled={alertDeliveryLoading || alertDeliveryHistory.recent.length === 0}
+                    title={alertDeliveryHistory.recent.length ? "导出当前筛选下的最近事件（CSV）" : "当前筛选下没有可导出的投递事件"}
+                    onClick={exportAlertHistoryCsv}
+                  >
+                    <Download />导出 CSV
+                  </button>
                 </div>
                 <div className="alert-history-bars" role="list" aria-label="近 24 小时活跃小时">
                     {alertDeliveryHistory.buckets

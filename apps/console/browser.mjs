@@ -1,6 +1,7 @@
 import { chromium } from "playwright";
 import { createServer } from "vite";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 export async function verify(base, users) {
   const ui = await createServer({
     root: "apps/console",
@@ -340,18 +341,53 @@ export async function verify(base, users) {
       assert.ok((await historySection.locator(".alert-history-event").count()) >= 2, "recent history must list recorded delivery events");
       assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "", "alert code filter must start empty");
       assert.equal(await historySection.getByLabel("按投递事件筛选").inputValue(), "", "alert event filter must start empty");
+      assert.equal(new URL(page.url()).searchParams.get("alertcode"), null, "alert code filter must not start in the URL");
+      assert.equal(new URL(page.url()).searchParams.get("alertevent"), null, "alert event filter must not start in the URL");
       await historySection.getByLabel("按投递事件筛选").selectOption("exhausted");
       await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 1);
       assert.ok(alertDeliveryQueries.some(query => query.includes("event=exhausted")), "event filter must be sent to the alert history API");
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("alertevent") === "exhausted");
       const filteredRecentText = await historySection.locator(".alert-history-recent").innerText();
       assert.ok(filteredRecentText.includes("投递耗尽") && !filteredRecentText.includes("已通知"), "event filter must narrow recent events");
+      const eventCsvDownload = page.waitForEvent("download");
+      await historySection.getByRole("button", { name: "导出 CSV", exact: true }).click();
+      const eventCsv = await eventCsvDownload;
+      assert.ok(eventCsv.suggestedFilename().includes("-exhausted.csv"), "filtered CSV filename must include the event filter");
+      const eventCsvText = await fs.readFile(await eventCsv.path(), "utf8");
+      assert.ok(eventCsvText.includes("DEAD_LETTERS") && !eventCsvText.includes("QUEUE_AGE"), "CSV export must contain only the filtered recent events");
       await historySection.getByLabel("按告警码筛选").selectOption("QUEUE_AGE");
       await historySection.getByText("当前筛选条件下没有匹配的投递事件。", { exact: true }).waitFor();
       assert.ok(alertDeliveryQueries.some(query => query.includes("code=QUEUE_AGE") && query.includes("event=exhausted")), "combined filters must be sent to the alert history API");
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("alertcode") === "QUEUE_AGE" && params.get("alertevent") === "exhausted";
+      });
+      assert.equal(await historySection.getByRole("button", { name: "导出 CSV", exact: true }).isDisabled(), true, "CSV export must be disabled when the filtered history is empty");
+      const queriesBeforeReload = alertDeliveryQueries.length;
+      await page.reload();
+      const reloginToken = page.locator("input[type=password]");
+      await reloginToken.waitFor();
+      await reloginToken.fill(users.sales);
+      await page.getByText("连接测试服务").click();
+      await historySection.waitFor();
+      assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "QUEUE_AGE", "alert code filter must restore from the URL after reload");
+      assert.equal(await historySection.getByLabel("按投递事件筛选").inputValue(), "exhausted", "alert event filter must restore from the URL after reload");
+      assert.ok(alertDeliveryQueries.slice(queriesBeforeReload).some(query => query.includes("code=QUEUE_AGE") && query.includes("event=exhausted")), "restored URL filters must be sent to the alert history API after reload");
       await historySection.getByRole("button", { name: "清除筛选", exact: true }).click();
       await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 2);
       assert.equal(await historySection.getByLabel("按告警码筛选").inputValue(), "", "clearing filters must reset the alert code filter");
       assert.equal(await historySection.getByLabel("按投递事件筛选").inputValue(), "", "clearing filters must reset the event filter");
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("alertcode") === null && params.get("alertevent") === null;
+      });
+      const fullCsvDownload = page.waitForEvent("download");
+      await historySection.getByRole("button", { name: "导出 CSV", exact: true }).click();
+      const fullCsv = await fullCsvDownload;
+      assert.match(fullCsv.suggestedFilename(), /^alert-history-\d{8}-\d{4}\.csv$/, "CSV filename must include a timestamp");
+      const fullCsvText = await fs.readFile(await fullCsv.path(), "utf8");
+      assert.ok(fullCsvText.startsWith("\uFEFF时间,告警码"), "CSV export must use a UTF-8 BOM and stable header");
+      assert.ok(fullCsvText.includes("DEAD_LETTERS") && fullCsvText.includes("DELIVERY_EXHAUSTED") && fullCsvText.includes("QUEUE_AGE"), "CSV export must include recent events and failure codes");
       assert.ok((await deliveryDetail.innerText()).includes("达到最大重试次数"));
       await deliveryDetail.getByRole("button", { name: "重新通知", exact: true }).click();
       const alertDialog = page.getByRole("dialog", { name: "重新通知告警", exact: true });
