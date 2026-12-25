@@ -50,9 +50,21 @@ fn alert_webhook_url_valid(url : String) -> Bool {
 }
 
 ///|
+fn alert_webhook_token_source_configured() -> Bool {
+  !env("MB_ALERT_WEBHOOK_TOKEN").trim().is_empty() ||
+  !env("MB_ALERT_WEBHOOK_TOKEN_FILE").trim().is_empty()
+}
+
+///|
 fn alert_webhook_config() -> AlertWebhookConfig raise {
   let url = env("MB_ALERT_WEBHOOK_URL").trim().to_owned()
   if url.is_empty() {
+    // A token without an endpoint would silently disable external alerting.
+    check(
+      !alert_webhook_token_source_configured(),
+      503,
+      "ALERT_WEBHOOK_CONFIG_INVALID",
+    )
     return { url: "", token: "" }
   }
   let token = env_secret(
@@ -88,14 +100,21 @@ fn alert_webhook_status_json(url : String, token : String) -> Json {
 ///|
 fn alert_webhook_config_status() -> Json {
   let url = env("MB_ALERT_WEBHOOK_URL")
-  let token : String = if url.trim().is_empty() {
-    ""
+  if url.trim().is_empty() {
+    if alert_webhook_token_source_configured() {
+      { "configured": false, "valid": false, "reason": "URL_REQUIRED" }
+    } else {
+      alert_webhook_status_json(url, "")
+    }
   } else {
-    env_secret("MB_ALERT_WEBHOOK_TOKEN", "ALERT_WEBHOOK_CONFIG_INVALID") catch {
+    let token : String = env_secret(
+      "MB_ALERT_WEBHOOK_TOKEN",
+      "ALERT_WEBHOOK_CONFIG_INVALID",
+    ) catch {
       _ => ""
     }
+    alert_webhook_status_json(url, token)
   }
-  alert_webhook_status_json(url, token)
 }
 
 ///|

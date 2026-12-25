@@ -116,6 +116,11 @@ fn otel_config() -> OtelConfig raise {
   let serviceName = if rawService.is_empty() { "moonbridge" } else { rawService }
   let intervalSeconds = otel_env_int("MB_OTLP_INTERVAL_SECONDS", 60, 5, 3600)
   if rawEndpoint.is_empty() {
+    check(
+      token.is_empty() && otel_service_name_valid(serviceName),
+      503,
+      "OTLP_CONFIG_INVALID",
+    )
     return {
       endpoint: "",
       token: "",

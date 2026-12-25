@@ -14,6 +14,7 @@ test "alert webhook configuration is disabled by default and fails closed" {
   let keys = [
     "MB_ALERT_WEBHOOK_URL",
     "MB_ALERT_WEBHOOK_TOKEN",
+    "MB_ALERT_WEBHOOK_TOKEN_FILE",
     "MB_MODE",
   ]
   let saved : Array[(String, String?)] = keys.map(key => (key, @env.get_env_var(key)))
@@ -29,6 +30,31 @@ test "alert webhook configuration is disabled by default and fails closed" {
   assert_eq(s(disabled_status, "reason"), "")
 
   let token = "alert-webhook-token-1234567890"
+
+  // A token source without an endpoint is a partial configuration and must
+  // fail closed instead of silently disabling external alerting.
+  @env.set_env_var("MB_ALERT_WEBHOOK_TOKEN", token)
+  assert_eq(
+    alert_dispatch_test_error(() => {
+      ignore(alert_webhook_config())
+    }),
+    "ALERT_WEBHOOK_CONFIG_INVALID",
+  )
+  let strayStatus = alert_webhook_config_status()
+  assert_false(flag(strayStatus, "configured"))
+  assert_false(flag(strayStatus, "valid"))
+  assert_eq(s(strayStatus, "reason"), "URL_REQUIRED")
+  @env.unset_env_var("MB_ALERT_WEBHOOK_TOKEN")
+  @env.set_env_var("MB_ALERT_WEBHOOK_TOKEN_FILE", "/run/secrets/alert-token")
+  assert_eq(
+    alert_dispatch_test_error(() => {
+      ignore(alert_webhook_config())
+    }),
+    "ALERT_WEBHOOK_CONFIG_INVALID",
+  )
+  assert_eq(s(alert_webhook_config_status(), "reason"), "URL_REQUIRED")
+  @env.unset_env_var("MB_ALERT_WEBHOOK_TOKEN_FILE")
+
   @env.set_env_var("MB_ALERT_WEBHOOK_URL", "  https://hooks.example.test/alerts  ")
   @env.set_env_var("MB_ALERT_WEBHOOK_TOKEN", "  " + token + "  ")
   let configured = alert_webhook_config()

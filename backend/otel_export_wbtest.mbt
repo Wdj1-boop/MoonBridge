@@ -37,6 +37,7 @@ test "otel configuration is disabled by default and fails closed" {
   let keys = [
     "MB_OTLP_ENDPOINT",
     "MB_OTLP_TOKEN",
+    "MB_OTLP_TOKEN_FILE",
     "MB_OTLP_SERVICE_NAME",
     "MB_OTLP_INTERVAL_SECONDS",
     "MB_MODE",
@@ -52,6 +53,34 @@ test "otel configuration is disabled by default and fails closed" {
   assert_eq(disabled.interval_ms, 60000)
 
   let token = "otlp-token-12345678901234567890"
+
+  // A token source without an endpoint or an invalid service name is a
+  // partial configuration and must fail closed while export stays disabled.
+  @env.set_env_var("MB_OTLP_TOKEN", token)
+  assert_eq(
+    otel_test_error(() => {
+      ignore(otel_config())
+    }),
+    "OTLP_CONFIG_INVALID",
+  )
+  @env.unset_env_var("MB_OTLP_TOKEN")
+  @env.set_env_var("MB_OTLP_TOKEN_FILE", "/run/secrets/otlp-token")
+  assert_eq(
+    otel_test_error(() => {
+      ignore(otel_config())
+    }),
+    "OTLP_CONFIG_INVALID",
+  )
+  @env.unset_env_var("MB_OTLP_TOKEN_FILE")
+  @env.set_env_var("MB_OTLP_SERVICE_NAME", "bad name")
+  assert_eq(
+    otel_test_error(() => {
+      ignore(otel_config())
+    }),
+    "OTLP_CONFIG_INVALID",
+  )
+  @env.unset_env_var("MB_OTLP_SERVICE_NAME")
+
   @env.set_env_var(
     "MB_OTLP_ENDPOINT",
     "  https://collector.example.test:4318/v1/traces/  ",

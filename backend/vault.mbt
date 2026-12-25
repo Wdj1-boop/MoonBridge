@@ -213,9 +213,44 @@ fn vault_connection_config() -> VaultConnection raise {
 }
 
 ///|
+/// Detect KV bootstrap settings left behind while `MB_VAULT_ADDR` is unset.
+/// Defaults exported by Compose/.env.example remain valid so deploying the
+/// template unchanged never looks like a partial configuration.
+fn vault_kv_stray_config() -> Bool {
+  let token = env("MB_VAULT_TOKEN").trim()
+  let tokenFile = env("MB_VAULT_TOKEN_FILE").trim()
+  let secretPath = env("MB_VAULT_SECRET_PATH").trim()
+  let vaultNamespace = env("MB_VAULT_NAMESPACE").trim()
+  let mount = env("MB_VAULT_MOUNT").trim()
+  let timeout = env("MB_VAULT_TIMEOUT_SECONDS").trim()
+  let customMount = !mount.is_empty() && mount != "secret"
+  let parsedTimeout : Int32? = try {
+    let value : Int32 = @string.from_str(timeout)
+    Some(value)
+  } catch {
+    _ => None
+  }
+  let customTimeout = if timeout.is_empty() {
+    false
+  } else {
+    match parsedTimeout {
+      Some(value) => value != VAULT_DEFAULT_TIMEOUT_SECONDS
+      None => true
+    }
+  }
+  !token.is_empty() ||
+  !tokenFile.is_empty() ||
+  !secretPath.is_empty() ||
+  !vaultNamespace.is_empty() ||
+  customMount ||
+  customTimeout
+}
+
+///|
 fn vault_config() -> VaultConfig raise {
   let connection = vault_connection_config()
   if connection.addr.is_empty() {
+    check(!vault_kv_stray_config(), 503, "VAULT_CONFIG_INVALID")
     return {
       addr: "",
       token: "",
@@ -455,6 +490,9 @@ fn vault_apply_secrets(set : VaultSecretSet) -> Json {
 async fn vault_load_secrets() -> Unit raise {
   let addr = env("MB_VAULT_ADDR").trim()
   if addr.is_empty() {
+    if env("MB_VAULT_TRANSIT_KEY").trim().is_empty() {
+      check(!vault_kv_stray_config(), 503, "VAULT_CONFIG_INVALID")
+    }
     return
   }
   // Transit-only setups may share the Vault connection without configuring a

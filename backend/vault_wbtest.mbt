@@ -463,3 +463,61 @@ async test "vault bootstrap reads KV v2 through the pinned transport and fails c
     )
   })
 }
+
+///|
+async test "partial Vault KV configuration without address fails closed" {
+  let keys = [
+    "MB_MODE",
+    "MB_VAULT_ADDR",
+    "MB_VAULT_TOKEN",
+    "MB_VAULT_TOKEN_FILE",
+    "MB_VAULT_MOUNT",
+    "MB_VAULT_SECRET_PATH",
+    "MB_VAULT_NAMESPACE",
+    "MB_VAULT_TIMEOUT_SECONDS",
+    "MB_VAULT_TRANSIT_KEY",
+  ]
+  let saved = vault_test_save(keys)
+  defer vault_test_restore(saved)
+  for key in keys {
+    @env.unset_env_var(key)
+  }
+  @env.set_env_var("MB_MODE", "test")
+  vault_load_secrets()
+  assert_eq(vault_config().addr, "")
+
+  let cases = [
+    ("MB_VAULT_TOKEN", "hvs.test-token-1234567890abcdef"),
+    ("MB_VAULT_TOKEN_FILE", "/run/secrets/vault-token"),
+    ("MB_VAULT_SECRET_PATH", "moonbridge/prod"),
+    ("MB_VAULT_NAMESPACE", "team-a/prod"),
+    ("MB_VAULT_MOUNT", "kv"),
+    ("MB_VAULT_TIMEOUT_SECONDS", "10"),
+    ("MB_VAULT_TIMEOUT_SECONDS", "invalid"),
+  ]
+  for entry in cases {
+    let (key, value) = entry
+    @env.set_env_var(key, value)
+    assert_eq(
+      vault_test_error(() => {
+        ignore(vault_config())
+      }),
+      "VAULT_CONFIG_INVALID",
+    )
+    let startup = try {
+      vault_load_secrets()
+      "OK"
+    } catch {
+      Reject(_, code) => code
+      _ => "OTHER"
+    }
+    assert_eq(startup, "VAULT_CONFIG_INVALID")
+    @env.unset_env_var(key)
+  }
+
+  // The template defaults remain valid while Vault is disabled.
+  @env.set_env_var("MB_VAULT_MOUNT", "secret")
+  @env.set_env_var("MB_VAULT_TIMEOUT_SECONDS", "5")
+  vault_load_secrets()
+  assert_eq(vault_config().addr, "")
+}
