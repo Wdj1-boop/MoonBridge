@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import YAML from 'yaml';
 
 const roots = ['apps/console', 'apps/remote-worker', 'deploy', 'scripts'];
 
@@ -39,6 +40,22 @@ const composeExcluded = new Set([
   'MB_MODEL_CONFIG_KEY_NEXT',
   'MB_MODEL_CONFIG_KEY_NEXT_FILE',
 ]);
+const secretFileCompanions = [
+  'MB_PROXY_SECRET',
+  'MB_INTROSPECT_SECRET',
+  'MB_OIDC_LOGIN_CLIENT_SECRET',
+  'MB_ERP_READ_TOKEN',
+  'MB_ERP_WRITE_TOKEN',
+  'MB_ERP_LOOKUP_TOKEN',
+  'MB_EVENTS_TOKEN',
+  'MB_MODEL_TOKEN',
+  'MB_MODEL_CONFIG_KEY',
+  'MB_REMOTE_WORKER_TOKEN',
+  'MB_ALERT_WEBHOOK_TOKEN',
+  'MB_OTLP_TOKEN',
+  'MB_VAULT_TOKEN',
+  'MB_MODEL_CONFIG_KEY_WRAPPED',
+];
 const sharedRuntimeKeys = [
   'MB_MODEL_COST_INPUT_MICROS_PER_MILLION',
   'MB_MODEL_COST_OUTPUT_MICROS_PER_MILLION',
@@ -68,6 +85,32 @@ for (const key of sharedRuntimeKeys) {
   if (references < 2) {
     console.error('COMPOSE_SHARED_ENV_NOT_PASSED: ' + key + ' (' + references + ')');
     process.exit(1);
+  }
+}
+
+const composeDocument = YAML.parse(compose);
+const composeServices = composeDocument?.services ?? {};
+for (const serviceName of ['api', 'worker']) {
+  const environment = composeServices[serviceName]?.environment;
+  if (!environment || typeof environment !== 'object' || Array.isArray(environment)) {
+    console.error('COMPOSE_SERVICE_ENV_INVALID: ' + serviceName);
+    process.exit(1);
+  }
+}
+for (const key of secretFileCompanions) {
+  const companion = key + '_FILE';
+  if (!exampleKeys.includes(companion)) {
+    console.error('ENV_EXAMPLE_MISSING: ' + companion);
+    process.exit(1);
+  }
+  for (const serviceName of ['api', 'worker']) {
+    const environment = composeServices[serviceName].environment;
+    if (!Object.prototype.hasOwnProperty.call(environment, key)) continue;
+    const value = environment[companion];
+    if (typeof value !== 'string' || (!value.includes('${' + companion + ':') && !value.includes('${' + companion + '}'))) {
+      console.error('COMPOSE_SECRET_FILE_NOT_PASSED: ' + serviceName + ': ' + companion);
+      process.exit(1);
+    }
   }
 }
 

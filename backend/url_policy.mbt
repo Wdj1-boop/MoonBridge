@@ -619,6 +619,9 @@ fn connector_url_valid(url : String) -> Bool {
 
 ///|
 fn remote_worker_url_valid(base : String) -> Bool {
+  if base.contains("@") || base.contains("#") || base.contains("?") {
+    return false
+  }
   match parse_url_target(base) {
     Some(target) =>
       if target.scheme == "https" {

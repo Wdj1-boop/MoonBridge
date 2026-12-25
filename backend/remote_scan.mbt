@@ -242,10 +242,58 @@ fn delete_remote_source(a : Json, input : Json) -> Json raise {
 }
 
 ///|
-async fn remote_worker(path : String, input : Json) -> Json {
-  let base = env("MB_REMOTE_WORKER_URL", fallback="http://127.0.0.1:3211")
+/// Configuration for the optional remote scanning worker used by both the API
+/// (`/api/v1/integration/remote-sources/test`) and the Worker (snapshot jobs).
+/// Resolved and validated at process startup so a malformed endpoint or a
+/// partial credential fails closed instead of only failing when a scan runs.
+priv struct RemoteWorkerEndpoint {
+  url : String
+  token : String
+}
+
+///|
+/// The Node remote worker compares the bearer token verbatim, so require
+/// printable ASCII without whitespace and a real secret length.
+fn remote_worker_token_valid(token : String) -> Bool {
+  token.length() >= 32 &&
+  token.length() <= 512 &&
+  token.iter().all(c => c.to_int() > 32 && c.to_int() < 127)
+}
+
+///|
+/// Resolve the remote worker endpoint. Both the URL and the token source being
+/// absent disables remote scanning (`url` empty; callers still fail with
+/// `REMOTE_WORKER_CONFIGURATION`). A token source without an explicit URL keeps
+/// the historical loopback default `http://127.0.0.1:3211`. Any other partial
+/// or malformed configuration is rejected at startup.
+fn remote_worker_endpoint_config() -> RemoteWorkerEndpoint raise {
+  let configured_url = env("MB_REMOTE_WORKER_URL").trim().to_owned()
+  let direct = env("MB_REMOTE_WORKER_TOKEN")
+  let file = env("MB_REMOTE_WORKER_TOKEN_FILE")
+  let has_token = !direct.trim().is_empty() || !file.trim().is_empty()
+  if configured_url.is_empty() && !has_token {
+    return { url: "", token: "" }
+  }
+  let url = if configured_url.is_empty() {
+    "http://127.0.0.1:3211"
+  } else {
+    configured_url
+  }
   let token = env_secret("MB_REMOTE_WORKER_TOKEN", "REMOTE_WORKER_CONFIGURATION")
-  check(token.length() >= 32 && remote_worker_url_valid(base), 503, "REMOTE_WORKER_CONFIGURATION")
+  check(
+    remote_worker_url_valid(url) && remote_worker_token_valid(token),
+    503,
+    "REMOTE_WORKER_CONFIGURATION",
+  )
+  { url, token }
+}
+
+///|
+async fn remote_worker(path : String, input : Json) -> Json {
+  let endpoint = remote_worker_endpoint_config()
+  check(!endpoint.url.is_empty(), 503, "REMOTE_WORKER_CONFIGURATION")
+  let base = endpoint.url
+  let token = endpoint.token
   try {
     outbound_guarded("worker", base, async fn() {
       @async.with_timeout(240000, () => {

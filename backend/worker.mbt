@@ -237,6 +237,7 @@ pub async fn worker() -> Unit {
   // Outbox event dispatch is optional, but a partial or malformed endpoint
   // must stop the Worker instead of silently dead-lettering every event.
   let eventsEndpoint = events_endpoint_config()
+  ignore(remote_worker_endpoint_config())
   let otel = otel_config()
   check(
     env("MB_MODE") != "production" || connector_url_valid(env("MB_ERP_URL")),
