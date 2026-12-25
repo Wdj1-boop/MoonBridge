@@ -184,15 +184,39 @@ test "alert delivery query defaults and valid filters" {
   let empty = parse_alert_delivery_query("")
   assert_eq(empty.code, "")
   assert_eq(empty.event, "")
+  assert_eq(empty.before, "")
+  assert_eq(empty.limit, 50)
   assert_eq(s(alert_delivery_query_args(empty), "code"), "")
   assert_eq(s(alert_delivery_query_args(empty), "event"), "")
+  assert_eq(s(alert_delivery_query_args(empty), "before"), "")
+  assert_eq(n(alert_delivery_query_args(empty), "limit"), 50)
 
   let q = parse_alert_delivery_query("code=DEAD_LETTERS&event=failed")
   assert_eq(q.code, "DEAD_LETTERS")
   assert_eq(q.event, "failed")
+  assert_eq(q.before, "")
+  assert_eq(q.limit, 50)
   let args = alert_delivery_query_args(q)
   assert_eq(s(args, "code"), "DEAD_LETTERS")
   assert_eq(s(args, "event"), "failed")
+  assert_eq(s(args, "before"), "")
+  assert_eq(n(args, "limit"), 50)
+
+  let paged = parse_alert_delivery_query(
+    "code=DEAD_LETTERS&event=failed&before=42&limit=200",
+  )
+  assert_eq(paged.code, "DEAD_LETTERS")
+  assert_eq(paged.event, "failed")
+  assert_eq(paged.before, "42")
+  assert_eq(paged.limit, 200)
+  let paged_args = alert_delivery_query_args(paged)
+  assert_eq(s(paged_args, "before"), "42")
+  assert_eq(n(paged_args, "limit"), 200)
+  let decoded_page = parse_alert_delivery_query(
+    "before=%31%32%33&limit=1",
+  )
+  assert_eq(decoded_page.before, "123")
+  assert_eq(decoded_page.limit, 1)
 
   let encoded = parse_alert_delivery_query(
     "code=QA%5FALERT%5FHISTORY&event=noti%66ied",
@@ -230,6 +254,21 @@ test "alert delivery query rejects malformed or unknown filters" {
     "code=DEAD_LETTERS&code=QUEUE_AGE",
     "code=DEAD_LETTERS&%63ode=QUEUE_AGE",
     "event=failed&event=notified",
+    "before=",
+    "before=0",
+    "before=-1",
+    "before=abc",
+    "before=1.5",
+    "before=12345678901234567890",
+    "before=%31+2",
+    "limit=",
+    "limit=0",
+    "limit=201",
+    "limit=1000",
+    "limit=abc",
+    "limit=1.5",
+    "before=1&before=2",
+    "limit=10&limit=20",
     "=value",
     "code",
     "code=DEAD_LETTERS&",
@@ -253,4 +292,33 @@ test "alert delivery query rejects malformed or unknown filters" {
     _ => false
   }
   assert_true(rejected_long)
+}
+
+///|
+test "alert history page returns at most limit rows and a trailing cursor" {
+  let (empty, empty_cursor) = alert_history_page([], 50)
+  assert_eq(empty.length(), 0)
+  assert_eq(empty_cursor, "")
+
+  let first : Json = { "cursor": "101", "event": "notified" }
+  let second : Json = { "cursor": "100", "event": "failed" }
+  let third : Json = { "cursor": "99", "event": "exhausted" }
+  let (exact, exact_cursor) = alert_history_page([first, second], 2)
+  assert_eq(exact.length(), 2)
+  assert_eq(exact_cursor, "")
+
+  let (page, cursor) = alert_history_page([first, second, third], 2)
+  assert_eq(page.length(), 2)
+  assert_eq(s(page[0], "cursor"), "101")
+  assert_eq(s(page[1], "cursor"), "100")
+  assert_eq(cursor, "100")
+
+  let (single, single_cursor) = alert_history_page([first, second, third], 3)
+  assert_eq(single.length(), 3)
+  assert_eq(single_cursor, "")
+
+  // A malformed row missing its cursor fails closed with no continuation.
+  let (missing, missing_cursor) = alert_history_page([{}, {}], 1)
+  assert_eq(missing.length(), 1)
+  assert_eq(missing_cursor, "")
 }

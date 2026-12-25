@@ -72,6 +72,7 @@ import {
   type AlertDeliveryItem,
   type AlertDeliveryPage,
   type AlertDeliveryHistory,
+  type AlertDeliveryHistoryEvent,
   type AssistantMessage,
   type ChatAttachment,
   type ErrorInfo,
@@ -120,6 +121,7 @@ type ConsoleUrlState = {
   taskpage: number;
   alertcode: string;
   alertevent: string;
+  alertpages: number;
   auditaction: string;
   auditactor: string;
   auditref: string;
@@ -150,6 +152,7 @@ const readUrlState = (): ConsoleUrlState => {
     taskpage: Math.max(0, Number(params.get("taskpage") || 0) || 0),
     alertcode: alertHistoryCodeValid(alertcode) ? alertcode : "",
     alertevent: alertHistoryEvents.includes(alertevent) ? alertevent : "",
+    alertpages: clampUrlPages(params.get("alertpages")),
     auditaction: (params.get("auditaction") || "").trim().slice(0, 80),
     auditactor: (params.get("auditactor") || "").trim().slice(0, 128),
     auditref: (params.get("auditref") || "").trim().slice(0, 128),
@@ -176,6 +179,7 @@ const writeUrlState = (state: ConsoleUrlState, push = false) => {
   set("taskpage", state.taskpage > 0 ? String(state.taskpage) : "");
   set("alertcode", state.alertcode);
   set("alertevent", state.alertevent);
+  set("alertpages", state.alertpages > 1 ? String(state.alertpages) : "");
   set("auditaction", state.auditaction);
   set("auditactor", state.auditactor);
   set("auditref", state.auditref);
@@ -488,6 +492,8 @@ function App() {
   const [alertDeliveryHistory, setAlertDeliveryHistory] = useState<AlertDeliveryHistory>();
   const [alertDeliveryCodeFilter, setAlertDeliveryCodeFilter] = useState(() => readUrlState().alertcode);
   const [alertDeliveryEventFilter, setAlertDeliveryEventFilter] = useState(() => readUrlState().alertevent);
+  const [alertDeliveryPages, setAlertDeliveryPages] = useState(() => readUrlState().alertpages);
+  const [alertDeliveryNextCursor, setAlertDeliveryNextCursor] = useState("");
   const [alertDeliveryAttemptLimit, setAlertDeliveryAttemptLimit] = useState(6);
   const [alertDeliveryLoading, setAlertDeliveryLoading] = useState(false);
   const [alertDeliveryError, setAlertDeliveryError] = useState<ErrorInfo>();
@@ -1136,33 +1142,127 @@ function App() {
     notify("死信已重新入队");
     await Promise.all([refreshOutbox(), fetchMetrics()]);
   };
-  const fetchAlertDeliveries = async (code = alertDeliveryCodeFilter, eventFilter = alertDeliveryEventFilter) => {
+  const alertDeliveryQuery = (code: string, eventFilter: string, before = "") => {
+    const params = new URLSearchParams({ limit: "50" });
+    if (code) params.set("code", code);
+    if (eventFilter) params.set("event", eventFilter);
+    if (before) params.set("before", before);
+    return "alerts/deliveries?" + params.toString();
+  };
+  const alertHistoryEventKey = (item: AlertDeliveryHistoryEvent) =>
+    item.cursor || `${item.at}|${item.notificationId}|${item.event}|${item.attempt}`;
+  const applyAlertDeliveryPage = (page: AlertDeliveryPage, append = false) => {
+    setAlertDeliveryItems(page.items || []);
+    setAlertDeliveryNextCursor(page.history?.nextCursor || "");
+    if (page.history) {
+      const history = page.history;
+      setAlertDeliveryHistory(prev => {
+        if (!append || !prev) return history;
+        const seen = new Set(prev.recent.map(alertHistoryEventKey));
+        const merged = [...prev.recent, ...(history.recent || []).filter(item => !seen.has(alertHistoryEventKey(item)))];
+        return { ...history, recent: merged };
+      });
+    } else if (!append) {
+      setAlertDeliveryHistory(undefined);
+    }
+    if (typeof page.attemptLimit === "number" && page.attemptLimit > 0) setAlertDeliveryAttemptLimit(page.attemptLimit);
+  };
+  const fetchAlertDeliveries = async (
+    code = alertDeliveryCodeFilter,
+    eventFilter = alertDeliveryEventFilter,
+    before = "",
+    append = false,
+  ) => {
     const seq = ++alertDeliverySeq.current;
     setAlertDeliveryLoading(true);
+    if (!append) setAlertDeliveryError(undefined);
     try {
-      const params = new URLSearchParams();
-      if (code) params.set("code", code);
-      if (eventFilter) params.set("event", eventFilter);
-      const query = params.toString();
-      const page = await request<AlertDeliveryPage>("alerts/deliveries" + (query ? "?" + query : ""));
-      if (seq !== alertDeliverySeq.current) return;
-      setAlertDeliveryItems(page.items || []);
-      setAlertDeliveryHistory(page.history);
-      if (typeof page.attemptLimit === "number" && page.attemptLimit > 0) setAlertDeliveryAttemptLimit(page.attemptLimit);
+      const page = await request<AlertDeliveryPage>(alertDeliveryQuery(code, eventFilter, before));
+      if (seq !== alertDeliverySeq.current) return undefined;
+      applyAlertDeliveryPage(page, append);
       setAlertDeliveryError(undefined);
+      return page;
     } catch (e) {
-      if (seq !== alertDeliverySeq.current) return;
+      if (seq !== alertDeliverySeq.current) return undefined;
       setAlertDeliveryError(errorInfo(e));
+      if (!append) setAlertDeliveryNextCursor("");
+      return undefined;
     } finally {
       if (seq === alertDeliverySeq.current) setAlertDeliveryLoading(false);
     }
+  };
+  const fetchAlertDeliveryPages = async (
+    code: string,
+    eventFilter: string,
+    wantedPages: number,
+  ) => {
+    const seq = ++alertDeliverySeq.current;
+    setAlertDeliveryLoading(true);
+    setAlertDeliveryError(undefined);
+    const pageCount = Math.min(20, Math.max(1, Math.floor(wantedPages) || 1));
+    let collected: AlertDeliveryHistoryEvent[] = [];
+    let history: AlertDeliveryHistory | undefined;
+    let next = "";
+    let loaded = 0;
+    let items: AlertDeliveryItem[] = [];
+    let attemptLimit = 0;
+    try {
+      let cursor = "";
+      for (let index = 0; index < pageCount; index++) {
+        const page = await request<AlertDeliveryPage>(alertDeliveryQuery(code, eventFilter, cursor));
+        if (seq !== alertDeliverySeq.current) return 0;
+        const recent = page.history?.recent || [];
+        collected = collected.concat(recent);
+        if (page.history) {
+          history = { ...page.history, recent: collected };
+          next = page.history.nextCursor || "";
+        } else {
+          next = "";
+        }
+        items = page.items || [];
+        if (typeof page.attemptLimit === "number" && page.attemptLimit > 0) attemptLimit = page.attemptLimit;
+        if (recent.length) loaded = index + 1;
+        if (!next || !recent.length) break;
+        cursor = next;
+      }
+      setAlertDeliveryItems(items);
+      if (history) setAlertDeliveryHistory(history);
+      setAlertDeliveryNextCursor(next);
+      if (attemptLimit) setAlertDeliveryAttemptLimit(attemptLimit);
+      setAlertDeliveryPages(Math.max(1, loaded));
+      return Math.max(1, loaded);
+    } catch (e) {
+      if (seq !== alertDeliverySeq.current) return 0;
+      setAlertDeliveryError(errorInfo(e));
+      if (history) setAlertDeliveryHistory(history);
+      setAlertDeliveryNextCursor(loaded > 0 ? next : "");
+      setAlertDeliveryPages(Math.max(1, loaded));
+      return Math.max(1, loaded);
+    } finally {
+      if (seq === alertDeliverySeq.current) setAlertDeliveryLoading(false);
+    }
+  };
+  const refreshAlertDeliveries = async () => {
+    setAlertDeliveryPages(1);
+    await fetchAlertDeliveries(alertDeliveryCodeFilter, alertDeliveryEventFilter);
+  };
+  const selectAlertDeliveryFilter = async (code: string, eventFilter: string) => {
+    setAlertDeliveryCodeFilter(code);
+    setAlertDeliveryEventFilter(eventFilter);
+    setAlertDeliveryPages(1);
+    await fetchAlertDeliveries(code, eventFilter);
+  };
+  const moreAlertHistory = async () => {
+    if (!alertDeliveryNextCursor) return;
+    const page = await fetchAlertDeliveries(alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryNextCursor, true);
+    if (page && (page.history?.recent || []).length) setAlertDeliveryPages(prev => Math.min(20, prev + 1));
   };
   const retryAlertDelivery = async (item: AlertDeliveryItem) => {
     const stateText = alertDeliveryStateLabel(item.state);
     if (!(await ask("重新通知告警", `确认将告警「${alertLabel(item.code)}」（${stateText}，已尝试 ${item.attempts} 次）重新加入 Webhook 投递队列？将生成新的通知编号并重置重试次数。`, item.state !== "exhausted"))) return;
     await request(`alerts/deliveries/${encodeURIComponent(item.code)}/retry`, {});
     notify("告警投递已重新入队");
-    await Promise.all([fetchAlertDeliveries(), fetchMetrics()]);
+    await Promise.all([refreshAlertDeliveries(), fetchMetrics()]);
   };
   const exportAlertHistoryCsv = () => {
     if (!alertDeliveryHistory) return;
@@ -1189,6 +1289,8 @@ function App() {
         setOutboxPages(1);
         setAlertDeliveryCodeFilter("");
         setAlertDeliveryEventFilter("");
+        setAlertDeliveryPages(1);
+        setAlertDeliveryNextCursor("");
       }
       if (tab === "审计中心") {
         setAuditAction("");
@@ -1256,7 +1358,14 @@ function App() {
       const urlState = readUrlState();
       setOutboxStatus(urlState.outbox);
       setOutboxPages(urlState.outboxpages);
-      await Promise.all([fetchMetrics(), fetchOutboxPages(urlState.outbox, urlState.outboxpages), fetchAlertDeliveries(urlState.alertcode, urlState.alertevent)]);
+      setAlertDeliveryCodeFilter(urlState.alertcode);
+      setAlertDeliveryEventFilter(urlState.alertevent);
+      setAlertDeliveryPages(urlState.alertpages);
+      await Promise.all([
+        fetchMetrics(),
+        fetchOutboxPages(urlState.outbox, urlState.outboxpages),
+        fetchAlertDeliveryPages(urlState.alertcode, urlState.alertevent, urlState.alertpages),
+      ]);
     }
     if (t === "审计中心") {
       const urlState = readUrlState();
@@ -1305,6 +1414,7 @@ function App() {
       taskpage: historyPanelVisible ? historyPage : 0,
       alertcode: tab === "运行监控" ? alertDeliveryCodeFilter : "",
       alertevent: tab === "运行监控" ? alertDeliveryEventFilter : "",
+      alertpages: tab === "运行监控" ? alertDeliveryPages : 1,
       auditaction: tab === "审计中心" ? auditApplied.action : "",
       auditactor: tab === "审计中心" ? auditApplied.actor : "",
       auditref: tab === "审计中心" ? auditApplied.ref : "",
@@ -1312,7 +1422,7 @@ function App() {
       outbox: tab === "运行监控" ? outboxStatus : "dead",
       outboxpages: tab === "运行监控" ? outboxPages : 1,
     });
-  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus, outboxPages]);
+  }, [me, tab, businessSection, item?.id, contextOpen, definitionFilter, definitionStatus, definitionPage, historySearch, historyFilter, historyPage, alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryPages, auditApplied, auditPages, outboxStatus, outboxPages]);
   useEffect(() => {
     if (!me) return;
     const restore = () => {
@@ -1326,8 +1436,10 @@ function App() {
       setHistoryPage(next.taskpage);
       setContextOpen(next.panel === "context");
       const alertFiltersChanged = next.alertcode !== alertDeliveryCodeFilter || next.alertevent !== alertDeliveryEventFilter;
+      const alertPagesChanged = next.alertpages !== alertDeliveryPages;
       setAlertDeliveryCodeFilter(next.alertcode);
       setAlertDeliveryEventFilter(next.alertevent);
+      setAlertDeliveryPages(next.alertpages);
       const nextAudit = { action: next.auditaction, actor: next.auditactor, ref: next.auditref };
       const auditChanged = nextAudit.action !== auditApplied.action || nextAudit.actor !== auditApplied.actor || nextAudit.ref !== auditApplied.ref;
       setAuditAction(nextAudit.action);
@@ -1342,8 +1454,11 @@ function App() {
         void task(() => load(next.tab));
         return;
       }
-      if (tab === "运行监控" && alertFiltersChanged) {
-        void task(() => fetchAlertDeliveries(next.alertcode, next.alertevent), "alert-delivery-filter");
+      if (tab === "运行监控" && (alertFiltersChanged || alertPagesChanged)) {
+        void task(async () => {
+          const loaded = await fetchAlertDeliveryPages(next.alertcode, next.alertevent, next.alertpages);
+          setAlertDeliveryPages(Math.max(1, loaded));
+        }, alertFiltersChanged ? "alert-delivery-filter" : "alert-history-pages");
       }
       if (tab === "运行监控" && (outboxChanged || outboxPagesChanged)) {
         if (outboxChanged) {
@@ -1366,7 +1481,7 @@ function App() {
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, auditApplied, auditPages, outboxStatus, outboxPages]);
+  }, [tab, me?.name, item?.id, alertDeliveryCodeFilter, alertDeliveryEventFilter, alertDeliveryPages, auditApplied, auditPages, outboxStatus, outboxPages]);
   useLayoutEffect(() => {
     const pane = messagePane.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
@@ -2833,14 +2948,14 @@ function App() {
                  <h2><Send />告警投递明细</h2>
                  <p>查看各告警活动时段的投递状态、尝试次数与最近错误。已解除的告警仅保留记录；重新通知会生成新的通知编号并重置重试次数。</p>
                </div>
-               <button type="button" className="ghost" disabled={alertDeliveryLoading} onClick={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")}>{alertDeliveryLoading ? "加载中…" : "刷新告警投递"}</button>
+               <button type="button" className="ghost" disabled={alertDeliveryLoading} onClick={() => void task(() => refreshAlertDeliveries(), "alert-delivery-refresh")}>{alertDeliveryLoading ? "加载中…" : "刷新告警投递"}</button>
              </div>
              {alertDeliveryHistory && (
                 <section className="alert-history" aria-label="近 24 小时告警投递趋势">
                   <div className="alert-history-head">
                     <div>
                       <h3>近 {alertDeliveryHistory.windowHours} 小时投递趋势</h3>
-                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；筛选条件会写入地址栏以便刷新或分享后恢复，可导出当前筛选下的最近事件 CSV；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
+                      <small>按 UTC 整点小时分桶，历史保留 {alertDeliveryHistory.retentionDays} 天；筛选条件与已加载页数会写入地址栏以便刷新或分享后恢复，可继续加载更早事件并导出当前已加载事件的 CSV；仅记录投递元数据，不含 Webhook 地址与令牌。</small>
                     </div>
                     <small className="alert-history-totals">
                       已通知 {alertDeliveryHistory.totals.notified} · 失败 {alertDeliveryHistory.totals.failed} · 耗尽 {alertDeliveryHistory.totals.exhausted} · 解除 {alertDeliveryHistory.totals.resolved} · 重新通知 {alertDeliveryHistory.totals.requeued}
@@ -2854,8 +2969,7 @@ function App() {
                       disabled={alertDeliveryLoading}
                       onChange={event => {
                         const value = event.target.value;
-                        setAlertDeliveryCodeFilter(value);
-                        void task(() => fetchAlertDeliveries(value, alertDeliveryEventFilter), "alert-delivery-filter");
+                        void task(() => selectAlertDeliveryFilter(value, alertDeliveryEventFilter), "alert-delivery-filter");
                       }}
                     >
                       <option value="">全部告警码</option>
@@ -2874,8 +2988,7 @@ function App() {
                       disabled={alertDeliveryLoading}
                       onChange={event => {
                         const value = event.target.value;
-                        setAlertDeliveryEventFilter(value);
-                        void task(() => fetchAlertDeliveries(alertDeliveryCodeFilter, value), "alert-delivery-filter");
+                        void task(() => selectAlertDeliveryFilter(alertDeliveryCodeFilter, value), "alert-delivery-filter");
                       }}
                     >
                       <option value="">全部事件</option>
@@ -2890,9 +3003,7 @@ function App() {
                       className="ghost"
                       disabled={alertDeliveryLoading}
                       onClick={() => {
-                        setAlertDeliveryCodeFilter("");
-                        setAlertDeliveryEventFilter("");
-                        void task(() => fetchAlertDeliveries("", ""), "alert-delivery-filter");
+                        void task(() => selectAlertDeliveryFilter("", ""), "alert-delivery-filter");
                       }}
                     >
                       清除筛选
@@ -2902,7 +3013,7 @@ function App() {
                     type="button"
                     className="ghost alert-history-export"
                     disabled={alertDeliveryLoading || alertDeliveryHistory.recent.length === 0}
-                    title={alertDeliveryHistory.recent.length ? "导出当前筛选下的最近事件（CSV）" : "当前筛选下没有可导出的投递事件"}
+                    title={alertDeliveryHistory.recent.length ? "导出当前已加载的筛选事件（CSV）" : "当前筛选下没有可导出的投递事件"}
                     onClick={exportAlertHistoryCsv}
                   >
                     <Download />导出 CSV
@@ -2925,9 +3036,12 @@ function App() {
                     <small className="alert-history-empty">当前筛选条件下没有匹配的投递事件。</small>
                   )}
                   {alertDeliveryHistory.recent.length > 0 && (
+                    <small className="alert-history-loaded">已加载 {alertDeliveryHistory.recent.length} 条事件{alertDeliveryNextCursor ? "，可继续加载更早记录" : "。"}</small>
+                  )}
+                  {alertDeliveryHistory.recent.length > 0 && (
                     <ol className="audit-list alert-history-recent" aria-label="最近投递事件">
-                      {alertDeliveryHistory.recent.slice(0, 20).map(item => (
-                        <li key={`${item.notificationId}-${item.event}-${item.at}-${item.attempt}`} className="audit-item alert-history-event">
+                      {alertDeliveryHistory.recent.map(item => (
+                        <li key={alertHistoryEventKey(item)} className="audit-item alert-history-event">
                           <div className="audit-item-head">
                             <strong>{alertLabel(item.code)}</strong>
                             <span className={"badge " + (item.event === "notified" ? "green" : item.event === "failed" || item.event === "exhausted" ? "red" : item.event === "requeued" ? "blue" : "grey")}>
@@ -2940,10 +3054,17 @@ function App() {
                       ))}
                     </ol>
                   )}
+                  {alertDeliveryNextCursor && (
+                    <div className="audit-more">
+                      <button type="button" className="ghost" disabled={alertDeliveryLoading} onClick={() => void task(() => moreAlertHistory(), "alert-history-more")}>
+                        {alertDeliveryLoading ? "加载中…" : "加载更多历史事件"}
+                      </button>
+                    </div>
+                  )}
                 </section>
               )}
-              {alertDeliveryError && alertDeliveryItems.length > 0 && <PanelWarning message="告警投递明细刷新失败，当前显示上次加载结果" detail={alertDeliveryError.detail} onRetry={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")} />}
-             {alertDeliveryError && !alertDeliveryItems.length && <PanelError title="告警投递明细加载失败" message={alertDeliveryError.message} detail={alertDeliveryError.detail} onRetry={() => void task(() => fetchAlertDeliveries(), "alert-delivery-refresh")} />}
+              {alertDeliveryError && alertDeliveryItems.length > 0 && <PanelWarning message="告警投递明细刷新失败，当前显示上次加载结果" detail={alertDeliveryError.detail} onRetry={() => void task(() => refreshAlertDeliveries(), "alert-delivery-refresh")} />}
+             {alertDeliveryError && !alertDeliveryItems.length && <PanelError title="告警投递明细加载失败" message={alertDeliveryError.message} detail={alertDeliveryError.detail} onRetry={() => void task(() => refreshAlertDeliveries(), "alert-delivery-refresh")} />}
              {alertDeliveryLoading && !alertDeliveryItems.length && <LoadingPanel text="正在加载告警投递明细…" />}
              {!alertDeliveryLoading && !alertDeliveryError && !alertDeliveryItems.length && (
                <Empty title="暂无告警投递记录">配置告警 Webhook 且触发告警后，这里会显示每个活动时段的投递结果。</Empty>

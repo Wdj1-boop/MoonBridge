@@ -234,15 +234,15 @@ export async function verify(base, users) {
         requeued: index === 23 ? 1 : 0,
       }));
       const alertHistoryRecent = [
-        { at: new Date(Date.now() - 60000).toISOString(), code: "DEAD_LETTERS", event: "exhausted", attempt: 6, error: "DELIVERY_EXHAUSTED", notificationId: "22222222-2222-4222-8222-222222222222" },
-        { at: new Date(Date.now() - 3600000).toISOString(), code: "QUEUE_AGE", event: "notified", attempt: 1, error: null, notificationId: "33333333-3333-4333-8333-333333333333" },
+        { cursor: "201", at: new Date(Date.now() - 60000).toISOString(), code: "DEAD_LETTERS", event: "exhausted", attempt: 6, error: "DELIVERY_EXHAUSTED", notificationId: "22222222-2222-4222-8222-222222222222" },
+        { cursor: "200", at: new Date(Date.now() - 3600000).toISOString(), code: "QUEUE_AGE", event: "notified", attempt: 1, error: null, notificationId: "33333333-3333-4333-8333-333333333333" },
+        { cursor: "199", at: new Date(Date.now() - 7200000).toISOString(), code: "DEAD_LETTERS", event: "failed", attempt: 2, error: "DELIVERY_HTTP_503", notificationId: "55555555-5555-4555-8555-555555555555" },
       ];
       const alertHistoryPayload = {
         windowHours: 24,
         retentionDays: 30,
         recentLimit: 50,
         buckets: alertHistoryBuckets,
-        recent: alertHistoryRecent,
         totals: { notified: 2, failed: 1, exhausted: 1, resolved: 1, requeued: 1 },
       };
       await page.route("**/api/v1/alerts/deliveries**", route => {
@@ -270,11 +270,22 @@ export async function verify(base, users) {
         }
         const codeFilter = url.searchParams.get("code") || "";
         const eventFilter = url.searchParams.get("event") || "";
+        const before = url.searchParams.get("before") || "";
         alertDeliveryQueries.push(url.search);
+        const filteredRecent = alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter));
+        let offset = 0;
+        if (before) {
+          const cursorIndex = filteredRecent.findIndex(item => item.cursor === before);
+          offset = cursorIndex >= 0 ? cursorIndex + 1 : filteredRecent.length;
+        }
+        const visibleRecent = filteredRecent.slice(offset, offset + 2);
+        const nextAlertCursor = offset + visibleRecent.length < filteredRecent.length ? (visibleRecent[visibleRecent.length - 1]?.cursor || "") : "";
         const history = {
           ...alertHistoryPayload,
           filters: { code: codeFilter, event: eventFilter },
-          recent: alertHistoryRecent.filter(item => (!codeFilter || item.code === codeFilter) && (!eventFilter || item.event === eventFilter)),
+          recent: visibleRecent,
+          nextCursor: nextAlertCursor,
+          hasMore: Boolean(nextAlertCursor),
         };
         return route.fulfill({
           status: 200,
@@ -366,6 +377,7 @@ export async function verify(base, users) {
       assert.equal(await historySection.getByLabel("按投递事件筛选").inputValue(), "", "alert event filter must start empty");
       assert.equal(new URL(page.url()).searchParams.get("alertcode"), null, "alert code filter must not start in the URL");
       assert.equal(new URL(page.url()).searchParams.get("alertevent"), null, "alert event filter must not start in the URL");
+      assert.equal(new URL(page.url()).searchParams.get("alertpages"), null, "first alert history page must not write alertpages");
       await historySection.getByLabel("按投递事件筛选").selectOption("exhausted");
       await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 1);
       assert.ok(alertDeliveryQueries.some(query => query.includes("event=exhausted")), "event filter must be sent to the alert history API");
@@ -445,13 +457,44 @@ export async function verify(base, users) {
         const params = new URL(location.href).searchParams;
         return params.get("alertcode") === null && params.get("alertevent") === null;
       });
+      assert.equal(new URL(page.url()).searchParams.get("alertpages"), null, "clearing alert filters on the first page must not write alertpages");
+      await historySection.getByRole("button", { name: "加载更多历史事件", exact: true }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 3);
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("alertpages") === "2");
+      assert.ok(alertDeliveryQueries.some(query => query.includes("before=200")), "loading more alert history must request the next page with a cursor");
+      const alertQueriesBeforeReload = alertDeliveryQueries.length;
+      await page.reload();
+      const alertPagesToken = page.locator("input[type=password]");
+      await alertPagesToken.waitFor();
+      await alertPagesToken.fill(users.sales);
+      await page.getByText("连接测试服务").click();
+      await historySection.waitFor();
+      await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 3);
+      assert.equal(new URL(page.url()).searchParams.get("alertpages"), "2", "loaded alert history pages must restore from the URL after reload");
+      assert.equal(await historySection.locator(".alert-history-event").count(), 3, "restored alert history pages must include both pages");
+      const restoredAlertQueries = alertDeliveryQueries.slice(alertQueriesBeforeReload);
+      assert.ok(restoredAlertQueries.some(query => !query.includes("before=") && query.includes("limit=50")), "alert history page restore must fetch the first page");
+      assert.ok(restoredAlertQueries.some(query => query.includes("before=200")), "alert history page restore must fetch the next page with the saved cursor");
+      assert.equal(new URL(page.url()).searchParams.get("outboxpages"), "2", "alert history reload must preserve outbox page state");
       const fullCsvDownload = page.waitForEvent("download");
       await historySection.getByRole("button", { name: "导出 CSV", exact: true }).click();
       const fullCsv = await fullCsvDownload;
       assert.match(fullCsv.suggestedFilename(), /^alert-history-\d{8}-\d{4}\.csv$/, "CSV filename must include a timestamp");
       const fullCsvText = await fs.readFile(await fullCsv.path(), "utf8");
       assert.ok(fullCsvText.startsWith("\uFEFF时间,告警码"), "CSV export must use a UTF-8 BOM and stable header");
-      assert.ok(fullCsvText.includes("DEAD_LETTERS") && fullCsvText.includes("DELIVERY_EXHAUSTED") && fullCsvText.includes("QUEUE_AGE"), "CSV export must include recent events and failure codes");
+      assert.ok(fullCsvText.includes("DEAD_LETTERS") && fullCsvText.includes("DELIVERY_EXHAUSTED") && fullCsvText.includes("DELIVERY_HTTP_503") && fullCsvText.includes("QUEUE_AGE"), "CSV export must include loaded pages and failure codes");
+      await historySection.getByLabel("按投递事件筛选").selectOption("notified");
+      await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 1);
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("alertevent") === "notified" && params.get("alertpages") === null;
+      });
+      await historySection.getByRole("button", { name: "清除筛选", exact: true }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".alert-history-event").length === 2);
+      await page.waitForFunction(() => {
+        const params = new URL(location.href).searchParams;
+        return params.get("alertevent") === null && params.get("alertpages") === null;
+      });
       assert.ok((await deliveryDetail.innerText()).includes("达到最大重试次数"));
       await deliveryDetail.getByRole("button", { name: "重新通知", exact: true }).click();
       const alertDialog = page.getByRole("dialog", { name: "重新通知告警", exact: true });

@@ -558,6 +558,7 @@ export type AlertDeliveryHistoryBucket = {
   requeued: number;
 };
 export type AlertDeliveryHistoryEvent = {
+  cursor?: string;
   at: string;
   code: string;
   event: string;
@@ -576,6 +577,8 @@ export type AlertDeliveryHistory = {
   windowHours: number;
   retentionDays: number;
   recentLimit: number;
+  nextCursor?: string;
+  hasMore?: boolean;
   filters: { code: string; event: string };
   buckets: AlertDeliveryHistoryBucket[];
   recent: AlertDeliveryHistoryEvent[];
@@ -620,8 +623,9 @@ const csvCell = (value: unknown) => {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 /**
- * Deterministic UTF-8 CSV (with BOM) for the filtered recent alert delivery
- * events. Only metadata already returned by the audited view endpoint is used.
+ * Deterministic UTF-8 CSV (with BOM) for the alert delivery events currently
+ * loaded for the active filters, including any pages fetched with the cursor.
+ * Only metadata already returned by the audited view endpoint is used.
  */
 export const alertHistoryCsv = (history: AlertDeliveryHistory) => {
   const header = ["时间", "告警码", "告警名称", "事件", "事件说明", "尝试次数", "错误码", "错误说明", "通知编号"];

@@ -1366,6 +1366,25 @@ try {
   assert.equal(historyFilteredCombined.totals.notified, 1, "combined filter must keep only matching notified events in the window");
   assert.equal(historyFilteredCombined.totals.failed, 0, "combined filter must exclude failed events");
   assert.equal(historyFilteredCombined.recent.length, 3, "combined filter must keep all recent events for the selected alert and event");
+  const historyPagedFirst = (await api("alerts/deliveries?code=" + alertHistoryCode + "&limit=2")).history;
+  assert.equal(historyPagedFirst.recent.length, 2, "history pagination must honor the requested page size");
+  assert.equal(historyPagedFirst.recentLimit, 2, "history page must echo the effective page limit");
+  assert.equal(historyPagedFirst.hasMore, true, "history first page must report a following page");
+  assert.equal(typeof historyPagedFirst.nextCursor, "string");
+  assert.ok(historyPagedFirst.nextCursor.length > 0, "history first page must return a cursor");
+  assert.ok(historyPagedFirst.recent.every(item => typeof item.cursor === "string" && item.cursor.length > 0), "history rows must expose their cursor");
+  assert.equal(historyPagedFirst.totals.notified, 1, "history pagination must keep trend totals independent of the cursor");
+  const historyPagedSecond = (await api("alerts/deliveries?code=" + alertHistoryCode + "&limit=2&before=" + historyPagedFirst.nextCursor)).history;
+  assert.equal(historyPagedSecond.recent.length, 2, "history second page must continue after the cursor");
+  assert.equal(historyPagedSecond.hasMore, true, "history second page must report a following page");
+  const historyPagedLast = (await api("alerts/deliveries?code=" + alertHistoryCode + "&limit=2&before=" + historyPagedSecond.nextCursor)).history;
+  assert.equal(historyPagedLast.recent.length, 1, "history last page must return the remaining row only");
+  assert.equal(historyPagedLast.hasMore, false, "history last page must not report another page");
+  assert.equal(historyPagedLast.nextCursor, "", "history last page must clear the cursor");
+  const historyPagedRows = [...historyPagedFirst.recent, ...historyPagedSecond.recent, ...historyPagedLast.recent];
+  assert.equal(new Set(historyPagedRows.map(item => item.cursor)).size, 5, "history pagination must not repeat or skip events");
+  assert.ok(historyPagedRows.every(item => item.code === alertHistoryCode), "history pagination must keep the code filter");
+  assert.ok(historyPagedRows.every(item => typeof item.at === "string" && typeof item.notificationId === "string"), "history paginated rows must keep metadata fields");
   const historyEmptyFilter = (await api("alerts/deliveries?code=QA_NO_SUCH_ALERT")).history;
   assert.equal(historyEmptyFilter.recent.length, 0, "unknown alert code filter must return no recent events");
   assert.equal(historyEmptyFilter.totals.notified, 0, "unknown alert code filter must return zero totals");
@@ -1373,6 +1392,13 @@ try {
     "alerts/deliveries?event=unknown",
     "alerts/deliveries?code=dead_letters",
     "alerts/deliveries?code=DEAD_LETTERS&code=QUEUE_AGE",
+    "alerts/deliveries?before=0",
+    "alerts/deliveries?before=abc",
+    "alerts/deliveries?limit=0",
+    "alerts/deliveries?limit=201",
+    "alerts/deliveries?limit=abc",
+    "alerts/deliveries?before=1&before=2",
+    "alerts/deliveries?limit=10&limit=20",
     "alerts/deliveries?unknown=1",
   ]) {
     const rejectedFilter = await api(invalidFilter, null, "sales", 422);
@@ -1380,6 +1406,7 @@ try {
   }
   const filteredAlertAudit = await api("audit/events?action=alert.delivery.&limit=20");
   assert.ok(filteredAlertAudit.events.some(item => item.action === "alert.delivery.view" && item.details && item.details.code === alertHistoryCode && item.details.event === "notified"), "alert delivery view audit must record history filter parameters");
+  assert.ok(filteredAlertAudit.events.some(item => item.action === "alert.delivery.view" && item.details && item.details.limit === 2 && typeof item.details.before === "string"), "alert delivery view audit must record history pagination parameters");
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [[alertHistoryCode]]);
   await db.query("delete from bridge.alert_deliveries where code = any($1::text[])", [alertCodes]);
   await db.query("delete from bridge.alert_delivery_history where code = any($1::text[])", [alertCodes]);
