@@ -233,6 +233,7 @@ pub async fn worker() -> Unit {
   credential_key_load()
   ignore(cost_config())
   let guardConfig = outbound_guard_config()
+  let heartbeatTtl = worker_heartbeat_ttl_seconds()
   ignore(alert_thresholds())
   alert_webhook_record_status() catch {
     _ => ()
@@ -304,6 +305,7 @@ pub async fn worker() -> Unit {
     let mut lastGuardCleanup = 0UL
     let mut lastChainSeal = 0UL
     let mut lastAlertHistoryCleanup = 0UL
+    let mut lastHeartbeatCleanup = 0UL
     while true {
       if @env.now() - lastChainSeal > 1000UL {
         ignore(
@@ -328,6 +330,13 @@ pub async fn worker() -> Unit {
           _ => log_event("outbound.guard.cleanup.error", "INTERNAL")
         }
         lastGuardCleanup = @env.now()
+      }
+      if @env.now() - lastHeartbeatCleanup > 30000UL {
+        worker_heartbeat_prune(heartbeatTtl) catch {
+          Reject(_, code) => log_event("worker.heartbeat.cleanup.error", code)
+          _ => log_event("worker.heartbeat.cleanup.error", "INTERNAL")
+        }
+        lastHeartbeatCleanup = @env.now()
       }
       if @env.now() - lastAlertHistoryCleanup > 3600000UL {
         alert_history_cleanup() catch {
