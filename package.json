@@ -11,6 +11,7 @@
     "start": "node apps/console/local.mjs",
     "dev": "node apps/console/local.mjs",
     "test:local": "node apps/console/isolated-local-test.mjs",
+    "test:advanced": "node -e \"process.env.ADVANCED_ONLY='1';import('./apps/console/isolated-local-test.mjs')\"",
     "test": "node --test --test-concurrency=1 apps/console/migrations.test.mjs",
     "test:console": "npm --prefix apps/console ci --no-audit --no-fund && node --test --test-concurrency=1 apps/console/migrations.test.mjs && node apps/console/qa-regression.mjs",
     "test:migrations": "node apps/console/migration-verify.mjs",

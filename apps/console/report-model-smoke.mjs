@@ -79,14 +79,14 @@ try {
   console.log(JSON.stringify({ ok: true, plannerMode: queued.data.plannerMode, runId: queued.data.runId }, null, 2));
 } finally {
   mock.close();
-  const dbpass = path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev", "dbpass");
+  const dbpass = path.join(process.env.MB_LOCAL_ROOT || path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev"), "dbpass");
   if (createdId && fs.existsSync(dbpass)) {
     if (originalDefault) {
       if (originalDefault.enabled) await request(login.token, login.department, "POST", "model-config/default", { id: originalDefault.id });
       else await request(login.token, login.department, "POST", "model-config", { ...originalDefault, enabled: false, isDefault: true, apiKey: "", clearApiKey: false });
     }
     const { default: pg } = await import("pg");
-    const db = new pg.Client({ host: "127.0.0.1", port: 55439, database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
+    const db = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
     await db.connect();
     try { await db.query("delete from bridge.model_providers where id=$1", [createdId]); } finally { await db.end(); }
   }

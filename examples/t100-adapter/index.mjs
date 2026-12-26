@@ -1,6 +1,7 @@
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createDelegationGuard } from "../moonbridge-service-sdk/index.mjs";
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -72,10 +73,17 @@ function validOperationInput(input, required) {
 
 export function createT100AdapterServer(config) {
   const { demo, token } = config;
+  const requireDelegation = config.requireDelegation === true;
+  const authorize = requireDelegation ? createDelegationGuard({
+    introspectUrl: config.introspectUrl,
+    serviceId: config.serviceId || "",
+    serviceSecret: config.serviceSecret || token,
+    allowAnyAudience: demo,
+  }) : null;
   const metadata = metadataFor(config);
   const server = http.createServer(async (req, res) => {
   const send = (status, value) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
-  if (req.url === "/health") return send(200, { status: "ok", service: "T100 Readonly Adapter", operations: operations.length });
+  if (req.url === "/health") return send(200, { status: "ok", service: "T100 Readonly Adapter", operations: operations.length, delegationRequired: requireDelegation });
   if (!demo && req.headers.authorization !== `Bearer ${token}`) return send(401, { error: "T100_ADAPTER_UNAUTHORIZED" });
   if (req.url === "/metadata") return send(200, metadata);
   const match = req.url.match(/^\/operations\/(queryCustomerOrders|queryCustomerProfit)$/) || req.url.match(/^\/(queryCustomerOrders|queryCustomerProfit)$/);
@@ -83,10 +91,12 @@ export function createT100AdapterServer(config) {
     let body = "";
     for await (const chunk of req) body += chunk;
     try {
+      const identity = authorize ? await authorize(req.headers, operations.find(item => item.id === match[1])?.scope) : null;
       const input = JSON.parse(body || "{}");
       if (!validOperationInput(input, ["customerId", "month"])) return send(422, { error: "CUSTOMER_AND_MONTH_REQUIRED" });
-      return send(200, { items: rows[match[1]].filter(row => row.customerId === input.customerId && row.month === input.month), department: "sales-east", complete: true });
-    } catch { return send(400, { error: "INVALID_JSON" }); }
+      const department = identity?.department || "sales-east";
+      return send(200, { items: rows[match[1]].filter(row => row.customerId === input.customerId && row.month === input.month && row.department === department), department, complete: true });
+    } catch (error) { return send(error.status || 400, { error: error.code || "INVALID_JSON" }); }
   }
   return send(404, { error: "T100_OPERATION_NOT_FOUND" });
   });
@@ -95,7 +105,17 @@ export function createT100AdapterServer(config) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const config = t100AdapterStartConfig(process.env);
+    const baseConfig = t100AdapterStartConfig(process.env);
+    const rawDelegation = process.env.T100_REQUIRE_DELEGATION;
+    if (rawDelegation !== undefined && !["", "0", "1"].includes(String(rawDelegation))) throw Error("T100_REQUIRE_DELEGATION must be 0 or 1");
+    const requireDelegation = rawDelegation === "1";
+    const serviceId = String(process.env.T100_SERVICE_ID || "");
+    const serviceSecret = String(process.env.T100_SERVICE_SECRET || baseConfig.token);
+    const introspectUrl = String(process.env.MOONBRIDGE_INTROSPECT_URL || "");
+    if (requireDelegation && !baseConfig.demo && !serviceId) throw Error("T100_SERVICE_ID is required outside demo mode when delegation is enabled");
+    if (requireDelegation && !validAdapterToken(serviceSecret)) throw Error("T100_SERVICE_SECRET must contain 32-512 printable ASCII characters without whitespace");
+    if (requireDelegation && !validAdapterPublicUrl(introspectUrl)) throw Error("MOONBRIDGE_INTROSPECT_URL must be a valid http(s) URL when delegation is enabled");
+    const config = { ...baseConfig, requireDelegation, serviceId, serviceSecret, introspectUrl };
     const server = createT100AdapterServer(config);
     server.listen(config.port, "127.0.0.1", () => console.log(`T100 readonly adapter | http://127.0.0.1:${config.port}`));
     for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close(() => process.exit(0)));

@@ -356,6 +356,9 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
   check(s(row, "action") == "read", 422, "WRITE_PREVIEW_REQUIRED")
   validate_interface_input(get(row, "request_schema"), input)
   if local_demo() && s(row, "service_id") == "demo-erp" {
+    let delegation = issue_delegation(a, s(row, "service_id"), [s(row, "scope")])
+    let claims = introspect_delegation(s(delegation, "accessToken"), s(row, "service_id"))
+    check(s(claims, "sub") == s(a, "subject") && s(claims, "binding") == s(a, "id"), 403, "DELEGATION_IDENTITY_MISMATCH")
     let target = if s(input, "supplierId").is_empty() { s(input, "customerId") } else { s(input, "supplierId") }
     if s(row, "id") == "demo.customer.resolve" {
       return local_erp("resolve", { "subject": "customerId", "target": target, "department": s(a, "department") })
@@ -371,33 +374,16 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
     return local_erp("read", { "source": source, "target": target, "department": s(a, "department") })
   }
   if s(get(row, "response_mapping"), "transport") == "genero-soap" {
-    check(false, 422, "INTERFACE_ADAPTER_REQUIRED")
+    return invoke_genero_soap(a, row, input)
   }
   let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
-  let token = s(row, "credential")
-  let output = outbound_guarded("service", url, async fn() {
-    let proxy = outbound_proxy(OutboundService, url)
-    let conn = if s(row, "auth_type") == "bearer" {
-      @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json", "Authorization": "Bearer " + token }, proxy~)
-    } else {
-      @http.request_stream(@http.RequestMethod::Extension(s(row, "method")), url, headers={ "Content-Type": "application/json" }, proxy~)
-    }
-    defer conn.close()
-    if s(row, "method") == "POST" { conn.write(@utf8.encode(transportBody.stringify())) }
-    let response = conn.end_request()
-    check(response.code >= 200 && response.code < 300, 502, "INTERFACE_HTTP_STATUS")
-    let buf = @buffer.Buffer()
-    while conn.read() is Some(part) {
-      check(buf.length() + part.length() <= 1048576, 502, "INTERFACE_RESPONSE_LIMIT")
-      buf.write_bytesview(part)
-    }
-    @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
-  })
+  let token = if s(row, "auth_type") == "bearer" { s(row, "credential") } else { "" }
+  let output = business_request_json(a, s(row, "service_id"), s(row, "scope"), s(row, "method"), url, token, transportBody)
   let departmentField = s(get(row, "response_mapping"), "departmentField")
   if !departmentField.is_empty() {
     let items = if get(output, "items") is Array(_) { arr(get(output, "items")) } else { arr(output) }
-    for item in items { check(s(item, departmentField) == s(a, "department"), 502, "RESPONSE_SCOPE_MISMATCH") }
+    for item in items { check(str(json_path(item, departmentField)) == s(a, "department"), 502, "RESPONSE_SCOPE_MISMATCH") }
   }
   project_interface_output(output, get(row, "response_mapping"))
 }
@@ -681,19 +667,33 @@ async fn execute_orchestration_plan_job(r : Json) -> Json {
   let explanation = arr(get(plan, "explanation"))
   let summary = s(plan, "summary")
   if steps.is_empty() {
-    let answer = if summary.is_empty() {
+    let dynamicTool = if allowed(a, "model") {
+      let proposed = try { propose_dynamic_tool(a, goal) } catch { _ => @json.null }
+      if proposed == @json.null {
+        @json.null
+      } else {
+        transaction(() => queue_dynamic_tool(a, get(proposed, "code"), get(proposed, "input")))
+      }
+    } else {
+      @json.null
+    }
+    let answer = if dynamicTool != @json.null {
+      "现有工具无法直接完成该任务，已生成临时代码工具并进入只读沙箱验证；验证通过后可在动态工具池中查看和调用。"
+    } else if summary.is_empty() {
       "当前员工与 Agent 的权限交集内没有匹配该任务的接口能力，请联系部门负责人或系统管理员配置。"
     } else {
       summary
     }
+    let state = if dynamicTool != @json.null { "TOOL_SANDBOX_QUEUED" } else { "NEEDS_INPUT" }
     if !conversation.is_empty() {
       ignore(conversation_row(a, conversation))
-      ignore(append_assistant_message(conversation, "assistant", answer, { "state": "NEEDS_INPUT", "plannerMode": "orchestrator" }))
+      ignore(append_assistant_message(conversation, "assistant", answer, { "state": state, "plannerMode": "orchestrator", "dynamicTool": dynamicTool }))
     }
     return {
       "status": "COMPLETED",
-      "state": "NEEDS_INPUT",
+      "state": state,
       "answer": answer,
+      "dynamicTool": dynamicTool,
       "messages": if conversation.is_empty() { [] } else { conversation_messages(a, conversation) },
       "explanation": Json::array(explanation),
       "summary": summary,

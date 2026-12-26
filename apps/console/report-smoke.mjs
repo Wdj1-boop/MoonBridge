@@ -203,7 +203,7 @@ assert.equal(pdfDownload.bytes.subarray(0, 5).toString("ascii"), "%PDF-");
 assert.ok(pdfDownload.contentType.includes("application/pdf"));
 results.export = { exportId: exported.id, rowCount: exported.rowCount, csvBytes: csvText.length, xlsxBytes: xlsxDownload.bytes.length, pdfBytes: pdfDownload.bytes.length };
 
-const localDbPassword = path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev", "dbpass");
+const localDbPassword = path.join(process.env.MB_LOCAL_ROOT || path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev"), "dbpass");
 
 // 8. Personal template create/edit/copy/publish review flow.
 const personal = (await expectOk(sales.token, sales.department, "POST", "report-templates/save", {

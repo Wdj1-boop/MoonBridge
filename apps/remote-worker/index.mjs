@@ -408,7 +408,7 @@ function generoInterfaces(files, source) {
         action,
         scope: scopeName(source, operation, "post", serviceName),
         requestSchema: { type: "object", properties, required, additionalProperties: false },
-        responseMapping: { departmentField: "department", transport: "genero-soap", endpointVerified: false },
+        responseMapping: { departmentField: "department", transport: "genero-soap", operation, namespace: "http://tempuri.org/", itemTag: "item", soapAction: "", endpointVerified: false },
         evidence: { file: file.path, sha256: file.sha256, confidence: declaration ? "confirmed" : "inferred" },
       });
       if (interfaces.length >= 100) return interfaces;

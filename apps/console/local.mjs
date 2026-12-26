@@ -378,9 +378,13 @@ async function main() {
     if (process.argv.includes("--smoke")) {
       const { smoke, modelSmoke } = await import("./local-smoke.mjs");
       const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
-      await smoke(origin);
-      await modelSmoke(origin);
-      await enterpriseSmoke(origin);
+      if (env.ADVANCED_ONLY !== "1") {
+        await smoke(origin);
+        await modelSmoke(origin);
+        await enterpriseSmoke(origin);
+      }
+      const { advancedSmoke } = await import("./advanced-smoke.mjs");
+      await advancedSmoke(origin);
     }
     console.log("MoonBridge already running at " + origin);
     return;
@@ -477,6 +481,9 @@ async function main() {
     T100_ADAPTER_PORT: String(t100Port),
     T100_PUBLIC_URL: t100Origin,
     T100_ADAPTER_TOKEN: "demo-t100-adapter-token-1234567890",
+    T100_REQUIRE_DELEGATION: "1",
+    T100_SERVICE_SECRET: "demo-t100-adapter-token-1234567890",
+    MOONBRIDGE_INTROSPECT_URL: origin + "/api/v1/delegation/introspect",
   };
   const launch = (name, extra = {}) => {
     const child = spawn(
@@ -521,11 +528,16 @@ async function main() {
       if (process.argv.includes("--smoke")) {
         const { smoke, modelSmoke } = await import("./local-smoke.mjs");
         const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
-        await smoke(origin);
-        await resetIsolatedSmokeLimits();
-        await modelSmoke(origin);
-        await resetIsolatedSmokeLimits();
-        await enterpriseSmoke(origin);
+        if (env.ADVANCED_ONLY !== "1") {
+          await smoke(origin);
+          await resetIsolatedSmokeLimits();
+          await modelSmoke(origin);
+          await resetIsolatedSmokeLimits();
+          await enterpriseSmoke(origin);
+          await resetIsolatedSmokeLimits();
+        }
+        const { advancedSmoke } = await import("./advanced-smoke.mjs");
+        await advancedSmoke(origin);
         stop();
       }
       return;

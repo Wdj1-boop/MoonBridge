@@ -130,7 +130,13 @@ try {
     const stub = path.join(temp, "sqlplus.c");
     fs.writeFileSync(stub, '#include <stdio.h>\nint main(void){char b[4096];size_t n=fread(b,1,sizeof b,stdin);fwrite(b,1,n,stderr);return 1;}\n');
     if (process.platform === "win32") {
-      const vcvars = "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat";
+      const vcvars = [
+        process.env.ProgramFiles,
+        process.env["ProgramFiles(x86)"],
+      ].filter(Boolean).flatMap(root => ["BuildTools", "Community", "Professional", "Enterprise"].map(edition =>
+        path.join(root, "Microsoft Visual Studio", "2022", edition, "VC", "Auxiliary", "Build", "vcvars64.bat"),
+      )).find(candidate => fs.existsSync(candidate));
+      assert.ok(vcvars, "Visual Studio 2022 C++ build environment is required for this regression");
       const output = path.join(temp, "sqlplus.exe");
       const compiled = spawnSync("cmd.exe", ["/d", "/c", "call", vcvars, "&&", "cl", "/nologo", `/Fe${output}`, `/Fo${path.join(temp, "sqlplus.obj")}`, stub], { encoding: "utf8", timeout: 30000 });
       assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout);

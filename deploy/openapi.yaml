@@ -2866,3 +2866,200 @@ paths:
         "422":
           $ref: "#/components/responses/Error"
       summary: 按筛选导出审计事件 CSV
+  /api/v1/token/exchange:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 签发短时效委派令牌
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/delegation/revoke:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 撤销当前身份委派令牌
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/delegation/introspect:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 业务服务内省委派令牌
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/tools:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 动态工具池与沙箱状态
+  /api/v1/tools/generate:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: AI 生成受限工具并进入沙箱
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/tools/invoke:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 调用已验证动态工具
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/tools/revalidate:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "202":
+          description: 任务已持久化，可轮询原任务
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 契约变化后重新沙箱验证
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/tools/review:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 独立审核并归档动态工具
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/tools/suspend:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 停用动态工具
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true

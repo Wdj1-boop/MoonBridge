@@ -175,6 +175,8 @@ async fn dispatch(
     202
   } else if path == "/api/v1/operations" ||
     path == "/api/v1/runs" ||
+    path == "/api/v1/tools/invoke" ||
+    path == "/api/v1/tools/revalidate" ||
     path == "/api/v1/integration/remote-scans" ||
     (path.has_prefix("/api/v1/rag/uploads/") && path.has_suffix("/complete")) ||
     path.has_suffix("/commit") ||
@@ -191,15 +193,20 @@ async fn dispatch(
 
 ///|
 async fn body(conn : @http.ServerConnection, limit~ : Int32 = 65536) -> Json {
+  match @kernel.parse_json_bytes_strict(@utf8.encode(raw_body(conn, limit~))) {
+    Ok(value) if value is Object(_) => value
+    _ => raise Reject(400, "INVALID_JSON")
+  }
+}
+
+///|
+async fn raw_body(conn : @http.ServerConnection, limit~ : Int32 = 65536) -> String {
   let buf = @buffer.Buffer()
   while conn.read() is Some(chunk) {
     check(buf.length() + chunk.length() <= limit, 413, "BODY_LIMIT")
     buf.write_bytesview(chunk)
   }
-  match @kernel.parse_json_bytes_strict(buf.to_bytes()) {
-    Ok(value) if value is Object(_) => value
-    _ => raise Reject(400, "INVALID_JSON")
-  }
+  @utf8.decode(buf.to_bytes())
 }
 
 ///|
@@ -214,6 +221,7 @@ pub async fn serve() -> Unit {
   credential_key_load()
   model_env_validate()
   ignore(cost_config())
+  ignore(tool_promote_calls())
   ignore(outbound_guard_config())
   ignore(remote_worker_endpoint_config())
   // The metrics endpoint evaluates alerts and heartbeat retention on demand;
@@ -291,8 +299,11 @@ pub async fn serve() -> Unit {
         }
         if req.meth == Post {
           let largeBody = ["/api/v1/rag/documents", "/api/v1/integration/document-import"].contains(routePath)
+          let form = routePath == "/api/v1/token/exchange" && header(req, "Content-Type").has_prefix("application/x-www-form-urlencoded")
           input = try {
-            @async.with_timeout(if largeBody { 20000 } else { 5000 }, () => body(conn, limit=if largeBody { 4194304 } else { 65536 }))
+            @async.with_timeout(if largeBody { 20000 } else { 5000 }, () => {
+              if form { parse_form_body(raw_body(conn)) } else { body(conn, limit=if largeBody { 4194304 } else { 65536 }) }
+            })
           } catch {
             Reject(code, reason) => raise Reject(code, reason)
             _ => raise Reject(408, "REQUEST_TIMEOUT")
@@ -304,7 +315,7 @@ pub async fn serve() -> Unit {
           assistant_chat_stream(req, conn, input)
           return
         }
-        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test", "/api/v1/integration/document-import", "/api/v1/integration/remote-sources/test", "/api/v1/integration/remote-sources/host-key", "/api/v1/reports/assistant:generate"].contains(routePath) && req.meth == Post {
+        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test", "/api/v1/integration/document-import", "/api/v1/integration/remote-sources/test", "/api/v1/integration/remote-sources/host-key", "/api/v1/reports/assistant:generate", "/api/v1/delegation/introspect", "/api/v1/tools/generate", "/api/v1/token/exchange"].contains(routePath) && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -312,7 +323,7 @@ pub async fn serve() -> Unit {
             "ORIGIN_DENIED",
           )
           check(
-            json_request(req),
+            json_request(req) || (routePath == "/api/v1/token/exchange" && header(req, "Content-Type").has_prefix("application/x-www-form-urlencoded")),
             415,
             "JSON_REQUIRED",
           )
@@ -325,9 +336,12 @@ pub async fn serve() -> Unit {
             "/api/v1/integration/remote-sources/test" => test_remote_source(req, input)
             "/api/v1/integration/remote-sources/host-key" => discover_remote_host_key(req, input)
             "/api/v1/reports/assistant:generate" => report_assistant_generate_api(req, input)
+            "/api/v1/delegation/introspect" => introspect_delegation_service(req, input)
+            "/api/v1/tools/generate" => generate_dynamic_tool(req, input)
+            "/api/v1/token/exchange" => exchange_delegation_request(req, input)
             _ => queue_orchestration(req, input)
           }
-          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans", "/api/v1/reports/assistant:generate"].contains(routePath) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
+          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans", "/api/v1/reports/assistant:generate", "/api/v1/tools/generate"].contains(routePath) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty() || s(output, "state") == "IN_PROGRESS") { 202 } else { 200 }, output)
         } else if ["/api/v1/assistant/intent:analyze", "/api/v1/assistant/respond", "/api/v1/assistant/intent:confirm"].contains(routePath) && req.meth == Post {
           check(header(req, "Origin") == "" || header(req, "Origin") == env("MB_ORIGIN"), 403, "ORIGIN_DENIED")
           check(json_request(req), 415, "JSON_REQUIRED")

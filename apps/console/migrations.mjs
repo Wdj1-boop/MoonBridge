@@ -80,6 +80,9 @@ async function verifySurface(db) {
     "bridge.report_notifications",
     "bridge.report_subscription_overrides",
     "bridge.report_schedule_states",
+    "bridge.delegation_tokens",
+    "bridge.dynamic_tools",
+    "bridge.dynamic_tool_events",
   ];
   const result = await db.query(
     "select $1::text[] as required, array(select item from unnest($1::text[]) item where to_regclass(item) is null) as missing",

@@ -8,6 +8,7 @@ x-common: &common
   PGDATABASE: ${PGDATABASE:?set database}
   PGUSER: ${PGUSER:?set runtime user}
   PGPASSWORD: ${PGPASSWORD:?set database password}
+  MB_TOOL_PROMOTE_CALLS: ${MB_TOOL_PROMOTE_CALLS:-20}
   PGSSLMODE: verify-full
   PGSSLROOTCERT: /run/pg-ca.crt
 x-app: &app

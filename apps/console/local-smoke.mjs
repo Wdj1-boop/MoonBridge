@@ -302,7 +302,7 @@ export async function smoke(origin) {
       const adminHomeConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       await page.setViewportSize({ width: 1440, height: 900 });
       const desktopNav = page.getByRole("navigation").getByRole("button");
-      assert.equal(await desktopNav.count(), 15);
+      assert.equal(await desktopNav.count(), 16);
       const desktopNavLabels = await desktopNav.allTextContents();
       assert.ok(desktopNavLabels.findIndex(text => text.includes("审批与异常")) <= 3, `Approval navigation should stay near the top: ${desktopNavLabels.join(", ")}`);
       for (let i = 0; i < 14; i++) {
@@ -320,7 +320,7 @@ export async function smoke(origin) {
       await page.setViewportSize({ width: 390, height: 844 });
       await click("展开导航");
       const mobileNav = page.getByRole("dialog", { name: "工作台导航" }).getByRole("navigation").getByRole("button");
-      assert.equal(await mobileNav.count(), 15);
+      assert.equal(await mobileNav.count(), 16);
       const lastMobileNav = await mobileNav.last().boundingBox();
       assert.ok(lastMobileNav && lastMobileNav.y + lastMobileNav.height <= 844, `Last mobile navigation item should be visible: ${JSON.stringify(lastMobileNav)}`);
       await click("关闭导航");

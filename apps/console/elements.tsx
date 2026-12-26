@@ -23,6 +23,7 @@ import {
   Inbox,
   TriangleAlert,
   CheckCircle2,
+  Code2,
   ChevronDown,
   MessageSquareText,
   BrainCircuit,
@@ -565,6 +566,7 @@ const icons: Record<string, typeof Shield> = {
   服务与接口: Network,
   知识库: BookOpen,
   "任务编排": Bot,
+  "动态工具": Code2,
   组织与授权: Building2,
   基础组件: Database,
 };
@@ -583,6 +585,7 @@ const summaries: Record<string, string> = {
   服务与接口: "按服务和模块登记接口契约，执行权限内调用与任务编排。",
   知识库: "导入文档、切分向量化并检索权限内知识。",
   "任务编排": "注册 Agent，自动规划任务并共享执行状态。",
+  "动态工具": "生成受限工具 DSL，验证只读沙箱并审核归档。",
   组织与授权: "配置可继承角色、显式拒绝和部门人员授权。",
   基础组件: "配置向量模型、数据库、缓存、对象存储和消息组件。",
 };

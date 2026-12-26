@@ -16,6 +16,8 @@ The API and Worker are MoonBit native applications, the console is React, and Po
 | AI assistant | Automatic conversation creation and continuity, streaming responses, deletable conversations, context compression, reusable session memory, structured intent recognition, low-confidence clarification, multi-intent subtasks, answerability checks, and answer feedback. Employees do not select models, tools, or knowledge bases manually. |
 | Cross-system orchestration | Service → module → interface catalogs, GET/POST contracts, JSON Schema argument validation, response mappings, credentials, and multi-step read-only task plans. |
 | Knowledge and RAG | TXT, Markdown, HTML, JSON, CSV, PDF, and DOCX import; fixed, semantic, and hybrid chunking; OpenAI-compatible embeddings; vector plus keyword retrieval and reranking. |
+| Delegation and service calls | Short-lived opaque user delegation, audience/scope/epoch checks, revocation, downstream introspection, and automatic MoonBit service-client header propagation. |
+| Dynamic tools | Model-generated `moonbridge-tool/v1` data-only DSL, bounded read-only sandbox execution, independent approval for frequently used tools, suspension, and contract-drift revalidation. |
 | Multi-Agent collaboration | Coordinator, executor, and summarizer registration, ordered steps, shared state, per-step input/output, and permission-bounded execution. Task orchestration provides a flow directory beside independent canvases, merges Agent call/callback relations within each flow, and opens node details in an anchored popover while remaining synchronized with step state. |
 | Organization and RBAC | Custom roles, inheritance, explicit denies, department-scoped delegation, Agent permission ceilings, and server-side authorization. System administrators have full business permissions by default. |
 | Model providers | Multiple OpenAI-compatible remote APIs and local Ollama providers, model discovery, connection tests, encrypted credentials, enable/disable controls, and one default provider. |
@@ -45,6 +47,14 @@ Read-only execution → normalized results → evidence → AI answer
       │
       └── R2/R3 writes → preview → independent approval → controlled commit → reconciliation
 ```
+
+## Delegated service calls and dynamic tools
+
+Every ERP, registered-interface, SOAP, and dynamic-tool business call uses the MoonBit service client to issue a 60-second opaque delegation token bound to the current Binding, audience, scopes, and authorization epoch. PostgreSQL stores only its SHA-256 hash. Downstream services validate `X-MoonBridge-Delegation` through `POST /api/v1/delegation/introspect`; the reference interceptor is in `examples/moonbridge-service-sdk/index.mjs`. `POST /api/v1/token/exchange` supports both the concise JSON contract and RFC 8693-style JSON or form requests, and token revocation takes effect on the next introspection.
+
+When no authorized capability matches a task, the model can propose only the restricted `moonbridge-tool/v1` DSL. It cannot execute shell commands, access files, install dependencies, or call arbitrary URLs. A real bounded read-only sandbox run is required before temporary use. Frequently used tools enter an independent human-review flow before joining the shared tool pool. Owners or authorized administrators can suspend tools; interface contract drift requires another sandbox run and, for archived tools, another independent approval.
+
+Genero SOAP supports reviewed flat or bounded nested rows, dot-path department checks, XML escaping, and MTOM binary attachments with size limits and SHA-256 evidence. All outbound calls retain the repository's DNS pinning and outbound protection. Reports continue to use the dedicated report center below; there is no second report-template API.
 
 ## Report center and Agent report capabilities
 
@@ -167,6 +177,9 @@ npm run check
 
 # Disposable application environment: build, migrations, API, Workers, and browser acceptance
 npm run test:local
+
+# Delegation, dynamic-tool, SOAP/MTOM and downstream authorization acceptance
+npm run test:advanced
 
 # Migration and QA regression entry point
 npm run test:console

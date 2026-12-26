@@ -16,6 +16,8 @@ API 与 Worker 是 MoonBit 原生程序，控制台使用 React，PostgreSQL 是
 | AI 助手 | 自动创建与延续会话、流式响应、删除会话、上下文压缩、高频信息缓存、结构化意图识别、低置信度澄清、多意图子任务、证据充分性评估与回答反馈。员工无需手动选择模型、工具或知识库。 |
 | 跨系统接口编排 | 服务 → 模块 → 接口三级目录，GET/POST 契约、JSON Schema 参数校验、响应映射、服务认证和多步骤只读任务计划。 |
 | 知识库与 RAG | 支持 TXT、Markdown、HTML、JSON、CSV、PDF、DOCX；固定、语义和混合切分；兼容 OpenAI 协议的向量模型；向量与关键词混合检索及精排。 |
+| Token 委派与服务调用 | 短时效不透明用户委派令牌，audience/scope/epoch 校验、撤销、下游内省，以及 MoonBit 服务调用端自动注入委派头。 |
+| 动态工具 | 大模型仅生成 `moonbridge-tool/v1` 数据型 DSL，经过有界只读沙箱真实执行；高频工具需独立人工审核归档，支持停用和契约漂移后重新验证。 |
 | 多 Agent 协作 | 协调、执行、汇总 Agent 注册，有序步骤、共享状态、逐步输入输出记录和权限约束执行。任务编排通过左侧图编排目录切换独立流程，在右侧画布内合并 Agent 调用/回调关系，节点详情以节点旁悬浮卡片展示，并与步骤状态实时一致。 |
 | 组织与 RBAC | 自定义角色、角色继承、显式拒绝、部门授权范围、Agent 权限上限和服务端强制校验。系统管理员默认拥有全部业务权限。 |
 | 模型供应商 | 支持多个 OpenAI 兼容远程 API 和本地 Ollama，可拉取模型、测试连接、加密保存凭证、启停供应商并设置唯一默认项。 |
@@ -45,6 +47,14 @@ API 与 Worker 是 MoonBit 原生程序，控制台使用 React，PostgreSQL 是
       │
       └── R2/R3 写操作 → 预览 → 独立审批 → 受控提交 → 结果查证
 ```
+
+## Token 委派与动态工具
+
+每次 ERP、注册接口、SOAP 和动态工具业务调用均由 MoonBit 服务调用端签发并注入最长 60 秒的不透明委派令牌，绑定当前 Binding、audience、scope 和授权 epoch，数据库只保存 SHA-256 哈希。下游通过 `POST /api/v1/delegation/introspect` 校验 `X-MoonBridge-Delegation`，参考拦截器位于 `examples/moonbridge-service-sdk/index.mjs`。`POST /api/v1/token/exchange` 同时支持简洁 JSON 合约与 RFC 8693 风格的 JSON/表单请求；撤销在下一次内省时立即生效。
+
+当权限内没有匹配能力时，大模型只能提议受限的 `moonbridge-tool/v1` DSL，不能执行 Shell、访问文件、安装依赖或调用任意 URL。真实有界只读沙箱执行通过后才能临时使用；达到调用频率阈值的工具必须经过独立人工审核才能进入共享工具池。创建人或授权管理员可停用工具；接口契约变化后必须重新沙箱验证，已归档工具还需再次独立审核。
+
+Genero SOAP 支持审核后的平面或有界嵌套条目、点路径部门校验、XML 转义和 MTOM 二进制附件，并限制附件大小、保留 SHA-256 证据。所有新增出站调用仍使用主分支已有的 DNS 钉扎与出站防护。报表统一使用下述报表中心，不再引入第二套报表模板接口。
 
 ## 报表中心与 Agent 报表能力
 
@@ -169,6 +179,9 @@ npm run check
 
 # 一次性应用环境：构建、迁移、API、双 Worker 与浏览器验收
 npm run test:local
+
+# 委派、动态工具、SOAP/MTOM 与下游授权专项验收
+npm run test:advanced
 
 # 迁移与 QA 回归入口
 npm run test:console

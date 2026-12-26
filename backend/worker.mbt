@@ -181,7 +181,7 @@ async fn tick(endpoint : EventsEndpoint) -> Unit {
   }
   let id = s(job, "id")
   log_event(s(job, "state"), id)
-  let timeout = if s(job, "capability") == "remote.scan" { 300000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan", "report.generate"].contains(s(job, "capability")) { 60000 } else { 30000 }
+  let timeout = if s(job, "capability") == "remote.scan" { 300000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan", "report.generate", "dynamic.tool"].contains(s(job, "capability")) { 60000 } else { 30000 }
   let answer : Json = @async.with_timeout(timeout, () => {
     match s(job, "kind") {
       "runs" => execute_query(job)
@@ -190,7 +190,10 @@ async fn tick(endpoint : EventsEndpoint) -> Unit {
     }
   }) catch {
     Reject(_, code) => { "error": code }
-    _ => { "error": "TRANSPORT_FAILURE" }
+    e => {
+      log_event("worker.exception." + e.to_string(), id)
+      { "error": "TRANSPORT_FAILURE" }
+    }
   }
   if @async.is_being_cancelled() {
     // Graceful shutdown cancelled the in-flight attempt; keep the durable
@@ -204,6 +207,7 @@ async fn tick(endpoint : EventsEndpoint) -> Unit {
 
 ///|
 fn notify_overdue() -> Unit raise {
+  ignore(db("delete from bridge.delegation_tokens where expires<now()-interval '1 day'"))
   ignore(
     db(
       (
@@ -229,6 +233,7 @@ pub async fn worker() -> Unit {
   model_env_validate()
   runtime_metadata_validate()
   ignore(cost_config())
+  ignore(tool_promote_calls())
   let guardConfig = outbound_guard_config()
   let heartbeatTtl = worker_heartbeat_ttl_seconds()
   ignore(alert_thresholds())

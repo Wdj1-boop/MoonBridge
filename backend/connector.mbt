@@ -41,14 +41,17 @@ async fn call_erp(action : String, r : Json, payload : Json) -> Json {
     "binding": s(r, "binding"),
     "requestId": s(r, "id"),
   })
+  let a = authorized(r)
   let out = if local_demo() {
+    let delegation = issue_delegation(a, env("MB_ERP_ID"), [s(r, "scope")])
+    let claims = introspect_delegation(s(delegation, "accessToken"), env("MB_ERP_ID"))
+    check(s(claims, "sub") == s(r, "owner_name") && s(claims, "binding") == s(r, "binding"), 403, "DELEGATION_IDENTITY_MISMATCH")
     local_erp(action, request)
   } else {
-    post(
-      env("MB_ERP_URL") + "/" + action,
-      env_secret(key, "CONNECTOR_CONFIGURATION"),
-      request,
-    )
+    let url = env("MB_ERP_URL") + "/" + action
+    let credential = env_secret(key, "CONNECTOR_CONFIGURATION")
+    check(connector_url_valid(url) && credential.length() >= 24, 503, "CONNECTOR_CONFIGURATION")
+    business_request_json(a, env("MB_ERP_ID"), s(r, "scope"), "POST", url, credential, request, target="connector")
   }
   check(
     s(out, "department") == s(r, "department") &&
@@ -280,6 +283,9 @@ async fn execute_query(r : Json) -> Json {
   }
   if s(spec, "type") == "remote-scan" {
     return execute_remote_scan_job(r)
+  }
+  if s(spec, "type") == "dynamic-tool" {
+    return execute_dynamic_tool_job(r)
   }
   if s(spec, "type") == "report" {
     return execute_report_run_job(r)

@@ -357,5 +357,53 @@
     "get",
     "/api/v1/audit/events/export",
     "按筛选导出审计事件 CSV"
+  ],
+  [
+    "post",
+    "/api/v1/token/exchange",
+    "签发短时效委派令牌"
+  ],
+  [
+    "post",
+    "/api/v1/delegation/revoke",
+    "撤销当前身份委派令牌"
+  ],
+  [
+    "post",
+    "/api/v1/delegation/introspect",
+    "业务服务内省委派令牌"
+  ],
+  [
+    "get",
+    "/api/v1/tools",
+    "动态工具池与沙箱状态"
+  ],
+  [
+    "post",
+    "/api/v1/tools/generate",
+    "AI 生成受限工具并进入沙箱",
+    true
+  ],
+  [
+    "post",
+    "/api/v1/tools/invoke",
+    "调用已验证动态工具",
+    true
+  ],
+  [
+    "post",
+    "/api/v1/tools/revalidate",
+    "契约变化后重新沙箱验证",
+    true
+  ],
+  [
+    "post",
+    "/api/v1/tools/review",
+    "独立审核并归档动态工具"
+  ],
+  [
+    "post",
+    "/api/v1/tools/suspend",
+    "停用动态工具"
   ]
 ]

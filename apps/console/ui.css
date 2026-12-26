@@ -2338,10 +2338,10 @@ nav > div + div { padding-top: 8px; }
 .navLabel { margin: 0 10px 3px; font-size: 10px; letter-spacing: .8px; }
 nav button { min-height: 36px; margin: 2px 0; font-size: 13px; gap: 10px; }
 nav button svg { width: 16px; height: 16px; }
-dialog.drawer:has(nav) .modalContent { gap: 8px; padding: 10px 12px 8px; }
-dialog.drawer:has(nav) nav { gap: 4px; }
-dialog.drawer:has(nav) nav > div + div { padding-top: 4px; }
-dialog.drawer:has(nav) .navLabel { margin: 0 10px 1px; }
+dialog.drawer:has(nav) .modalContent { gap: 4px; padding: 10px 12px 8px; }
+dialog.drawer:has(nav) nav { gap: 2px; }
+dialog.drawer:has(nav) nav > div + div { padding-top: 2px; }
+dialog.drawer:has(nav) .navLabel { margin: 0 10px; }
 dialog.drawer:has(nav) nav button { margin: 0; }
 @media (max-height: 820px) and (min-width: 1001px) {
   .tenant { display: none; }

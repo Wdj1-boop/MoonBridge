@@ -55,6 +55,11 @@ fn catalog(a : Json, planner~ : Bool = false) -> Json raise {
 ///|
 fn accessible(a : Json, r : Json) -> Unit raise {
   check(visible(a, r), 404, "NOT_FOUND")
+  if s(r, "capability") == "dynamic.tool" {
+    let tool = db("select to_jsonb(t) from bridge.dynamic_tools t where id=($1::jsonb->>'id')::uuid", args={ "id": s(r, "target") })
+    check(tool != @json.null, 404, "NOT_FOUND")
+    need_dynamic_tool_scopes(a, get(tool, "code"))
+  }
   for metric in strings(get(get(get(r, "data"), "input"), "metrics")) {
     check(metric_allowed(a, s(r, "capability"), metric), 403, "METRIC_DENIED")
   }
@@ -117,6 +122,7 @@ fn read_route(
     ["integration", "remote-results", id] => remote_result_view(a, id)
     ["integration", "remote-scans", id] => remote_scan_view(a, id)
     ["orchestration", "apps"] => orchestration_app_list(a)
+    ["tools"] => dynamic_tool_list(a)
     ["orchestrations"] => orchestration_runs(a)
     ["conversations"] => list_conversations(a)
     ["conversations", id, "messages"] => conversation_messages(a, id)
@@ -302,6 +308,11 @@ fn command(
     ["model-config", "delete"] => delete_model_provider(a, b)
     ["plans"] => compile_plan(a, b)
     ["runs"] => run_plan(a, b)
+    ["delegation", "revoke"] => revoke_delegation(a, b)
+    ["tools", "invoke"] => invoke_dynamic_tool(a, b)
+    ["tools", "revalidate"] => revalidate_dynamic_tool(a, b)
+    ["tools", "review"] => review_dynamic_tool(a, b)
+    ["tools", "suspend"] => suspend_dynamic_tool(a, b)
     ["operations"] => preview(a, b)
     ["definitions"] => publish(a, b)
     ["policy", "evaluate"] => {
