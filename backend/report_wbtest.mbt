@@ -1383,3 +1383,19 @@ test "scheduled report update requires matching If-Match revision" {
     "OK",
   )
 }
+
+///|
+test "report export download preserves scope-changed error contract" {
+  assert_eq(
+    report_test_error_code(() => {
+      report_export_download_scope_error("REPORT_SCOPE_CHANGED")
+    }),
+    "REPORT_SCOPE_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      report_export_download_scope_error("REPORT_RUN_FORBIDDEN")
+    }),
+    "OK",
+  )
+}

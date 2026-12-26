@@ -321,6 +321,16 @@ fn report_export_list(a : Json, query : String) -> Json raise {
 }
 
 ///|
+/// Preserve the documented `REPORT_SCOPE_CHANGED` contract when the source
+/// run's data scope no longer covers its saved snapshot. Other access or
+/// export-permission failures remain export-specific denials.
+fn report_export_download_scope_error(code : String) -> Unit raise {
+  if code == "REPORT_SCOPE_CHANGED" {
+    raise Reject(403, "REPORT_SCOPE_CHANGED")
+  }
+}
+
+///|
 fn report_export_download(a : Json, id : String) -> Json raise {
   console_only(a)
   let row_ = report_export_row(id)
@@ -349,6 +359,10 @@ fn report_export_download(a : Json, id : String) -> Json raise {
   try {
     currentContext = report_check_run_access(a, run_)
   } catch {
+    Reject(_, code) => {
+      report_export_download_scope_error(code)
+      allowedNow = false
+    }
     _ => {
       allowedNow = false
     }
