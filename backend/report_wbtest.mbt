@@ -1944,3 +1944,75 @@ test "report schedule edit keeps existing saved report reference when omitted" {
   assert_eq(inherited, "rep-old")
   assert_eq(report_schedule_template_binding("", "tpl-a", "tpl-a"), "tpl-a")
 }
+///|
+test "report time variable contract includes current month end" {
+  assert_true(report_variables.contains("currentMonthEnd"))
+  let spec = join(report_test_valid_spec(), {
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["{{currentMonthStart}}", "{{currentMonthEnd}}"],
+      },
+    ],
+  })
+  report_validate_spec_shape(spec)
+  let actor : Json = { "subject": "sales", "department": "sales-east" }
+  let ctx : Json = {
+    "currentMonthStart": "2026-11-01T00:00:00+08:00",
+    "currentMonthEnd": "2026-12-01T00:00:00+08:00",
+  }
+  let rendered = report_resolve_variables(
+    "{{currentMonthStart}}/{{currentMonthEnd}}",
+    actor,
+    ctx,
+    [],
+  )
+  assert_eq(
+    rendered,
+    "2026-11-01T00:00:00+08:00/2026-12-01T00:00:00+08:00",
+  )
+}
+
+///|
+test "report schedule validates anomaly metric and duplicate recipients" {
+  let spec = report_test_valid_spec()
+  assert_true(report_anomaly_metric_in_spec(@json.null, spec))
+  assert_true(
+    report_anomaly_metric_in_spec(
+      ({ "metric": "order_count" } : Json),
+      spec,
+    ),
+  )
+  assert_false(
+    report_anomaly_metric_in_spec(
+      ({ "metric": "unknown_metric" } : Json),
+      spec,
+    ),
+  )
+  assert_true(report_schedule_recipients_unique(["sales", "admin"]))
+  assert_false(report_schedule_recipients_unique(["sales", "sales"]))
+  assert_true(report_schedule_recipients_unique([]))
+}
+
+///|
+test "report interface fetch cache keys are isolated per agent" {
+  let shared = report_interface_cache_key(
+    "demo.sales.orders",
+    "order",
+    "agent-a",
+  )
+  let other = report_interface_cache_key(
+    "demo.sales.orders",
+    "order",
+    "agent-b",
+  )
+  assert_true(shared != other)
+  assert_true(shared.contains("demo.sales.orders"))
+  assert_true(shared.contains("order"))
+  assert_true(shared.contains("agent-a"))
+  assert_eq(
+    shared,
+    report_interface_cache_key("demo.sales.orders", "order", "agent-a"),
+  )
+}

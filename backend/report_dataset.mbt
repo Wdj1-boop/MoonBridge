@@ -760,6 +760,19 @@ fn report_dataset_schema(rows : Array[Json], context : Json) -> Json {
 }
 
 ///|
+/// Each Agent's report capability can define its own default input and
+/// row-scope fields for the same interface/entity. The fetch cache must
+/// therefore be keyed by Agent as well so one Agent's scoped rows are never
+/// reused as another Agent's metric source.
+fn report_interface_cache_key(
+  interfaceId : String,
+  entityCode : String,
+  agentId : String,
+) -> String {
+  interfaceId + "|" + entityCode + "|" + agentId
+}
+
+///|
 async fn report_execute_context(
   a : Json,
   context : Json,
@@ -778,7 +791,11 @@ async fn report_execute_context(
   for metricCtx in metrics {
     let interfaceId = s(metricCtx, "interfaceId")
     let entityCode = s(get(metricCtx, "entity"), "code")
-    let cacheKey = interfaceId + "|" + entityCode
+    let cacheKey = report_interface_cache_key(
+      interfaceId,
+      entityCode,
+      s(metricCtx, "agentId"),
+    )
     if !interfaceCache.contains(cacheKey) {
       let executionId = "exec-" + uuid()
       let fetched : Json = try {
@@ -959,7 +976,11 @@ async fn report_execute_context(
   let detailRows = if primaryMetric == @json.null {
     []
   } else {
-    let cacheKey = s(primaryMetric, "interfaceId") + "|" + s(get(primaryMetric, "entity"), "code")
+    let cacheKey = report_interface_cache_key(
+      s(primaryMetric, "interfaceId"),
+      s(get(primaryMetric, "entity"), "code"),
+      s(primaryMetric, "agentId"),
+    )
     let fetched = interfaceCache[cacheKey]
     let rawRows = arr(get(fetched, "rows"))
     let projected = report_project_detail_rows(
@@ -980,7 +1001,11 @@ async fn report_execute_context(
   let totalRows = if primaryMetric == @json.null {
     0
   } else {
-    let cacheKey = s(primaryMetric, "interfaceId") + "|" + s(get(primaryMetric, "entity"), "code")
+    let cacheKey = report_interface_cache_key(
+      s(primaryMetric, "interfaceId"),
+      s(get(primaryMetric, "entity"), "code"),
+      s(primaryMetric, "agentId"),
+    )
     arr(get(interfaceCache[cacheKey], "rows")).length()
   }
   let truncated = detailRows.length() < totalRows

@@ -121,6 +121,31 @@ fn report_schedule_run_template_meta(
 }
 
 ///|
+/// Reject duplicate recipients so one schedule cannot create duplicate runs
+/// and duplicate notifications for the same identity in a single tick.
+fn report_schedule_recipients_unique(recipients : Array[String]) -> Bool {
+  let seen : Map[String, Bool] = Map([])
+  for recipient in recipients {
+    if seen.contains(recipient) {
+      return false
+    }
+    seen[recipient] = true
+  }
+  true
+}
+
+///|
+/// An anomaly rule must reference a metric declared by the schedule spec;
+/// otherwise the rule would silently never evaluate after the run completes.
+fn report_anomaly_metric_in_spec(anomaly : Json, spec : Json) -> Bool {
+  if anomaly == @json.null {
+    return true
+  }
+  let metric = s(anomaly, "metric")
+  arr(get(spec, "metrics")).iter().any(item => s(item, "code") == metric)
+}
+
+///|
 fn report_validate_anomaly(input : Json) -> Json raise {
   if input == @json.null || !(input is Object(_)) || obj(input).is_empty() {
     return @json.null
@@ -248,6 +273,7 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     dayOfMonth >= 1 && dayOfMonth <= 28, 422, "REPORT_SPEC_INVALID")
   let recipients = strings(get(b, "recipients"))
   check(recipients.length() <= 50, 422, "REPORT_SPEC_INVALID")
+  check(report_schedule_recipients_unique(recipients), 422, "REPORT_SPEC_INVALID")
   for recipient in recipients {
     check(!recipient.is_empty() && recipient.length() <= 120 &&
       control_free(recipient), 422, "REPORT_SPEC_INVALID")
@@ -325,6 +351,9 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   let anomaly = report_validate_anomaly(get(b, "anomaly"))
   if kind == "ANOMALY" {
     check(anomaly != @json.null, 422, "REPORT_SPEC_INVALID")
+  }
+  if anomaly != @json.null {
+    check(report_anomaly_metric_in_spec(anomaly, spec), 422, "REPORT_SPEC_INVALID")
   }
   let enabled = get(b, "enabled") != Json::boolean(false)
   if enabled {

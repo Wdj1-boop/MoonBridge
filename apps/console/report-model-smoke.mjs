@@ -33,6 +33,8 @@ const mock = createServer(async (req, res) => {
   const payload = JSON.parse(body || "{}");
   const input = JSON.parse(payload.messages?.at(-1)?.content || "{}");
   assert.ok(Array.isArray(input.agents), "report planner should receive authorized Agent hints");
+  assert.ok(input.currentTime?.currentMonthStart, "report planner time context must expose current month start");
+  assert.ok(input.currentTime?.currentMonthEnd, "report planner time context must expose current month end");
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify({ state: "READY", spec: reportSpec }) } }] }));
 });

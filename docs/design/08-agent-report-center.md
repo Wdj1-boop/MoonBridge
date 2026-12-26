@@ -615,6 +615,7 @@ Agent 和数据权限继续复用现有 Binding、OrgAssignment、Agent scopes�
 | `{{currentYearStart}}` | 当前年度开始时间 |
 | `{{currentYearEnd}}` | 当前年度结束时间 |
 | `{{currentMonth}}` | 当前月份 |
+| `{{currentMonthStart}}` / `{{currentMonthEnd}}` | 当前自然月起始与结束边界（结束边界为下月起始，供 `BETWEEN` 上界使用） |
 
 规则：
 

@@ -515,6 +515,15 @@ const inheritedSchedule = (await expectOk(admin.token, admin.department, "POST",
 assert.equal(inheritedSchedule.templateId, systemTemplate.id);
 assert.equal(inheritedSchedule.templateVersion, systemTemplate.version);
 assert.equal(inheritedSchedule.templateName, systemTemplate.name);
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "未知异常指标任务", kind: "ANOMALY", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+  anomaly: { metric: "missing_metric", comparator: "BELOW", threshold: 5, severity: "warning" },
+}, 422, "REPORT_SPEC_INVALID");
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "重复接收人任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["sales", "sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+}, 422, "REPORT_SPEC_INVALID");
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",

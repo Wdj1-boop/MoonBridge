@@ -28,7 +28,7 @@ let report_filter_operators_list : ReadOnlyArray[String] = [
 let report_variables : ReadOnlyArray[String] = [
   "currentUser", "currentDepartment", "authorizedSubordinates",
   "currentYear", "currentYearStart", "currentYearEnd", "currentMonth",
-  "currentMonthStart", "nextMonthStart", "currentDate",
+  "currentMonthStart", "currentMonthEnd", "nextMonthStart", "currentDate",
   "previousYearStart", "previousYearEnd",
 ]
 
@@ -137,6 +137,7 @@ fn report_time_context() -> Json raise {
       #| 'currentYearStart',to_char(date_trunc('year',now() at time zone 'Asia/Shanghai'),'YYYY-MM-DD"T"HH24:MI:SS')||'+08:00',
       #| 'currentYearEnd',to_char(date_trunc('year',now() at time zone 'Asia/Shanghai')+interval '1 year','YYYY-MM-DD"T"HH24:MI:SS')||'+08:00',
       #| 'currentMonthStart',to_char(date_trunc('month',now() at time zone 'Asia/Shanghai'),'YYYY-MM-DD"T"HH24:MI:SS')||'+08:00',
+      #| 'currentMonthEnd',to_char(date_trunc('month',now() at time zone 'Asia/Shanghai')+interval '1 month','YYYY-MM-DD"T"HH24:MI:SS')||'+08:00',
       #| 'nextMonthStart',to_char(date_trunc('month',now() at time zone 'Asia/Shanghai')+interval '1 month','YYYY-MM-DD"T"HH24:MI:SS')||'+08:00',
       #| 'previousYearStart',to_char(date_trunc('year',now() at time zone 'Asia/Shanghai')-interval '1 year','YYYY-MM-DD"T"HH24:MI:SS')||'+08:00',
       #| 'previousYearEnd',to_char(date_trunc('year',now() at time zone 'Asia/Shanghai'),'YYYY-MM-DD"T"HH24:MI:SS')||'+08:00',
@@ -162,6 +163,7 @@ fn report_resolve_variables(
   out = out.replace(old="{{currentYearEnd}}", new=s(ctx, "currentYearEnd"))
   out = out.replace(old="{{currentMonth}}", new=s(ctx, "currentMonth"))
   out = out.replace(old="{{currentMonthStart}}", new=s(ctx, "currentMonthStart"))
+  out = out.replace(old="{{currentMonthEnd}}", new=s(ctx, "currentMonthEnd"))
   out = out.replace(old="{{nextMonthStart}}", new=s(ctx, "nextMonthStart"))
   out = out.replace(old="{{currentDate}}", new=s(ctx, "currentDate"))
   out = out.replace(old="{{previousYearStart}}", new=s(ctx, "previousYearStart"))
