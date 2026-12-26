@@ -844,13 +844,18 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     "errorCode": s(run_, "error_code"),
     "errorMessage": s(run_, "error_message"),
   }
+  let specView = if dataRestricted {
+    report_restricted_spec_view(get(run_, "resolved_spec"))
+  } else {
+    get(run_, "resolved_spec")
+  }
   let base = report_run_summary(run_)
   join(base, {
     "state": stateView,
     "status": stateView,
     "originalState": state,
-    "spec": get(run_, "resolved_spec"),
-    "resolvedSpec": get(run_, "resolved_spec"),
+    "spec": specView,
+    "resolvedSpec": specView,
     "dataScopeSnapshot": get(run_, "data_scope_snapshot"),
     "policySnapshot": get(run_, "policy_snapshot"),
     "dataset": datasetView,
@@ -1655,4 +1660,25 @@ fn report_my_save_expected_rev(etag : String, existingRev : Int32) -> Int32 rais
   check(etag != "", 428, "IF_MATCH_REQUIRED")
   check(etag == "\"" + existingRev.to_string() + "\"", 412, "REVISION_CHANGED")
   existingRev
+}
+
+///|
+/// Restricted viewers (non-owners/auditors) may only see generation records
+/// and evidence. Historical field keys from filters, dimensions,
+/// visualizations and metric bindings are withheld so revoked or unavailable
+/// field permissions cannot be bypassed through the run detail view.
+fn report_restricted_spec_view(spec : Json) -> Json {
+  if !(spec is Object(_)) {
+    return Json::empty_object()
+  }
+  let scope : Json = match get(spec, "dataScope") {
+    Object(_) => get(spec, "dataScope")
+    _ => Json::empty_object()
+  }
+  {
+    "schemaVersion": s(spec, "schemaVersion"),
+    "name": s(spec, "name"),
+    "description": s(spec, "description"),
+    "dataScope": scope,
+  }
 }

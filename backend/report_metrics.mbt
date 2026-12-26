@@ -14,7 +14,7 @@ fn report_metrics_view(a : Json) -> Json raise {
   )
   let exports = n(db("select jsonb_build_object('count',count(*)) from bridge.report_exports where department=$1::jsonb->>'department'", args={ "department": s(a, "department") }), "count")
   let schedules = n(db("select jsonb_build_object('count',count(*)) from bridge.report_schedules where department=$1::jsonb->>'department' and enabled", args={ "department": s(a, "department") }), "count")
-  let unread = n(db("select jsonb_build_object('count',count(*)) from bridge.report_notifications where department=$1::jsonb->>'department' and status='UNREAD'", args={ "department": s(a, "department") }), "count")
+  let unread = n(db("select jsonb_build_object('count',count(*)) from bridge.report_notifications where " + report_metrics_unread_predicate(), args={ "binding": s(a, "id"), "department": s(a, "department") }), "count")
   let total = n(summary, "total")
   let completed = n(summary, "completed")
   {
@@ -33,4 +33,12 @@ fn report_metrics_view(a : Json) -> Json raise {
     "activeSchedules": schedules,
     "unreadNotifications": unread,
   }
+}
+
+///|
+/// A caller's unread notification metric only counts notifications addressed
+/// to their own binding in the current department, never other users' unread
+/// items in the same department.
+fn report_metrics_unread_predicate() -> String {
+  "binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and status='UNREAD'"
 }

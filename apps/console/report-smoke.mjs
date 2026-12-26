@@ -194,6 +194,9 @@ const restrictedRun = (await expectOk(admin.token, admin.department, "GET", `rep
 assert.equal(restrictedRun.dataRestricted, true);
 assert.equal((restrictedRun.dataset?.schema || []).length, 0, "restricted run views must not expose historical dataset schema");
 assert.equal(restrictedRun.dataset?.rows, undefined);
+assert.equal(restrictedRun.resolvedSpec?.visualizations, undefined, "restricted run views must not expose historical field keys");
+assert.equal(restrictedRun.resolvedSpec?.filters, undefined, "restricted run views must not expose historical filter fields");
+assert.ok(!JSON.stringify(restrictedRun.resolvedSpec || {}).includes("orderId"), "restricted run views must not leak historical field keys");
 const xlsxExport = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "XLSX", note: "" })).data;
 const xlsxDownload = await downloadBinary(sales, xlsxExport.downloadUrl);
 assert.equal(xlsxDownload.bytes.subarray(0, 4).toString("ascii"), "PK\u0003\u0004");
@@ -591,6 +594,9 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     assert.ok(anomalyNotification, "anomaly must create an in-app notification for the recipient");
     const secondNotification = salesNotifications.items.find(item => item.runId === secondScheduledRun.runId && item.kind === "SCHEDULE");
     assert.ok(secondNotification, "scheduled report must create an in-app notification");
+    const adminMetrics = (await expectOk(admin.token, admin.department, "GET", "reports/metrics")).data;
+    const adminNotifications = (await expectOk(admin.token, admin.department, "GET", "report-notifications?page=1&pageSize=50")).data;
+    assert.equal(adminMetrics.unreadNotifications, adminNotifications.unread, "report metrics unread count must match the caller's own notifications");
     await expectOk(sales.token, sales.department, "POST", "report-notifications/read", { id: anomalyNotification.id, notificationId: anomalyNotification.id });
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: false });
     await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id=$1", [schedule.id]);
