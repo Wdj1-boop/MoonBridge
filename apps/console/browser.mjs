@@ -112,7 +112,7 @@ export async function verify(base, users) {
       const subjectValues = await subjectSelect.locator("option").evaluateAll(nodes => nodes.map(node => node.value));
       assert.ok(subjectValues.includes("sales") && subjectValues.includes("qa-multi"), "member selector must come from API members instead of hardcoded demo users");
       await subjectSelect.selectOption("qa-multi");
-      await page.locator('select[aria-label="部门"] option[value="finance-only"]').waitFor();
+      await page.locator('select[aria-label="部门"] option[value="finance-only"]').waitFor({ state: "attached" });
       const departmentValues = await departmentSelect.locator("option").evaluateAll(nodes => nodes.map(node => node.value));
       assert.deepEqual(departmentValues.sort(), ["finance-only", "sales-east"]);
       await page.unroute("**/api/v1/org/roles");
