@@ -940,14 +940,26 @@ paths:
               additionalProperties: true
   /api/v1/reports/delete:
     post:
-      summary: 删除当前用户的报表
+      summary: 删除当前用户的报表；需携带与当前 rev 一致的 If-Match
       x-idempotent: true
       parameters:
         - $ref: "#/components/parameters/idempotency"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"1"'
       responses:
         "200":
           description: 删除成功
         "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
           $ref: "#/components/responses/Error"
       requestBody:
         required: true
@@ -1154,14 +1166,26 @@ paths:
               additionalProperties: true
   /api/v1/report-templates/delete:
     post:
-      summary: 删除当前用户可编辑模板
+      summary: 删除当前用户可编辑模板；需携带与当前 rev 一致的 If-Match
       x-idempotent: true
       parameters:
         - $ref: "#/components/parameters/idempotency"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"1"'
       responses:
         "200":
           description: 删除成功
         "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
           $ref: "#/components/responses/Error"
       requestBody:
         required: true
@@ -1230,14 +1254,24 @@ paths:
               additionalProperties: true
   /api/v1/report-templates/grants/save:
     post:
-      summary: 配置模板使用授权，不传递 Agent 或数据权限
+      summary: 配置模板使用授权，不传递 Agent 或数据权限；需携带模板当前 rev 的 If-Match
       x-idempotent: true
       parameters:
         - $ref: "#/components/parameters/idempotency"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"1"'
       responses:
         "200":
-          description: 授权已保存
+          description: 授权已保存，模板 rev 递增
         "403":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
           $ref: "#/components/responses/Error"
       requestBody:
         required: true
@@ -1248,14 +1282,26 @@ paths:
               additionalProperties: true
   /api/v1/report-templates/grants/delete:
     post:
-      summary: 删除模板授权
+      summary: 删除模板授权；需携带模板当前 rev 的 If-Match
       x-idempotent: true
       parameters:
         - $ref: "#/components/parameters/idempotency"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"1"'
       responses:
         "200":
-          description: 授权已删除
+          description: 授权已删除，模板 rev 递增
         "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
           $ref: "#/components/responses/Error"
       requestBody:
         required: true
@@ -1324,14 +1370,24 @@ paths:
               additionalProperties: true
   /api/v1/report-schedules/delete:
     post:
-      summary: 删除定时或异常报表任务
+      summary: 删除定时或异常报表任务；需携带与当前 rev 一致的 If-Match
       x-idempotent: true
       parameters:
         - $ref: "#/components/parameters/idempotency"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            example: '"1"'
       responses:
         "200":
           description: 删除成功
         "403":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
           $ref: "#/components/responses/Error"
       requestBody:
         required: true

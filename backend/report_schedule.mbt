@@ -332,7 +332,10 @@ fn report_schedule_save_expected_rev(etag : String, existingRev : Int32) -> Int3
 }
 
 ///|
-fn report_schedule_delete(a : Json, b : Json) -> Json raise {
+/// Deleting a schedule is a destructive write on the same revision as updates:
+/// it requires the caller's `If-Match` revision header and only deletes the row
+/// while it still carries that revision and the ownership check still holds.
+fn report_schedule_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "scheduleId"])
   let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "scheduleId") }
@@ -344,8 +347,19 @@ fn report_schedule_delete(a : Json, b : Json) -> Json raise {
     403,
     "REPORT_SCHEDULE_FORBIDDEN",
   )
-  ignore(db("delete from bridge.report_schedules where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
-  event(s(a, "subject"), id, "report.schedule.delete", details={ "name": s(existing, "name") })
+  let expectedRev = report_write_expected_rev(etag, n(existing, "rev"))
+  let deleted = db(
+    "delete from bridge.report_schedules where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": id, "expectedRev": expectedRev },
+  )
+  if deleted == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
+  event(s(a, "subject"), id, "report.schedule.delete", details={
+    "name": s(existing, "name"),
+  })
   { "deleted": true, "id": id, "scheduleId": id }
 }
 

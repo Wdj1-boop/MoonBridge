@@ -1628,3 +1628,28 @@ test "report template writes guard concurrent state and revision" {
     "REPORT_TEMPLATE_STATE_CONFLICT",
   )
 }
+
+///|
+test "report center deletes and grants require matching If-Match revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_write_expected_rev("", 3))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_write_expected_rev("\"2\"", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_write_expected_rev("3", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(report_write_expected_rev("\"3\"", 3), 3)
+  let predicate = report_revision_guard_predicate()
+  assert_true(predicate.contains("rev=($1::jsonb->>'expectedRev')::int"))
+}

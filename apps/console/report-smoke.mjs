@@ -297,9 +297,14 @@ assertOwnerRows(templateRun, "sales");
 
 // Disabled templates must not be usable through explicit grants or administrator
 // status, and an inactive template must fail closed on every generation path.
-await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", {
+const adminGrantBody = {
   templateId: personal.id, subjectType: "USER", subjectId: "admin", department: sales.department, actions: ["VIEW", "USE"],
-});
+};
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, 412, "REVISION_CHANGED", { "If-Match": `"${edited.rev + 1}"` });
+const grantSaved = (await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, { "If-Match": `"${edited.rev}"` })).data;
+assert.equal(grantSaved.rev, edited.rev + 1, "grant save must advance the template revision");
+assert.ok((grantSaved.grants || []).some(grant => grant.subjectId === "admin"), "saved grant must be listed");
 await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
   id: personal.id, templateId: personal.id, action: "disable", note: "临时停用验证",
 });
@@ -316,6 +321,16 @@ await expectError(admin.token, admin.department, "POST", "reports/save", {
 await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
   id: personal.id, templateId: personal.id, action: "enable", note: "恢复启用",
 });
+// Deleting a grant uses the same template revision guard and bumps rev.
+const enabledTemplate = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}`)).data;
+const adminGrant = (enabledTemplate.grants || []).find(grant => grant.subjectId === "admin");
+assert.ok(adminGrant, "template owner must see saved grants");
+const grantDeleteBody = { templateId: personal.id, grantId: adminGrant.id };
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/delete", grantDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/delete", grantDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${enabledTemplate.rev + 1}"` });
+const grantDeleted = (await expectOk(sales.token, sales.department, "POST", "report-templates/grants/delete", grantDeleteBody, { "If-Match": `"${enabledTemplate.rev}"` })).data;
+assert.equal(grantDeleted.rev, enabledTemplate.rev + 1, "grant delete must advance the template revision");
+assert.equal((grantDeleted.grants || []).some(grant => grant.id === adminGrant.id), false, "deleted grant must not remain");
 
 // Submit personal template for department publication, then review.
 const submitted = (await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
@@ -633,15 +648,19 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     await db.end();
   }
 }
-await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
-await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id });
+const scheduleDeleteBody = { id: schedule.id, scheduleId: schedule.id };
+await expectError(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${schedule.rev + 1}"` });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, { "If-Match": `"${schedule.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id }, { "If-Match": `"${secondSchedule.rev}"` });
 // A template referenced by a schedule or saved report cannot be deleted,
 // because nulling its binding would bypass the template ACTIVE/USE gate.
-await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
-  id: adminPersonal.id, templateId: adminPersonal.id,
-}, 409, "REPORT_TEMPLATE_IN_USE");
-await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: restrictedSchedule.id, scheduleId: restrictedSchedule.id });
-await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: adminPersonal.id, templateId: adminPersonal.id });
+const adminPersonalDeleteBody = { id: adminPersonal.id, templateId: adminPersonal.id };
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${adminPersonal.rev + 1}"` });
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, 409, "REPORT_TEMPLATE_IN_USE", { "If-Match": `"${adminPersonal.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: restrictedSchedule.id, scheduleId: restrictedSchedule.id }, { "If-Match": `"${restrictedSchedule.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, { "If-Match": `"${adminPersonal.rev}"` });
 const refTemplate = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
   id: "", templateId: "", name: "引用保护回归模板", description: "保存报表引用时不得删除",
   ownerType: "PERSONAL", spec: novSpec, changeNote: "引用保护回归",
@@ -652,9 +671,9 @@ const refSaved = (await expectOk(admin.token, admin.department, "POST", "reports
 })).data;
 await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
   id: refTemplate.id, templateId: refTemplate.id,
-}, 409, "REPORT_TEMPLATE_IN_USE");
-await expectOk(admin.token, admin.department, "POST", "reports/delete", { id: refSaved.id, reportId: refSaved.id });
-await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: refTemplate.id, templateId: refTemplate.id });
+}, 409, "REPORT_TEMPLATE_IN_USE", { "If-Match": `"${refTemplate.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "reports/delete", { id: refSaved.id, reportId: refSaved.id }, { "If-Match": `"${refSaved.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: refTemplate.id, templateId: refTemplate.id }, { "If-Match": `"${refTemplate.rev}"` });
 results.schedules = { created: schedule.id, second: secondSchedule.id };
 
 // 12. Database pagination beyond 500 rows and physical retention cleanup.
@@ -681,8 +700,11 @@ if (fs.existsSync(localDbPassword)) {
   } finally { await db.end(); }
 }
 
-// 13. Delete saved report.
-const deleted = (await expectOk(sales.token, sales.department, "POST", "reports/delete", { id: saved.id, reportId: saved.id })).data;
+// 13. Delete saved report with the current If-Match revision.
+const savedDeleteBody = { id: saved.id, reportId: saved.id };
+await expectError(sales.token, sales.department, "POST", "reports/delete", savedDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "reports/delete", savedDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${resaved.rev + 1}"` });
+const deleted = (await expectOk(sales.token, sales.department, "POST", "reports/delete", savedDeleteBody, { "If-Match": `"${resaved.rev}"` })).data;
 assert.equal(deleted.deleted, true);
 
 // 14. Archived templates are terminal and cannot be re-enabled or published.

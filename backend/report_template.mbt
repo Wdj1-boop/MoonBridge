@@ -597,7 +597,10 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
 }
 
 ///|
-fn report_template_delete(a : Json, b : Json) -> Json raise {
+/// Template deletion requires the caller's `If-Match` revision header and runs
+/// under a row lock so a concurrent edit, grant change or new reference cannot
+/// slip between the permission/reference checks and the delete.
+fn report_template_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId"])
   let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
@@ -609,6 +612,7 @@ fn report_template_delete(a : Json, b : Json) -> Json raise {
   if s(existing, "owner_type") == "SYSTEM" {
     check(system_admin(a) || allowed(a, "catalog"), 403, "REPORT_TEMPLATE_FORBIDDEN")
   }
+  let expectedRev = report_write_expected_rev(etag, n(existing, "rev"))
   // A template referenced by saved reports or schedules must not be deleted:
   // their template binding would be nulled out and the template gate bypassed.
   let refs = db(
@@ -616,7 +620,15 @@ fn report_template_delete(a : Json, b : Json) -> Json raise {
     args={ "id": id },
   )
   report_template_delete_guard(n(refs, "schedules"), n(refs, "reports"))
-  ignore(db("delete from bridge.report_templates where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
+  let deleted = db(
+    "delete from bridge.report_templates where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": id, "expectedRev": expectedRev },
+  )
+  if deleted == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
   event(s(a, "subject"), id, "report.template.delete", details={
     "name": s(existing, "name"),
     "ownerType": s(existing, "owner_type"),
@@ -767,17 +779,27 @@ fn report_template_review(a : Json, b : Json) -> Json raise {
 }
 
 ///|
-fn report_template_grant_save(a : Json, b : Json) -> Json raise {
+/// Grant changes participate in the template's optimistic concurrency: the
+/// caller must present the template's current `If-Match` revision, the grant
+/// write and revision bump commit atomically under the template row lock, and
+/// a stale revision fails closed instead of silently replacing another
+/// administrator's grant decision.
+fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "subjectType", "subjectId", "department", "actions"])
   let templateId = required(b, "templateId")
+  let subjectType = s(b, "subjectType")
+  check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
+  let subjectId = required(b, "subjectId", limit=120)
+  let actions = strings(get(b, "actions"))
+  check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
+  for action in actions {
+    check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
+  }
   let row_ = report_template_row(templateId)
   if !report_template_can(row_, a, "PUBLISH") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
-  let subjectType = s(b, "subjectType")
-  check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
-  let subjectId = required(b, "subjectId", limit=120)
   let department = if s(b, "department").is_empty() {
     s(row_, "department")
   } else {
@@ -793,11 +815,7 @@ fn report_template_grant_save(a : Json, b : Json) -> Json raise {
       check(db("select to_jsonb(exists(select 1 from bridge.bindings where department=$1::jsonb->>'department' and subject=$1::jsonb->>'subject' and active))", args={ "department": department, "subject": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
     }
   }
-  let actions = strings(get(b, "actions"))
-  check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
-  for action in actions {
-    check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
-  }
+  let expectedRev = report_write_expected_rev(etag, n(row_, "rev"))
   ignore(db(
     "insert into bridge.report_template_grants(template_id,subject_type,subject_id,department,actions,granted_by) values(($1::jsonb->>'templateId')::uuid,$1::jsonb->>'subjectType',$1::jsonb->>'subjectId',$1::jsonb->>'department',array(select jsonb_array_elements_text($1::jsonb->'actions')),$1::jsonb->>'grantedBy') on conflict(template_id,subject_type,subject_id,department) do update set actions=excluded.actions,granted_by=excluded.granted_by",
     args={
@@ -809,6 +827,15 @@ fn report_template_grant_save(a : Json, b : Json) -> Json raise {
       "grantedBy": s(a, "subject"),
     },
   ))
+  let bumped = db(
+    "update bridge.report_templates set rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": templateId, "expectedRev": expectedRev },
+  )
+  if bumped == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
   event(s(a, "subject"), templateId, "report.template.grant", details={
     "subjectType": subjectType,
     "subjectId": subjectId,
@@ -818,7 +845,7 @@ fn report_template_grant_save(a : Json, b : Json) -> Json raise {
 }
 
 ///|
-fn report_template_grant_delete(a : Json, b : Json) -> Json raise {
+fn report_template_grant_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "grantId"])
   let templateId = required(b, "templateId")
@@ -828,13 +855,29 @@ fn report_template_grant_delete(a : Json, b : Json) -> Json raise {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
   check(valid_uuid(grantId), 404, "REPORT_TEMPLATE_NOT_FOUND")
-  ignore(db(
-    "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid",
+  let expectedRev = report_write_expected_rev(etag, n(row_, "rev"))
+  let removed = db(
+    "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid returning id",
     args={ "id": grantId, "templateId": templateId },
-  ))
-  event(s(a, "subject"), templateId, "report.template.grant.delete", details={ "grantId": grantId })
+  )
+  if removed == @json.null {
+    raise Reject(404, "REPORT_TEMPLATE_NOT_FOUND")
+  }
+  let bumped = db(
+    "update bridge.report_templates set rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": templateId, "expectedRev": expectedRev },
+  )
+  if bumped == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
+  event(s(a, "subject"), templateId, "report.template.grant.delete", details={
+    "grantId": grantId,
+  })
   report_template_view(a, templateId)
 }
+
 ///|
 /// Content of a template under review or in the terminal archived state is
 /// frozen so a reviewer always approves exactly the submitted version and an
@@ -905,4 +948,20 @@ fn report_template_write_conflict_code(
   } else {
     "REPORT_TEMPLATE_STATE_CONFLICT"
   }
+}
+///|
+/// Shared optimistic-concurrency guard for destructive report-center
+/// mutations. Missing headers fail closed with 428 and stale revisions with
+/// 412, matching the update endpoints.
+fn report_write_expected_rev(etag : String, existingRev : Int32) -> Int32 raise {
+  check(etag != "", 428, "IF_MATCH_REQUIRED")
+  check(etag == "\"" + existingRev.to_string() + "\"", 412, "REVISION_CHANGED")
+  existingRev
+}
+
+///|
+/// SQL predicate used by delete and grant-revision writes so the database row
+/// must still carry the caller's observed revision at write time.
+fn report_revision_guard_predicate() -> String {
+  "rev=($1::jsonb->>'expectedRev')::int"
 }

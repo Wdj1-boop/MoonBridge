@@ -1305,7 +1305,10 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
 }
 
 ///|
-fn report_my_delete(a : Json, b : Json) -> Json raise {
+/// Saved-report deletion uses the same `If-Match` revision guard as updates so
+/// a stale editor cannot delete a report that was concurrently renamed or
+/// rebound to a new template snapshot.
+fn report_my_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "reportId"])
   let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
@@ -1317,7 +1320,16 @@ fn report_my_delete(a : Json, b : Json) -> Json raise {
     403,
     "REPORT_NOT_FOUND",
   )
-  ignore(db("delete from bridge.reports where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
+  let expectedRev = report_write_expected_rev(etag, n(existing, "rev"))
+  let deleted = db(
+    "delete from bridge.reports where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": id, "expectedRev": expectedRev },
+  )
+  if deleted == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
   event(s(a, "subject"), id, "report.delete", details={ "name": s(existing, "name") })
   { "deleted": true, "id": id, "reportId": id }
 }

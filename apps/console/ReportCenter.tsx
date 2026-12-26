@@ -768,7 +768,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const deleteTemplate = (template: ReportTemplateSummary) => {
     if (!window.confirm(`确定删除模板“${template.name}”吗？历史报表不受影响；被保存报表或定时任务引用的模板需先解除引用。删除后不可恢复。`)) return;
     void runAction(async () => {
-      await api("report-templates/delete", { id: template.id, templateId: template.id });
+      await api("report-templates/delete", { id: template.id, templateId: template.id }, template.rev);
       if (selectedTemplateId === template.id) setSelectedTemplateId("");
       await loadTemplates();
       await loadCatalog();
@@ -837,7 +837,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const deleteMyReport = (report: ReportSaved) => {
     if (!window.confirm(`确定删除我的报表“${report.name}”吗？`)) return;
     void runAction(async () => {
-      await api("reports/delete", { id: report.id, reportId: report.id });
+      await api("reports/delete", { id: report.id, reportId: report.id }, report.rev);
       await loadMyReports(myPage);
       if (editingReportId === report.id) {
         setEditingReportId("");
@@ -1028,7 +1028,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const deleteSchedule = (schedule: ReportSchedule) => {
     if (!window.confirm(`确定删除任务“${schedule.name}”吗？`)) return;
     void runAction(async () => {
-      await api("report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
+      await api("report-schedules/delete", { id: schedule.id, scheduleId: schedule.id }, schedule.rev);
       await loadHistory(runPage);
       setNotice("任务已删除");
     });
