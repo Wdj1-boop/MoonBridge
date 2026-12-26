@@ -1283,3 +1283,30 @@ test "report row scope fails closed on missing department for department scope" 
     ),
   )
 }
+
+///|
+test "report export list filters effective status before pagination" {
+  // Effective status must mirror the public view: only READY exports past
+  // their expiry become EXPIRED; other statuses are unaffected.
+  assert_eq(report_export_effective_status("READY", false), "READY")
+  assert_eq(report_export_effective_status("READY", true), "EXPIRED")
+  assert_eq(report_export_effective_status("EXPIRED", true), "EXPIRED")
+  assert_eq(report_export_effective_status("FAILED", true), "FAILED")
+  assert_true(report_export_status_filter_matches("READY", false, "READY"))
+  assert_false(report_export_status_filter_matches("READY", true, "READY"))
+  assert_true(report_export_status_filter_matches("READY", true, "EXPIRED"))
+  assert_true(report_export_status_filter_matches("FAILED", true, "FAILED"))
+  assert_false(report_export_status_filter_matches("FAILED", true, "EXPIRED"))
+  assert_true(report_export_status_filter_matches("FAILED", true, ""))
+  // List filtering and total counting share one SQL predicate over the same
+  // computed effective status, so expired READY rows are excluded from READY
+  // pages and totals instead of being post-filtered after pagination.
+  let predicate = report_export_list_status_predicate()
+  assert_true(
+    predicate.contains(
+      "case when file_status='READY' and (expires_at is null or expires_at<=now()) then 'EXPIRED' else file_status end",
+    ),
+  )
+  assert_true(predicate.contains("($1::jsonb->>'status'='' or ("))
+  assert_true(predicate.contains(")=$1::jsonb->>'status')"))
+}
