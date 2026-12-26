@@ -1532,3 +1532,49 @@ test "report metrics unread notifications are scoped to the caller binding" {
   assert_true(predicate.contains("department=$1::jsonb->>'department'"))
   assert_true(predicate.contains("status='UNREAD'"))
 }
+
+///|
+test "report run cancel and job sync cannot overwrite terminal states" {
+  for state in ["QUEUED", "RUNNING", "DRAFT", "VALIDATING"] {
+    assert_true(report_run_cancelable_state(state))
+  }
+  for state in [
+    "COMPLETED", "PARTIAL", "CANCELLED", "FAILED", "PERMISSION_DENIED",
+    "EXPIRED", "NEEDS_INPUT",
+  ] {
+    assert_false(report_run_cancelable_state(state))
+  }
+  let cancelSql = report_run_cancel_sql()
+  assert_true(cancelSql.contains(report_run_cancelable_sql_predicate()))
+  assert_true(cancelSql.contains("returning to_jsonb(id)"))
+  let syncSql = report_run_job_sync_sql()
+  assert_true(syncSql.contains(report_run_active_sql_predicate()))
+  assert_true(syncSql.contains("returning to_jsonb(id)"))
+  assert_false(syncSql.contains("state in ('QUEUED','RUNNING','DRAFT','VALIDATING')"))
+}
+
+///|
+test "legacy export download fails closed when source dataset is missing" {
+  let context : Json = {
+    "allowedFields": ["orderId"],
+    "metrics": [],
+    "dimensions": [],
+  }
+  assert_false(report_export_legacy_columns_within_context(@json.null, context))
+  let dataset : Json = {
+    "schema": [{ "key": "orderId" }],
+    "rows": [{ "orderId": "O1" }],
+  }
+  assert_true(report_export_legacy_columns_within_context(dataset, context))
+  let leaked : Json = {
+    "schema": [{ "key": "orderId" }, { "key": "customerPhone" }],
+    "rows": [{ "orderId": "O1" }],
+  }
+  assert_false(report_export_legacy_columns_within_context(leaked, context))
+  let leakedRows : Json = {
+    "schema": [{ "key": "orderId" }],
+    "rows": [{ "orderId": "O1", "customerPhone": "x" }],
+  }
+  assert_false(report_export_legacy_columns_within_context(leakedRows, context))
+  assert_false(report_export_legacy_columns_within_context(dataset, @json.null))
+}

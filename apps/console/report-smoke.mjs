@@ -141,6 +141,12 @@ assert.equal(Number(novRun.result.kpi.posted_gross_profit.value), 650);
 assertOwnerRows(novRun, "sales");
 results.preview = { runId: novRun.runId, orderCount: 2, grossProfit: 650 };
 
+// 3.1 Cancelling a completed run must not overwrite its terminal state.
+await expectError(sales.token, sales.department, "POST", "reports/runs/" + novRun.runId + "/cancel", {}, 409, "REPORT_RUN_STATE_CONFLICT");
+const afterCancel = (await expectOk(sales.token, sales.department, "GET", "reports/runs/" + novRun.runId)).data;
+assert.equal(afterCancel.state, "COMPLETED", "terminal report runs must not be overwritten by a late cancel");
+assert.ok((afterCancel.dataset.rows || []).length >= 1);
+
 // 4. Sales cannot widen data scope to the department.
 const widened = JSON.parse(JSON.stringify(novSpec));
 widened.dataScope = { type: "CURRENT_DEPARTMENT" };

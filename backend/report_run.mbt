@@ -50,6 +50,38 @@ fn report_run_current_state(runId : String) -> String raise {
 }
 
 ///|
+/// States an explicit user/admin cancellation may transition. `DRAFT` and
+/// `VALIDATING` are included for older queued runs; terminal states must never
+/// be rewritten by a late cancel request.
+fn report_run_cancelable_state(state : String) -> Bool {
+  state == "QUEUED" || state == "RUNNING" || state == "DRAFT" || state == "VALIDATING"
+}
+
+///|
+fn report_run_cancelable_sql_predicate() -> String {
+  "state in ('QUEUED','RUNNING','DRAFT','VALIDATING')"
+}
+
+///|
+/// Conditional cancel statement. The active-state predicate is the
+/// cross-process guard (the row lookup is not held in a transaction);
+/// `returning to_jsonb(id)` lets the caller distinguish a matched run from a
+/// run that reached a terminal state concurrently.
+fn report_run_cancel_sql() -> String {
+  "update bridge.report_runs set state='CANCELLED',error_code='REPORT_CANCELLED',error_message='报表生成已取消',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+  report_run_cancelable_sql_predicate() + " returning to_jsonb(id)"
+}
+
+///|
+/// Job-state sync on the run detail read path. A terminal run must not be
+/// downgraded to CANCELLED/FAILED by a stale job row observed after another
+/// process already completed it.
+fn report_run_job_sync_sql() -> String {
+  "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=coalesce(nullif(error_message,''),$1::jsonb->>'message'),completed_at=coalesce(completed_at,now()),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+  report_run_active_sql_predicate() + " returning to_jsonb(id)"
+}
+
+///|
 fn report_dataset_row(runId : String) -> Json raise {
   db(
     "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
@@ -703,16 +735,20 @@ fn report_run_view(a : Json, id : String) -> Json raise {
         } else {
           "REPORT_EXECUTION_FAILED"
         }
-        ignore(db(
-          "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=coalesce(nullif(error_message,''),$1::jsonb->>'message'),completed_at=coalesce(completed_at,now()),updated_at=now() where id=($1::jsonb->>'id')::uuid",
-          args={
-            "id": id,
-            "state": nextState,
-            "code": errorCode,
-            "message": report_error_message_for(errorCode),
-          },
-        ))
-        state = nextState
+        let synced = db(report_run_job_sync_sql(), args={
+          "id": id,
+          "state": nextState,
+          "code": errorCode,
+          "message": report_error_message_for(errorCode),
+        })
+        if synced != @json.null {
+          state = nextState
+        } else {
+          let latest = report_run_current_state(id) catch { _ => state }
+          if !latest.is_empty() {
+            state = latest
+          }
+        }
       }
     }
   }
@@ -1011,14 +1047,14 @@ fn report_run_cancel(a : Json, b : Json, routeId~ : String = "") -> Json raise {
     "REPORT_RUN_FORBIDDEN",
   )
   check(
-    ["QUEUED", "RUNNING", "DRAFT", "VALIDATING"].contains(s(run_, "state")),
+    report_run_cancelable_state(s(run_, "state")),
     409,
     "REPORT_RUN_STATE_CONFLICT",
   )
-  ignore(db(
-    "update bridge.report_runs set state='CANCELLED',error_code='REPORT_CANCELLED',error_message='报表生成已取消',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
-    args={ "id": id },
-  ))
+  let cancelled = db(report_run_cancel_sql(), args={ "id": id })
+  if cancelled == @json.null {
+    raise Reject(409, "REPORT_RUN_STATE_CONFLICT")
+  }
   if !s(run_, "job_id").is_empty() {
     ignore(db(
       "update bridge.resources set state='CANCELLED',rev=rev+1,updated=clock_timestamp() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')",
