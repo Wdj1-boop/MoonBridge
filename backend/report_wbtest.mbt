@@ -1822,3 +1822,33 @@ test "report comparisons on year dimensions only support year over year" {
   assert_false(flag(mom, "available"))
   assert_true(s(mom, "reason").contains("月份维度"))
 }
+///|
+test "report schedule template binding preserves existing binding and rejects conflicts" {
+  // New schedules may be unbound or bind an explicit template, and a schedule
+  // created from a saved report inherits the saved report's binding.
+  assert_eq(report_schedule_template_binding("", "", ""), "")
+  assert_eq(report_schedule_template_binding("tpl-a", "", ""), "tpl-a")
+  assert_eq(report_schedule_template_binding("", "", "tpl-a"), "tpl-a")
+  assert_eq(report_schedule_template_binding("tpl-a", "", "tpl-a"), "tpl-a")
+  // Editing a bound schedule without templateId/reportId keeps the binding.
+  assert_eq(report_schedule_template_binding("", "tpl-a", ""), "tpl-a")
+  assert_eq(report_schedule_template_binding("tpl-a", "tpl-a", ""), "tpl-a")
+  // Omitting templateId while keeping the same saved report still inherits.
+  assert_eq(report_schedule_template_binding("", "tpl-a", "tpl-a"), "tpl-a")
+  // A bound schedule cannot be silently unbound or switched to another
+  // template, and a conflicting saved report binding fails closed too.
+  let conflicts = [
+    ("tpl-b", "tpl-a", ""),
+    ("tpl-b", "tpl-a", "tpl-a"),
+    ("", "tpl-a", "tpl-b"),
+    ("tpl-b", "", "tpl-a"),
+  ]
+  for (explicit, existing, savedReport) in conflicts {
+    assert_eq(
+      report_test_error_code(() =>
+        ignore(report_schedule_template_binding(explicit, existing, savedReport))
+      ),
+      "REPORT_TEMPLATE_MISMATCH",
+    )
+  }
+}

@@ -542,7 +542,7 @@ const scheduleUpdateBody = {
   name: "继承保存报表模板绑定的定时任务（已更新）",
   kind: "SCHEDULE",
   templateId: "",
-  reportId: adminSaved.id,
+  reportId: "",
   spec: novSpec,
   recipients: ["admin"],
   cadence: "DAILY",
@@ -555,6 +555,14 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
 await expectError(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, 412, "REVISION_CHANGED", { "If-Match": `"${inheritedSchedule.rev + 1}"` });
 const updatedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, { "If-Match": `"${inheritedSchedule.rev}"` })).data;
 assert.equal(updatedSchedule.rev, inheritedSchedule.rev + 1);
+assert.equal(updatedSchedule.templateId, systemTemplate.id);
+assert.equal(updatedSchedule.templateVersion, systemTemplate.version);
+assert.equal(updatedSchedule.templateName, systemTemplate.name);
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  ...scheduleUpdateBody,
+  templateId: adminPersonal.id,
+  reportId: "",
+}, 422, "REPORT_TEMPLATE_MISMATCH", { "If-Match": `"${updatedSchedule.rev}"` });
 const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
 assert.ok(schedules.items.some(item => item.id === schedule.id));
 assert.ok(schedules.items.some(item => item.id === secondSchedule.id));

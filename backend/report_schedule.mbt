@@ -170,6 +170,26 @@ fn report_schedule_list(a : Json, query : String) -> Json raise {
 }
 
 ///|
+/// Resolves the template a schedule write binds to. A schedule edit keeps its
+/// frozen template binding, and a schedule linked to a saved report also
+/// inherits that report's binding. An omitted `templateId` inherits; a
+/// conflicting explicit template or a saved report whose binding conflicts with
+/// the existing schedule fails closed so neither path can silently drop the
+/// template ACTIVE/USE gate on re-save.
+fn report_schedule_template_binding(
+  explicitTemplateId : String,
+  existingTemplateId : String,
+  savedReportTemplateId : String,
+) -> String raise {
+  let inherited = if savedReportTemplateId.is_empty() {
+    existingTemplateId
+  } else {
+    report_saved_template_binding(savedReportTemplateId, existingTemplateId)
+  }
+  report_saved_template_binding(explicitTemplateId, inherited)
+}
+
+///|
 fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, [
@@ -196,6 +216,19 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     check(!recipient.is_empty() && recipient.length() <= 120 &&
       control_free(recipient), 422, "REPORT_SPEC_INVALID")
   }
+  let mut existing : Json = @json.null
+  let mut existingTemplateId = ""
+  if !rawId.is_empty() {
+    check(valid_uuid(rawId), 404, "REPORT_SCHEDULE_NOT_FOUND")
+    existing = report_schedule_row(rawId)
+    check(
+      s(existing, "department") == s(a, "department") &&
+      (s(existing, "owner") == s(a, "subject") || report_schedule_can_manage(a)),
+      403,
+      "REPORT_SCHEDULE_FORBIDDEN",
+    )
+    existingTemplateId = s(existing, "template_id")
+  }
   let reportId = s(b, "reportId")
   let mut spec = get(b, "spec")
   let mut saved : Json = @json.null
@@ -212,9 +245,14 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     s(saved, "template_id")
   }
   // A schedule created from a saved report inherits that report's template
-  // binding; naming a different template is rejected so the schedule cannot
-  // attribute its frozen spec to an unrelated template.
-  let templateId = report_saved_template_binding(s(b, "templateId"), savedTemplateId)
+  // binding; edits keep the schedule's frozen binding, and naming a different
+  // template is rejected so a schedule can never silently unbind or attribute
+  // its frozen spec to an unrelated template.
+  let templateId = report_schedule_template_binding(
+    s(b, "templateId"),
+    existingTemplateId,
+    savedTemplateId,
+  )
   let mut templateVersion : Int32 = 0
   let mut templateName = ""
   if !templateId.is_empty() {
@@ -280,13 +318,6 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     })
     return report_schedule_public(created)
   }
-  let existing = report_schedule_row(rawId)
-  check(
-    s(existing, "department") == s(a, "department") &&
-    (s(existing, "owner") == s(a, "subject") || report_schedule_can_manage(a)),
-    403,
-    "REPORT_SCHEDULE_FORBIDDEN",
-  )
   let expectedRev = report_schedule_save_expected_rev(etag, n(existing, "rev"))
   let updated = db(
     "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then to_timestamp(($1::jsonb->>'nextRunAt')::double precision) else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and rev=($1::jsonb->>'expectedRev')::int returning to_jsonb(report_schedules)",
