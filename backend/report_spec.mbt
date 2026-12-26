@@ -262,6 +262,12 @@ fn report_format_number(value : Double, decimals : Int32) -> String {
 
 ///|
 fn report_metric_value(row : Json, metric : Json) -> Double {
+  let aggregation = s(metric, "aggregation")
+  // COUNT/DISTINCT_COUNT metrics contribute one per qualifying row; the
+  // field value itself is never added or parsed as a number.
+  if aggregation == "COUNT" || aggregation == "DISTINCT_COUNT" {
+    return 1.0
+  }
   let expression = get(metric, "expression")
   if expression is Object(_) {
     let left = report_json_double(get(row, s(expression, "left")))
