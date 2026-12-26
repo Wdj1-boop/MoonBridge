@@ -1163,3 +1163,123 @@ test "report schedule next run aligns to business calendar and configured time" 
     wednesdayEightLocal + 2L * 3600L + 31L * 86400L,
   )
 }
+
+///|
+test "report row scope fails closed on missing department for department scope" {
+  let actor : Json = { "subject": "sales", "department": "sales-east" }
+  let capability : Json = {
+    "ownerField": "ownerId",
+    "allowedDataScopes": ["CURRENT_USER", "CURRENT_DEPARTMENT"],
+  }
+  let entity : Json = { "code": "order" }
+  let departmentScope : Json = {
+    "type": "CURRENT_DEPARTMENT",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "CURRENT_DEPARTMENT",
+    "permittedSubjects": [],
+  }
+  // The implicit default `department` field must be present and match the
+  // current department; missing, null or empty values are rejected instead of
+  // being treated as in-scope rows.
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "amount": 100 },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "" },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": @json.null },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_true(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "sales-east" },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "finance-only" },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  // An explicitly configured department field also fails closed when absent.
+  let explicitCapability = join(capability, { "departmentField": "deptCode" })
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "sales-east" },
+      actor,
+      departmentScope,
+      explicitCapability,
+      entity,
+    ),
+  )
+  assert_true(
+    report_row_in_scope(
+      { "ownerId": "sales", "deptCode": "sales-east" },
+      actor,
+      departmentScope,
+      explicitCapability,
+      entity,
+    ),
+  )
+  // Owner-scoped policies still require a matching owner and never fall open.
+  let userScope : Json = {
+    "type": "CURRENT_USER",
+    "department": "sales-east",
+    "subjectId": "sales",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales"],
+  }
+  assert_true(
+    report_row_in_scope(
+      { "ownerId": "sales" },
+      actor,
+      userScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "other" },
+      actor,
+      userScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "department": "sales-east" },
+      actor,
+      userScope,
+      capability,
+      entity,
+    ),
+  )
+}
