@@ -64,6 +64,45 @@ fn report_schedule_template_skip_reason(template : Json) -> String {
 }
 
 ///|
+/// Per-recipient template gate used by scheduled runs. A schedule may have
+/// been created by a manager who can use the template, but every recipient
+/// must still be able to USE the same ACTIVE template under their own identity
+/// and template grants before a run is queued or a notification is created.
+fn report_schedule_template_recipient_skip_reason_with_grants(
+  template : Json,
+  actor : Json,
+  grants : Array[String],
+) -> String {
+  if template == @json.null {
+    "TEMPLATE_MISSING"
+  } else if s(template, "status") != "ACTIVE" {
+    "TEMPLATE_INACTIVE"
+  } else if !report_template_decision(template, actor, "USE", grants) {
+    "TEMPLATE_FORBIDDEN"
+  } else {
+    ""
+  }
+}
+
+///|
+fn report_schedule_template_recipient_skip_reason(
+  template : Json,
+  actor : Json,
+) -> String raise {
+  if template == @json.null {
+    return "TEMPLATE_MISSING"
+  }
+  if s(template, "status") != "ACTIVE" {
+    return "TEMPLATE_INACTIVE"
+  }
+  report_schedule_template_recipient_skip_reason_with_grants(
+    template,
+    actor,
+    report_template_grants_actions(s(template, "id"), actor),
+  )
+}
+
+///|
 /// A schedule freezes the template version/name it was saved against together
 /// with its spec snapshot. Runs reuse that stored metadata even after the
 /// template changes, so a historical run never pairs an old spec snapshot with
@@ -299,11 +338,13 @@ fn report_scheduler_tick() -> Unit raise {
     let mut templateName = s(schedule, "template_name")
     let mut templateVersion = n(schedule, "template_version")
     let mut templateSkip = ""
+    let mut templateRow : Json = @json.null
     if !templateId.is_empty() {
       let template = db(
         "select to_jsonb(t) from bridge.report_templates t where t.id=($1::jsonb->>'id')::uuid",
         args={ "id": templateId },
       )
+      templateRow = template
       templateSkip = report_schedule_template_skip_reason(template)
       if templateSkip.is_empty() {
         let (version, name_) = report_schedule_run_template_meta(
@@ -341,6 +382,20 @@ fn report_scheduler_tick() -> Unit raise {
           "reason": "UNSUBSCRIBED",
         })
         continue
+      }
+      if !templateId.is_empty() {
+        let recipientSkip = report_schedule_template_recipient_skip_reason(
+          templateRow,
+          bound,
+        )
+        if !recipientSkip.is_empty() {
+          event("worker", scheduleId, "report.schedule.skipped", details={
+            "recipient": recipient,
+            "reason": recipientSkip,
+            "templateId": templateId,
+          })
+          continue
+        }
       }
       try {
         let runResult = report_queue_run(

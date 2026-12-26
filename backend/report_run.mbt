@@ -100,6 +100,26 @@ fn report_check_run_access(a : Json, run : Json) -> Json raise {
 }
 
 ///|
+/// Re-check the bound template at execution time: a queued run must not keep
+/// generating after its template is disabled/archived or the recipient loses
+/// template USE permission. Runs without a template skip this gate.
+fn report_run_template_usable(a : Json, run : Json) -> Unit raise {
+  let templateId = s(run, "template_id")
+  if templateId.is_empty() {
+    return
+  }
+  check(valid_uuid(templateId), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  let template = db(
+    "select to_jsonb(t) from bridge.report_templates t where t.id=($1::jsonb->>'id')::uuid",
+    args={ "id": templateId },
+  )
+  if template == @json.null {
+    raise Reject(409, "REPORT_TEMPLATE_INACTIVE")
+  }
+  report_template_require_usable(template, a)
+}
+
+///|
 fn report_run_summary(row_ : Json) -> Json {
   {
     "id": s(row_, "id"),
@@ -222,14 +242,6 @@ fn report_terminal_run(
 }
 
 ///|
-/// Enforce the template lifecycle gate at the single run-creation boundary so
-/// no caller (including scheduled jobs and future paths) can generate a run
-/// from a pending, disabled or archived template.
-fn report_require_active_template(template : Json) -> Unit raise {
-  check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
-}
-
-///|
 fn report_queue_run(
   a : Json,
   spec : Json,
@@ -243,7 +255,7 @@ fn report_queue_run(
 ) -> Json raise {
   if !template_id.is_empty() {
     check(valid_uuid(template_id), 404, "REPORT_TEMPLATE_NOT_FOUND")
-    report_require_active_template(report_template_view_row(template_id))
+    report_template_require_usable(report_template_view_row(template_id), a)
   }
   if !report_id.is_empty() {
     ignore(report_saved_report_row(a, report_id))
@@ -331,6 +343,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_SOURCE_UNAVAILABLE" => "来源 Agent 暂时无法返回数据，请稍后重试。"
     "REPORT_SCHEDULE_DENIED" => "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力。"
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
+    "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
     _ => "报表生成未成功，请稍后重试或联系部门负责人。"
   }
@@ -1290,6 +1303,7 @@ async fn execute_report_run_job(r : Json) -> Json {
     args={ "id": runId },
   ))
   let context = try {
+    report_run_template_usable(a, run_)
     report_check_run_access(a, run_)
   } catch {
     Reject(_, code) => {

@@ -509,18 +509,6 @@ test "report schedule template gate stops inactive and missing templates" {
   assert_eq(report_schedule_template_skip_reason({ "status": "PENDING_REVIEW" }), "TEMPLATE_INACTIVE")
   assert_eq(report_schedule_template_skip_reason(@json.null), "TEMPLATE_MISSING")
   assert_eq(
-    report_test_error_code(() => report_require_active_template({ "status": "ACTIVE" })),
-    "OK",
-  )
-  assert_eq(
-    report_test_error_code(() => report_require_active_template({ "status": "DISABLED" })),
-    "REPORT_TEMPLATE_INACTIVE",
-  )
-  assert_eq(
-    report_test_error_code(() => report_require_active_template({ "status": "ARCHIVED" })),
-    "REPORT_TEMPLATE_INACTIVE",
-  )
-  assert_eq(
     report_error_message_for("REPORT_TEMPLATE_INACTIVE"),
     "该报表模板已停用或归档，无法继续生成。",
   )
@@ -719,4 +707,116 @@ test "report saved report refresh keeps template metadata snapshot" {
   )
   assert_eq(noTemplateVersion, 3)
   assert_eq(noTemplateName, "frozen")
+}
+///|
+test "report schedule recipient template gate enforces USE and ACTIVE" {
+  let operator : Json = {
+    "client": "console",
+    "subject": "operator",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let system : Json = {
+    "owner_type": "SYSTEM",
+    "owner_id": "system",
+    "created_by": "admin",
+    "department": "",
+    "status": "ACTIVE",
+  }
+  let adminPersonal : Json = {
+    "owner_type": "PERSONAL",
+    "owner_id": "admin",
+    "created_by": "admin",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  let departmentTemplate : Json = {
+    "owner_type": "DEPARTMENT",
+    "owner_id": "sales-east",
+    "created_by": "admin",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      system,
+      operator,
+      [],
+    ),
+    "TEMPLATE_FORBIDDEN",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      system,
+      operator,
+      ["USE"],
+    ),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(system, admin, []),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      adminPersonal,
+      operator,
+      [],
+    ),
+    "TEMPLATE_FORBIDDEN",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      adminPersonal,
+      admin,
+      [],
+    ),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      departmentTemplate,
+      operator,
+      [],
+    ),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      {
+        "owner_type": "SYSTEM",
+        "owner_id": "system",
+        "created_by": "admin",
+        "department": "",
+        "status": "DISABLED",
+      },
+      operator,
+      ["USE"],
+    ),
+    "TEMPLATE_INACTIVE",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      @json.null,
+      operator,
+      ["USE"],
+    ),
+    "TEMPLATE_MISSING",
+  )
+  assert_eq(
+    report_error_message_for("REPORT_TEMPLATE_FORBIDDEN"),
+    "当前账号无权使用该报表模板，请联系部门负责人确认授权。",
+  )
 }

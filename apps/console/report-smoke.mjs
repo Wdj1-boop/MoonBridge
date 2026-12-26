@@ -395,6 +395,16 @@ assert.ok(unavailableRun.errorMessage.includes("Agent") || unavailableRun.errorM
 results.history = { runs: runList.total, exports: exportList.total, unavailableState: unavailableRun.state };
 
 // 11. Admin scheduled / anomaly task API lifecycle, batching and notifications.
+// A personal template owned by admin is not usable by another department member.
+const adminPersonal = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
+  id: "", templateId: "", name: "管理员个人模板（定时权限门禁）", description: "仅拥有者可用",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "模板权限回归",
+})).data;
+assert.ok(adminPersonal.id);
+await expectError(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: adminPersonal.id, reportId: "", spec: null, question: "", filters: null,
+  metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",
@@ -417,6 +427,12 @@ const secondSchedule = (await expectOk(admin.token, admin.department, "POST", "r
   recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 })).data;
 assert.ok(secondSchedule.id);
+const restrictedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "无模板授权接收人定时任务", kind: "SCHEDULE",
+  templateId: adminPersonal.id, reportId: "", spec: novSpec,
+  recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+})).data;
+assert.ok(restrictedSchedule.id);
 const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
 assert.ok(schedules.items.some(item => item.id === schedule.id));
 assert.ok(schedules.items.some(item => item.id === secondSchedule.id));
@@ -432,7 +448,7 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
   });
   await db.connect();
   try {
-    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id in ($1,$2)", [schedule.id, secondSchedule.id]);
+    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id in ($1,$2,$3)", [schedule.id, secondSchedule.id, restrictedSchedule.id]);
     let scheduledRun, secondScheduledRun, adminScheduledRun;
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
@@ -454,6 +470,16 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     assert.equal(Number(completed.result.kpi.order_count.value), 2);
     assertOwnerRows(completed, "sales");
     await waitRun(sales, secondScheduledRun.runId);
+    let restrictedSkip;
+    for (let i = 0; i < 40 && !restrictedSkip; i++) {
+      const events = await db.query("select details from bridge.events where action='report.schedule.skipped' and details->>'scheduleId'=$1 and details->>'reason'='TEMPLATE_FORBIDDEN' order by seq desc limit 1", [restrictedSchedule.id]);
+      restrictedSkip = events.rows[0]?.details;
+      if (!restrictedSkip) await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    assert.ok(restrictedSkip, "scheduled recipient without template USE permission must be skipped");
+    assert.equal(restrictedSkip.recipient, "sales");
+    const restrictedRecipientRuns = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50")).data.items || [];
+    assert.equal(restrictedRecipientRuns.some(item => item.scheduleId === restrictedSchedule.id), false, "unauthorized recipient must not receive a run from a restricted template");
     let anomaly;
     for (let i = 0; i < 20 && !anomaly; i++) {
       const events = await db.query("select details from bridge.events where action='report.anomaly.detected' and details->>'scheduleId'=$1 order by seq desc limit 1", [schedule.id]);
@@ -499,6 +525,8 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
 }
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: restrictedSchedule.id, scheduleId: restrictedSchedule.id });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: adminPersonal.id, templateId: adminPersonal.id });
 results.schedules = { created: schedule.id, second: secondSchedule.id };
 
 // 12. Database pagination beyond 500 rows and physical retention cleanup.
