@@ -966,6 +966,7 @@ DRAFT
 ### 18.3 数据正确性验收
 
 - 报表数值与来源 Agent 返回结果一致。
+- 报表运行对比（`GET /api/v1/reports/runs/{id}/compare`）中，基准运行缺失指标、当前运行缺失指标或任一侧指标值非数值时，该指标必须标记为不可用（`available:false` 与 `BASE_METRIC_MISSING`/`BASE_METRIC_INVALID`/`CURRENT_METRIC_MISSING`），基准值、变化值与变化率按空值返回，不得以 0 代替缺失基准参与计算。
 - 指标显示单位、币种和统计口径。
 - 同一模板在不同权限用户下返回各自权限内结果。
 - 历史 ReportRun 不受模板后续修改影响。

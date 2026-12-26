@@ -1420,6 +1420,121 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
 }
 
 ///|
+/// Extracts a numeric KPI value from a metric entry. Missing entries, null
+/// values and non-numeric values return None so a comparison never treats a
+/// failed or absent metric as a real zero.
+fn report_compare_metric_value(item : Json) -> Double? {
+  if item is Object(_) {
+    match get(item, "value") {
+      Number(x, ..) => Some(x)
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
+///|
+/// Builds the metric comparison table from the current and base KPI maps.
+/// Metrics present in only one run, or whose value is not numeric, are marked
+/// unavailable with a stable reason instead of silently defaulting to zero.
+fn report_compare_metrics(currentKpi : Json, baseKpi : Json) -> Array[Json] {
+  let metrics : Array[Json] = []
+  let currentMap : Map[String, Json] = if currentKpi is Object(_) {
+    obj(currentKpi)
+  } else {
+    Map([])
+  }
+  let baseMap : Map[String, Json] = if baseKpi is Object(_) {
+    obj(baseKpi)
+  } else {
+    Map([])
+  }
+  let seen : Map[String, Bool] = Map([])
+  for code, currentItem in currentMap {
+    seen[code] = true
+    let baseItem = match baseMap.get(code) {
+      Some(item) => item
+      None => @json.null
+    }
+    let cvOpt = report_compare_metric_value(currentItem)
+    let bvOpt = report_compare_metric_value(baseItem)
+    let available = match (cvOpt, bvOpt) {
+      (Some(_), Some(_)) => true
+      _ => false
+    }
+    let reason = if available {
+      ""
+    } else {
+      match cvOpt {
+        None => "CURRENT_METRIC_MISSING"
+        Some(_) =>
+          if baseItem is Object(_) {
+            "BASE_METRIC_INVALID"
+          } else {
+            "BASE_METRIC_MISSING"
+          }
+      }
+    }
+    let baseJson = match bvOpt {
+      Some(value) => @json.to_json(value)
+      None => @json.null
+    }
+    let currentJson = match cvOpt {
+      Some(value) => @json.to_json(value)
+      None => @json.null
+    }
+    let deltaJson : Json = match (cvOpt, bvOpt) {
+      (Some(cv), Some(bv)) => @json.to_json(cv - bv)
+      _ => @json.null
+    }
+    let pct = match (cvOpt, bvOpt) {
+      (Some(cv), Some(bv)) =>
+        if bv == 0.0 {
+          ""
+        } else {
+          report_format_number((cv - bv) / bv * 100.0, 2) + "%"
+        }
+      _ => ""
+    }
+    metrics.push({
+      "code": code,
+      "label": s(currentItem, "label"),
+      "unit": s(currentItem, "unit"),
+      "currency": s(currentItem, "currency"),
+      "available": Json::boolean(available),
+      "reason": reason,
+      "base": baseJson,
+      "current": currentJson,
+      "delta": deltaJson,
+      "deltaPercent": pct,
+    })
+  }
+  for code, baseItem in baseMap {
+    if !seen.contains(code) {
+      let bvOpt = report_compare_metric_value(baseItem)
+      let baseJson = match bvOpt {
+        Some(value) => @json.to_json(value)
+        None => @json.null
+      }
+      metrics.push({
+        "code": code,
+        "label": s(baseItem, "label"),
+        "unit": s(baseItem, "unit"),
+        "currency": s(baseItem, "currency"),
+        "available": Json::boolean(false),
+        "reason": "CURRENT_METRIC_MISSING",
+        "base": baseJson,
+        "current": @json.null,
+        "delta": @json.null,
+        "deltaPercent": "",
+      })
+    }
+  }
+  metrics
+}
+
+///|
 fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   console_only(a)
   let current = report_run_view_row(id)
@@ -1443,28 +1558,7 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   }
   let currentKpi = get(get(currentDataset, "unit_metadata"), "kpi")
   let baseKpi = get(get(baseDataset, "unit_metadata"), "kpi")
-  let metrics : Array[Json] = []
-  for code, currentItem in obj(currentKpi) {
-    let baseItem = get(baseKpi, code)
-    let cv = report_json_double(get(currentItem, "value"))
-    let bv = report_json_double(get(baseItem, "value"))
-    let delta = cv - bv
-    let pct = if bv == 0.0 {
-      ""
-    } else {
-      report_format_number(delta / bv * 100.0, 2) + "%"
-    }
-    metrics.push({
-      "code": code,
-      "label": s(currentItem, "label"),
-      "unit": s(currentItem, "unit"),
-      "currency": s(currentItem, "currency"),
-      "base": @json.to_json(bv),
-      "current": @json.to_json(cv),
-      "delta": @json.to_json(delta),
-      "deltaPercent": pct,
-    })
-  }
+  let metrics = report_compare_metrics(currentKpi, baseKpi)
   {
     "baseRunId": baseId,
     "currentRunId": id,

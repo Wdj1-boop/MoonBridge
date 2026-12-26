@@ -2044,3 +2044,75 @@ test "report assistant rechecks identity and authorization epoch after model pla
     ),
   )
 }
+///|
+fn report_test_compare_metric(items : Array[Json], code : String) -> Json {
+  for item in items {
+    if s(item, "code") == code {
+      return item
+    }
+  }
+  @json.null
+}
+
+///|
+test "report run compare marks missing or invalid metrics unavailable" {
+  let currentKpi : Json = {
+    "order_count": {
+      "label": "订单量", "unit": "笔", "currency": "", "value": 30,
+    },
+    "order_amount": {
+      "label": "订单金额", "unit": "元", "currency": "CNY", "value": 300,
+    },
+    "zero_metric": {
+      "label": "零值", "unit": "笔", "currency": "", "value": 0,
+    },
+    "bad_metric": {
+      "label": "畸形指标", "unit": "笔", "currency": "", "value": 5,
+    },
+  }
+  let baseKpi : Json = {
+    "order_count": {
+      "label": "订单量", "unit": "笔", "currency": "", "value": 20,
+    },
+    "zero_metric": {
+      "label": "零值", "unit": "笔", "currency": "", "value": 0,
+    },
+    "bad_metric": {
+      "label": "畸形指标", "unit": "笔", "currency": "", "value": "oops",
+    },
+    "removed_metric": {
+      "label": "旧指标", "unit": "元", "currency": "CNY", "value": 50,
+    },
+  }
+  let metrics = report_compare_metrics(currentKpi, baseKpi)
+  assert_eq(metrics.length(), 5)
+  let count = report_test_compare_metric(metrics, "order_count")
+  assert_true(flag(count, "available"))
+  assert_eq(s(count, "reason"), "")
+  assert_eq(report_json_double(get(count, "base")), 20.0)
+  assert_eq(report_json_double(get(count, "current")), 30.0)
+  assert_eq(report_json_double(get(count, "delta")), 10.0)
+  assert_eq(s(count, "deltaPercent"), "50.00%")
+  let zero = report_test_compare_metric(metrics, "zero_metric")
+  assert_true(flag(zero, "available"))
+  assert_eq(report_json_double(get(zero, "delta")), 0.0)
+  assert_eq(s(zero, "deltaPercent"), "")
+  let missingBase = report_test_compare_metric(metrics, "order_amount")
+  assert_false(flag(missingBase, "available"))
+  assert_eq(s(missingBase, "reason"), "BASE_METRIC_MISSING")
+  assert_true(get(missingBase, "base") == @json.null)
+  assert_eq(report_json_double(get(missingBase, "current")), 300.0)
+  assert_true(get(missingBase, "delta") == @json.null)
+  assert_eq(s(missingBase, "deltaPercent"), "")
+  let invalidBase = report_test_compare_metric(metrics, "bad_metric")
+  assert_false(flag(invalidBase, "available"))
+  assert_eq(s(invalidBase, "reason"), "BASE_METRIC_INVALID")
+  assert_true(get(invalidBase, "base") == @json.null)
+  assert_true(get(invalidBase, "delta") == @json.null)
+  let removed = report_test_compare_metric(metrics, "removed_metric")
+  assert_false(flag(removed, "available"))
+  assert_eq(s(removed, "reason"), "CURRENT_METRIC_MISSING")
+  assert_eq(report_json_double(get(removed, "base")), 50.0)
+  assert_true(get(removed, "current") == @json.null)
+  assert_true(get(removed, "delta") == @json.null)
+}

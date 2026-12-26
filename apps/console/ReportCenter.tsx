@@ -1388,11 +1388,11 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
                 <tbody>
                   {(compareResult.metrics || []).map((metric: any) => (
                     <tr key={metric.code}>
-                      <td>{metric.label || metric.code}</td>
+                      <td>{metric.label || metric.code}{metric.available === false ? "（无法对比）" : ""}</td>
                       <td>{formatReportValue(metric.base, metric.unit, metric.currency)}</td>
                       <td>{formatReportValue(metric.current, metric.unit, metric.currency)}</td>
                       <td>{formatReportValue(metric.delta, metric.unit, metric.currency)}</td>
-                      <td>{metric.deltaPercent || "—"}</td>
+                      <td>{metric.available === false ? "不可用" : metric.deltaPercent || "—"}</td>
                     </tr>
                   ))}
                 </tbody>
