@@ -2116,3 +2116,79 @@ test "report run compare marks missing or invalid metrics unavailable" {
   assert_true(get(removed, "current") == @json.null)
   assert_true(get(removed, "delta") == @json.null)
 }
+
+///|
+test "report schedule partial update inherits omitted fields" {
+  let body : Json = {
+    "id": "schedule-1",
+    "name": "renamed",
+    "hour": 0,
+    "dayOfWeek": 0,
+    "enabled": false,
+    "recipients": [],
+    "anomaly": null,
+  }
+  assert_true(report_schedule_request_has(body, "hour"))
+  assert_true(report_schedule_request_has(body, "dayOfWeek"))
+  assert_true(report_schedule_request_has(body, "enabled"))
+  assert_true(report_schedule_request_has(body, "recipients"))
+  assert_true(report_schedule_request_has(body, "anomaly"))
+  assert_false(report_schedule_request_has(body, "kind"))
+  assert_false(report_schedule_request_has(body, "cadence"))
+  // Blank option text inherits the stored value on update and keeps creation defaults.
+  assert_eq(report_schedule_effective_text(false, "", "", "SCHEDULE"), "SCHEDULE")
+  assert_eq(report_schedule_effective_text(true, "", "ANOMALY", "SCHEDULE"), "ANOMALY")
+  assert_eq(
+    report_schedule_effective_text(true, "SCHEDULE", "ANOMALY", "SCHEDULE"),
+    "SCHEDULE",
+  )
+  // Presence beats falsy values: explicit 0 / false / [] / null override.
+  assert_eq(report_schedule_effective_int(true, false, 0, 23, 0), 23)
+  assert_eq(report_schedule_effective_int(true, true, 0, 23, 0), 0)
+  assert_eq(report_schedule_effective_int(false, false, 0, 23, 1), 1)
+  assert_eq(report_schedule_effective_int(false, true, 0, 23, 1), 0)
+  assert_false(report_schedule_effective_bool(true, false, true, false))
+  assert_true(report_schedule_effective_bool(true, true, true, false))
+  assert_true(report_schedule_effective_bool(false, false, true, false))
+  assert_eq(
+    report_schedule_effective_recipients(true, false, [], ["sales", "admin"]),
+    ["sales", "admin"],
+  )
+  assert_eq(
+    report_schedule_effective_recipients(true, true, [], ["sales", "admin"]),
+    [],
+  )
+  assert_eq(
+    report_schedule_effective_recipients(false, false, [], ["sales"]),
+    [],
+  )
+  let existingAnomaly : Json = {
+    "metric": "order_count",
+    "comparator": "BELOW",
+    "threshold": 5,
+    "severity": "warning",
+  }
+  assert_eq(
+    report_schedule_effective_anomaly(true, false, @json.null, existingAnomaly),
+    existingAnomaly,
+  )
+  assert_eq(
+    report_schedule_effective_anomaly(true, true, @json.null, existingAnomaly),
+    @json.null,
+  )
+  let existingSpec : Json = { "metrics": [] }
+  let existingRow : Json = { "spec": existingSpec }
+  assert_eq(
+    report_schedule_effective_spec(true, @json.null, existingRow),
+    existingSpec,
+  )
+  assert_eq(
+    report_schedule_effective_spec(false, @json.null, existingRow),
+    @json.null,
+  )
+  let explicitSpec : Json = { "metrics": ["order_count"] }
+  assert_eq(
+    report_schedule_effective_spec(true, explicitSpec, existingRow),
+    explicitSpec,
+  )
+}

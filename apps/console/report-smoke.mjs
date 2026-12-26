@@ -581,6 +581,39 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
   templateId: adminPersonal.id,
   reportId: "",
 }, 422, "REPORT_TEMPLATE_MISMATCH", { "If-Match": `"${updatedSchedule.rev}"` });
+// Partial schedule updates preserve omitted options instead of resetting
+// creation defaults: explicit false disables, then an omitted field keeps it.
+const disabledSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: updatedSchedule.id,
+  scheduleId: updatedSchedule.id,
+  name: "继承保存报表模板绑定的定时任务（停用）",
+  enabled: false,
+}, { "If-Match": `"${updatedSchedule.rev}"` })).data;
+assert.equal(disabledSchedule.enabled, false);
+assert.equal(disabledSchedule.kind, "SCHEDULE");
+assert.deepEqual(disabledSchedule.recipients, ["admin"]);
+assert.equal(disabledSchedule.cadence, "DAILY");
+assert.equal(disabledSchedule.hour, 8);
+assert.equal(disabledSchedule.dayOfWeek, 1);
+assert.equal(disabledSchedule.dayOfMonth, 1);
+assert.equal(disabledSchedule.templateId, systemTemplate.id);
+assert.equal(disabledSchedule.reportId, adminSaved.id);
+assert.equal(disabledSchedule.rev, updatedSchedule.rev + 1);
+const inheritedDisabled = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: disabledSchedule.id,
+  scheduleId: disabledSchedule.id,
+  name: "继承保存报表模板绑定的定时任务（局部更新）",
+}, { "If-Match": `"${disabledSchedule.rev}"` })).data;
+assert.equal(inheritedDisabled.enabled, false, "partial update must not re-enable a disabled schedule");
+assert.equal(inheritedDisabled.kind, "SCHEDULE");
+assert.deepEqual(inheritedDisabled.recipients, ["admin"]);
+assert.equal(inheritedDisabled.cadence, "DAILY");
+assert.equal(inheritedDisabled.hour, 8);
+assert.equal(inheritedDisabled.dayOfWeek, 1);
+assert.equal(inheritedDisabled.dayOfMonth, 1);
+assert.equal(inheritedDisabled.templateId, systemTemplate.id);
+assert.equal(inheritedDisabled.reportId, adminSaved.id);
+assert.equal(inheritedDisabled.rev, disabledSchedule.rev + 1);
 const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
 assert.ok(schedules.items.some(item => item.id === schedule.id));
 assert.ok(schedules.items.some(item => item.id === secondSchedule.id));

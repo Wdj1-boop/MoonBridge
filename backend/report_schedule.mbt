@@ -251,6 +251,104 @@ fn report_schedule_effective_report_id(
 }
 
 ///|
+/// True when a save request explicitly carries `key`. Partial schedule updates
+/// rely on presence rather than value, so `0` (midnight / Sunday), `false`,
+/// `[]` and `null` are treated as explicit values while omitted keys inherit.
+fn report_schedule_request_has(b : Json, key : String) -> Bool {
+  obj(b).contains(key)
+}
+
+///|
+/// Omitted or blank option text inherits the stored value on update; creation
+/// keeps the fallback default so new schedules behave exactly as before.
+fn report_schedule_effective_text(
+  updating : Bool,
+  requested : String,
+  existing : String,
+  fallback : String,
+) -> String {
+  if !requested.is_empty() {
+    requested
+  } else if updating && !existing.is_empty() {
+    existing
+  } else {
+    fallback
+  }
+}
+
+///|
+fn report_schedule_effective_int(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Int32,
+  existing : Int32,
+  fallback : Int32,
+) -> Int32 {
+  if updating && !requested_present {
+    existing
+  } else if requested_present {
+    requested
+  } else {
+    fallback
+  }
+}
+
+///|
+fn report_schedule_effective_bool(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Bool,
+  existing : Bool,
+) -> Bool {
+  if updating && !requested_present {
+    existing
+  } else {
+    requested
+  }
+}
+
+///|
+fn report_schedule_effective_recipients(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Array[String],
+  existing : Array[String],
+) -> Array[String] {
+  if updating && !requested_present {
+    existing
+  } else {
+    requested
+  }
+}
+
+///|
+fn report_schedule_effective_anomaly(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Json,
+  existing : Json,
+) -> Json {
+  if updating && !requested_present {
+    existing
+  } else {
+    requested
+  }
+}
+
+///|
+fn report_schedule_effective_spec(
+  updating : Bool,
+  requested : Json,
+  existing : Json,
+) -> Json {
+  if updating && !(requested is Object(_)) && existing != @json.null {
+    get(existing, "spec")
+  } else {
+    requested
+  }
+}
+
+///|
 fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, [
@@ -260,29 +358,14 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   ])
   check(report_schedule_can_manage(a), 403, "REPORT_SCHEDULE_FORBIDDEN")
   let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "scheduleId") }
+  let updating = !rawId.is_empty()
   let name = required(b, "name", limit=120)
   report_validate_text(name, 120)
-  let kind = if s(b, "kind").is_empty() { "SCHEDULE" } else { s(b, "kind") }
-  check(["SCHEDULE", "ANOMALY"].contains(kind), 422, "REPORT_SPEC_INVALID")
-  let cadence = if s(b, "cadence").is_empty() { "DAILY" } else { s(b, "cadence") }
-  check(["DAILY", "WEEKLY", "MONTHLY"].contains(cadence), 422, "REPORT_SPEC_INVALID")
-  let hour = n(b, "hour")
-  let dayOfWeek = n(b, "dayOfWeek")
-  let dayOfMonth = if n(b, "dayOfMonth") == 0 { 1 } else { n(b, "dayOfMonth") }
-  check(hour >= 0 && hour <= 23 && dayOfWeek >= 0 && dayOfWeek <= 6 &&
-    dayOfMonth >= 1 && dayOfMonth <= 28, 422, "REPORT_SPEC_INVALID")
-  let recipients = strings(get(b, "recipients"))
-  check(recipients.length() <= 50, 422, "REPORT_SPEC_INVALID")
-  check(report_schedule_recipients_unique(recipients), 422, "REPORT_SPEC_INVALID")
-  for recipient in recipients {
-    check(!recipient.is_empty() && recipient.length() <= 120 &&
-      control_free(recipient), 422, "REPORT_SPEC_INVALID")
-  }
   let mut existing : Json = @json.null
   let mut existingTemplateId = ""
   let mut existingReportId = ""
   let mut existingOwner = ""
-  if !rawId.is_empty() {
+  if updating {
     check(valid_uuid(rawId), 404, "REPORT_SCHEDULE_NOT_FOUND")
     existing = report_schedule_row(rawId)
     check(
@@ -294,6 +377,56 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     existingTemplateId = s(existing, "template_id")
     existingReportId = s(existing, "report_id")
     existingOwner = s(existing, "owner")
+  }
+  let kind = report_schedule_effective_text(
+    updating,
+    s(b, "kind"),
+    if updating { s(existing, "kind") } else { "" },
+    "SCHEDULE",
+  )
+  check(["SCHEDULE", "ANOMALY"].contains(kind), 422, "REPORT_SPEC_INVALID")
+  let cadence = report_schedule_effective_text(
+    updating,
+    s(b, "cadence"),
+    if updating { s(existing, "cadence") } else { "" },
+    "DAILY",
+  )
+  check(["DAILY", "WEEKLY", "MONTHLY"].contains(cadence), 422, "REPORT_SPEC_INVALID")
+  let hour = report_schedule_effective_int(
+    updating,
+    report_schedule_request_has(b, "hour"),
+    n(b, "hour"),
+    if updating { n(existing, "hour") } else { 0 },
+    0,
+  )
+  let dayOfWeek = report_schedule_effective_int(
+    updating,
+    report_schedule_request_has(b, "dayOfWeek"),
+    n(b, "dayOfWeek"),
+    if updating { n(existing, "day_of_week") } else { 0 },
+    0,
+  )
+  let requestedDayOfMonth = report_schedule_effective_int(
+    updating,
+    report_schedule_request_has(b, "dayOfMonth"),
+    n(b, "dayOfMonth"),
+    if updating { n(existing, "day_of_month") } else { 1 },
+    1,
+  )
+  let dayOfMonth = if requestedDayOfMonth == 0 { 1 } else { requestedDayOfMonth }
+  check(hour >= 0 && hour <= 23 && dayOfWeek >= 0 && dayOfWeek <= 6 &&
+    dayOfMonth >= 1 && dayOfMonth <= 28, 422, "REPORT_SPEC_INVALID")
+  let recipients = report_schedule_effective_recipients(
+    updating,
+    report_schedule_request_has(b, "recipients"),
+    strings(get(b, "recipients")),
+    if updating { strings(get(existing, "recipients")) } else { [] },
+  )
+  check(recipients.length() <= 50, 422, "REPORT_SPEC_INVALID")
+  check(report_schedule_recipients_unique(recipients), 422, "REPORT_SPEC_INVALID")
+  for recipient in recipients {
+    check(!recipient.is_empty() && recipient.length() <= 120 &&
+      control_free(recipient), 422, "REPORT_SPEC_INVALID")
   }
   let reportId = report_schedule_effective_report_id(
     s(b, "reportId"),
@@ -345,17 +478,32 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
       spec = get(saved, "spec")
     }
   }
+  if templateId.is_empty() && saved == @json.null {
+    spec = report_schedule_effective_spec(updating, spec, existing)
+  }
   check(spec is Object(_), 422, "REPORT_SPEC_INVALID")
   report_validate_spec_shape(spec)
   let context = report_resolve_spec(a, spec)
-  let anomaly = report_validate_anomaly(get(b, "anomaly"))
+  let anomaly = report_schedule_effective_anomaly(
+    updating,
+    report_schedule_request_has(b, "anomaly"),
+    report_validate_anomaly(get(b, "anomaly")),
+    if updating { report_validate_anomaly(get(existing, "anomaly")) } else {
+      @json.null
+    },
+  )
   if kind == "ANOMALY" {
     check(anomaly != @json.null, 422, "REPORT_SPEC_INVALID")
   }
   if anomaly != @json.null {
     check(report_anomaly_metric_in_spec(anomaly, spec), 422, "REPORT_SPEC_INVALID")
   }
-  let enabled = get(b, "enabled") != Json::boolean(false)
+  let enabled = report_schedule_effective_bool(
+    updating,
+    report_schedule_request_has(b, "enabled"),
+    get(b, "enabled") != Json::boolean(false),
+    if updating { flag(existing, "enabled") } else { true },
+  )
   if enabled {
     check(report_context_schedule_allowed(context), 403, "REPORT_SCHEDULE_DENIED")
   }
