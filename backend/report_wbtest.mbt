@@ -1097,3 +1097,69 @@ test "report read endpoints require an interactive console client" {
     "INTERACTIVE_ONLY",
   )
 }
+
+///|
+test "report schedule next run aligns to business calendar and configured time" {
+  assert_eq(report_schedule_days_from_civil(1970L, 1, 1), 0L)
+  assert_eq(report_schedule_civil_from_days(0L), (1970L, 1, 1))
+  let (leapYear, leapMonth, leapDay) = report_schedule_civil_from_days(
+    report_schedule_days_from_civil(2024L, 2, 29),
+  )
+  assert_eq((leapYear, leapMonth, leapDay), (2024L, 2, 29))
+  // 2026-12-23T00:00:00Z is Wednesday 08:00 in Asia/Shanghai.
+  let wednesdayEight = 1797984000L
+  let wednesdayEightLocal = 1797991200L
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEight, "DAILY", 8, 1, 1),
+    wednesdayEight + 86400L,
+  )
+  // Crossing UTC midnight in the window before 08:00 Shanghai still resolves
+  // to the same local calendar day.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEight - 60L, "DAILY", 8, 1, 1),
+    wednesdayEight,
+  )
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEight - 1L, "DAILY", 8, 1, 1),
+    wednesdayEight,
+  )
+  // At 10:00 Shanghai, daily 08:00 moves to the next local day.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "DAILY", 8, 1, 1),
+    wednesdayEight + 86400L,
+  )
+  // Weekly Friday (5) 09:00 Shanghai from Wednesday 10:00 = 47 hours later.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "WEEKLY", 9, 5, 1),
+    wednesdayEightLocal + 47L * 3600L,
+  )
+  // Weekly same weekday later today stays on today; at exact target advances 7 days.
+  assert_eq(
+    report_schedule_next_epoch(
+      wednesdayEightLocal - 3600L,
+      "WEEKLY",
+      10,
+      3,
+      1,
+    ),
+    wednesdayEightLocal,
+  )
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "WEEKLY", 10, 3, 1),
+    wednesdayEightLocal + 7L * 86400L,
+  )
+  // Monthly day 1 08:00 Shanghai from Dec 23 = Jan 1 2027 00:00 UTC.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "MONTHLY", 8, 1, 1),
+    1798761600L,
+  )
+  // Monthly same day at 12:00 Shanghai stays today; after that moves a month.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "MONTHLY", 12, 1, 23),
+    wednesdayEightLocal + 2L * 3600L,
+  )
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal + 3L * 3600L, "MONTHLY", 12, 1, 23),
+    wednesdayEightLocal + 2L * 3600L + 31L * 86400L,
+  )
+}

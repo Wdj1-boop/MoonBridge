@@ -242,14 +242,16 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
   if enabled {
     check(report_context_schedule_allowed(context), 403, "REPORT_SCHEDULE_DENIED")
   }
-  let interval = match cadence {
-    "DAILY" => "1 day"
-    "WEEKLY" => "7 days"
-    _ => "1 month"
-  }
+  let nextRunAt = report_schedule_next_epoch(
+    report_schedule_now_epoch(),
+    cadence,
+    hour,
+    dayOfWeek,
+    dayOfMonth,
+  ).to_string()
   if rawId.is_empty() {
     let created = db(
-      "insert into bridge.report_schedules(name,kind,template_id,template_version,template_name,report_id,spec,owner,department,recipients,cadence,hour,day_of_week,day_of_month,enabled,next_run_at,anomaly,created_by) select $1::jsonb->>'name',$1::jsonb->>'kind',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->>'templateName',nullif($1::jsonb->>'reportId','')::uuid,$1::jsonb->'spec',$1::jsonb->>'owner',$1::jsonb->>'department',$1::jsonb->'recipients',$1::jsonb->>'cadence',($1::jsonb->>'hour')::int,($1::jsonb->>'dayOfWeek')::int,($1::jsonb->>'dayOfMonth')::int,($1::jsonb->>'enabled')::boolean,now()+($1::jsonb->>'interval')::interval,coalesce($1::jsonb->'anomaly','{}'::jsonb),$1::jsonb->>'createdBy' returning to_jsonb(report_schedules)",
+      "insert into bridge.report_schedules(name,kind,template_id,template_version,template_name,report_id,spec,owner,department,recipients,cadence,hour,day_of_week,day_of_month,enabled,next_run_at,anomaly,created_by) select $1::jsonb->>'name',$1::jsonb->>'kind',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->>'templateName',nullif($1::jsonb->>'reportId','')::uuid,$1::jsonb->'spec',$1::jsonb->>'owner',$1::jsonb->>'department',$1::jsonb->'recipients',$1::jsonb->>'cadence',($1::jsonb->>'hour')::int,($1::jsonb->>'dayOfWeek')::int,($1::jsonb->>'dayOfMonth')::int,($1::jsonb->>'enabled')::boolean,to_timestamp(($1::jsonb->>'nextRunAt')::double precision),coalesce($1::jsonb->'anomaly','{}'::jsonb),$1::jsonb->>'createdBy' returning to_jsonb(report_schedules)",
       args={
         "name": name,
         "kind": kind,
@@ -266,7 +268,7 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
         "dayOfWeek": dayOfWeek,
         "dayOfMonth": dayOfMonth,
         "enabled": enabled,
-        "interval": interval,
+        "nextRunAt": nextRunAt,
         "anomaly": if anomaly == @json.null { Json::empty_object() } else { anomaly },
         "createdBy": s(a, "subject"),
       },
@@ -286,7 +288,7 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
     "REPORT_SCHEDULE_FORBIDDEN",
   )
   let updated = db(
-    "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then now()+($1::jsonb->>'interval')::interval else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_schedules)",
+    "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then to_timestamp(($1::jsonb->>'nextRunAt')::double precision) else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_schedules)",
     args={
       "id": rawId,
       "name": name,
@@ -302,7 +304,7 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
       "dayOfWeek": dayOfWeek,
       "dayOfMonth": dayOfMonth,
       "enabled": enabled,
-      "interval": interval,
+      "nextRunAt": nextRunAt,
       "anomaly": if anomaly == @json.null { Json::empty_object() } else { anomaly },
     },
   )
@@ -334,10 +336,30 @@ fn report_schedule_delete(a : Json, b : Json) -> Json raise {
 
 ///|
 fn report_scheduler_tick() -> Unit raise {
-  let dueRow = db(
-    "with due as (select id from bridge.report_schedules where enabled and next_run_at<=now() order by next_run_at limit 10 for update skip locked), updated as (update bridge.report_schedules s set next_run_at=now()+make_interval(days=>case s.cadence when 'WEEKLY' then 7 when 'MONTHLY' then 30 else 1 end),last_run_at=now(),updated_at=now() where s.id in (select id from due) returning s.*) select coalesce(jsonb_agg(to_jsonb(u) order by u.next_run_at),'[]') from updated u",
-  )
-  let due = arr(dueRow)
+  let nowEpoch = report_schedule_now_epoch()
+  let due = arr(transaction(() => {
+    let dueRow = db(
+      "select coalesce(jsonb_agg(to_jsonb(s) order by s.next_run_at),'[]') from (select * from bridge.report_schedules where enabled and next_run_at<=now() order by next_run_at limit 10 for update skip locked) s",
+    )
+    let claimed : Array[Json] = []
+    for schedule in arr(dueRow) {
+      let nextEpoch = report_schedule_next_epoch(
+        nowEpoch,
+        s(schedule, "cadence"),
+        n(schedule, "hour"),
+        n(schedule, "day_of_week"),
+        n(schedule, "day_of_month"),
+      )
+      let updated = db(
+        "update bridge.report_schedules set next_run_at=to_timestamp(($1::jsonb->>'next')::double precision),last_run_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_schedules)",
+        args={ "id": s(schedule, "id"), "next": nextEpoch.to_string() },
+      )
+      if updated != @json.null {
+        claimed.push(updated)
+      }
+    }
+    Json::array(claimed)
+  }))
   for schedule in due {
     let scheduleId = s(schedule, "id")
     let spec = get(schedule, "spec")
@@ -530,4 +552,119 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
       "value": report_format_number(value, 6),
     },
   ))
+}
+
+///|
+/// Scheduled report wall-clock times use the same business timezone as report
+/// date variables (Asia/Shanghai, fixed UTC+8 without DST).
+const REPORT_SCHEDULE_TZ_OFFSET_SECONDS : Int64 = 28800L
+
+///|
+const REPORT_SCHEDULE_DAY_SECONDS : Int64 = 86400L
+
+///|
+fn report_schedule_floor_div(value : Int64, divisor : Int64) -> Int64 {
+  let quotient = value / divisor
+  let remainder = value % divisor
+  if remainder != 0L && ((remainder < 0L) != (divisor < 0L)) {
+    quotient - 1L
+  } else {
+    quotient
+  }
+}
+
+///|
+/// Days since 1970-01-01 for a proleptic Gregorian calendar date.
+fn report_schedule_days_from_civil(
+  year : Int64,
+  month : Int32,
+  day : Int32,
+) -> Int64 {
+  let adjustedYear = if month <= 2 { year - 1L } else { year }
+  let era = report_schedule_floor_div(adjustedYear, 400L)
+  let yearOfEra = adjustedYear - era * 400L
+  let adjustedMonth = if month > 2 { month - 3 } else { month + 9 }
+  let dayOfYear = (153 * adjustedMonth + 2) / 5 + day - 1
+  let dayOfEra = yearOfEra * 365L + yearOfEra / 4L - yearOfEra / 100L +
+    dayOfYear.to_int64()
+  era * 146097L + dayOfEra - 719468L
+}
+
+///|
+/// Proleptic Gregorian calendar date for days since 1970-01-01.
+fn report_schedule_civil_from_days(days : Int64) -> (Int64, Int32, Int32) {
+  let shifted = days + 719468L
+  let era = report_schedule_floor_div(shifted, 146097L)
+  let dayOfEra = shifted - era * 146097L
+  let yearOfEra = (dayOfEra - dayOfEra / 1460L + dayOfEra / 36524L -
+    dayOfEra / 146096L) / 365L
+  let year = yearOfEra + era * 400L
+  let dayOfYear = dayOfEra - (365L * yearOfEra + yearOfEra / 4L - yearOfEra / 100L)
+  let monthPrime = (5L * dayOfYear + 2L) / 153L
+  let day = dayOfYear - (153L * monthPrime + 2L) / 5L + 1L
+  let month = monthPrime + (if monthPrime < 10L { 3L } else { -9L })
+  let calendarYear = if month <= 2L { year + 1L } else { year }
+  (calendarYear, month.to_int(), day.to_int())
+}
+
+///|
+/// Next scheduled run epoch (seconds) strictly after `nowEpoch`, aligned to the
+/// configured hourly/daily/weekly/monthly cadence in Asia/Shanghai time and to
+/// the stored hour, day-of-week (0=Sunday) or day-of-month (1-28).
+fn report_schedule_next_epoch(
+  nowEpoch : Int64,
+  cadence : String,
+  hour : Int32,
+  dayOfWeek : Int32,
+  dayOfMonth : Int32,
+) -> Int64 {
+  let safeHour = if hour < 0 { 0 } else if hour > 23 { 23 } else { hour }
+  let targetSecond = safeHour.to_int64() * 3600L
+  let localNow = nowEpoch + REPORT_SCHEDULE_TZ_OFFSET_SECONDS
+  let localDay = report_schedule_floor_div(localNow, REPORT_SCHEDULE_DAY_SECONDS)
+  let secondOfDay = localNow - localDay * REPORT_SCHEDULE_DAY_SECONDS
+  let nextLocal = match cadence {
+    "WEEKLY" => {
+      let targetDow = ((dayOfWeek % 7) + 7) % 7
+      let weekday = ((localDay + 4L) % 7L + 7L) % 7L
+      let mut delta = (targetDow.to_int64() - weekday + 7L) % 7L
+      if delta == 0L && secondOfDay >= targetSecond {
+        delta = 7L
+      }
+      (localDay + delta) * REPORT_SCHEDULE_DAY_SECONDS + targetSecond
+    }
+    "MONTHLY" => {
+      let safeDay = if dayOfMonth < 1 {
+        1
+      } else if dayOfMonth > 28 {
+        28
+      } else {
+        dayOfMonth
+      }
+      let (year, month, _) = report_schedule_civil_from_days(localDay)
+      let mut candidateDay = report_schedule_days_from_civil(year, month, safeDay)
+      let mut candidate = candidateDay * REPORT_SCHEDULE_DAY_SECONDS + targetSecond
+      if candidate <= localNow {
+        let nextMonth = if month == 12 { 1 } else { month + 1 }
+        let nextYear = if month == 12 { year + 1L } else { year }
+        candidateDay = report_schedule_days_from_civil(nextYear, nextMonth, safeDay)
+        candidate = candidateDay * REPORT_SCHEDULE_DAY_SECONDS + targetSecond
+      }
+      candidate
+    }
+    _ => {
+      let day = if secondOfDay >= targetSecond { localDay + 1L } else { localDay }
+      day * REPORT_SCHEDULE_DAY_SECONDS + targetSecond
+    }
+  }
+  nextLocal - REPORT_SCHEDULE_TZ_OFFSET_SECONDS
+}
+
+///|
+fn report_schedule_now_epoch() -> Int64 raise {
+  let row_ = db("select jsonb_build_object('epoch',extract(epoch from now()))")
+  match get(row_, "epoch") {
+    Number(value, ..) => value.to_int64()
+    _ => 0L
+  }
 }
