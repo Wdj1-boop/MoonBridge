@@ -1328,3 +1328,31 @@ test "report run completion cannot overwrite cancelled or terminal states" {
   assert_false(predicate.contains("CANCELLED"))
   assert_false(predicate.contains("COMPLETED"))
 }
+
+///|
+test "saved report update requires matching If-Match revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("", 3))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("\"2\"", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("3", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("\"3\"", 3))
+    }),
+    "OK",
+  )
+}

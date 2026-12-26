@@ -1170,7 +1170,6 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     "id", "reportId", "name", "description", "businessType", "templateId",
     "templateVersion", "spec", "filters",
   ])
-  ignore(etag)
   let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
   let name = required(b, "name", limit=120)
   report_validate_text(name, 120)
@@ -1181,6 +1180,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     report_validate_text(businessType, 60)
   }
   let mut existing : Json = @json.null
+  let mut expectedRev = 0
   if !rawId.is_empty() {
     check(valid_uuid(rawId), 404, "REPORT_NOT_FOUND")
     existing = report_my_report_row(rawId)
@@ -1190,9 +1190,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
       403,
       "REPORT_RUN_FORBIDDEN",
     )
-    if !etag.is_empty() {
-      check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
-    }
+    expectedRev = report_my_save_expected_rev(etag, n(existing, "rev"))
   }
   let savedTemplateId = if existing == @json.null {
     ""
@@ -1242,9 +1240,10 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     return report_my_report_public(created)
   }
   let updated = db(
-    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(reports)",
+    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and rev=($1::jsonb->>'expectedRev')::int returning to_jsonb(reports)",
     args={
       "id": rawId,
+      "expectedRev": expectedRev,
       "name": name,
       "description": description,
       "businessType": businessType,
@@ -1255,6 +1254,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
       "filters": filters,
     },
   )
+  check(updated != @json.null, 412, "REVISION_CHANGED")
   event(s(a, "subject"), rawId, "report.save.update", details={
     "name": name,
     "templateId": templateId,
@@ -1643,4 +1643,16 @@ fn report_saved_report_row(a : Json, reportId : String) -> Json raise {
   )
   check(saved != @json.null, 404, "REPORT_NOT_FOUND")
   saved
+}
+
+///|
+/// Saved-report updates require the caller's `If-Match` revision header and
+/// must match the stored row. Absent headers fail closed (428) instead of
+/// skipping the optimistic lock check, and the update statement re-checks the
+/// expected revision so a concurrent writer from another process cannot cause
+/// a silent lost update.
+fn report_my_save_expected_rev(etag : String, existingRev : Int32) -> Int32 raise {
+  check(etag != "", 428, "IF_MATCH_REQUIRED")
+  check(etag == "\"" + existingRev.to_string() + "\"", 412, "REVISION_CHANGED")
+  existingRev
 }

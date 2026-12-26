@@ -412,10 +412,14 @@ assert.equal(inheritedRun.templateName, approved.name);
 // Editing a saved report without a templateId keeps its binding, re-checks
 // template USE permission and re-freezes the template snapshot; a client
 // supplied templateVersion is ignored.
-const resaved = (await expectOk(sales.token, sales.department, "POST", "reports/save", {
+const updateSavedBody = {
   id: saved.id, reportId: saved.id, name: "我的月度开单（更新）", description: "更新后重新冻结模板快照",
   businessType: "销售月度分析", templateId: "", templateVersion: 0, spec: novSpec, filters: {},
-})).data;
+};
+await expectError(sales.token, sales.department, "POST", "reports/save", updateSavedBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "reports/save", updateSavedBody, 412, "REVISION_CHANGED", { "If-Match": `"${saved.rev + 1}"` });
+const resaved = (await expectOk(sales.token, sales.department, "POST", "reports/save", updateSavedBody, { "If-Match": `"${saved.rev}"` })).data;
+assert.equal(resaved.rev, saved.rev + 1, "saved report update must advance its revision");
 assert.equal(resaved.templateId, personal.id);
 assert.equal(resaved.templateVersion, renamed.version);
 assert.equal(resaved.templateName, renamed.name);
