@@ -1852,3 +1852,28 @@ test "report schedule template binding preserves existing binding and rejects co
     )
   }
 }
+///|
+test "report schedule keeps existing saved report reference for managers" {
+  // New schedules or new report links resolve the saved report under the
+  // caller's identity.
+  assert_eq(report_schedule_saved_report_owner("", "", "", "owner-a"), "owner-a")
+  assert_eq(
+    report_schedule_saved_report_owner("rep-1", "", "", "owner-a"),
+    "owner-a",
+  )
+  assert_eq(
+    report_schedule_saved_report_owner("rep-2", "rep-1", "sales", "manager"),
+    "manager",
+  )
+  // Keeping the schedule's frozen saved-report reference resolves it under
+  // the schedule owner so a department manager can edit or toggle another
+  // user's report-linked schedule without owning that saved report.
+  assert_eq(
+    report_schedule_saved_report_owner("rep-1", "rep-1", "sales", "manager"),
+    "sales",
+  )
+  assert_eq(
+    report_schedule_saved_report_owner("rep-1", "rep-1", "sales", "sales"),
+    "sales",
+  )
+}

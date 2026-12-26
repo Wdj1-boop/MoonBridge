@@ -190,6 +190,26 @@ fn report_schedule_template_binding(
 }
 
 ///|
+/// Resolves which owner's saved report an existing schedule reference may use.
+/// Keeping a schedule's frozen `reportId` resolves that reference under the
+/// schedule owner so a department manager can edit or toggle someone else's
+/// schedule without owning its saved report; linking a new or different report
+/// still requires the caller to own it.
+fn report_schedule_saved_report_owner(
+  reportId : String,
+  existingReportId : String,
+  existingOwner : String,
+  actorSubject : String,
+) -> String {
+  if !reportId.is_empty() && reportId == existingReportId &&
+    !existingOwner.is_empty() {
+    existingOwner
+  } else {
+    actorSubject
+  }
+}
+
+///|
 fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, [
@@ -218,6 +238,8 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   }
   let mut existing : Json = @json.null
   let mut existingTemplateId = ""
+  let mut existingReportId = ""
+  let mut existingOwner = ""
   if !rawId.is_empty() {
     check(valid_uuid(rawId), 404, "REPORT_SCHEDULE_NOT_FOUND")
     existing = report_schedule_row(rawId)
@@ -228,14 +250,23 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
       "REPORT_SCHEDULE_FORBIDDEN",
     )
     existingTemplateId = s(existing, "template_id")
+    existingReportId = s(existing, "report_id")
+    existingOwner = s(existing, "owner")
   }
   let reportId = s(b, "reportId")
   let mut spec = get(b, "spec")
   let mut saved : Json = @json.null
   if !reportId.is_empty() {
+    check(valid_uuid(reportId), 404, "REPORT_NOT_FOUND")
+    let savedOwner = report_schedule_saved_report_owner(
+      reportId,
+      existingReportId,
+      existingOwner,
+      s(a, "subject"),
+    )
     saved = db(
       "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
-      args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
+      args={ "id": reportId, "owner": savedOwner, "department": s(a, "department") },
     )
     check(saved != @json.null, 404, "REPORT_NOT_FOUND")
   }
