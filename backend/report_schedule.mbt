@@ -147,12 +147,15 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
   }
   check(spec is Object(_), 422, "REPORT_SPEC_INVALID")
   report_validate_spec_shape(spec)
-  ignore(report_resolve_spec(a, spec))
+  let context = report_resolve_spec(a, spec)
   let anomaly = report_validate_anomaly(get(b, "anomaly"))
   if kind == "ANOMALY" {
     check(anomaly != @json.null, 422, "REPORT_SPEC_INVALID")
   }
   let enabled = get(b, "enabled") != Json::boolean(false)
+  if enabled {
+    check(report_context_schedule_allowed(context), 403, "REPORT_SCHEDULE_DENIED")
+  }
   let interval = match cadence {
     "DAILY" => "1 day"
     "WEEKLY" => "7 days"
@@ -298,10 +301,10 @@ fn report_scheduler_tick() -> Unit raise {
           "kind": s(schedule, "kind"),
         })
       } catch {
-        Reject(_, code) => {
+        Reject(status, code) => {
           let terminal = report_terminal_run(
             bound,
-            "PERMISSION_DENIED",
+            report_safe_error_state(status, code),
             code,
             report_error_message_for(code),
             question="定时报表：" + s(schedule, "name"),

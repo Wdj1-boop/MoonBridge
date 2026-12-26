@@ -484,7 +484,7 @@ const titles: Record<string, string> = {
   REPORT_TEMPLATE_SELF_REVIEW: "不能审核自己提交的模板发布申请",
   REPORT_AGENT_CAPABILITY_INVALID: "Agent 报表能力配置格式不正确，请检查指标、维度和权限字段",
   REPORT_QUESTION_REQUIRED: "请输入报表需求",
-  REPORT_EXPORT_TYPE_UNSUPPORTED: "当前仅支持导出 CSV 报表",
+  REPORT_EXPORT_TYPE_UNSUPPORTED: "当前仅支持 CSV、XLSX 和 PDF 导出",
   REPORT_EXPORT_DENIED: "当前权限不允许导出该报表或其中指标，请联系部门负责人",
   REPORT_EXPORT_LIMIT: "导出数据量超过上限，请缩小筛选范围",
   REPORT_EXPORT_NOT_FOUND: "导出文件不存在或已被清理",
@@ -493,6 +493,7 @@ const titles: Record<string, string> = {
   REPORT_SCHEDULE_NOT_FOUND: "定时 / 异常任务不存在",
   REPORT_FORBIDDEN: "当前账号无权查看报表运行指标",
   REPORT_SCHEDULE_FORBIDDEN: "仅部门负责人或管理员可维护定时与异常任务",
+  REPORT_SCHEDULE_DENIED: "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力",
 };
 export const label = (k: string) => titles[k] || k;
 export const errorLabel = (k: string) => {

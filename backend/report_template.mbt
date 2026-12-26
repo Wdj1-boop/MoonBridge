@@ -113,7 +113,8 @@ fn report_template_grants_actions(templateId : String, a : Json) -> Array[String
         #|)
         #|select coalesce(jsonb_agg(distinct x.action),'[]') from bridge.report_template_grants g
         #|cross join lateral unnest(g.actions) x(action)
-        #|where g.template_id=($1::jsonb->>'templateId')::uuid and (
+        #|where g.template_id=($1::jsonb->>'templateId')::uuid
+        #|  and g.department in ('',$1::jsonb->>'department') and (
         #|  (g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject') or
         #|  (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or
         #|  (g.subject_type='ROLE' and g.subject_id in (select role_id from my_roles))
@@ -152,10 +153,13 @@ fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
   if grants.contains(action) {
     return true
   }
-  if isAdmin && (ownerType == "SYSTEM" || sameDept || ownerType == "PERSONAL") {
+  if isAdmin && (ownerType == "SYSTEM" || sameDept) {
     return true
   }
   if action == "EDIT" || action == "PUBLISH" {
+    if ownerType == "SYSTEM" {
+      return false
+    }
     if isOwner {
       return true
     }
@@ -175,7 +179,7 @@ fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
     // System templates are visible only through an explicit grant unless the
     // caller is a system administrator. Agent/data permissions are checked
     // independently when the template is executed.
-    if isAdmin || isOwner {
+    if isAdmin {
       return true
     }
     return status == "PENDING_REVIEW" && isManager && sameDept
@@ -307,11 +311,11 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     " union select r.parent_id from bridge.org_roles r join my_roles mr on r.id=mr.role_id where r.parent_id is not null)," +
     "visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where" +
     " (t.created_by=$1::jsonb->>'subject' or (t.owner_type='PERSONAL' and t.owner_id=$1::jsonb->>'subject')" +
-    " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department' or t.owner_type='PERSONAL'))" +
+    " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department'))" +
     " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
     " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
     " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
-    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or (g.subject_type='ROLE' and g.subject_id in (select role_id from my_roles) and g.department in ('',$1::jsonb->>'department')))))" +
+    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from my_roles) and g.department in ('',$1::jsonb->>'department')))))" +
     " and ($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword'))"
   )
   let rows = arr(db(
@@ -332,10 +336,14 @@ fn report_template_versions_view(a : Json, row_ : Json) -> Json raise {
     "select coalesce(jsonb_agg(jsonb_build_object('id',id,'version',version,'name',name,'description',description,'spec',spec,'status',status,'changeNote',change_note,'createdBy',created_by,'createdAt',created_at) order by version desc),'[]') from bridge.report_template_versions where template_id=($1::jsonb->>'id')::uuid",
     args={ "id": s(row_, "id") },
   )
-  let grants = db(
-    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'subjectType',subject_type,'subjectId',subject_id,'department',department,'actions',actions,'grantedBy',granted_by,'createdAt',created_at) order by created_at desc),'[]') from bridge.report_template_grants where template_id=($1::jsonb->>'id')::uuid",
-    args={ "id": s(row_, "id") },
-  )
+  let grants = if report_template_can(row_, a, "PUBLISH") {
+    db(
+      "select coalesce(jsonb_agg(jsonb_build_object('id',id,'subjectType',subject_type,'subjectId',subject_id,'department',department,'actions',actions,'grantedBy',granted_by,'createdAt',created_at) order by created_at desc),'[]') from bridge.report_template_grants where template_id=($1::jsonb->>'id')::uuid",
+      args={ "id": s(row_, "id") },
+    )
+  } else {
+    Json::array([])
+  }
   join(report_template_public(row_, a), {
     "versions": versions,
     "grants": grants,
@@ -353,10 +361,14 @@ fn report_template_view(a : Json, id : String) -> Json raise {
     "select coalesce(jsonb_agg(jsonb_build_object('id',id,'version',version,'name',name,'description',description,'spec',spec,'status',status,'changeNote',change_note,'createdBy',created_by,'createdAt',created_at) order by version desc),'[]') from bridge.report_template_versions where template_id=($1::jsonb->>'id')::uuid",
     args={ "id": id },
   )
-  let grants = db(
-    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'subjectType',subject_type,'subjectId',subject_id,'department',department,'actions',actions,'grantedBy',granted_by,'createdAt',created_at) order by created_at desc),'[]') from bridge.report_template_grants where template_id=($1::jsonb->>'id')::uuid",
-    args={ "id": id },
-  )
+  let grants = if report_template_can(row_, a, "PUBLISH") {
+    db(
+      "select coalesce(jsonb_agg(jsonb_build_object('id',id,'subjectType',subject_type,'subjectId',subject_id,'department',department,'actions',actions,'grantedBy',granted_by,'createdAt',created_at) order by created_at desc),'[]') from bridge.report_template_grants where template_id=($1::jsonb->>'id')::uuid",
+      args={ "id": id },
+    )
+  } else {
+    Json::array([])
+  }
   join(report_template_public(row_, a), {
     "versions": versions,
     "grants": grants,
@@ -569,7 +581,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
     return report_template_view(a, id)
   }
   if action == "enable" || action == "disable" || action == "archive" {
-    check(report_template_can(existing, a, "PUBLISH") || isOwner, 403, "REPORT_TEMPLATE_FORBIDDEN")
+    check(report_template_can(existing, a, "PUBLISH"), 403, "REPORT_TEMPLATE_FORBIDDEN")
     let next = match action {
       "enable" => "ACTIVE"
       "disable" => "DISABLED"

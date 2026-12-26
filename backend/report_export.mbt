@@ -105,17 +105,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   )
   check(["COMPLETED", "PARTIAL"].contains(s(run_, "state")), 409, "REPORT_RUN_NOT_READY")
   let context = report_check_run_access(a, run_)
-  for agent in arr(get(context, "agents")) {
-    let capability = get(agent, "reportCapability")
-    if capability is Object(_) && get(capability, "exportAllowed") == Json::boolean(false) {
-      raise Reject(403, "REPORT_EXPORT_DENIED")
-    }
-  }
-  for metric in arr(get(context, "metrics")) {
-    if get(get(metric, "metric"), "exportable") == Json::boolean(false) {
-      raise Reject(403, "REPORT_EXPORT_DENIED")
-    }
-  }
+  check(report_context_export_allowed(context), 403, "REPORT_EXPORT_DENIED")
   let dataset = report_dataset_row(runId)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
@@ -311,11 +301,17 @@ fn report_export_download(a : Json, id : String) -> Json raise {
   check(s(row_, "file_status") == "READY", 410, "REPORT_EXPORT_EXPIRED")
   // Re-check the source run's current permission before releasing content.
   let run_ = report_run_view_row(s(row_, "run_id"))
-  let allowedNow = try {
-    ignore(report_check_run_access(a, run_))
-    true
+  let mut allowedNow = true
+  let mut currentContext : Json = @json.null
+  try {
+    currentContext = report_check_run_access(a, run_)
   } catch {
-    _ => false
+    _ => {
+      allowedNow = false
+    }
+  }
+  if allowedNow && !report_context_export_allowed(currentContext) {
+    allowedNow = false
   }
   if !allowedNow {
     raise Reject(403, "REPORT_EXPORT_DENIED")

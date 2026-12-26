@@ -335,3 +335,48 @@ test "report XLSX and PDF formats emit valid binary signatures and Unicode text"
   assert_eq(@utf8.decode(pdf[:5].to_owned()), "%PDF-")
   assert_true(pdf.length() > 500)
 }
+
+///|
+test "report context capability flags fail closed for export, schedule and drilldown" {
+  let capability : Json = { "enabled": true, "exportAllowed": true, "scheduleAllowed": true }
+  let context : Json = {
+    "agents": [{ "agentId": "agent-executor", "reportCapability": capability }],
+    "metrics": [{ "code": "order_count", "metric": { "exportable": true } }],
+    "dimensions": [{ "code": "order_month", "dimension": { "code": "order_month", "drilldownAllowed": true } }],
+  }
+  assert_true(report_context_export_allowed(context))
+  assert_true(report_context_schedule_allowed(context))
+  assert_true(report_context_has_drilldown(context))
+  assert_false(report_context_export_allowed({
+    "agents": [{ "reportCapability": { "enabled": true, "exportAllowed": false } }],
+    "metrics": [],
+  }))
+  assert_false(report_context_export_allowed({
+    "agents": [{ "reportCapability": capability }],
+    "metrics": [{ "code": "order_count", "metric": { "exportable": false } }],
+  }))
+  assert_false(report_context_schedule_allowed({
+    "agents": [{ "reportCapability": { "enabled": true } }],
+  }))
+  assert_false(report_context_schedule_allowed({ "agents": [] }))
+  assert_false(report_context_export_allowed({ "agents": [], "metrics": [] }))
+  assert_false(report_context_has_drilldown({
+    "dimensions": [{ "code": "order_month", "dimension": { "drilldownAllowed": false } }],
+  }))
+}
+
+///|
+test "report field whitelist fails closed when no fields are declared" {
+  assert_true(report_field_allowed(["amount", "orderId"], "amount"))
+  assert_false(report_field_allowed([], "amount"))
+  assert_false(report_field_allowed(["amount"], "secretToken"))
+  assert_false(report_field_allowed(["customerId"], "salary"))
+}
+
+///|
+test "report error state maps forbidden codes to permission denied" {
+  assert_eq(report_safe_error_state(403, "REPORT_TEMPLATE_FORBIDDEN"), "PERMISSION_DENIED")
+  assert_eq(report_safe_error_state(422, "REPORT_SCHEDULE_DENIED"), "PERMISSION_DENIED")
+  assert_eq(report_safe_error_state(422, "REPORT_SPEC_INVALID"), "FAILED")
+  assert_eq(report_safe_error_state(422, "REPORT_INPUT_MISSING"), "NEEDS_INPUT")
+}

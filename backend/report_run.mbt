@@ -210,6 +210,9 @@ fn report_queue_run(
     check(valid_uuid(schedule_id), 404, "REPORT_SCHEDULE_NOT_FOUND")
   }
   let context = report_resolve_spec(a, spec)
+  if trigger == "SCHEDULE" {
+    check(report_context_schedule_allowed(context), 403, "REPORT_SCHEDULE_DENIED")
+  }
   let resolvedSpec = get(context, "spec")
   let cacheKey = hash({
     "subject": s(a, "subject"),
@@ -284,6 +287,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_INPUT_MISSING" => "报表缺少必要的查询条件，请补充业务对象或时间范围后重试。"
     "REPORT_SCOPE_MISMATCH" => "来源数据未通过部门隔离校验，已停止展示。"
     "REPORT_SOURCE_UNAVAILABLE" => "来源 Agent 暂时无法返回数据，请稍后重试。"
+    "REPORT_SCHEDULE_DENIED" => "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
     _ => "报表生成未成功，请稍后重试或联系部门负责人。"
   }
@@ -291,7 +295,8 @@ fn report_error_message_for(code : String) -> String {
 
 ///|
 fn report_safe_error_state(status : Int32, code : String) -> String {
-  if status == 403 || code.contains("DENIED") || code.contains("UNAVAILABLE") {
+  if status == 403 || code.contains("DENIED") || code.contains("FORBIDDEN") ||
+    code.contains("UNAVAILABLE") {
     "PERMISSION_DENIED"
   } else if code.contains("INPUT_MISSING") || code.contains("NEEDS_INPUT") {
     "NEEDS_INPUT"
@@ -750,9 +755,11 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     "partial": state == "PARTIAL",
     "empty": if resultView == @json.null { false } else { flag(resultView, "empty") },
     "canExport": owner && !expired && !accessDenied &&
-      ["COMPLETED", "PARTIAL"].contains(state) && dataset != @json.null,
+      ["COMPLETED", "PARTIAL"].contains(state) && dataset != @json.null &&
+      context != @json.null && report_context_export_allowed(context),
     "canDrilldown": owner && !expired && !accessDenied &&
-      ["COMPLETED", "PARTIAL"].contains(state) && dataset != @json.null,
+      ["COMPLETED", "PARTIAL"].contains(state) && dataset != @json.null &&
+      context != @json.null && report_context_has_drilldown(context),
   })
 }
 
@@ -813,7 +820,7 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["dimension", "value", "metric", "page", "pageSize", "filters"])
   let run_ = report_run_view_row(id)
-  ignore(report_check_run_access(a, run_))
+  let context = report_check_run_access(a, run_)
   let state = s(run_, "state")
   check(["COMPLETED", "PARTIAL"].contains(state), 409, "REPORT_RUN_NOT_READY")
   let dataset = report_dataset_row(id)
@@ -827,6 +834,18 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
     let spec = get(run_, "resolved_spec")
     let exists = arr(get(spec, "dimensions")).iter().any(item => str(item) == dimension)
     check(exists, 422, "REPORT_FIELD_DENIED")
+    let mut dimensionDef : Json = @json.null
+    for item in arr(get(context, "dimensions")) {
+      if s(item, "code") == dimension {
+        dimensionDef = get(item, "dimension")
+      }
+    }
+    check(dimensionDef != @json.null, 422, "REPORT_FIELD_DENIED")
+    check(
+      get(dimensionDef, "drilldownAllowed") != Json::boolean(false),
+      403,
+      "REPORT_DIMENSION_DENIED",
+    )
   }
   let value = s(b, "value")
   let page = if get(b, "page") != @json.null { n(b, "page") } else { 1 }
@@ -1275,6 +1294,7 @@ async fn execute_report_run_job(r : Json) -> Json {
       "sourceField": s(descriptor, "sourceField"),
       "sourceFields": get(descriptor, "sourceFields"),
       "defaultSort": s(descriptor, "defaultSort"),
+      "drilldownAllowed": get(descriptor, "drilldownAllowed") != Json::boolean(false),
       "permissionScope": s(descriptor, "permissionScope"),
     })
   }

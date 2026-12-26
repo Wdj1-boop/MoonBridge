@@ -99,9 +99,6 @@ fn report_field_allowed(allowedFields : Array[String], name : String) -> Bool {
   if !report_safe_id(name) || report_sensitive_field(name) {
     return false
   }
-  if allowedFields.is_empty() {
-    return true
-  }
   allowedFields.contains(name)
 }
 
@@ -417,4 +414,51 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
     "timeContext": timeContext,
     "policy": report_policy_snapshot(a),
   }
+}
+
+///|
+fn report_context_schedule_allowed(context : Json) -> Bool {
+  let agents = arr(get(context, "agents"))
+  if agents.is_empty() {
+    return false
+  }
+  for agent in agents {
+    let capability = get(agent, "reportCapability")
+    if !(capability is Object(_)) || !flag(capability, "scheduleAllowed") {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn report_context_export_allowed(context : Json) -> Bool {
+  let agents = arr(get(context, "agents"))
+  if agents.is_empty() {
+    return false
+  }
+  for agent in agents {
+    let capability = get(agent, "reportCapability")
+    if capability is Object(_) && get(capability, "exportAllowed") == Json::boolean(false) {
+      return false
+    }
+  }
+  for metric in arr(get(context, "metrics")) {
+    if get(get(metric, "metric"), "exportable") == Json::boolean(false) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn report_context_has_drilldown(context : Json) -> Bool {
+  for item in arr(get(context, "dimensions")) {
+    let descriptor = get(item, "dimension")
+    if descriptor is Object(_) &&
+      get(descriptor, "drilldownAllowed") != Json::boolean(false) {
+      return true
+    }
+  }
+  false
 }
