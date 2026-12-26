@@ -118,7 +118,7 @@
 
 - 报表定时任务局部更新字段继承：`backend/report_schedule.mbt` 为 `report_schedule_save` 更新路径新增 `report_schedule_request_has` 与 `report_schedule_effective_text`/`_int`/`_bool`/`_recipients`/`_anomaly`/`_spec` 解析：省略或留空的 `kind`/`cadence`、省略的 `hour`/`dayOfWeek`/`dayOfMonth`/`recipients`/`enabled`/`anomaly` 均继承已存任务值而非回落创建默认值，显式 `0`/`false`/`[]`/`null` 仍按前端意图覆盖（避免停用任务在局部更新时被静默重新启用或周期/接收人被重置）；未绑定模板与保存报表的任务省略 `spec` 时继承原 `spec`。回归 1 项位于 `backend/report_wbtest.mbt`（字段继承与显式假值覆盖矩阵），`apps/console/report-smoke.mjs` 补充局部更新保持停用状态与其余字段的断言。
 
-- 报表验收脚本隔离与 CI 接入：`apps/console/report-ci.mjs` 默认创建一次性临时根目录、动态端口和隔离 PostgreSQL 实例，启动独立 `local.mjs` 后依次执行 API、浏览器与模型规划验收，并在成功或失败时停止临时数据库、回收子进程和删除临时目录；设置 `MB_REPORT_BASE` 时改为针对外部实例执行。`apps/console/report-model-smoke.mjs` 使用 `MB_REPORT_BASE`/`MB_REPORT_ORIGIN`、`MB_LOCAL_ROOT` 与 `MB_LOCAL_PG_PORT`，不再硬编码 3210 或用户数据库 55439；`apps/console/report-browser-smoke.mjs` 仅在显式设置 `MB_REPORT_SCREENSHOT_DIR` 时写出截图，默认不改动仓库证据目录，并按 `CHROME_PATH` 或本机可用浏览器启动。`.github/workflows/bridge-native.yml` 增加 `report-center` 任务，在隔离 PostgreSQL 中执行 `report-ci.mjs`。
+- 报表验收脚本隔离与 CI 接入：`apps/console/report-ci.mjs` 默认创建一次性临时根目录、动态端口和隔离 PostgreSQL 实例，启动独立 `local.mjs` 后依次执行 API、浏览器与模型规划验收，并在成功或失败时停止临时数据库、回收子进程和删除临时目录；设置 `MB_REPORT_BASE` 时改为针对外部实例执行。`apps/console/report-model-smoke.mjs` 使用 `MB_REPORT_BASE`/`MB_REPORT_ORIGIN`、`MB_LOCAL_ROOT` 与 `MB_LOCAL_PG_PORT`，不再硬编码 3210 或用户数据库 55439；`apps/console/report-browser-smoke.mjs` 仅在显式设置 `MB_REPORT_SCREENSHOT_DIR` 时写出截图，默认不改动仓库证据目录，并按 `CHROME_PATH` 或本机可用浏览器启动。
 
 ### 尚未完成，不得视为生产能力
 
