@@ -29,8 +29,71 @@ try {
   await page.getByRole("tab", { name: /报表工作台/ }).waitFor();
   await page.locator(".report-kpi-card").first().waitFor({ timeout: 45000 });
 
+  const withTimeout = (promise, message, timeoutMs = 10000) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(Error(message)), timeoutMs)),
+  ]);
+  const reportRunsTotal = () => page.evaluate(async () => {
+    const token = sessionStorage.getItem("moonbridge.native.local") || "";
+    const department = sessionStorage.getItem("moonbridge.native.department") || "";
+    const response = await fetch("/api/v1/reports/runs?page=1&pageSize=1", {
+      headers: { Authorization: "Bearer " + token, "X-MoonBridge-Department": department },
+    });
+    if (!response.ok) throw Error("failed to read report runs: " + response.status);
+    const data = await response.json();
+    return Number(data.total ?? (data.items || []).length);
+  });
+  const runsBefore = await reportRunsTotal();
+  const seenKeys = [];
+  const seenRunIds = [];
+  const completions = [];
+  let generationCalls = 0;
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  let firstSeenResolve;
+  const firstSeen = new Promise(resolve => { firstSeenResolve = resolve; });
+  let secondSeenResolve;
+  const secondSeen = new Promise(resolve => { secondSeenResolve = resolve; });
+  const generationRoute = async route => {
+    generationCalls += 1;
+    const call = generationCalls;
+    seenKeys.push(route.request().headers()["idempotency-key"] || "");
+    let complete;
+    completions.push(new Promise(resolve => { complete = resolve; }));
+    try {
+      if (call === 1) firstSeenResolve();
+      if (call === 2) {
+        secondSeenResolve();
+        releaseFirst();
+      }
+      const response = await route.fetch();
+      const payload = await response.json();
+      if (payload.runId) seenRunIds.push(payload.runId);
+      if (call === 1) await firstGate;
+      await route.fulfill({ response, json: payload });
+    } finally {
+      complete();
+    }
+  };
+  await page.route("**/api/v1/reports/assistant:generate", generationRoute);
   await page.locator("#report-question").fill("统计我今年每月开了多少单，按客户排名，展示趋势图和明细表");
   await page.getByRole("button", { name: "生成报表", exact: true }).click();
+  await withTimeout(firstSeen, "first report generation request was not issued");
+  await page.evaluate(() => {
+    const button = document.querySelector(".report-generate-button");
+    if (!(button instanceof HTMLButtonElement)) throw Error("generate button not found");
+    button.removeAttribute("disabled");
+    button.click();
+  });
+  await withTimeout(secondSeen, "duplicate report generation request was not issued");
+  await withTimeout(Promise.all(completions), "report generation requests did not complete", 45000);
+  await page.unroute("**/api/v1/reports/assistant:generate", generationRoute);
+  assert.equal(generationCalls, 2, "duplicate clicks must issue two concurrent requests for this regression");
+  assert.ok(seenKeys[0], "report generation request must carry an Idempotency-Key");
+  assert.equal(new Set(seenKeys).size, 1, "duplicate submissions in one logical action must reuse the same Idempotency-Key: " + seenKeys.join(","));
+  assert.equal(new Set(seenRunIds).size, 1, "duplicate submissions must resolve to one report run: " + seenRunIds.join(","));
+  const runsAfter = await reportRunsTotal();
+  assert.equal(runsAfter - runsBefore, 1, "duplicate submissions must create exactly one report run");
   await page.locator('.report-viewer[aria-busy="false"] .report-evidence').waitFor({ timeout: 45000 });
   const kpiText = await page.locator(".report-kpi-grid").innerText();
   assert.ok(kpiText.includes("订单量"), "KPI should include order_count label: " + kpiText);

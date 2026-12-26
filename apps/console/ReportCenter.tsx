@@ -243,6 +243,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const [drilldown, setDrilldown] = useState<{ dimension: string; value: string; result: any }>();
   const [versionDetail, setVersionDetail] = useState<Record<string, any[]>>({});
   const pollToken = useRef(0);
+  const actionCount = useRef(0);
   const mounted = useRef(true);
   const canManage = me.rights.includes("catalog") || me.rights.includes("org.manage");
   const canReview = me.rights.includes("catalog") || me.rights.includes("approve");
@@ -348,6 +349,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   }, [tab]);
 
   const runAction = async (work: () => Promise<void>, success?: string) => {
+    actionCount.current += 1;
     setBusy(true);
     setError("");
     try {
@@ -357,7 +359,8 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
       const info = errorInfo(reason);
       setError(info.detail ? `${info.message}（${info.detail}）` : info.message);
     } finally {
-      if (mounted.current) setBusy(false);
+      actionCount.current = Math.max(0, actionCount.current - 1);
+      if (mounted.current && actionCount.current === 0) setBusy(false);
     }
   };
 
@@ -399,7 +402,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     } catch (reason) {
       if (mounted.current) setError(errorInfo(reason).message);
     } finally {
-      if (mounted.current) setGenerating(false);
+      if (mounted.current && pollToken.current === token) setGenerating(false);
     }
   };
 
@@ -407,6 +410,10 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     if (!question.trim() && !selectedTemplate) throw Error("请输入报表需求，或先选择模板");
     const payload: any = { question: question.trim() || selectedTemplate?.name || "生成报表", templateId: selectedTemplateId, conversationId: "" };
     const response = await api<ReportRun>("reports/assistant:generate", payload);
+    if (!response.runId) {
+      setNotice("同一报表仍在生成中，稍后可在“生成与导出记录”中查看结果。");
+      return;
+    }
     setCurrentRun(response);
     setNotice("");
     await followRun(response.runId);

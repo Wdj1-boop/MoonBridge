@@ -112,7 +112,7 @@
 
 - 报表时间变量与任务配置校验：`backend/report_spec.mbt` 补齐模型规划器提示词承诺的 `{{currentMonthEnd}}` 变量（加入白名单、业务时区 `Asia/Shanghai` 时间上下文与筛选值解析），使模型生成的“本月/当月”时间范围不再因未知变量被拒绝并降级为规则规划；`backend/report_schedule.mbt` 在保存定时/异常任务时拒绝异常规则引用未在 `spec.metrics` 中声明的指标（避免运行完成后静默永不触发通知）与重复接收人（避免同一周期重复生成运行和通知）；`backend/report_dataset.mbt` 将数据抓取缓存键扩展为 `interfaceId|entityCode|agentId`，避免同一接口下不同 Agent 报表能力的默认输入与行级范围被另一个 Agent 复用。回归 3 项位于 `backend/report_wbtest.mbt`，`apps/console/report-smoke.mjs` 补充未知异常指标与重复接收人 422 断言，`apps/console/report-model-smoke.mjs` 校验模型规划输入包含当月起止边界。
 
-- 报表助手生成幂等与模型调用期间身份复核：`backend/report_run.mbt` 的 `report_assistant_generate_api` 对非模板 AI 生成改为在模型规划前通过 `idempotency_begin` 预留幂等键、失败时释放、完成后 `idempotency_finish`，同一幂等键的并发请求不会重复调用模型或创建多个运行，已完成重放直接返回原响应；模型调用结束后重新认证并校验 Binding、授权 epoch 与部门未变化（`report_assistant_identity_matches`，变化返回 `409 IDENTITY_CHANGED`），避免规划期间权限或身份变化仍以旧权限排队。回归 1 项位于 `backend/report_wbtest.mbt`，`apps/console/report-model-smoke.mjs` 校验同键并发仅调用一次模型、重放复用同一运行。
+- 报表助手生成幂等与模型调用期间身份复核：`backend/report_run.mbt` 的 `report_assistant_generate_api` 对非模板 AI 生成改为在模型规划前通过 `idempotency_begin` 预留幂等键、失败时释放、完成后 `idempotency_finish`，同一幂等键的并发请求不会重复调用模型或创建多个运行，已完成重放直接返回原响应；模型调用结束后重新认证并校验 Binding、授权 epoch 与部门未变化（`report_assistant_identity_matches`，变化返回 `409 IDENTITY_CHANGED`），避免规划期间权限或身份变化仍以旧权限排队。回归 1 项位于 `backend/report_wbtest.mbt`，`apps/console/report-model-smoke.mjs` 校验同键并发仅调用一次模型、重放复用同一运行。控制台 `apps/console/main.tsx` 的 `request()` 按身份、路径、请求体与 `If-Match` 复用同一逻辑提交的幂等键（失败保留以便重试、成功释放、容量上限 64），`apps/console/ReportCenter.tsx` 对并发操作计数维护 busy 状态并在重复 AI 生成返回 `IN_PROGRESS` 时安全提示，`apps/console/report-browser-smoke.mjs` 校验并发重复提交复用同一幂等键且仅创建一个报表运行。
 
 ### 尚未完成，不得视为生产能力
 
