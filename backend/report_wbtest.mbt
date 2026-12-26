@@ -926,4 +926,81 @@ test "report department template management stays restricted to managers after a
   assert_true(report_template_decision(personal, creator, "EDIT", []))
   assert_true(report_template_decision(personal, creator, "PUBLISH", []))
   assert_false(report_template_decision(personal, manager, "EDIT", []))
+}///|
+test "report data scope narrowing fails closed for historical datasets" {
+  let currentUser : Json = {
+    "type": "CURRENT_USER",
+    "department": "sales-east",
+    "subjectId": "sales",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales"],
+  }
+  assert_true(report_data_scope_covers(currentUser, currentUser))
+  let department : Json = {
+    "type": "CURRENT_DEPARTMENT",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "CURRENT_DEPARTMENT",
+    "permittedSubjects": [],
+  }
+  // A wider current scope still covers the narrower stored snapshot.
+  assert_true(report_data_scope_covers(currentUser, department))
+  assert_true(report_data_scope_covers(department, department))
+  // A department-wide snapshot is not covered by a narrower subject scope.
+  assert_false(report_data_scope_covers(department, currentUser))
+  let team : Json = {
+    "type": "AUTHORIZED_SUBORDINATES",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": ["sales", "sales-2"],
+  }
+  assert_true(report_data_scope_covers(team, department))
+  let shrunk : Json = {
+    "type": "AUTHORIZED_SUBORDINATES",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": ["sales"],
+  }
+  // Losing one authorized subordinate hides the historical rows until the
+  // report is regenerated under the new permissions.
+  assert_false(report_data_scope_covers(team, shrunk))
+  let grown : Json = {
+    "type": "AUTHORIZED_SUBORDINATES",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": ["sales-2", "sales", "sales-3"],
+  }
+  assert_true(report_data_scope_covers(team, grown))
+  // A subject-level snapshot is covered only by the same identity.
+  assert_true(report_data_scope_covers(shrunk, currentUser))
+  let otherUser : Json = {
+    "type": "CURRENT_USER",
+    "department": "sales-east",
+    "subjectId": "sales-2",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales-2"],
+  }
+  assert_false(report_data_scope_covers(shrunk, otherUser))
+  // Department changes, unknown policies and missing snapshots fail closed.
+  let otherDepartment : Json = {
+    "type": "CURRENT_USER",
+    "department": "finance-only",
+    "subjectId": "sales",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales"],
+  }
+  assert_false(report_data_scope_covers(currentUser, otherDepartment))
+  let unknown : Json = { "department": "sales-east", "rowPolicy": "ALL" }
+  assert_false(report_data_scope_covers(unknown, currentUser))
+  assert_false(report_data_scope_covers(currentUser, unknown))
+  assert_false(report_data_scope_covers(@json.null, currentUser))
+  assert_false(report_data_scope_covers(currentUser, @json.null))
+  assert_eq(report_safe_error_state(403, "REPORT_SCOPE_CHANGED"), "PERMISSION_DENIED")
+  assert_eq(
+    report_error_message_for("REPORT_SCOPE_CHANGED"),
+    "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。",
+  )
 }

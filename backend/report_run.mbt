@@ -96,7 +96,20 @@ fn report_check_run_access(a : Json, run : Json) -> Json raise {
   )
   let spec = get(run, "resolved_spec")
   check(spec is Object(_) && !obj(spec).is_empty(), 409, "REPORT_RUN_NOT_READY")
-  report_resolve_spec(a, spec)
+  let context = report_resolve_spec(a, spec)
+  // A historical dataset keeps the row scope it was generated with. Once the
+  // current data scope no longer covers that snapshot (narrowed subordinate
+  // set, lost department scope or changed identity), fail closed instead of
+  // serving rows this identity may no longer see.
+  check(
+    report_data_scope_covers(
+      get(run, "data_scope_snapshot"),
+      get(context, "dataScope"),
+    ),
+    403,
+    "REPORT_SCOPE_CHANGED",
+  )
+  context
 }
 
 ///|
@@ -363,6 +376,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
     "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
     "REPORT_TEMPLATE_MISMATCH" => "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。"
+    "REPORT_SCOPE_CHANGED" => "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
     _ => "报表生成未成功，请稍后重试或联系部门负责人。"
   }

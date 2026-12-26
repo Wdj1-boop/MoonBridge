@@ -575,3 +575,49 @@ fn report_columns_within_context(columns : Array[String], context : Json) -> Boo
   }
   true
 }
+///|
+/// Compare a run's stored data-scope snapshot with the scope resolved from the
+/// current identity. Returns true only when the current scope still covers
+/// every row the stored scope covered; a narrowed, changed, unknown or missing
+/// snapshot returns false so historical datasets, drilldowns and exports fail
+/// closed until the report is regenerated under the current permissions.
+fn report_data_scope_covers(stored : Json, current : Json) -> Bool {
+  if !(stored is Object(_)) || !(current is Object(_)) {
+    return false
+  }
+  let storedDepartment = s(stored, "department")
+  let currentDepartment = s(current, "department")
+  if storedDepartment.is_empty() || currentDepartment.is_empty() ||
+    storedDepartment != currentDepartment {
+    return false
+  }
+  let storedPolicy = s(stored, "rowPolicy")
+  let currentPolicy = s(current, "rowPolicy")
+  if currentPolicy == "CURRENT_DEPARTMENT" {
+    return [
+      "CURRENT_DEPARTMENT", "CURRENT_USER_ONLY", "AUTHORIZED_SUBORDINATES",
+    ].contains(storedPolicy)
+  }
+  let storedSubjects : Array[String] = if storedPolicy == "CURRENT_USER_ONLY" {
+    [s(stored, "subjectId")]
+  } else if storedPolicy == "AUTHORIZED_SUBORDINATES" {
+    strings(get(stored, "permittedSubjects"))
+  } else {
+    // Department-wide, unknown or missing snapshots are not covered by a
+    // narrower subject-level policy.
+    return false
+  }
+  let currentSubjects : Array[String] = if currentPolicy == "CURRENT_USER_ONLY" {
+    [s(current, "subjectId")]
+  } else if currentPolicy == "AUTHORIZED_SUBORDINATES" {
+    strings(get(current, "permittedSubjects"))
+  } else {
+    return false
+  }
+  for subject in storedSubjects {
+    if subject.is_empty() || !currentSubjects.contains(subject) {
+      return false
+    }
+  }
+  true
+}

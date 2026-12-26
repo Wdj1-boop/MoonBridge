@@ -463,6 +463,7 @@ const titles: Record<string, string> = {
   REPORT_SPEC_INVALID: "报表定义不完整或字段不受支持，请检查后重试",
   REPORT_INPUT_MISSING: "报表缺少必要的查询条件，请补充业务对象或时间范围后重试",
   REPORT_SCOPE_MISMATCH: "来源数据未通过部门隔离校验，已停止展示",
+  REPORT_SCOPE_CHANGED: "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表",
   REPORT_FILTER_FIELD_MISSING: "部分来源数据缺少筛选所需字段，已停止统计以避免错误结果，请检查接口字段映射",
   REPORT_SOURCE_UNAVAILABLE: "来源 Agent 暂时无法返回数据，请稍后重试",
   REPORT_EXECUTION_FAILED: "报表生成失败，请稍后重试或联系部门负责人",
