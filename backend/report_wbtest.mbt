@@ -2016,3 +2016,31 @@ test "report interface fetch cache keys are isolated per agent" {
     report_interface_cache_key("demo.sales.orders", "order", "agent-a"),
   )
 }
+///|
+test "report assistant rechecks identity and authorization epoch after model planning" {
+  let before : Json = {
+    "id": "binding-1",
+    "epoch": 3,
+    "department": "sales-east",
+    "subject": "sales",
+  }
+  assert_true(report_assistant_identity_matches(before, before))
+  assert_false(
+    report_assistant_identity_matches(
+      before,
+      join(before, { "epoch": 4 }),
+    ),
+  )
+  assert_false(
+    report_assistant_identity_matches(
+      before,
+      join(before, { "id": "binding-2" }),
+    ),
+  )
+  assert_false(
+    report_assistant_identity_matches(
+      before,
+      join(before, { "department": "finance-only" }),
+    ),
+  )
+}

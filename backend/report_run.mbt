@@ -556,6 +556,16 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
 }
 
 ///|
+/// The assistant planning request keeps one identity and authorization epoch
+/// across the external model call. A permission, binding or department change
+/// while planning must not queue a run under the stale pre-call actor.
+fn report_assistant_identity_matches(before : Json, after : Json) -> Bool {
+  s(before, "id") == s(after, "id") &&
+  n(before, "epoch") == n(after, "epoch") &&
+  s(before, "department") == s(after, "department")
+}
+
+///|
 async fn report_assistant_generate_api(req : @http.RequestHeader, input : Json) -> Json {
   exact(input, ["question", "templateId", "conversationId"])
   let a = transaction(() => {
@@ -567,8 +577,27 @@ async fn report_assistant_generate_api(req : @http.RequestHeader, input : Json) 
     return transaction(() => once(a, req.path, header(req, "Idempotency-Key"), input, () => report_assistant_generate(a, input)))
   }
   let question = required(input, "question", limit=3000)
+  let key = header(req, "Idempotency-Key")
+  // Reserve the idempotency key before the model call so concurrent retries
+  // share one model invocation and one queued run. Failed calls release the
+  // reservation so the caller can retry with the same key.
+  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  if !flag(ticket, "accepted") {
+    return get(ticket, "response")
+  }
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key)))
   let plan = report_plan_with_model(a, question)
-  transaction(() => once(a, req.path, header(req, "Idempotency-Key"), input, () => report_assistant_generate_plan(a, input, plan)))
+  let created = transaction(() => {
+    let current = authenticate(req)
+    console_only(current)
+    check(
+      report_assistant_identity_matches(a, current),
+      409,
+      "IDENTITY_CHANGED",
+    )
+    report_assistant_generate_plan(current, input, plan)
+  })
+  transaction(() => idempotency_finish(a, req.path, key, input, created))
 }
 
 ///|
