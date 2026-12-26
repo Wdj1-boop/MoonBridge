@@ -660,3 +660,63 @@ test "report allowed fields drop sensitive names from capability references" {
   assert_eq(s(arr(visibleSchema)[0], "key"), "orderId")
   assert_eq(arr(report_dataset_schema_visible(schema, @json.null)).length(), 0)
 }
+
+///|
+test "report template lifecycle transitions reject archived revival and review bypass" {
+  assert_true(report_template_transition_allowed("ACTIVE", "disable"))
+  assert_true(report_template_transition_allowed("ACTIVE", "archive"))
+  assert_true(report_template_transition_allowed("ACTIVE", "submit"))
+  assert_true(report_template_transition_allowed("DRAFT", "submit"))
+  assert_true(report_template_transition_allowed("DRAFT", "publish"))
+  assert_true(report_template_transition_allowed("DISABLED", "publish"))
+  assert_true(report_template_transition_allowed("DISABLED", "enable"))
+  assert_true(report_template_transition_allowed("DISABLED", "archive"))
+  assert_true(report_template_transition_allowed("PENDING_REVIEW", "publish"))
+  assert_false(report_template_transition_allowed("PENDING_REVIEW", "submit"))
+  assert_false(report_template_transition_allowed("PENDING_REVIEW", "enable"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "enable"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "publish"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "archive"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "disable"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "submit"))
+  assert_false(report_template_transition_allowed("ACTIVE", "enable"))
+  assert_false(report_template_transition_allowed("ACTIVE", "publish"))
+  assert_false(report_template_transition_allowed("DRAFT", "enable"))
+  assert_false(report_template_transition_allowed("UNKNOWN", "archive"))
+  assert_false(report_template_transition_allowed("ACTIVE", "unknown"))
+}
+
+///|
+test "report saved report refresh keeps template metadata snapshot" {
+  let template : Json = {
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v2",
+    "version": 2,
+  }
+  let (version, name) = report_saved_report_template_meta(
+    1,
+    "monthly-analysis-v1",
+    template,
+  )
+  assert_eq(version, 1)
+  assert_eq(name, "monthly-analysis-v1")
+  // Rows saved before the name snapshot fall back to current metadata.
+  let (legacyVersion, legacyName) = report_saved_report_template_meta(0, "", template)
+  assert_eq(legacyVersion, 2)
+  assert_eq(legacyName, "monthly-analysis-v2")
+  // A partial legacy row only falls back for the missing field.
+  let (partialVersion, partialName) = report_saved_report_template_meta(
+    1,
+    "",
+    template,
+  )
+  assert_eq(partialVersion, 1)
+  assert_eq(partialName, "monthly-analysis-v2")
+  let (noTemplateVersion, noTemplateName) = report_saved_report_template_meta(
+    3,
+    "frozen",
+    @json.null,
+  )
+  assert_eq(noTemplateVersion, 3)
+  assert_eq(noTemplateName, "frozen")
+}

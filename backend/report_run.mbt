@@ -990,18 +990,39 @@ fn report_my_report_row(id : String) -> Json raise {
 }
 
 ///|
+/// A saved report freezes the template version/name it was saved against
+/// together with its own spec snapshot. Refreshes keep that stored metadata so
+/// a historical spec is never paired with a newer template name; rows saved
+/// before the name snapshot (empty name or version 0) fall back to the current
+/// active template metadata.
+fn report_saved_report_template_meta(
+  storedVersion : Int32,
+  storedName : String,
+  template : Json,
+) -> (Int32, String) {
+  if template == @json.null {
+    (storedVersion, storedName)
+  } else {
+    let version = if storedVersion > 0 { storedVersion } else { n(template, "version") }
+    let name = if storedName.is_empty() { s(template, "name") } else { storedName }
+    (version, name)
+  }
+}
+
+///|
 fn report_my_report_public(row_ : Json) -> Json {
   join(
     select_fields(row_, [
       "id", "name", "description", "business_type", "owner", "department",
-      "template_id", "template_version", "spec", "filters", "status", "rev",
-      "last_run_id", "created_at", "updated_at",
+      "template_id", "template_version", "template_name", "spec", "filters",
+      "status", "rev", "last_run_id", "created_at", "updated_at",
     ]),
     {
       "reportId": s(row_, "id"),
       "businessType": s(row_, "business_type"),
       "templateId": s(row_, "template_id"),
       "templateVersion": n(row_, "template_version"),
+      "templateName": s(row_, "template_name"),
       "lastRunId": s(row_, "last_run_id"),
       "createdAt": s(row_, "created_at"),
       "updatedAt": s(row_, "updated_at"),
@@ -1079,10 +1100,11 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
   } else {
     n(template, "version")
   }
+  let templateName = if template == @json.null { "" } else { s(template, "name") }
   let filters = if get(b, "filters") is Object(_) { get(b, "filters") } else { Json::empty_object() }
   if rawId.is_empty() {
     let created = db(
-      "insert into bridge.reports(name,description,business_type,owner,binding,department,template_id,template_version,spec,filters,status,rev) values($1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'businessType',$1::jsonb->>'owner',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->'spec',$1::jsonb->'filters','ACTIVE',1) returning to_jsonb(reports)",
+      "insert into bridge.reports(name,description,business_type,owner,binding,department,template_id,template_version,template_name,spec,filters,status,rev) values($1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'businessType',$1::jsonb->>'owner',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->>'templateName',$1::jsonb->'spec',$1::jsonb->'filters','ACTIVE',1) returning to_jsonb(reports)",
       args={
         "name": name,
         "description": description,
@@ -1092,6 +1114,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
         "department": s(a, "department"),
         "templateId": templateId,
         "templateVersion": templateVersion,
+        "templateName": templateName,
         "spec": spec,
         "filters": filters,
       },
@@ -1111,7 +1134,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
   }
   let updated = db(
-    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=coalesce(nullif($1::jsonb->>'templateId','')::uuid,template_id),template_version=case when $1::jsonb->>'templateId'<>'' then ($1::jsonb->>'templateVersion')::int else template_version end,spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(reports)",
+    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=coalesce(nullif($1::jsonb->>'templateId','')::uuid,template_id),template_version=case when $1::jsonb->>'templateId'<>'' then ($1::jsonb->>'templateVersion')::int else template_version end,template_name=case when $1::jsonb->>'templateId'<>'' then $1::jsonb->>'templateName' else template_name end,spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(reports)",
     args={
       "id": rawId,
       "name": name,
@@ -1119,6 +1142,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
       "businessType": businessType,
       "templateId": templateId,
       "templateVersion": templateVersion,
+      "templateName": templateName,
       "spec": spec,
       "filters": filters,
     },
@@ -1168,12 +1192,17 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
   if template != @json.null {
     report_template_require_usable(template, a)
   }
+  let (runTemplateVersion, runTemplateName) = report_saved_report_template_meta(
+    n(existing, "template_version"),
+    s(existing, "template_name"),
+    template,
+  )
   let result = report_queue_run(
     a,
     get(existing, "spec"),
     template_id=templateId,
-    template_version=n(existing, "template_version"),
-    template_name=if template == @json.null { "" } else { s(template, "name") },
+    template_version=runTemplateVersion,
+    template_name=runTemplateName,
     report_id=id,
     trigger="REFRESH",
   )

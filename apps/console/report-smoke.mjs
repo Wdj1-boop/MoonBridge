@@ -313,6 +313,9 @@ const submitted = (await expectOk(sales.token, sales.department, "POST", "report
   id: personal.id, templateId: personal.id, action: "submit", note: "申请部门发布",
 })).data;
 assert.equal(submitted.status, "PENDING_REVIEW");
+await expectError(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: personal.id, templateId: personal.id, action: "enable", note: "待审核不可直接启用",
+}, 409, "REPORT_TEMPLATE_STATE_CONFLICT");
 await expectError(sales.token, sales.department, "POST", "report-templates/review", {
   id: personal.id, templateId: personal.id, decision: "approve", note: "self",
 }, 403, "REPORT_TEMPLATE_FORBIDDEN");
@@ -345,6 +348,24 @@ const refreshedRun = await waitRun(sales, refreshed.data.runId);
 assert.equal(refreshedRun.state, "COMPLETED");
 const compare = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${refreshedRun.runId}/compare?baseRunId=${novRun.runId}`)).data;
 assert.ok(compare.metrics.some(metric => metric.code === "order_count"));
+// A refreshed saved report keeps its saved template version/name snapshot even
+// after the template is renamed and bumped to a newer version.
+const renamed = (await expectOk(sales.token, sales.department, "POST", "report-templates/save", {
+  id: personal.id,
+  templateId: personal.id,
+  name: "我的月度开单分析（改名）",
+  description: "按客户和月份查看有效订单量与毛利",
+  ownerType: "PERSONAL",
+  spec: novSpec,
+  changeNote: "改名验证快照",
+}, { "If-Match": `"${approved.rev}"` })).data;
+assert.ok(renamed.version > approved.version);
+const snapshotRefresh = await expectOk(sales.token, sales.department, "POST", "reports/refresh", { id: saved.id, reportId: saved.id, filters: {} });
+assert.equal(snapshotRefresh.status, 202);
+const snapshotRun = await waitRun(sales, snapshotRefresh.data.runId);
+assert.equal(snapshotRun.state, "COMPLETED", JSON.stringify(snapshotRun));
+assert.equal(snapshotRun.templateVersion, approved.version);
+assert.equal(snapshotRun.templateName, approved.name);
 // A client supplied reportId must resolve to a saved report owned by the caller,
 // even when a complete spec is provided; cross-user or unknown ids fail closed.
 for (const endpoint of ["reports/preview", "reports/runs"]) {
@@ -505,8 +526,17 @@ if (fs.existsSync(localDbPassword)) {
 }
 
 // 13. Delete saved report.
-// 12. Delete saved report.
 const deleted = (await expectOk(sales.token, sales.department, "POST", "reports/delete", { id: saved.id, reportId: saved.id })).data;
 assert.equal(deleted.deleted, true);
+
+// 14. Archived templates are terminal and cannot be re-enabled or published.
+await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: copied.id, templateId: copied.id, action: "archive", note: "归档后验证终态",
+});
+for (const action of ["enable", "publish", "disable", "archive"]) {
+  await expectError(sales.token, sales.department, "POST", "report-templates/publish", {
+    id: copied.id, templateId: copied.id, action, note: "",
+  }, 409, "REPORT_TEMPLATE_STATE_CONFLICT");
+}
 
 console.log(JSON.stringify({ ok: true, results }, null, 2));

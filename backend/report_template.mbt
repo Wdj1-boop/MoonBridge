@@ -205,6 +205,22 @@ fn report_template_decision(
 }
 
 ///|
+/// Explicit template lifecycle state machine. `ARCHIVED` is terminal: it can
+/// never be re-enabled, published, disabled or archived again, and a
+/// `PENDING_REVIEW` template cannot be enabled directly without review.
+fn report_template_transition_allowed(status : String, action : String) -> Bool {
+  match action {
+    "submit" => status == "ACTIVE" || status == "DRAFT"
+    "publish" =>
+      status == "DRAFT" || status == "DISABLED" || status == "PENDING_REVIEW"
+    "disable" => status == "ACTIVE"
+    "enable" => status == "DISABLED"
+    "archive" => status == "ACTIVE" || status == "DISABLED"
+    _ => false
+  }
+}
+
+///|
 fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
   report_template_decision(
     row_,
@@ -596,7 +612,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   let isManager = allowed(a, "org.manage") || isAdmin
   if action == "submit" {
     check(isOwner || report_template_can(existing, a, "EDIT"), 403, "REPORT_TEMPLATE_FORBIDDEN")
-    check(["ACTIVE", "DRAFT"].contains(status), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+    check(report_template_transition_allowed(status, action), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     check(ownerType == "PERSONAL", 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     ignore(db(
       "update bridge.report_templates set status='PENDING_REVIEW',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
@@ -607,6 +623,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   }
   if action == "enable" || action == "disable" || action == "archive" {
     check(report_template_can(existing, a, "PUBLISH"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    check(report_template_transition_allowed(status, action), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     let next = match action {
       "enable" => "ACTIVE"
       "disable" => "DISABLED"
@@ -621,7 +638,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   }
   // publish: department manager/admin directly publishes department/system template.
   check(report_template_can(existing, a, "PUBLISH"), 403, "REPORT_TEMPLATE_FORBIDDEN")
-  check(["DRAFT", "DISABLED", "PENDING_REVIEW"].contains(status), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+  check(report_template_transition_allowed(status, action), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
   if ownerType == "PERSONAL" {
     raise Reject(409, "REPORT_TEMPLATE_REVIEW_REQUIRED")
   }

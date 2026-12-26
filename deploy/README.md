@@ -273,7 +273,7 @@ moon run --target native apps/backup-drill -- --root .
 
 ## 报表中心运行与保留策略
 
-报表相关迁移为 `047_report_center.sql`、`048_report_notifications.sql` 与 `049_report_schedule_states.sql`。报表通过 `report.generate` 后台任务执行，API 只返回运行编号，Worker 负责 Agent 数据获取、指标聚合、通知和保留清理。报表生成、模板、导出和通知接口继续使用现有身份、部门和幂等校验。
+报表相关迁移为 `047_report_center.sql`、`048_report_notifications.sql`、`049_report_schedule_states.sql`、`050_report_schedule_template_snapshot.sql` 与 `051_report_template_name_snapshot.sql`。报表通过 `report.generate` 后台任务执行，API 只返回运行编号，Worker 负责 Agent 数据获取、指标聚合、通知和保留清理。报表生成、模板、导出和通知接口继续使用现有身份、部门和幂等校验。
 
 - `MB_REPORT_DATASET_TTL_SECONDS` 控制临时数据集保留时间，默认 3600 秒，允许 60–86400 秒；非法或越界值使 API/Worker 启动失败 `REPORT_DATASET_TTL_INVALID`，不再静默回退默认值。
 - 过期数据集由 Worker 物理删除；导出 CSV、XLSX、PDF 内容同步清空，审计元数据保留。
