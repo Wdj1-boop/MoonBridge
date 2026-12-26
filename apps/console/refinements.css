@@ -285,3 +285,11 @@ aside .brand span,
 .alert-history-event .audit-item-head .badge.blue { color: var(--blue); }
 /* Keep all 16 workspace destinations visible in the mobile navigation drawer. */
 dialog.drawer:has(nav) nav button { min-height: 42px; }
+/* P2-08 remaining enterprise helpers above the 11px floor */
+.permission-technical-list code,
+.remote-source-actions button,
+.setup-progress-ring small,
+.setup-stage-meta span { font-size: 11px; }
+.setup-journey-copy small,
+.setup-stage-note,
+.remote-pagination span { font-size: 12px; }

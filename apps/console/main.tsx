@@ -464,6 +464,12 @@ const downloadCsvFile = (text: string, filename: string) => {
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
+type TaskRecordTimeoutError = Error & { taskRecords?: boolean };
+const taskRecordTimeout = (message: string) => {
+  const error = new Error(message) as TaskRecordTimeoutError;
+  error.taskRecords = true;
+  return error;
+};
 async function waitForRun(id: string, timeoutMs = 65000): Promise<any> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -471,7 +477,7 @@ async function waitForRun(id: string, timeoutMs = 65000): Promise<any> {
     if (["COMPLETED", "PARTIAL", "FAILED", "INVALIDATED"].includes(current.state)) return current;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  throw Error("规划任务仍在执行，请稍后从任务记录中查看");
+  throw taskRecordTimeout("规划任务仍在执行，请稍后从任务记录中查看");
 }
 
 async function waitForOrchestration(id: string, conversationId: string): Promise<AssistantMessage[]> {
@@ -483,7 +489,7 @@ async function waitForOrchestration(id: string, conversationId: string): Promise
       return request<AssistantMessage[]>(`conversations/${conversationId}/messages`);
     await new Promise(resolve => setTimeout(resolve, 300));
   }
-  throw Error("编排任务仍在执行，请稍后从任务记录中查看");
+  throw taskRecordTimeout("编排任务仍在执行，请稍后从任务记录中查看");
 }
 
 const theme = (k: string) =>
@@ -783,7 +789,7 @@ function App() {
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatPhase, setChatPhase] = useState("");
-  const [chatFailure, setChatFailure] = useState<{ text: string; detail: string }>();
+  const [chatFailure, setChatFailure] = useState<{ text: string; detail: string; taskRecords?: boolean }>();
   const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment>();
   const [conversationFilter, setConversationFilter] = useState("");
@@ -1025,7 +1031,7 @@ function App() {
       setChatInput(current => (current.trim() ? current : message));
       setChatAttachments(current => (current.length ? current : optimisticAttachments));
       const detail = errorDetail(error);
-      setChatFailure({ text: errorMessage(error), detail });
+      setChatFailure({ text: errorMessage(error), detail, taskRecords: !!(error as TaskRecordTimeoutError).taskRecords });
       return;
     } finally {
       if (succeeded) {
@@ -2221,6 +2227,7 @@ function App() {
                     {chatFailure.detail && <small>{chatFailure.detail}</small>}
                   </div>
                   <div className="actions">
+                    {chatFailure.taskRecords && <button type="button" onClick={() => { setChatFailure(undefined); setBusinessSection("records"); void task(() => load("业务办理", true)); }}>查看任务记录</button>}
                     <button type="button" onClick={() => { setChatFailure(undefined); void task(sendChat, "chat"); }}>重试发送</button>
                     <button type="button" onClick={() => void copyDiagnostic(chatFailure.detail || chatFailure.text)}>复制错误详情</button>
                   </div>

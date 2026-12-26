@@ -2343,7 +2343,7 @@ dialog.drawer:has(nav) nav { gap: 2px; }
 dialog.drawer:has(nav) nav > div + div { padding-top: 2px; }
 dialog.drawer:has(nav) .navLabel { margin: 0 10px; }
 dialog.drawer:has(nav) nav button { margin: 0; }
-@media (max-height: 820px) and (min-width: 1001px) {
+@media (max-height: 920px) and (min-width: 1001px) {
   .tenant { display: none; }
 }
 @media (max-height: 860px) {

@@ -1318,3 +1318,9 @@ dialog:has(.template-creation-workspace) .modalContent > .row { flex: none; }
 @media (prefers-reduced-motion: reduce) {
   .report-template-select { transition: none; }
 }
+
+/* P2-08 minimum legible type scale */
+.report-check small,
+.report-template-title small,
+.template-chat-composer-actions small { font-size: 12px; }
+.template-prompt-suggestions button { font-size: 11px; }
