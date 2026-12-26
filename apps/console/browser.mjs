@@ -259,7 +259,7 @@ export async function verify(base, users) {
         buckets: alertHistoryBuckets,
         totals: { notified: 2, failed: 1, exhausted: 1, resolved: 1, requeued: 1 },
       };
-      await page.route("**/api/v1/alerts/deliveries**", route => {
+      await page.route("**/api/v1/alerts/deliveries**", async route => {
         const req = route.request();
         const url = new URL(req.url());
         if (url.pathname === "/api/v1/alerts/deliveries/export") {

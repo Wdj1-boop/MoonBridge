@@ -1237,7 +1237,7 @@ function App() {
         return;
       }
       if (!last) return;
-      downloadCsvFile(chunks.join(""), auditExportFilename(last));
+      downloadCsvFile(chunks.join(""), auditExportFilename(last.filters));
       notify(batchCount > 1
         ? `已导出 ${rowCount} 条审计事件（分 ${batchCount} 批续导）`
         : `已导出 ${rowCount} 条审计事件`);
