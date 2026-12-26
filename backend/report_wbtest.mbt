@@ -1482,3 +1482,53 @@ test "report count and distinct count aggregations preserve row cardinality" {
   assert_eq(validCustomer, 1.0)
   assert_eq(cancelledCount, 0.0)
 }
+
+///|
+test "report restricted run spec withholds historical field keys" {
+  let spec : Json = {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "月度订单",
+    "description": "受限访问",
+    "dataScope": { "type": "CURRENT_USER" },
+    "agentBindings": [
+      { "agentId": "agent-executor", "capability": "order", "version": 1 },
+    ],
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["2026-01-01", "2026-12-31"],
+      },
+    ],
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+    "dimensions": ["customer", "order_month"],
+    "visualizations": [
+      {
+        "type": "TABLE",
+        "columns": ["orderId", "customer", "orderedAt", "order_count"],
+      },
+    ],
+  }
+  let restricted = report_restricted_spec_view(spec)
+  assert_eq(s(restricted, "schemaVersion"), "moonbridge.report/v1")
+  assert_eq(s(restricted, "name"), "月度订单")
+  assert_eq(s(get(restricted, "dataScope"), "type"), "CURRENT_USER")
+  assert_eq(get(restricted, "filters"), @json.null)
+  assert_eq(get(restricted, "dimensions"), @json.null)
+  assert_eq(get(restricted, "visualizations"), @json.null)
+  assert_eq(get(restricted, "metrics"), @json.null)
+  assert_eq(get(restricted, "agentBindings"), @json.null)
+  let rendered = restricted.stringify()
+  assert_false(rendered.contains("orderId"))
+  assert_false(rendered.contains("orderedAt"))
+  assert_false(rendered.contains("visualizations"))
+  assert_eq(report_restricted_spec_view(@json.null).stringify(), "{}")
+}
+
+///|
+test "report metrics unread notifications are scoped to the caller binding" {
+  let predicate = report_metrics_unread_predicate()
+  assert_true(predicate.contains("binding=($1::jsonb->>'binding')::uuid"))
+  assert_true(predicate.contains("department=$1::jsonb->>'department'"))
+  assert_true(predicate.contains("status='UNREAD'"))
+}

@@ -5,7 +5,7 @@ fn report_metrics_view(a : Json) -> Json raise {
   console_only(a)
   check(system_admin(a) || allowed(a, "catalog") || allowed(a, "org.manage"), 403, "REPORT_FORBIDDEN")
   let summary = db(
-    "with stats as (select count(*) as total,count(*) filter(where state='COMPLETED') as completed,count(*) filter(where state='PARTIAL') as partial,count(*) filter(where state='FAILED') as failed,count(*) filter(where state='PERMISSION_DENIED') as denied,coalesce(avg(extract(epoch from (completed_at-created_at)) filter(where completed_at is not null),0) as avg_seconds,coalesce(percentile_cont(0.95) within group(order by extract(epoch from (completed_at-created_at))) filter(where completed_at is not null),0) as p95_seconds from bridge.report_runs where department=$1::jsonb->>'department') select to_jsonb(stats) from stats",
+    "with stats as (select count(*) as total,count(*) filter(where state='COMPLETED') as completed,count(*) filter(where state='PARTIAL') as partial,count(*) filter(where state='FAILED') as failed,count(*) filter(where state='PERMISSION_DENIED') as denied,coalesce(avg(extract(epoch from (completed_at-created_at))) filter(where completed_at is not null),0) as avg_seconds,coalesce(percentile_cont(0.95) within group(order by extract(epoch from (completed_at-created_at))) filter(where completed_at is not null),0) as p95_seconds from bridge.report_runs where department=$1::jsonb->>'department') select to_jsonb(stats) from stats",
     args={ "department": s(a, "department") },
   )
   let templates = db(
@@ -14,7 +14,7 @@ fn report_metrics_view(a : Json) -> Json raise {
   )
   let exports = n(db("select jsonb_build_object('count',count(*)) from bridge.report_exports where department=$1::jsonb->>'department'", args={ "department": s(a, "department") }), "count")
   let schedules = n(db("select jsonb_build_object('count',count(*)) from bridge.report_schedules where department=$1::jsonb->>'department' and enabled", args={ "department": s(a, "department") }), "count")
-  let unread = n(db("select jsonb_build_object('count',count(*)) from bridge.report_notifications where department=$1::jsonb->>'department' and status='UNREAD'", args={ "department": s(a, "department") }), "count")
+  let unread = n(db("select jsonb_build_object('count',count(*)) from bridge.report_notifications where " + report_metrics_unread_predicate(), args={ "binding": s(a, "id"), "department": s(a, "department") }), "count")
   let total = n(summary, "total")
   let completed = n(summary, "completed")
   {
@@ -33,4 +33,12 @@ fn report_metrics_view(a : Json) -> Json raise {
     "activeSchedules": schedules,
     "unreadNotifications": unread,
   }
+}
+
+///|
+/// A caller's unread notification metric only counts notifications addressed
+/// to their own binding in the current department, never other users' unread
+/// items in the same department.
+fn report_metrics_unread_predicate() -> String {
+  "binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and status='UNREAD'"
 }
