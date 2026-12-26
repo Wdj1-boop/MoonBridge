@@ -253,12 +253,30 @@ fn report_queue_run(
   schedule_id~ : String = "",
   trigger~ : String = "USER",
 ) -> Json raise {
-  if !template_id.is_empty() {
-    check(valid_uuid(template_id), 404, "REPORT_TEMPLATE_NOT_FOUND")
-    report_template_require_usable(report_template_view_row(template_id), a)
-  }
+  let mut runTemplateId = template_id
+  let mut runTemplateVersion = template_version
+  let mut runTemplateName = template_name
+  let mut templateChecked = false
   if !report_id.is_empty() {
-    ignore(report_saved_report_row(a, report_id))
+    let saved = report_saved_report_row(a, report_id)
+    let savedTemplateId = s(saved, "template_id")
+    runTemplateId = report_saved_template_binding(template_id, savedTemplateId)
+    if !savedTemplateId.is_empty() {
+      let template = report_template_view_row(savedTemplateId)
+      report_template_require_usable(template, a)
+      let (version, name_) = report_saved_report_template_meta(
+        n(saved, "template_version"),
+        s(saved, "template_name"),
+        template,
+      )
+      runTemplateVersion = version
+      runTemplateName = name_
+      templateChecked = true
+    }
+  }
+  if !runTemplateId.is_empty() && !templateChecked {
+    check(valid_uuid(runTemplateId), 404, "REPORT_TEMPLATE_NOT_FOUND")
+    report_template_require_usable(report_template_view_row(runTemplateId), a)
   }
   if !schedule_id.is_empty() {
     check(valid_uuid(schedule_id), 404, "REPORT_SCHEDULE_NOT_FOUND")
@@ -280,9 +298,9 @@ fn report_queue_run(
   let runId = uuid()
   let run_ = report_insert_run(a, {
     "id": runId,
-    "templateId": template_id,
-    "templateVersion": template_version,
-    "templateName": template_name,
+    "templateId": runTemplateId,
+    "templateVersion": runTemplateVersion,
+    "templateName": runTemplateName,
     "reportId": report_id,
     "scheduleId": schedule_id,
     "trigger": trigger,
@@ -307,7 +325,7 @@ fn report_queue_run(
     args={ "job": s(job, "id"), "id": runId },
   ))
   event(s(a, "subject"), runId, "report.run.queued", details={
-    "templateId": template_id,
+    "templateId": runTemplateId,
     "trigger": trigger,
     "cacheKey": cacheKey,
   })
@@ -344,6 +362,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_SCHEDULE_DENIED" => "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力。"
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
     "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
+    "REPORT_TEMPLATE_MISMATCH" => "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
     _ => "报表生成未成功，请稍后重试或联系部门负责人。"
   }
@@ -1023,6 +1042,37 @@ fn report_saved_report_template_meta(
 }
 
 ///|
+/// Resolves the template a run, schedule or saved-report write actually binds
+/// to when a saved report is referenced: an explicit template id must match
+/// the saved report's frozen binding, while an omitted id inherits it so a
+/// template-bound saved report can never skip its template gate.
+fn report_saved_template_binding(
+  explicitTemplateId : String,
+  savedTemplateId : String,
+) -> String raise {
+  if savedTemplateId.is_empty() {
+    return explicitTemplateId
+  }
+  if !explicitTemplateId.is_empty() && explicitTemplateId != savedTemplateId {
+    raise Reject(422, "REPORT_TEMPLATE_MISMATCH")
+  }
+  savedTemplateId
+}
+
+///|
+/// A saved report snapshots the template version and name it is saved against.
+/// The snapshot is always derived from the bound template row; client supplied
+/// template metadata is ignored so an unbound report never carries a template
+/// version or name.
+fn report_saved_save_template_meta(template : Json) -> (Int32, String) {
+  if template == @json.null {
+    (0, "")
+  } else {
+    (n(template, "version"), s(template, "name"))
+  }
+}
+
+///|
 fn report_my_report_public(row_ : Json) -> Json {
   join(
     select_fields(row_, [
@@ -1092,7 +1142,30 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
   if !businessType.is_empty() {
     report_validate_text(businessType, 60)
   }
-  let templateId = s(b, "templateId")
+  let mut existing : Json = @json.null
+  if !rawId.is_empty() {
+    check(valid_uuid(rawId), 404, "REPORT_NOT_FOUND")
+    existing = report_my_report_row(rawId)
+    check(
+      s(existing, "owner") == s(a, "subject") &&
+      s(existing, "department") == s(a, "department"),
+      403,
+      "REPORT_RUN_FORBIDDEN",
+    )
+    if !etag.is_empty() {
+      check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
+    }
+  }
+  let savedTemplateId = if existing == @json.null {
+    ""
+  } else {
+    s(existing, "template_id")
+  }
+  // Editing a saved report keeps its template binding unless another template
+  // is chosen. The binding is re-checked and re-frozen on every save so an
+  // archived, revoked or renamed template can never pair a new spec with stale
+  // template metadata, and client supplied metadata is never trusted.
+  let templateId = report_saved_template_binding(s(b, "templateId"), savedTemplateId)
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
@@ -1108,12 +1181,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
   }
   report_validate_spec_shape(spec)
   ignore(report_resolve_spec(a, spec))
-  let templateVersion = if template == @json.null {
-    n(b, "templateVersion")
-  } else {
-    n(template, "version")
-  }
-  let templateName = if template == @json.null { "" } else { s(template, "name") }
+  let (templateVersion, templateName) = report_saved_save_template_meta(template)
   let filters = if get(b, "filters") is Object(_) { get(b, "filters") } else { Json::empty_object() }
   if rawId.is_empty() {
     let created = db(
@@ -1135,19 +1203,8 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     event(s(a, "subject"), s(created, "id"), "report.save", details={ "name": name })
     return report_my_report_public(created)
   }
-  check(valid_uuid(rawId), 404, "REPORT_NOT_FOUND")
-  let existing = report_my_report_row(rawId)
-  check(
-    s(existing, "owner") == s(a, "subject") &&
-    s(existing, "department") == s(a, "department"),
-    403,
-    "REPORT_RUN_FORBIDDEN",
-  )
-  if !etag.is_empty() {
-    check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
-  }
   let updated = db(
-    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=coalesce(nullif($1::jsonb->>'templateId','')::uuid,template_id),template_version=case when $1::jsonb->>'templateId'<>'' then ($1::jsonb->>'templateVersion')::int else template_version end,template_name=case when $1::jsonb->>'templateId'<>'' then $1::jsonb->>'templateName' else template_name end,spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(reports)",
+    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(reports)",
     args={
       "id": rawId,
       "name": name,
@@ -1160,7 +1217,11 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
       "filters": filters,
     },
   )
-  event(s(a, "subject"), rawId, "report.save.update", details={ "name": name })
+  event(s(a, "subject"), rawId, "report.save.update", details={
+    "name": name,
+    "templateId": templateId,
+    "templateVersion": templateVersion,
+  })
   report_my_report_public(updated)
 }
 

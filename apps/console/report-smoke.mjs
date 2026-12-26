@@ -366,6 +366,35 @@ const snapshotRun = await waitRun(sales, snapshotRefresh.data.runId);
 assert.equal(snapshotRun.state, "COMPLETED", JSON.stringify(snapshotRun));
 assert.equal(snapshotRun.templateVersion, approved.version);
 assert.equal(snapshotRun.templateName, approved.name);
+// A saved report run keeps its own template binding: an explicit conflicting
+// templateId is rejected, and an omitted templateId inherits the saved binding
+// and its frozen snapshot instead of bypassing the template gate.
+const otherTemplate = (await expectOk(sales.token, sales.department, "POST", "report-templates/save", {
+  id: "", templateId: "", name: "我的第二份模板", description: "模板绑定一致性验证",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "模板绑定一致性回归",
+})).data;
+assert.ok(otherTemplate.id && otherTemplate.id !== personal.id);
+await expectError(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: otherTemplate.id, reportId: saved.id, spec: novSpec, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 422, "REPORT_TEMPLATE_MISMATCH");
+const inheritedReply = await expectOk(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: "", reportId: saved.id, spec: null, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+});
+assert.equal(inheritedReply.status, 202);
+const inheritedRun = await waitRun(sales, inheritedReply.data.runId);
+assert.equal(inheritedRun.state, "COMPLETED", JSON.stringify(inheritedRun));
+assert.equal(inheritedRun.templateVersion, approved.version);
+assert.equal(inheritedRun.templateName, approved.name);
+// Editing a saved report without a templateId keeps its binding, re-checks
+// template USE permission and re-freezes the template snapshot; a client
+// supplied templateVersion is ignored.
+const resaved = (await expectOk(sales.token, sales.department, "POST", "reports/save", {
+  id: saved.id, reportId: saved.id, name: "我的月度开单（更新）", description: "更新后重新冻结模板快照",
+  businessType: "销售月度分析", templateId: "", templateVersion: 0, spec: novSpec, filters: {},
+})).data;
+assert.equal(resaved.templateId, personal.id);
+assert.equal(resaved.templateVersion, renamed.version);
+assert.equal(resaved.templateName, renamed.name);
 // A client supplied reportId must resolve to a saved report owned by the caller,
 // even when a complete spec is provided; cross-user or unknown ids fail closed.
 for (const endpoint of ["reports/preview", "reports/runs"]) {
@@ -405,6 +434,27 @@ await expectError(sales.token, sales.department, "POST", "reports/runs", {
   templateId: adminPersonal.id, reportId: "", spec: null, question: "", filters: null,
   metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
 }, 403, "REPORT_TEMPLATE_FORBIDDEN");
+// A schedule created from a saved report inherits that report's template
+// binding; a conflicting templateId is rejected and stored template metadata
+// always comes from the bound template row instead of the request body.
+const adminSaved = (await expectOk(admin.token, admin.department, "POST", "reports/save", {
+  id: "", reportId: "", name: "管理员的保存报表", description: "定时绑定一致性回归",
+  businessType: "销售月度分析", templateId: systemTemplate.id, templateVersion: 999, spec: novSpec, filters: {},
+})).data;
+assert.equal(adminSaved.templateVersion, systemTemplate.version);
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "冲突模板绑定的定时任务", kind: "SCHEDULE",
+  templateId: adminPersonal.id, reportId: adminSaved.id, spec: novSpec,
+  recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+}, 422, "REPORT_TEMPLATE_MISMATCH");
+const inheritedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "继承保存报表模板绑定的定时任务", kind: "SCHEDULE",
+  templateId: "", reportId: adminSaved.id, spec: novSpec,
+  recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+})).data;
+assert.equal(inheritedSchedule.templateId, systemTemplate.id);
+assert.equal(inheritedSchedule.templateVersion, systemTemplate.version);
+assert.equal(inheritedSchedule.templateName, systemTemplate.name);
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",

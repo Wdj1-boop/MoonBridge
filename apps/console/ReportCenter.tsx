@@ -858,7 +858,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     setEditingReportId(report.id);
     setEditingReportRev(report.rev);
     if (report.spec) setSpec(report.spec);
-    if (report.templateId) setSelectedTemplateId(report.templateId);
+    setSelectedTemplateId(report.templateId || "");
     setQuestion(report.lastRun?.question || report.description || report.name);
     setTab("workbench");
     if (report.lastRunId) {

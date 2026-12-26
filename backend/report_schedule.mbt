@@ -196,9 +196,25 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
     check(!recipient.is_empty() && recipient.length() <= 120 &&
       control_free(recipient), 422, "REPORT_SPEC_INVALID")
   }
-  let templateId = s(b, "templateId")
   let reportId = s(b, "reportId")
   let mut spec = get(b, "spec")
+  let mut saved : Json = @json.null
+  if !reportId.is_empty() {
+    saved = db(
+      "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
+      args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
+    )
+    check(saved != @json.null, 404, "REPORT_NOT_FOUND")
+  }
+  let savedTemplateId = if saved == @json.null {
+    ""
+  } else {
+    s(saved, "template_id")
+  }
+  // A schedule created from a saved report inherits that report's template
+  // binding; naming a different template is rejected so the schedule cannot
+  // attribute its frozen spec to an unrelated template.
+  let templateId = report_saved_template_binding(s(b, "templateId"), savedTemplateId)
   let mut templateVersion : Int32 = 0
   let mut templateName = ""
   if !templateId.is_empty() {
@@ -210,12 +226,7 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
       spec = get(template, "spec")
     }
   }
-  if !reportId.is_empty() {
-    let saved = db(
-      "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
-      args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
-    )
-    check(saved != @json.null, 404, "REPORT_NOT_FOUND")
+  if saved != @json.null {
     if !(spec is Object(_)) {
       spec = get(saved, "spec")
     }

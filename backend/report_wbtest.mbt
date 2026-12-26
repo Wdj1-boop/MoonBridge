@@ -820,3 +820,36 @@ test "report schedule recipient template gate enforces USE and ACTIVE" {
     "当前账号无权使用该报表模板，请联系部门负责人确认授权。",
   )
 }
+///|
+test "report saved template binding inherits or rejects mismatched templates" {
+  assert_eq(report_saved_template_binding("", ""), "")
+  assert_eq(report_saved_template_binding("tpl-a", ""), "tpl-a")
+  assert_eq(report_saved_template_binding("", "tpl-a"), "tpl-a")
+  assert_eq(report_saved_template_binding("tpl-a", "tpl-a"), "tpl-a")
+  assert_eq(
+    report_test_error_code(() => ignore(report_saved_template_binding("tpl-b", "tpl-a"))),
+    "REPORT_TEMPLATE_MISMATCH",
+  )
+  assert_eq(
+    report_error_message_for("REPORT_TEMPLATE_MISMATCH"),
+    "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。",
+  )
+  assert_eq(report_safe_error_state(422, "REPORT_TEMPLATE_MISMATCH"), "FAILED")
+}
+
+///|
+test "report saved report save snapshots template metadata from the bound template" {
+  let template : Json = {
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v3",
+    "version": 3,
+  }
+  let (version, name) = report_saved_save_template_meta(template)
+  assert_eq(version, 3)
+  assert_eq(name, "monthly-analysis-v3")
+  // An unbound saved report never carries a template version or name snapshot,
+  // even when the client sends templateVersion in the request body.
+  let (unboundVersion, unboundName) = report_saved_save_template_meta(@json.null)
+  assert_eq(unboundVersion, 0)
+  assert_eq(unboundName, "")
+}
