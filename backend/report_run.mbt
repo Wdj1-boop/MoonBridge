@@ -82,6 +82,21 @@ fn report_run_job_sync_sql() -> String {
 }
 
 ///|
+/// Maps a terminal job state to the report run state and stable error code
+/// written by the read-path sync. Non-terminal job states return `None`.
+fn report_run_job_sync_transition(
+  jobState : String,
+) -> (String, String)? {
+  match jobState {
+    "INVALIDATED" | "EXPIRED" =>
+      Some(("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED"))
+    "CANCELLED" => Some(("CANCELLED", "REPORT_CANCELLED"))
+    "FAILED" => Some(("FAILED", "REPORT_EXECUTION_FAILED"))
+    _ => None
+  }
+}
+
+///|
 fn report_dataset_row(runId : String) -> Json raise {
   db(
     "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
@@ -738,7 +753,7 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
 ///|
 fn report_run_view(a : Json, id : String) -> Json raise {
   console_only(a)
-  let run_ = report_run_view_row(id)
+  let mut run_ = report_run_view_row(id)
   if !report_run_visible(a, run_) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
@@ -749,36 +764,35 @@ fn report_run_view(a : Json, id : String) -> Json raise {
       args={ "id": s(run_, "job_id") },
     )
     if job != @json.null {
-      let jobState = s(job, "state")
-      if ["INVALIDATED", "EXPIRED", "CANCELLED", "FAILED"].contains(jobState) {
-        let nextState = if jobState == "INVALIDATED" || jobState == "EXPIRED" {
-          "PERMISSION_DENIED"
-        } else if jobState == "CANCELLED" {
-          "CANCELLED"
-        } else {
-          "FAILED"
-        }
-        let errorCode = if nextState == "PERMISSION_DENIED" {
-          "REPORT_PERMISSION_CHANGED"
-        } else if nextState == "CANCELLED" {
-          "REPORT_CANCELLED"
-        } else {
-          "REPORT_EXECUTION_FAILED"
-        }
-        let synced = db(report_run_job_sync_sql(), args={
-          "id": id,
-          "state": nextState,
-          "code": errorCode,
-          "message": report_error_message_for(errorCode),
-        })
-        if synced != @json.null {
-          state = nextState
-        } else {
-          let latest = report_run_current_state(id) catch { _ => state }
-          if !latest.is_empty() {
-            state = latest
+      match report_run_job_sync_transition(s(job, "state")) {
+        Some((nextState, errorCode)) => {
+          let synced = db(report_run_job_sync_sql(), args={
+            "id": id,
+            "state": nextState,
+            "code": errorCode,
+            "message": report_error_message_for(errorCode),
+          })
+          if synced != @json.null {
+            state = nextState
+          } else {
+            let latest = report_run_current_state(id) catch { _ => state }
+            if !latest.is_empty() {
+              state = latest
+            }
+          }
+          // Reload the row after the sync attempt so summary and evidence
+          // expose the persisted terminal error and completion time instead
+          // of the pre-sync QUEUED/RUNNING snapshot.
+          let fresh = report_run_view_row(id) catch { _ => @json.null }
+          if fresh != @json.null {
+            run_ = fresh
+            let freshState = s(run_, "state")
+            if !freshState.is_empty() {
+              state = freshState
+            }
           }
         }
+        None => ()
       }
     }
   }

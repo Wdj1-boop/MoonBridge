@@ -1550,7 +1550,39 @@ test "report run cancel and job sync cannot overwrite terminal states" {
   let syncSql = report_run_job_sync_sql()
   assert_true(syncSql.contains(report_run_active_sql_predicate()))
   assert_true(syncSql.contains("returning to_jsonb(id)"))
+  assert_true(syncSql.contains("error_code=$1::jsonb->>'code'"))
+  assert_true(syncSql.contains("completed_at=coalesce(completed_at,now())"))
   assert_false(syncSql.contains("state in ('QUEUED','RUNNING','DRAFT','VALIDATING')"))
+}
+
+///|
+test "report run job sync maps terminal job states" {
+  assert_eq(
+    report_run_job_sync_transition("INVALIDATED"),
+    Some(("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED")),
+  )
+  assert_eq(
+    report_run_job_sync_transition("EXPIRED"),
+    Some(("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED")),
+  )
+  assert_eq(
+    report_run_job_sync_transition("CANCELLED"),
+    Some(("CANCELLED", "REPORT_CANCELLED")),
+  )
+  assert_eq(
+    report_run_job_sync_transition("FAILED"),
+    Some(("FAILED", "REPORT_EXECUTION_FAILED")),
+  )
+  for state in ["QUEUED", "RUNNING", "COMPLETED", "SUCCEEDED", ""] {
+    assert_eq(report_run_job_sync_transition(state), None)
+  }
+  for (_, code) in [
+    ("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED"),
+    ("CANCELLED", "REPORT_CANCELLED"),
+    ("FAILED", "REPORT_EXECUTION_FAILED"),
+  ] {
+    assert_true(!report_error_message_for(code).is_empty())
+  }
 }
 
 ///|

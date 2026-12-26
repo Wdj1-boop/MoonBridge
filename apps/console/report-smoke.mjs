@@ -774,6 +774,43 @@ if (fs.existsSync(localDbPassword)) {
     assert.equal(pageTwo.items.length, 50);
     assert.ok(pageTwo.total >= 505);
     await db.query("delete from bridge.report_runs where id=any($1::uuid[])", [inserted.rows.map(row => row.id)]);
+    // Reading a queued run whose job row is already terminal must synchronize
+    // the run and return the persisted error code, message and completion time
+    // rather than the pre-sync queued snapshot.
+    const syncJob = await db.query(
+      "insert into bridge.resources(kind,binding,department,owner_name,capability,scope,version,epoch,target,state,data) " +
+      "select 'jobs', id, 'sales-east', 'sales', 'report.generate', '', 1, 0, 'report-sync-fixture-' || gen_random_uuid(), 'FAILED', '{}'::jsonb " +
+      "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
+      [],
+    );
+    const syncJobId = syncJob.rows[0]?.id;
+    assert.ok(syncJobId, "sales console binding must exist for report sync fixture");
+    const syncRun = await db.query(
+      "insert into bridge.report_runs(requested_by,binding,department,resolved_spec,state,job_id) " +
+      "select 'sales', id, 'sales-east', '{}'::jsonb, 'QUEUED', $1 " +
+      "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
+      [syncJobId],
+    );
+    const syncRunId = syncRun.rows[0]?.id;
+    assert.ok(syncRunId, "report run sync fixture must be inserted");
+    try {
+      const syncedView = (await expectOk(sales.token, sales.department, "GET", "reports/runs/" + syncRunId)).data;
+      assert.equal(syncedView.state, "FAILED", JSON.stringify(syncedView));
+      assert.equal(syncedView.status, "FAILED");
+      assert.equal(syncedView.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.ok((syncedView.errorMessage || "").includes("报表"), JSON.stringify(syncedView));
+      assert.ok(syncedView.completedAt, "synced run response must include completedAt");
+      assert.equal(syncedView.evidence?.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.equal(syncedView.evidence?.errorMessage, syncedView.errorMessage);
+      assert.equal(syncedView.evidence?.generatedAt, syncedView.completedAt);
+      const storedRun = await db.query("select state,error_code,error_message,completed_at from bridge.report_runs where id=$1", [syncRunId]);
+      assert.equal(storedRun.rows[0]?.state, "FAILED");
+      assert.equal(storedRun.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+      assert.ok(storedRun.rows[0]?.completed_at, "job sync must persist completed_at");
+    } finally {
+      await db.query("delete from bridge.report_runs where id=$1", [syncRunId]);
+      await db.query("delete from bridge.resources where id=$1", [syncJobId]);
+    }
     const originalLastRun = (await db.query("select last_run_id from bridge.reports where id=$1", [adminSaved.id])).rows[0]?.last_run_id ?? null;
     await db.query("update bridge.reports set last_run_id=$1 where id=$2", [run.runId, adminSaved.id]);
     try {

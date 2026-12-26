@@ -782,7 +782,7 @@ DRAFT
 - `EXPIRED`：数据集已过期，可重新生成。
 - `CANCELLED`：用户或管理员取消，不继续执行。
 
-取消与完成并发时只有处于可取消状态（`QUEUED`/`RUNNING`/`DRAFT`/`VALIDATING`）的运行会被写入 `CANCELLED`，迟到的取消请求对已完成或已进入其他终态的运行返回 `409 REPORT_RUN_STATE_CONFLICT` 且不覆盖终态与数据集；运行详情读取时同步任务取消/失效/失败状态也仅作用于活动运行，避免陈旧任务行降级已完成结果。
+取消与完成并发时只有处于可取消状态（`QUEUED`/`RUNNING`/`DRAFT`/`VALIDATING`）的运行会被写入 `CANCELLED`，迟到的取消请求对已完成或已进入其他终态的运行返回 `409 REPORT_RUN_STATE_CONFLICT` 且不覆盖终态与数据集；运行详情读取时同步任务取消/失效/失败状态也仅作用于活动运行，避免陈旧任务行降级已完成结果。同步成功后重新读取运行行，详情响应与证据区的 `state`/`errorCode`/`errorMessage`/`completedAt` 均反映同步后的持久化终态，而非同步前的排队快照。
 
 ### 13.2 模板状态
 
