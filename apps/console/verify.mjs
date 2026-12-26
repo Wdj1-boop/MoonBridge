@@ -263,7 +263,7 @@ async function rawCsvExport(path, options = {}) {
     headers,
     signal: AbortSignal.timeout(10000),
   });
-  const text = await res.text();
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await res.arrayBuffer());
   assert.equal(res.status, status, path + ": " + text.slice(0, 400));
   return { res, text };
 }
