@@ -388,7 +388,7 @@ export function Modal({
       }}
       onClickCapture={(event) => {
         const button = (event.target as HTMLElement).closest("button");
-        if (button?.textContent?.trim() !== "取消") return;
+        if (button?.textContent?.trim() !== "取消" && !button?.hasAttribute("data-modal-cancel")) return;
         if (pendingClose || dirty()) {
           event.preventDefault();
           event.stopPropagation();
@@ -553,6 +553,7 @@ export function PanelWarning({
 }
 const icons: Record<string, typeof Shield> = {
   "AI 助手": MessageSquareText,
+  "报表中心": ChartNoAxesCombined,
   接入向导: ListChecks,
   业务办理: LayoutDashboard,
   审批与异常: ClipboardCheck,
@@ -570,6 +571,7 @@ const icons: Record<string, typeof Shield> = {
 
 const summaries: Record<string, string> = {
   "AI 助手": "通过自然语言查询知识并执行权限内任务。",
+  "报表中心": "用自然语言生成、保存、复用和导出权限内报表。",
   接入向导: "按依赖顺序完成身份、组织、系统连接与执行验证。",
   业务办理: "选择业务能力，核对条件后发起查询或变更。",
   审批与异常: "核对变更差异、处理审批和需要人工确认的任务。",

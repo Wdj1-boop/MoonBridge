@@ -283,3 +283,5 @@ aside .brand span,
 .alert-history-event .audit-item-head .badge.red { color: var(--red); }
 .alert-history-event .audit-item-head .badge.green { color: var(--mint); }
 .alert-history-event .audit-item-head .badge.blue { color: var(--blue); }
+/* Keep all 15 workspace destinations visible in the mobile navigation drawer. */
+dialog.drawer:has(nav) nav button { min-height: 42px; }

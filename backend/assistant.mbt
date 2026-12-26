@@ -548,6 +548,9 @@ fn local_plans_for_intent(
   let tasks = arr(get(frame, "subtasks"))
   let resolvedMessage = s(get(frame, "context"), "resolvedMessage")
   let executionMessage = if resolvedMessage.is_empty() { message } else { resolvedMessage }
+  if s(frame, "primaryIntent").has_prefix("REPORT_") || intent_route(frame) == "REPORT" {
+    return intent_legacy_plan("answer", "已识别为报表请求。请前往“报表中心”用自然语言生成报表或使用已有模板；系统只会使用你当前获授权的 Agent 与数据范围，导出时也会再次校验权限。", frame)
+  }
   if tasks.length() <= 1 {
     return join(local_chat_plan(executionMessage, capabilities), { "intentFrame": frame })
   }
@@ -562,6 +565,8 @@ fn local_plans_for_intent(
       { "action": "model_status", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": false }
     } else if ["KNOWLEDGE_QA", "DOCUMENT_ANALYSIS"].contains(kind) {
       { "action": "answer", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": false }
+    } else if kind.has_prefix("REPORT_") {
+      { "action": "answer", "capability": "", "target": "", "month": "", "metrics": [], "note": "请前往“报表中心”生成或导出报表。", "unsupported": false }
     } else {
       { "action": "unsupported", "capability": "", "target": "", "month": "", "metrics": [], "note": "", "unsupported": true }
     }
@@ -607,6 +612,9 @@ async fn model_chat_plan(a : Json, message : String, capabilities : Array[Json],
   }
   if s(analyzed, "primaryIntent") == "GENERAL_CHAT" && arr(get(analyzed, "subtasks")).length() == 1 {
     return intent_legacy_plan("answer", "您好，我可以协助您查询权限范围内的企业信息、解读制度文档和办理业务预检。请直接告诉我具体事项。", analyzed)
+  }
+  if route == "REPORT" || s(analyzed, "primaryIntent").has_prefix("REPORT_") {
+    return intent_legacy_plan("answer", "已识别为报表请求。请前往“报表中心”用自然语言生成报表或使用已有模板；系统只会使用你当前获授权的 Agent 与数据范围，导出时也会再次校验权限。", analyzed)
   }
   let resolvedMessage = s(get(analyzed, "context"), "resolvedMessage")
   let retrievalMessage = if resolvedMessage.is_empty() { message } else { resolvedMessage }

@@ -233,6 +233,69 @@ async function provision() {
       { id: "agent-summarizer", name: "结果汇总 Agent", role: "summarizer", scopes: sales },
     ];
     for (const agent of agents) await db.query("insert into bridge.agent_registry(id,name,role,scopes) values($1,$2,$3,$4) on conflict(id) do nothing", [agent.id, agent.name, agent.role, agent.scopes]);
+    const reportCapability = {
+      enabled: true,
+      entities: [
+        { code: "order", label: "订单", interfaceId: "demo.sales.orders", defaultInput: { customerId: "C-102", month: "2026-11" }, ownerField: "ownerId", departmentField: "department", fields: ["orderId", "customerId", "ownerId", "placedAt", "state", "amount"] },
+        { code: "shipment", label: "出货单", interfaceId: "demo.sales.shipments", defaultInput: { customerId: "C-102", month: "2026-11" }, ownerField: "ownerId", departmentField: "department", fields: ["shipmentId", "customerId", "ownerId", "shippedAt", "state"] },
+        { code: "posting", label: "财务入账", interfaceId: "demo.finance.postings", defaultInput: { customerId: "C-102", month: "2026-11" }, ownerField: "ownerId", departmentField: "department", fields: ["entryId", "customerId", "ownerId", "postedAt", "state", "currency", "netRevenue", "cost"] },
+        { code: "purchase", label: "采购单", interfaceId: "demo.procurement.purchases", defaultInput: { supplierId: "V-102", month: "2026-11" }, ownerField: "ownerId", departmentField: "department", fields: ["purchaseId", "supplierId", "ownerId", "orderedAt", "state"] },
+      ],
+      metrics: [
+        { code: "order_count", label: "订单量", description: "有效订单数量", unit: "笔", timeField: "placedAt", formulaVersion: "v1", aggregation: "COUNT", sourceAgentCapability: "order", entityCode: "order", permissionScope: "sales.customer_month", exportable: true, field: "orderId", rowFilter: { field: "state", operator: "IN", value: ["CONFIRMED", "SHIPPED"] } },
+        { code: "order_amount", label: "订单金额", description: "有效订单金额", unit: "元", currency: "CNY", timeField: "placedAt", formulaVersion: "v1", aggregation: "SUM", sourceAgentCapability: "order", entityCode: "order", permissionScope: "sales.customer_month", exportable: true, field: "amount", rowFilter: { field: "state", operator: "IN", value: ["CONFIRMED", "SHIPPED"] } },
+        { code: "shipment_count", label: "出货单量", description: "有效出货单数量", unit: "笔", timeField: "shippedAt", formulaVersion: "v1", aggregation: "COUNT", sourceAgentCapability: "shipment", entityCode: "shipment", permissionScope: "sales.customer_month", exportable: true, field: "shipmentId", rowFilter: { field: "state", operator: "IN", value: ["SHIPPED"] } },
+        { code: "posted_gross_profit", label: "已入账毛利", description: "按已过账日期统计的毛利", unit: "元", currency: "CNY", timeField: "postedAt", formulaVersion: "v1", aggregation: "SUM", sourceAgentCapability: "posting", entityCode: "posting", permissionScope: "sales.customer_month", exportable: true, expression: { op: "SUBTRACT", left: "netRevenue", right: "cost" }, rowFilter: { field: "state", operator: "IN", value: ["POSTED"] } },
+        { code: "purchase_count", label: "采购单量", description: "有效采购单数量", unit: "笔", timeField: "orderedAt", formulaVersion: "v1", aggregation: "COUNT", sourceAgentCapability: "purchase", entityCode: "purchase", permissionScope: "procurement.supplier_month", exportable: true, field: "purchaseId", rowFilter: { field: "state", operator: "IN", value: ["CONFIRMED"] } },
+      ],
+      dimensions: [
+        { code: "order_month", label: "月份", dataType: "string", sourceField: "placedAt", sourceFields: { order: "placedAt", shipment: "shippedAt", posting: "postedAt", purchase: "orderedAt" }, transform: "MONTH", permissionScope: "sales.customer_month", defaultSort: "asc", groupable: true, drilldownAllowed: true, allowedValuesSource: "" },
+        { code: "customer", label: "客户", dataType: "string", sourceField: "customerId", permissionScope: "sales.customer_month", defaultSort: "asc", groupable: true, drilldownAllowed: true, allowedValuesSource: "" },
+        { code: "owner", label: "业务员", dataType: "string", sourceField: "ownerId", permissionScope: "sales.customer_month", defaultSort: "asc", groupable: true, drilldownAllowed: true, allowedValuesSource: "" },
+        { code: "status", label: "状态", dataType: "string", sourceField: "state", permissionScope: "sales.customer_month", defaultSort: "asc", groupable: true, drilldownAllowed: true, allowedValuesSource: "" },
+        { code: "supplier", label: "供应商", dataType: "string", sourceField: "supplierId", sourceFields: { purchase: "supplierId" }, permissionScope: "procurement.supplier_month", defaultSort: "asc", groupable: true, drilldownAllowed: true, allowedValuesSource: "" },
+      ],
+      filters: [
+        { field: "orderedAt", label: "业务时间", dataType: "date", operators: ["BETWEEN", "GTE", "LTE", "EQ"], permissionScope: "sales.customer_month", sourceFields: { order: "placedAt", shipment: "shippedAt", posting: "postedAt", purchase: "orderedAt" } },
+        { field: "customerId", label: "客户", dataType: "string", operators: ["EQ", "IN"], permissionScope: "sales.customer_month", sourceField: "customerId" },
+        { field: "supplierId", label: "供应商", dataType: "string", operators: ["EQ", "IN"], permissionScope: "procurement.supplier_month", sourceField: "supplierId" },
+        { field: "state", label: "状态", dataType: "string", operators: ["EQ", "IN"], permissionScope: "sales.customer_month", sourceField: "state" },
+      ],
+      defaultDataScope: "CURRENT_USER",
+      allowedDataScopes: ["CURRENT_USER", "CURRENT_DEPARTMENT", "AUTHORIZED_SUBORDINATES"],
+      exportAllowed: true,
+      scheduleAllowed: true,
+      sourceExecution: { kind: "AGENT_INTERFACE", ownerField: "ownerId", departmentField: "department", defaultInput: { customerId: "C-102", month: "2026-11" } },
+      ownerField: "ownerId",
+      departmentField: "department",
+      fields: ["orderId", "customerId", "ownerId", "placedAt", "state", "amount", "shipmentId", "shippedAt", "entryId", "postedAt", "netRevenue", "cost", "currency", "purchaseId", "supplierId", "orderedAt"],
+      defaultInput: {},
+    };
+    await db.query("update bridge.agent_registry set report_capability=$1::jsonb,version=version+1,updated=now() where id='agent-executor' and report_capability is distinct from $1::jsonb", [JSON.stringify(reportCapability)]);
+    const demoTemplateId = "00000000-0000-4000-8000-000000000101";
+    const demoTemplateSpec = {
+      schemaVersion: "moonbridge.report/v1",
+      name: "部门月度经营分析",
+      description: "按月与客户查看订单量、订单金额和已入账毛利。",
+      agentBindings: [{ agentId: "agent-executor", capability: "agent.report", version: 1 }],
+      dataScope: { type: "CURRENT_USER" },
+      filters: [{ field: "orderedAt", operator: "BETWEEN", value: ["{{currentYearStart}}", "{{currentYearEnd}}"] }],
+      metrics: [
+        { code: "order_count", aggregation: "COUNT" },
+        { code: "order_amount", aggregation: "SUM" },
+        { code: "posted_gross_profit", aggregation: "SUM" },
+      ],
+      dimensions: ["order_month", "customer"],
+      visualizations: [
+        { type: "KPI", metrics: ["order_count", "order_amount", "posted_gross_profit"] },
+        { type: "LINE", x: "order_month", y: ["order_count", "order_amount"] },
+        { type: "BAR", x: "customer", y: ["order_count"], limit: 10 },
+        { type: "TABLE", columns: ["order_month", "customer", "orderId", "placedAt", "state", "amount", "order_count"] },
+      ],
+    };
+    const templateRow = await db.query("insert into bridge.report_templates(id,name,description,owner_type,owner_id,department,spec,status,version,created_by,reviewed_by) values($1,$2,$3,'SYSTEM','system','',$4::jsonb,'ACTIVE',1,'system','system') on conflict(id) do update set name=excluded.name,description=excluded.description,spec=excluded.spec,status='ACTIVE',updated_at=now() returning version", [demoTemplateId, demoTemplateSpec.name, demoTemplateSpec.description, JSON.stringify(demoTemplateSpec)]);
+    await db.query("insert into bridge.report_template_versions(template_id,version,name,description,spec,status,change_note,created_by) values($1,$2,$3,$4,$5::jsonb,'ACTIVE','系统演示模板','system') on conflict(template_id,version) do update set spec=excluded.spec,name=excluded.name,description=excluded.description", [demoTemplateId, templateRow.rows[0].version, demoTemplateSpec.name, demoTemplateSpec.description, JSON.stringify(demoTemplateSpec)]);
+    await db.query("insert into bridge.report_template_grants(template_id,subject_type,subject_id,department,actions,granted_by) select $1,'DEPARTMENT','sales-east','sales-east',array['VIEW','USE','COPY'],'system' on conflict(template_id,subject_type,subject_id,department) do update set actions=excluded.actions", [demoTemplateId]);
     await db.query("insert into bridge.service_catalog(id,name,base_url) values('demo-erp','本地 ERP 沙箱',$1) on conflict(id) do nothing", [origin]);
     const objectSchema = (subject) => ({ type: "object", properties: { [subject]: { type: "string" }, month: { type: "string" } }, required: [subject, "month"], additionalProperties: false });
     const interfaces = [
@@ -259,6 +322,7 @@ async function provision() {
     rows.purchases = [
       {
         supplierId: "V-102",
+        ownerId: "sales",
         department: "sales-east",
         purchaseId: "P1",
         state: "CONFIRMED",

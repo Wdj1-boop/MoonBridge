@@ -1,0 +1,337 @@
+///|
+fn report_test_valid_spec() -> Json {
+  {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "我的月度开单分析",
+    "description": "按客户查看月度订单量",
+    "agentBindings": [
+      { "agentId": "agent-executor", "capability": "agent.report", "version": 1 },
+    ],
+    "dataScope": { "type": "CURRENT_USER" },
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["{{currentYearStart}}", "{{currentYearEnd}}"],
+      },
+    ],
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+    "dimensions": ["order_month", "customer"],
+    "visualizations": [
+      { "type": "KPI", "metrics": ["order_count"] },
+      { "type": "LINE", "x": "order_month", "y": ["order_count"] },
+      { "type": "BAR", "x": "customer", "y": ["order_count"], "limit": 10 },
+      { "type": "TABLE", "columns": ["orderId", "customer", "orderedAt", "order_count"] },
+    ],
+  }
+}
+
+///|
+fn report_test_capability() -> Json {
+  {
+    "enabled": true,
+    "entities": [
+      {
+        "code": "order",
+        "label": "订单",
+        "interfaceId": "demo.sales.orders",
+        "ownerField": "ownerId",
+        "departmentField": "department",
+        "fields": ["orderId", "customerId", "ownerId", "placedAt", "state", "amount"],
+      },
+    ],
+    "metrics": [
+      {
+        "code": "order_count",
+        "label": "订单量",
+        "description": "有效订单数量",
+        "unit": "笔",
+        "timeField": "placedAt",
+        "formulaVersion": "v1",
+        "aggregation": "COUNT",
+        "sourceAgentCapability": "order",
+        "entityCode": "order",
+        "permissionScope": "sales.customer_month",
+        "exportable": true,
+        "field": "orderId",
+        "rowFilter": { "field": "state", "operator": "IN", "value": ["CONFIRMED", "SHIPPED"] },
+      },
+    ],
+    "dimensions": [
+      {
+        "code": "order_month",
+        "label": "月份",
+        "dataType": "string",
+        "sourceField": "placedAt",
+        "transform": "MONTH",
+        "permissionScope": "sales.customer_month",
+        "defaultSort": "asc",
+        "groupable": true,
+        "drilldownAllowed": true,
+      },
+    ],
+    "filters": [
+      {
+        "field": "orderedAt",
+        "label": "业务时间",
+        "dataType": "date",
+        "operators": ["BETWEEN", "GTE", "LTE"],
+        "permissionScope": "sales.customer_month",
+        "sourceFields": { "order": "placedAt" },
+      },
+    ],
+    "defaultDataScope": "CURRENT_USER",
+    "allowedDataScopes": ["CURRENT_USER", "CURRENT_DEPARTMENT"],
+    "exportAllowed": true,
+    "scheduleAllowed": false,
+    "sourceExecution": {
+      "kind": "AGENT_INTERFACE",
+      "ownerField": "ownerId",
+      "departmentField": "department",
+      "defaultInput": { "customerId": "C-102", "month": "2026-11" },
+    },
+    "ownerField": "ownerId",
+    "departmentField": "department",
+    "fields": ["orderId", "customerId", "ownerId", "placedAt", "state", "amount"],
+    "defaultInput": {},
+  }
+}
+
+///|
+test "report spec whitelist accepts documented schema and variables" {
+  report_validate_spec_shape(report_test_valid_spec())
+}
+
+///|
+test "report spec rejects unknown fields, client permission fields and forbidden content" {
+  let unknown = try {
+    report_validate_spec_shape(join(report_test_valid_spec(), { "permissions": ["*"] }))
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_INVALID"
+    _ => false
+  }
+  assert_true(unknown)
+  let clientScope = try {
+    report_validate_spec_shape(join(report_test_valid_spec(), {
+      "dataScope": { "type": "CURRENT_USER", "subjectId": "other-user", "rowPolicy": "ALL" },
+    }))
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_INVALID"
+    _ => false
+  }
+  assert_true(clientScope)
+  let sql = try {
+    report_validate_spec_shape(join(report_test_valid_spec(), {
+      "filters": [{ "field": "customerId", "operator": "EQ", "value": "'; DROP TABLE users; --" }],
+    }))
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_FORBIDDEN"
+    _ => false
+  }
+  assert_true(sql)
+  let html = try {
+    report_validate_spec_shape(join(report_test_valid_spec(), {
+      "description": "<script>alert(1)</script>",
+    }))
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_FORBIDDEN"
+    _ => false
+  }
+  assert_true(html)
+  let url = try {
+    report_validate_spec_shape(join(report_test_valid_spec(), {
+      "description": "https://evil.example.com/collect",
+    }))
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_FORBIDDEN"
+    _ => false
+  }
+  assert_true(url)
+  let unknownVariable = try {
+    report_validate_spec_shape(join(report_test_valid_spec(), {
+      "filters": [{ "field": "orderedAt", "operator": "EQ", "value": "{{secretToken}}" }],
+    }))
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_INVALID"
+    _ => false
+  }
+  assert_true(unknownVariable)
+  let unknownChart = try {
+    report_validate_spec_shape(join(report_test_valid_spec(), {
+      "visualizations": [{ "type": "HTML", "x": "order_month", "y": ["order_count"] }],
+    }))
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_INVALID"
+    _ => false
+  }
+  assert_true(unknownChart)
+}
+
+///|
+test "report agent capability validates metrics, dimensions and row filters" {
+  let capability = report_validate_agent_capability(report_test_capability())
+  assert_true(flag(capability, "enabled"))
+  assert_eq(s(capability, "defaultDataScope"), "CURRENT_USER")
+  let badAggregation = try {
+    ignore(report_validate_agent_capability(join(report_test_capability(), {
+      "metrics": [{
+        "code": "order_count",
+        "label": "订单量",
+        "aggregation": "ARBITRARY_FORMULA",
+        "sourceAgentCapability": "order",
+        "permissionScope": "sales.customer_month",
+      }],
+    })))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(badAggregation)
+  let unknownField = try {
+    ignore(report_validate_agent_capability(join(report_test_capability(), {
+      "metrics": [{
+        "code": "order_count",
+        "label": "订单量",
+        "aggregation": "COUNT",
+        "sourceAgentCapability": "order",
+        "permissionScope": "sales.customer_month",
+        "rawSql": "select * from orders",
+      }],
+    })))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(unknownField)
+}
+
+///|
+test "report intent routes to report center without hijacking normal business queries" {
+  assert_eq(report_intent_kind("统计我今年每月开了多少单，按客户排名，展示趋势图和明细表"), "REPORT_GENERATE")
+  assert_eq(report_intent_kind("生成上月已入账毛利报表，按客户展示"), "REPORT_GENERATE")
+  assert_eq(report_intent_kind("导出我的报表"), "REPORT_EXPORT")
+  assert_eq(report_intent_kind("查询 C-102 在 2026-11 的订单和利润"), "")
+  let frame = decide_intent(
+    heuristic_intent_frame("统计我今年每月开了多少单，按客户排名，展示趋势图和明细表", [], []),
+    default_intent_policy(),
+  )
+  assert_eq(s(frame, "primaryIntent"), "REPORT_GENERATE")
+  assert_eq(intent_route(frame), "REPORT")
+  let business = decide_intent(
+    heuristic_intent_frame("查询 C-102 在 2026-11 的订单和利润", [], []),
+    default_intent_policy(),
+  )
+  assert_eq(intent_route(business), "BUSINESS")
+}
+
+///|
+test "report numeric helpers format currency and parse persisted strings" {
+  assert_eq(report_format_number(650.0, 2), "650.00")
+  assert_eq(report_format_number(1234.5, 2), "1234.50")
+  assert_eq(report_format_number(-0.004, 2), "0.00")
+  assert_eq(report_parse_double("1000.00"), 1000.0)
+  assert_eq(report_parse_double("450.50"), 450.5)
+  assert_true(report_safe_id("order_count"))
+  assert_false(report_safe_id("order count; drop"))
+}
+
+///|
+test "report row filters isolate valid orders and posted gross profit" {
+  let orders : Array[Json] = [
+    { "orderId": "O1", "state": "CONFIRMED", "ownerId": "sales", "department": "sales-east", "placedAt": "2026-11-01T00:00:00+08:00" },
+    { "orderId": "O2", "state": "SHIPPED", "ownerId": "sales", "department": "sales-east", "placedAt": "2026-11-14T18:30:00+08:00" },
+    { "orderId": "O3", "state": "CANCELLED", "ownerId": "sales", "department": "sales-east", "placedAt": "2026-11-15T01:00:00+08:00" },
+  ]
+  let countMetric : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "field": "orderId",
+    "rowFilter": { "field": "state", "operator": "IN", "value": ["CONFIRMED", "SHIPPED"] },
+  }
+  let countCtx : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": countMetric,
+    "entity": { "code": "order" },
+    "interfaceId": "demo.sales.orders",
+  }
+  assert_eq(report_aggregate_all_rows(orders, countCtx, {}), 2.0)
+  let postings : Array[Json] = [
+    { "entryId": "F1", "state": "POSTED", "currency": "CNY", "netRevenue": "1000.00", "cost": "600.00" },
+    { "entryId": "F2", "state": "POSTED", "currency": "CNY", "netRevenue": "700.00", "cost": "450.00" },
+    { "entryId": "F3", "state": "DRAFT", "currency": "CNY", "netRevenue": "990.00", "cost": "120.00" },
+  ]
+  let profitMetric : Json = {
+    "code": "posted_gross_profit",
+    "aggregation": "SUM",
+    "expression": { "op": "SUBTRACT", "left": "netRevenue", "right": "cost" },
+    "rowFilter": { "field": "state", "operator": "IN", "value": ["POSTED"] },
+  }
+  let profitCtx : Json = {
+    "code": "posted_gross_profit",
+    "aggregation": "SUM",
+    "metric": profitMetric,
+    "entity": { "code": "posting" },
+    "interfaceId": "demo.finance.postings",
+  }
+  assert_eq(report_aggregate_all_rows(postings, profitCtx, {}), 650.0)
+}
+
+///|
+test "report filter operators, date ranges and month wrapping are deterministic" {
+  let row : Json = {
+    "state": "CONFIRMED",
+    "placedAt": "2026-11-14T18:30:00+08:00",
+    "amount": "1200.00",
+  }
+  let descriptor : Json = { "field": "state" }
+  assert_true(report_filter_matches(row, { "field": "state", "operator": "IN", "value": ["CONFIRMED", "SHIPPED"] }, descriptor, {}, ""))
+  assert_false(report_filter_matches(row, { "field": "state", "operator": "EQ", "value": "CANCELLED" }, descriptor, {}, ""))
+  let timeFilter : Json = {
+    "field": "orderedAt",
+    "operator": "BETWEEN",
+    "value": ["2026-01-01T00:00:00+08:00", "2027-01-01T00:00:00+08:00"],
+  }
+  let timeDescriptor : Json = { "field": "orderedAt", "sourceFields": { "order": "placedAt" } }
+  assert_true(report_filter_matches(row, timeFilter, timeDescriptor, { "code": "order" }, "demo.sales.orders"))
+  assert_true(report_filter_matches(row, { "field": "amount", "operator": "GT", "value": 1000 }, { "field": "amount" }, {}, ""))
+  let december = report_month_range("2026-12")
+  assert_eq(s(december, "start"), "2026-12-01T00:00:00+08:00")
+  assert_eq(s(december, "end"), "2027-01-01T00:00:00+08:00")
+}
+
+///|
+test "report CSV cells neutralize spreadsheet formulas and quote safely" {
+  assert_eq(report_csv_cell("=SUM(A1:A2)"), "'=SUM(A1:A2)")
+  assert_eq(report_csv_cell("+cmd"), "'+cmd")
+  assert_eq(report_csv_cell("-1+1"), "'-1+1")
+  assert_eq(report_csv_cell("@SUM"), "'@SUM")
+  assert_eq(report_csv_cell("a\"b"), "\"a\"\"b\"")
+  assert_eq(report_csv_cell("a,b"), "\"a,b\"")
+}
+
+///|
+test "report XLSX and PDF formats emit valid binary signatures and Unicode text" {
+  let rows : Array[Array[Json]] = [
+    [Json::string("报表名称"), Json::string("我的订单报表")],
+    [Json::string("订单量"), Json::number(3.0)],
+  ]
+  let crc = report_zip_crc32(@utf8.encode("123456789"))
+  assert_eq(crc, 0xcbf43926U)
+  let xlsx = report_xlsx(rows)
+  assert_eq(xlsx[0], 0x50L.to_byte())
+  assert_eq(xlsx[1], 0x4bL.to_byte())
+  assert_eq(xlsx[2], 3L.to_byte())
+  assert_eq(xlsx[3], 4L.to_byte())
+  assert_true(report_utf16be_hex("订单").length() > 4)
+  let pdf = report_pdf(rows, "我的订单报表")
+  assert_eq(@utf8.decode(pdf[:5].to_owned()), "%PDF-")
+  assert_true(pdf.length() > 500)
+}

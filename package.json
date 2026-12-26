@@ -16,7 +16,11 @@
     "test:migrations": "node apps/console/migration-verify.mjs",
     "test:legacy-import": "node apps/console/legacy-import-verify.mjs",
     "check": "node scripts/check-source.mjs && node scripts/permission-vectors.mjs",
-    "test:qa": "node apps/console/qa-regression.mjs"
+    "test:qa": "node apps/console/qa-regression.mjs",
+    "test:report": "node apps/console/report-smoke.mjs",
+    "test:report:browser": "node apps/console/report-browser-smoke.mjs",
+    "test:report:ci": "node apps/console/report-ci.mjs",
+    "test:report:model": "node apps/console/report-model-smoke.mjs"
   },
   "license": "Apache-2.0",
   "devDependencies": {

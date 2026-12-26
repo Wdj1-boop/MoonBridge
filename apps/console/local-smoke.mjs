@@ -302,7 +302,7 @@ export async function smoke(origin) {
       const adminHomeConversation = await page.locator(".assistant-console").getAttribute("data-conversation-id");
       await page.setViewportSize({ width: 1440, height: 900 });
       const desktopNav = page.getByRole("navigation").getByRole("button");
-      assert.equal(await desktopNav.count(), 14);
+      assert.equal(await desktopNav.count(), 15);
       const desktopNavLabels = await desktopNav.allTextContents();
       assert.ok(desktopNavLabels.findIndex(text => text.includes("审批与异常")) <= 3, `Approval navigation should stay near the top: ${desktopNavLabels.join(", ")}`);
       for (let i = 0; i < 14; i++) {
@@ -320,7 +320,7 @@ export async function smoke(origin) {
       await page.setViewportSize({ width: 390, height: 844 });
       await click("展开导航");
       const mobileNav = page.getByRole("dialog", { name: "工作台导航" }).getByRole("navigation").getByRole("button");
-      assert.equal(await mobileNav.count(), 14);
+      assert.equal(await mobileNav.count(), 15);
       const lastMobileNav = await mobileNav.last().boundingBox();
       assert.ok(lastMobileNav && lastMobileNav.y + lastMobileNav.height <= 844, `Last mobile navigation item should be visible: ${JSON.stringify(lastMobileNav)}`);
       await click("关闭导航");
@@ -753,6 +753,21 @@ export async function modelSmoke(origin) {
       await signIn("管理员");
       assert.equal((await api("integration/scan-rules", salesToken)).status, 403);
       await click("服务与接口");
+      await click("远程项目扫描");
+      await click("配置项目");
+      const hostKeyPattern = "**/api/v1/integration/remote-sources/host-key";
+      await page.route(hostKeyPattern, route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ host: "192.0.2.10", port: 22, keyType: "ssh-ed25519", fingerprint: "SHA256:ExampleOnly", keyCount: 1, knownHosts: "192.0.2.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\n", keys: [], trustRequired: true }) }));
+      await page.getByLabel("连接方式").selectOption("sftp");
+      await page.getByLabel("SSH 主机", { exact: true }).fill("192.0.2.10");
+      await page.getByRole("button", { name: "获取主机指纹", exact: true }).click();
+      await page.getByText("发现服务器主机密钥", { exact: true }).waitFor();
+      await page.getByText("SHA256:ExampleOnly", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "核对无误，信任此主机", exact: true }).click();
+      assert.match(await page.getByLabel("手动导入 known_hosts", { exact: true }).inputValue(), /ssh-ed25519/);
+      await page.getByText(/已信任服务器指纹/).waitFor();
+      await page.unroute(hostKeyPattern);
+      await click("取消");
+      await click("放弃修改");
       await click("远程项目扫描");
       await click("配置项目");
       await page.getByLabel("配置名称").fill("本地远程扫描演示");

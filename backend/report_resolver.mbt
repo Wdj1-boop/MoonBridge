@@ -1,0 +1,420 @@
+///|
+/// Resolve and authorize a ReportSpec against the current actor. Every report
+/// operation (preview, run, refresh, view, export, drilldown, schedule) goes
+/// through this function so permissions are always recomputed server-side.
+
+fn report_capability_scopes(capability : Json) -> Array[String] {
+  match get(capability, "allowedDataScopes") {
+    Array(_) => strings(get(capability, "allowedDataScopes"))
+    _ =>
+      if !s(capability, "defaultDataScope").is_empty() {
+        [s(capability, "defaultDataScope")]
+      } else {
+        ["CURRENT_USER"]
+      }
+  }
+}
+
+///|
+fn report_find_by_code(items : Array[Json], code : String) -> Json {
+  for item in items {
+    if s(item, "code") == code {
+      return item
+    }
+  }
+  @json.null
+}
+
+///|
+fn report_find_by_field(items : Array[Json], field : String) -> Json {
+  for item in items {
+    if s(item, "field") == field {
+      return item
+    }
+  }
+  @json.null
+}
+
+///|
+fn report_metric_interface_id(metric : Json, capability : Json) -> String {
+  let source = s(metric, "sourceAgentCapability")
+  let entities = arr(get(capability, "entities"))
+  for entity in entities {
+    if s(entity, "code") == source && !s(entity, "interfaceId").is_empty() {
+      return s(entity, "interfaceId")
+    }
+  }
+  if !s(metric, "entityCode").is_empty() {
+    for entity in entities {
+      if s(entity, "code") == s(metric, "entityCode") &&
+        !s(entity, "interfaceId").is_empty() {
+        return s(entity, "interfaceId")
+      }
+    }
+  }
+  if !source.is_empty() && !entities.iter().any(entity => s(entity, "code") == source) {
+    return source
+  }
+  match get(capability, "sourceExecution") {
+    String(text) => text
+    Object(_) => s(get(capability, "sourceExecution"), "interfaceId")
+    _ => ""
+  }
+}
+
+///|
+fn report_entity_for_metric(
+  metric : Json,
+  interfaceId : String,
+  capability : Json,
+) -> Json {
+  let entities = arr(get(capability, "entities"))
+  let entityCode = s(metric, "entityCode")
+  if !entityCode.is_empty() {
+    for entity in entities {
+      if s(entity, "code") == entityCode {
+        return join(entity, { "interfaceId": if s(entity, "interfaceId").is_empty() { interfaceId } else { s(entity, "interfaceId") } })
+      }
+    }
+  }
+  for entity in entities {
+    if s(entity, "interfaceId") == interfaceId {
+      return entity
+    }
+  }
+  { "code": interfaceId, "label": interfaceId, "interfaceId": interfaceId }
+}
+
+///|
+fn report_sensitive_field(name : String) -> Bool {
+  let lower = name.to_lower()
+  [
+    "password", "passwd", "secret", "token", "credential", "apikey",
+    "api_key", "private_key", "connection_string",
+  ].iter().any(item => lower.contains(item))
+}
+
+///|
+fn report_field_allowed(allowedFields : Array[String], name : String) -> Bool {
+  if !report_safe_id(name) || report_sensitive_field(name) {
+    return false
+  }
+  if allowedFields.is_empty() {
+    return true
+  }
+  allowedFields.contains(name)
+}
+
+///|
+fn report_policy_snapshot(a : Json) -> Json raise {
+  let cfg = settings()
+  {
+    "bindingId": s(a, "id"),
+    "subject": s(a, "subject"),
+    "department": s(a, "department"),
+    "epoch": n(a, "epoch"),
+    "policyRevision": n(cfg, "revision"),
+    "installation": s(cfg, "installation"),
+    "computedAt": str(db("select to_jsonb(now())")),
+  }
+}
+
+///|
+fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
+  report_validate_spec_shape(spec)
+  // 1. Resolve agents and report capabilities.
+  let agentBindings = arr(get(spec, "agentBindings"))
+  let agents : Array[Json] = []
+  for binding in agentBindings {
+    let agentId = s(binding, "agentId")
+    let agent = db(
+      "select to_jsonb(a) from bridge.agent_registry a where a.id=$1::jsonb->>'id' and a.status='active'",
+      args={ "id": agentId },
+    )
+    check(agent != @json.null, 403, "REPORT_AGENT_DENIED")
+    let capability = get(agent, "report_capability")
+    check(
+      capability is Object(_) && flag(capability, "enabled"),
+      403,
+      "REPORT_AGENT_DENIED",
+    )
+    let scopes = strings(get(agent, "scopes"))
+    check(!scopes.is_empty(), 403, "REPORT_AGENT_DENIED")
+    check(
+      scopes.iter().any(scope => allowed(a, scope)),
+      403,
+      "REPORT_AGENT_DENIED",
+    )
+    let declaredCapability = s(binding, "capability")
+    agents.push({
+      "agentId": agentId,
+      "capability": if declaredCapability.is_empty() { "agent.report" } else { declaredCapability },
+      "version": n(agent, "version"),
+      "name": s(agent, "name"),
+      "role": s(agent, "role"),
+      "scopes": Json::array(scopes.map(x => Json::string(x))),
+      "reportCapability": capability,
+      "requestedVersion": get(binding, "version"),
+    })
+  }
+  // 2. Collect metric, dimension and filter descriptors available from bound agents.
+  let metricDefs : Array[Json] = []
+  let dimensionDefs : Array[Json] = []
+  let filterDefs : Array[Json] = []
+  let allowedFields : Array[String] = []
+  for record in agents {
+    let agentId = s(record, "agentId")
+    let agentScopes = strings(get(record, "scopes"))
+    let capability = get(record, "reportCapability")
+    for field in strings(get(capability, "fields")) {
+      if report_safe_id(field) && !report_sensitive_field(field) &&
+        !allowedFields.contains(field) {
+        allowedFields.push(field)
+      }
+    }
+    for entity in arr(get(capability, "entities")) {
+      for field in strings(get(entity, "fields")) {
+        if report_safe_id(field) && !report_sensitive_field(field) &&
+          !allowedFields.contains(field) {
+          allowedFields.push(field)
+        }
+      }
+      for key in [s(entity, "ownerField"), s(entity, "departmentField")] {
+        if !key.is_empty() && !allowedFields.contains(key) {
+          allowedFields.push(key)
+        }
+      }
+    }
+    for metric in arr(get(capability, "metrics")) {
+      if report_find_by_code(metricDefs, s(metric, "code")) == @json.null {
+        metricDefs.push({
+          "code": s(metric, "code"),
+          "metric": metric,
+          "agentId": agentId,
+          "agentScopes": Json::array(agentScopes.map(x => Json::string(x))),
+          "reportCapability": capability,
+        })
+      }
+      for field in [s(metric, "field"), s(metric, "timeField")] {
+        if !field.is_empty() && !allowedFields.contains(field) {
+          allowedFields.push(field)
+        }
+      }
+      match get(metric, "expression") {
+        Object(_) => {
+          for key in ["left", "right"] {
+            let field = s(get(metric, "expression"), key)
+            if !field.is_empty() && !allowedFields.contains(field) {
+              allowedFields.push(field)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    for dimension in arr(get(capability, "dimensions")) {
+      if report_find_by_code(dimensionDefs, s(dimension, "code")) == @json.null {
+        dimensionDefs.push(join(dimension, {
+          "agentId": agentId,
+          "reportCapability": capability,
+        }))
+      }
+      let field = s(dimension, "sourceField")
+      if !field.is_empty() && !allowedFields.contains(field) {
+        allowedFields.push(field)
+      }
+      match get(dimension, "sourceFields") {
+        Object(fields) => {
+          for _, value in fields {
+            let field = str(value)
+            if !field.is_empty() && !allowedFields.contains(field) {
+              allowedFields.push(field)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    for filter in arr(get(capability, "filters")) {
+      if report_find_by_code(filterDefs, s(filter, "field")) == @json.null {
+        filterDefs.push({
+          "field": s(filter, "field"),
+          "definition": filter,
+          "agentId": agentId,
+        })
+      }
+      for key in [s(filter, "sourceField"), s(filter, "field")] {
+        if !key.is_empty() && !allowedFields.contains(key) {
+          allowedFields.push(key)
+        }
+      }
+      match get(filter, "sourceFields") {
+        Object(fields) => {
+          for _, value in fields {
+            let field = str(value)
+            if !field.is_empty() && !allowedFields.contains(field) {
+              allowedFields.push(field)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  // 3. Resolve data scope and re-check agent scope ceiling.
+  let requestedScope = s(get(spec, "dataScope"), "type")
+  for record in agents {
+    let capability = get(record, "reportCapability")
+    check(
+      report_capability_scopes(capability).contains(requestedScope),
+      403,
+      "REPORT_DATA_SCOPE_DENIED",
+    )
+  }
+  let scopeSnapshot = report_data_scope_context(a, requestedScope)
+  let permittedSubjects = strings(get(scopeSnapshot, "permittedSubjects"))
+  let timeContext = report_time_context()
+  // 4. Resolve filters.
+  let resolvedFilters : Array[Json] = []
+  for filter in arr(get(spec, "filters")) {
+    let field = s(filter, "field")
+    let descriptor = report_find_by_field(filterDefs, field)
+    check(descriptor != @json.null, 422, "REPORT_FILTER_INVALID")
+    let definition = get(descriptor, "definition")
+    let operator_ = s(filter, "operator")
+    let allowedOperators = report_filter_operators(definition)
+    if !allowedOperators.is_empty() {
+      check(allowedOperators.contains(operator_), 422, "REPORT_FILTER_INVALID")
+    }
+    check(report_filter_operators_list.contains(operator_), 422, "REPORT_FILTER_INVALID")
+    let permissionScope = s(definition, "permissionScope")
+    if !permissionScope.is_empty() {
+      check(allowed(a, permissionScope), 403, "REPORT_FILTER_DENIED")
+    }
+    let value = report_resolve_filter_value(
+      get(filter, "value"),
+      operator_,
+      a,
+      timeContext,
+      permittedSubjects,
+    )
+    resolvedFilters.push({
+      "field": field,
+      "operator": operator_,
+      "value": value,
+    })
+  }
+  // 5. Resolve metrics and their Agent interface bindings.
+  let resolvedMetrics : Array[Json] = []
+  for item in arr(get(spec, "metrics")) {
+    let code = s(item, "code")
+    let descriptor = report_find_by_code(metricDefs, code)
+    check(descriptor != @json.null, 422, "REPORT_METRIC_UNAVAILABLE")
+    let metric = get(descriptor, "metric")
+    check(s(item, "aggregation") == s(metric, "aggregation"), 422, "REPORT_SPEC_INVALID")
+    let permissionScope = s(metric, "permissionScope")
+    let agentId = s(descriptor, "agentId")
+    let agentScopes = strings(get(descriptor, "agentScopes"))
+    let capability = get(descriptor, "reportCapability")
+    check(allowed(a, permissionScope), 403, "REPORT_METRIC_DENIED")
+    check(
+      metric_allowed(a, permissionScope, code) &&
+      metric_allowed(a, s(metric, "sourceAgentCapability"), code),
+      403,
+      "REPORT_METRIC_DENIED",
+    )
+    let interfaceId = report_metric_interface_id(metric, capability)
+    check(!interfaceId.is_empty(), 422, "REPORT_METRIC_UNAVAILABLE")
+    let interfaceRow = db(
+      "select to_jsonb(i)||jsonb_build_object('service_status',s.status,'service_name',s.name) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active' and i.action='read'",
+      args={ "id": interfaceId },
+    )
+    check(interfaceRow != @json.null, 422, "REPORT_METRIC_UNAVAILABLE")
+    let interfaceScope = s(interfaceRow, "scope")
+    check(agentScopes.contains(interfaceScope), 403, "REPORT_AGENT_DENIED")
+    check(allowed(a, interfaceScope), 403, "REPORT_METRIC_DENIED")
+    check(metric_allowed(a, interfaceScope, code), 403, "REPORT_METRIC_DENIED")
+    let entity = report_entity_for_metric(metric, interfaceId, capability)
+    resolvedMetrics.push({
+      "code": code,
+      "aggregation": s(metric, "aggregation"),
+      "metric": metric,
+      "agentId": agentId,
+      "agentScopes": Json::array(agentScopes.map(x => Json::string(x))),
+      "interfaceId": interfaceId,
+      "interface": interfaceRow,
+      "entity": entity,
+      "reportCapability": capability,
+    })
+  }
+  // 6. Resolve dimensions.
+  let resolvedDimensions : Array[Json] = []
+  for item in arr(get(spec, "dimensions")) {
+    let code = str(item)
+    let descriptor = report_find_by_code(dimensionDefs, code)
+    check(descriptor != @json.null, 422, "REPORT_DIMENSION_UNAVAILABLE")
+    let permissionScope = s(descriptor, "permissionScope")
+    if !permissionScope.is_empty() {
+      check(allowed(a, permissionScope), 403, "REPORT_DIMENSION_DENIED")
+    }
+    check(get(descriptor, "groupable") != Json::boolean(false), 422, "REPORT_DIMENSION_NOT_GROUPABLE")
+    resolvedDimensions.push({
+      "code": code,
+      "dimension": descriptor,
+    })
+  }
+  // 7. Validate TABLE columns against allowed fields, metrics and dimensions.
+  let selectedMetricCodes = arr(get(spec, "metrics")).map(item => s(item, "code"))
+  let selectedDimensionCodes = arr(get(spec, "dimensions")).map(str)
+  for visualization in arr(get(spec, "visualizations")) {
+    if s(visualization, "type") == "TABLE" {
+      for item in arr(get(visualization, "columns")) {
+        let column = str(item)
+        let known = selectedMetricCodes.contains(column) ||
+          selectedDimensionCodes.contains(column) ||
+          report_field_allowed(allowedFields, column)
+        check(known, 422, "REPORT_FIELD_DENIED")
+      }
+    }
+  }
+  // 8. Build normalized, resolved ReportSpec and execution context.
+  let resolvedBindings : Array[Json] = []
+  for record in agents {
+    resolvedBindings.push({
+      "agentId": s(record, "agentId"),
+      "capability": s(record, "capability"),
+      "version": n(record, "version"),
+    })
+  }
+  let normalizedMetrics : Array[Json] = []
+  for item in arr(get(spec, "metrics")) {
+    normalizedMetrics.push({
+      "code": s(item, "code"),
+      "aggregation": s(item, "aggregation"),
+    })
+  }
+  let normalizedDimensions = selectedDimensionCodes.map(code => Json::string(code))
+  let resolvedSpec : Json = {
+    "schemaVersion": REPORT_SCHEMA_VERSION,
+    "name": s(spec, "name"),
+    "description": s(spec, "description"),
+    "agentBindings": Json::array(resolvedBindings),
+    "dataScope": { "type": requestedScope },
+    "filters": Json::array(resolvedFilters),
+    "metrics": Json::array(normalizedMetrics),
+    "dimensions": Json::array(normalizedDimensions),
+    "visualizations": get(spec, "visualizations"),
+    "comparisons": if get(spec, "comparisons") == @json.null { [] } else { get(spec, "comparisons") },
+  }
+  {
+    "spec": resolvedSpec,
+    "agents": Json::array(agents),
+    "metrics": Json::array(resolvedMetrics),
+    "dimensions": Json::array(resolvedDimensions),
+    "filterDefinitions": Json::array(filterDefs),
+    "allowedFields": Json::array(allowedFields.map(x => Json::string(x))),
+    "dataScope": scopeSnapshot,
+    "timeContext": timeContext,
+    "policy": report_policy_snapshot(a),
+  }
+}

@@ -72,6 +72,73 @@ const validGitRepository = value => {
   const repository = String(value || "");
   return (repository.startsWith("git@") || repository.startsWith("ssh://")) && repository.length > 4 && !CONTROL_CHARS.test(repository) && !repository.includes(" ");
 };
+export function sshHostKeyTarget(source) {
+  const sourceType = String(source?.sourceType || "");
+  let host = "";
+  if (sourceType === "sftp") {
+    host = String(source?.host || "");
+  } else if (sourceType === "git_ssh") {
+    const repository = String(source?.repository || "");
+    if (!validGitRepository(repository)) throw Error("REMOTE_REPOSITORY_INVALID");
+    if (repository.startsWith("ssh://")) {
+      let url;
+      try { url = new URL(repository); } catch { throw Error("REMOTE_REPOSITORY_INVALID"); }
+      if (url.protocol !== "ssh:" || !url.hostname) throw Error("REMOTE_REPOSITORY_INVALID");
+      host = url.hostname;
+      if (url.port) return { host, port: sourcePort({ port: url.port }) };
+    } else {
+      host = repository.slice(4).split(":")[0];
+    }
+  } else {
+    throw Error("REMOTE_HOST_KEY_SOURCE_UNSUPPORTED");
+  }
+  if (!/^[a-z0-9._:-]+$/i.test(host) || host.startsWith("-") || host.length > 255) throw Error("REMOTE_HOST_INVALID");
+  return { host, port: sourcePort(source) };
+}
+
+export function parseSshHostKeyScan(output, target) {
+  const keyRanks = new Map([["ssh-ed25519", 0], ["ecdsa-sha2-nistp256", 1], ["ecdsa-sha2-nistp384", 2], ["ecdsa-sha2-nistp521", 3], ["ssh-rsa", 4]]);
+  const expectedHosts = new Set([target.host, `[${target.host}]:${target.port}`]);
+  const keys = [];
+  const seen = new Set();
+  for (const raw of String(output || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length !== 3 || !expectedHosts.has(parts[0]) || !keyRanks.has(parts[1]) || !/^[A-Za-z0-9+/]+={0,2}$/.test(parts[2]) || parts[2].length < 16) throw Error("REMOTE_HOST_KEY_RESPONSE_INVALID");
+    const knownHost = parts.join(" ");
+    if (seen.has(knownHost)) continue;
+    seen.add(knownHost);
+    const fingerprint = "SHA256:" + createHash("sha256").update(Buffer.from(parts[2], "base64")).digest("base64").replace(/=+$/, "");
+    keys.push({ keyType: parts[1], fingerprint, knownHost });
+    if (keys.length > 6) throw Error("REMOTE_HOST_KEY_RESPONSE_LIMIT");
+  }
+  if (!keys.length) throw Error("REMOTE_HOST_KEY_NOT_FOUND");
+  keys.sort((left, right) => keyRanks.get(left.keyType) - keyRanks.get(right.keyType));
+  return {
+    host: target.host,
+    port: target.port,
+    knownHosts: keys.map(key => key.knownHost).join("\n") + "\n",
+    fingerprint: keys[0].fingerprint,
+    keyType: keys[0].keyType,
+    keyCount: keys.length,
+    keys,
+  };
+}
+
+export async function discoverSshHostKey(source) {
+  const target = sshHostKeyTarget(source);
+  let output;
+  try {
+    output = await run("ssh-keyscan", ["-T", "8", "-p", String(target.port), "-t", "ed25519,ecdsa,rsa", target.host], { timeout: 15000, maxOutput: 65536 });
+  } catch (error) {
+    if (String(error?.message).startsWith("REMOTE_TOOL_UNAVAILABLE")) throw Error("REMOTE_HOST_KEY_SCAN_UNAVAILABLE");
+    if (String(error?.message).startsWith("REMOTE_COMMAND_TIMEOUT")) throw Error("REMOTE_HOST_KEY_SCAN_TIMEOUT");
+    throw Error("REMOTE_HOST_KEY_SCAN_FAILED");
+  }
+  return parseSshHostKeyScan(output, target);
+}
+
 function sshFiles(directory, source) {
   if (!source.privateKey || !source.knownHosts) throw Error("SSH_PRIVATE_KEY_AND_HOST_REQUIRED");
   if (!/^[a-z_][a-z0-9_-]*$/i.test(String(source.username || ""))) throw Error("REMOTE_USERNAME_INVALID");
@@ -636,6 +703,9 @@ export function createRemoteWorker(token) {
       if (req.method !== "POST") return send(405, { error: "REMOTE_WORKER_METHOD_NOT_ALLOWED" });
       source = await readJson(req);
       if (!source || typeof source !== "object" || Array.isArray(source)) throw Error("REMOTE_WORKER_BODY_INVALID");
+      if (req.url === "/host-key") {
+        return send(200, await discoverSshHostKey(source));
+      }
       if (req.url === "/test") {
         const result = await scanSource(source);
         return send(200, { healthy: true, services: result.dockerServices, filesScanned: result.filesScanned, interfacesFound: result.interfacesFound });

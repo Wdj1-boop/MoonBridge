@@ -270,3 +270,13 @@ moon run --target native apps/backup-drill -- --root .
 - 迁移 SQL 与迁移台账在同一事务中提交。若历史部署在首次迁移阶段中断，可在明确确认数据库后使用 `MB_MIGRATE_REPAIR=1` 和匹配的 `MB_MIGRATE_EXPECT_DATABASE` 执行受控修复；远程数据库还必须显式设置 `MB_MIGRATE_ALLOW_REMOTE=yes`。
 - 审计归档同时保存最大序号和未归档序号集合。乱序提交的事务会留在待归档集合中，后续运行继续补归档，不会因最大序号提前推进而静默丢失。
 - `deploy/build.ps1` 先检查输出目录，再执行构建；发布文件先写入临时暂存目录，`SHA256SUMS.txt` 生成成功后才移动到正式目录。发布包包含 `api.exe`、`worker.exe`、`audit-verify.exe`、`definition-migrate.exe`、`backup-drill.exe`、`connector-sdk.exe` 与 `RELEASE-CHECKS.md`，不依赖实施过程记录。
+
+## 报表中心运行与保留策略
+
+报表相关迁移为 `047_report_center.sql` 与 `048_report_notifications.sql`。报表通过 `report.generate` 后台任务执行，API 只返回运行编号，Worker 负责 Agent 数据获取、指标聚合、通知和保留清理。报表生成、模板、导出和通知接口继续使用现有身份、部门和幂等校验。
+
+- `MB_REPORT_DATASET_TTL_SECONDS` 控制临时数据集保留时间，默认 3600 秒，允许 60–86400 秒。
+- 过期数据集由 Worker 物理删除；导出 CSV、XLSX、PDF 内容同步清空，审计元数据保留。
+- 定时与异常任务按接收人的当前 Binding 执行。`report_notifications` 保存站内通知，`report_subscription_overrides` 保存接收人退订状态。
+- 上线验收必须同时执行 `npm run test:report:ci`，覆盖 API、二进制导出、浏览器、权限和调度。
+- `deploy/openapi.yaml` 包含报表、模板、导出、调度和通知接口契约。

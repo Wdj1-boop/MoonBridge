@@ -182,23 +182,56 @@ fn advance_interface(a : Json, b : Json) -> Json raise {
 ///|
 fn agent_list(a : Json) -> Json raise {
   enterprise_admin(a)
-  db("select coalesce(jsonb_agg(to_jsonb(a) order by role,id),'[]') from bridge.agent_registry a")
+  let rows = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by role,id),'[]') from bridge.agent_registry a"))
+  Json::array(rows.map(agent => {
+    let capability = get(agent, "report_capability")
+    ({
+      "id": s(agent, "id"),
+      "name": s(agent, "name"),
+      "role": s(agent, "role"),
+      "providerId": s(agent, "provider_id"),
+      "model": s(agent, "model"),
+      "scopes": get(agent, "scopes"),
+      "status": s(agent, "status"),
+      "updated": s(agent, "updated"),
+      "version": n(agent, "version"),
+      "reportCapability": if capability is Object(_) { capability } else { { "enabled": false } },
+      "report_capability": capability,
+    } : Json)
+  }))
 }
 
 ///|
 fn save_agent(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
-  exact(b, ["id", "name", "role", "providerId", "model", "scopes", "status"])
+  exact(b, ["id", "name", "role", "providerId", "model", "scopes", "status", "reportCapability"])
   ignore(required(b, "name", limit=100))
   ignore(required(b, "role", limit=60))
   check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_STATUS")
   check(strings(get(b, "scopes")).length() <= 200, 422, "AGENT_SCOPE_LIMIT")
   let id = if s(b, "id").is_empty() { "agent-" + uuid() } else { s(b, "id") }
+  let existing = if s(b, "id").is_empty() {
+    @json.null
+  } else {
+    db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id'", args={ "id": id })
+  }
+  let capability = if get(b, "reportCapability") == @json.null {
+    if existing != @json.null {
+      get(existing, "report_capability")
+    } else {
+      { "enabled": false }
+    }
+  } else {
+    report_validate_agent_capability(get(b, "reportCapability"))
+  }
   ignore(db(
-    "insert into bridge.agent_registry(id,name,role,provider_id,model,scopes,status) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'role',$1::jsonb->>'providerId',$1::jsonb->>'model',array(select jsonb_array_elements_text($1::jsonb->'scopes')),$1::jsonb->>'status' on conflict(id) do update set name=excluded.name,role=excluded.role,provider_id=excluded.provider_id,model=excluded.model,scopes=excluded.scopes,status=excluded.status,updated=now()",
-    args=join(b, { "id": id }),
+    "insert into bridge.agent_registry as ar(id,name,role,provider_id,model,scopes,status,report_capability,version) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'role',$1::jsonb->>'providerId',$1::jsonb->>'model',array(select jsonb_array_elements_text($1::jsonb->'scopes')),$1::jsonb->>'status',$1::jsonb->'reportCapability',1 from (select $1::jsonb x)t on conflict(id) do update set name=excluded.name,role=excluded.role,provider_id=excluded.provider_id,model=excluded.model,scopes=excluded.scopes,status=excluded.status,report_capability=excluded.report_capability,version=ar.version+1,updated=now()",
+    args=join(b, { "id": id, "reportCapability": capability }),
   ))
-  event(s(a, "subject"), id, "agent.save", details={ "role": s(b, "role") })
+  event(s(a, "subject"), id, "agent.save", details={
+    "role": s(b, "role"),
+    "reportEnabled": flag(capability, "enabled"),
+  })
   agent_list(a)
 }
 

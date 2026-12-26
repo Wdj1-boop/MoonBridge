@@ -6,7 +6,9 @@
 let assistant_intent_types : ReadOnlyArray[String] = [
   "HELP", "SYSTEM_STATUS", "KNOWLEDGE_QA", "BUSINESS_QUERY",
   "BUSINESS_ACTION", "TASK_ORCHESTRATION", "DOCUMENT_ANALYSIS",
-  "GENERAL_CHAT", "OUT_OF_SCOPE",
+  "GENERAL_CHAT", "OUT_OF_SCOPE", "REPORT_GENERATE",
+  "REPORT_TEMPLATE_CREATE", "REPORT_TEMPLATE_EDIT", "REPORT_EXPORT",
+  "REPORT_DATA_DRILLDOWN",
 ]
 
 ///|
@@ -38,6 +40,11 @@ fn intent_type_label(value : String) -> String {
     "TASK_ORCHESTRATION" => "任务编排"
     "DOCUMENT_ANALYSIS" => "附件分析"
     "GENERAL_CHAT" => "日常对话"
+    "REPORT_GENERATE" => "报表生成"
+    "REPORT_TEMPLATE_CREATE" => "新建报表模板"
+    "REPORT_TEMPLATE_EDIT" => "修改报表模板"
+    "REPORT_EXPORT" => "报表导出"
+    "REPORT_DATA_DRILLDOWN" => "报表钻取"
     _ => "其他请求"
   }
 }
@@ -53,6 +60,7 @@ fn intent_route_label(value : String) -> String {
     "MULTI_STEP" => "多意图处理"
     "CLARIFY" => "补充信息"
     "REJECT" => "权限受限"
+    "REPORT" => "报表中心"
     _ => "响应决策"
   }
 }
@@ -222,10 +230,12 @@ fn heuristic_intent_frame(
       ("HELP", 99)
     } else if intent_is_model_status(segment) {
       ("SYSTEM_STATUS", 99)
-    } else if !attachments.is_empty() {
-      ("DOCUMENT_ANALYSIS", 88)
     } else if intent_is_general(segment) {
       ("GENERAL_CHAT", 96)
+    } else if !report_intent_kind(segment).is_empty() {
+      (report_intent_kind(segment), 86)
+    } else if !attachments.is_empty() {
+      ("DOCUMENT_ANALYSIS", 88)
     } else if intent_is_write(segment) {
       ("BUSINESS_ACTION", 82)
     } else if intent_is_knowledge(segment) && (["制度", "流程", "规定", "政策", "文档", "知识库", "手册", "规则", "请假", "报销"].iter().any(keyword => segment.contains(keyword)) || !["查询", "统计", "多少", "汇总", "核对", "实时"].iter().any(keyword => segment.contains(keyword))) {
@@ -390,6 +400,7 @@ fn decide_intent(
   let mut hasKnowledge = false
   let mut hasBusiness = false
   let mut hasWrite = false
+  let mut hasReport = false
   for task in subtasks {
     for field in strings(get(task, "missingFields")) {
       if !missing.contains(field) { missing.push(field) }
@@ -398,6 +409,7 @@ fn decide_intent(
     if flag(task, "needsKnowledge") { hasKnowledge = true }
     if flag(task, "needsRealtime") { hasBusiness = true }
     if flag(task, "write") { hasWrite = true }
+    if kind.has_prefix("REPORT_") { hasReport = true }
     if kind == "OUT_OF_SCOPE" { denied = true }
   }
   let answerability = evaluate_answerability(if query.is_empty() { subtasks.map(task => s(task, "text")).join("；") } else { query }, knowledge)
@@ -413,6 +425,8 @@ fn decide_intent(
     "CLARIFY"
   } else if subtasks.length() > 1 {
     "MULTI_STEP"
+  } else if hasReport {
+    "REPORT"
   } else if hasKnowledge && hasBusiness {
     "HYBRID"
   } else if hasKnowledge {
@@ -435,6 +449,7 @@ fn decide_intent(
   reasons.push("意图置信度 " + confidence.to_string() + "%，应用阈值策略进行路由")
   if subtasks.length() > 1 { reasons.push("识别为多个子任务，分别记录执行状态与证据") }
   if hasKnowledge { reasons.push("仅在当前用户权限范围内检索知识") }
+  if hasReport { reasons.push("报表请求由报表中心按当前 Agent 与数据权限生成，不绕过组织授权") }
   if hasWrite { reasons.push("写操作仅生成预检，仍需独立审批") }
   if flag(frame, "truncated") { reasons.push("主要子任务超过配置上限，本次仅处理前 " + subtasks.length().to_string() + " 项，其余请分批发问") }
   if evidenceInsufficient { reasons.push("证据充分性不足，不生成确定性业务结论") }
@@ -816,7 +831,7 @@ fn run_assistant_evaluation(a : Json, input : Json) -> Json raise {
     let expectedIntent = s(item, "expectedIntent")
     let expectedRoute = s(item, "expectedRoute")
     check(assistant_intent_types.contains(expectedIntent), 422, "EVALUATION_INTENT_INVALID")
-    check(["", "DIRECT_ANSWER", "KNOWLEDGE", "BUSINESS", "HYBRID", "ORCHESTRATION", "MULTI_STEP", "CLARIFY", "REJECT"].contains(expectedRoute), 422, "EVALUATION_ROUTE_INVALID")
+    check(["", "DIRECT_ANSWER", "KNOWLEDGE", "BUSINESS", "HYBRID", "ORCHESTRATION", "MULTI_STEP", "CLARIFY", "REJECT", "REPORT"].contains(expectedRoute), 422, "EVALUATION_ROUTE_INVALID")
     let frame = decide_intent(heuristic_intent_frame(question, [], []), policy, query=question)
     let actualIntent = s(frame, "primaryIntent")
     let actualRoute = intent_route(frame)

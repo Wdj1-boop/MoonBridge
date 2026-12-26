@@ -281,6 +281,9 @@ async fn execute_query(r : Json) -> Json {
   if s(spec, "type") == "remote-scan" {
     return execute_remote_scan_job(r)
   }
+  if s(spec, "type") == "report" {
+    return execute_report_run_job(r)
+  }
   let root = call_erp("resolve", r, {
     "subject": s(spec, "subject"),
     "month": s(input, "month"),

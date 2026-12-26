@@ -104,6 +104,7 @@ import {
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
+import { ReportCenter } from "./ReportCenter";
 import { allowedTabs, isAuditTab, isCatalogTab, isOperateTab, pageNames } from "./navigation";
 import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
 import { AssistantInsight } from "./AssistantInsight";
@@ -273,6 +274,7 @@ async function request<T>(
   path: string,
   body?: unknown,
   rev?: number,
+  signal?: AbortSignal,
 ): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -282,11 +284,12 @@ async function request<T>(
   if (department) headers["X-MoonBridge-Department"] = department;
   if (rev) headers["If-Match"] = '"' + rev + '"';
   if (body) headers["Idempotency-Key"] = crypto.randomUUID();
+  const timeout = AbortSignal.timeout(path === "integration/document-import" ? 75000 : path === "model-config/test" ? 15000 : path.startsWith("alerts/deliveries/export") || path.startsWith("audit/events/export") || path.startsWith("reports/") ? 30000 : 12000);
   const r = await fetch("/api/v1/" + path, {
     method: body ? "POST" : "GET",
     headers,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(path === "integration/document-import" ? 75000 : path === "model-config/test" ? 15000 : path.startsWith("alerts/deliveries/export") || path.startsWith("audit/events/export") ? 30000 : 12000),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
   const contentType = r.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) throw statusFailure(r.status);
@@ -301,6 +304,25 @@ async function request<T>(
     throw apiFailure(x.code || "REQUEST_FAILED", x.traceId || "", r.status);
   }
   return x;
+}
+
+async function downloadReportExport(url: string): Promise<{ csv: string | Blob; filename: string }> {
+  const headers: Record<string, string> = { Accept: "*/*" };
+  if (bearer) headers.Authorization = "Bearer " + bearer;
+  const department = sessionStorage.getItem("moonbridge.native.department");
+  if (department) headers["X-MoonBridge-Department"] = department;
+  const response = await fetch(url, { method: "GET", headers, signal: AbortSignal.timeout(30000) });
+  const contentType = response.headers.get("content-type") || "";
+  if (!response.ok) {
+    let payload: any = {};
+    if (contentType.includes("application/json")) payload = await response.json().catch(() => ({}));
+    throw apiFailure(payload.code || "REQUEST_FAILED", payload.traceId || "", response.status);
+  }
+  const disposition = response.headers.get("content-disposition") || "";
+  const match = disposition.match(/filename="([^"]+)"/);
+  const filename = match?.[1] || "report.csv";
+  if (contentType.includes("text/csv")) return { csv: await readCsvResponseBody(response), filename };
+  return { csv: await response.blob(), filename };
 }
 
 type CsvExportResult = {
@@ -2278,6 +2300,7 @@ function App() {
           </div>
         )}
         {["接入向导", "服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} navigate={target => void task(() => load(target, true))} />}
+        {tab === "报表中心" && me && <ReportCenter api={request} me={me} downloadReportExport={downloadReportExport} />}
         {tab === "业务办理" && <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="业务办理工作区"><button role="tab" tabIndex={businessSection === "launch" ? 0 : -1} aria-selected={businessSection === "launch"} className={businessSection === "launch" ? "active" : ""} onClick={() => { setBusinessSection("launch"); open(); }}>发起业务</button><button role="tab" tabIndex={businessSection === "records" ? 0 : -1} aria-selected={businessSection === "records"} className={businessSection === "records" ? "active" : ""} onClick={() => setBusinessSection("records")}>最近任务 <span>{records.length}</span></button></div>}
         {tab === "业务办理" && businessSection === "launch" && (
           <div className="columns">

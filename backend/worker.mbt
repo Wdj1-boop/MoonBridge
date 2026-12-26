@@ -181,7 +181,7 @@ async fn tick(endpoint : EventsEndpoint) -> Unit {
   }
   let id = s(job, "id")
   log_event(s(job, "state"), id)
-  let timeout = if s(job, "capability") == "remote.scan" { 300000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan"].contains(s(job, "capability")) { 60000 } else { 30000 }
+  let timeout = if s(job, "capability") == "remote.scan" { 300000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan", "report.generate"].contains(s(job, "capability")) { 60000 } else { 30000 }
   let answer : Json = @async.with_timeout(timeout, () => {
     match s(job, "kind") {
       "runs" => execute_query(job)
@@ -291,6 +291,7 @@ pub async fn worker() -> Unit {
     // coroutine's transaction on the shared connection.
     group.spawn_bg(no_wait=true, () => {
       let mut last_notify = 0UL
+      let mut lastReportScheduler = 0UL
       let mut lastGuardCleanup = 0UL
       let mut lastChainSeal = 0UL
       let mut lastAlertHistoryCleanup = 0UL
@@ -348,6 +349,17 @@ pub async fn worker() -> Unit {
             _ => log_event("notify.failed", "store")
           }
           last_notify = @env.now()
+        }
+        if maintenance_due(now, lastReportScheduler, REPORT_SCHEDULER_INTERVAL_MS) {
+          report_scheduler_tick() catch {
+            Reject(_, code) => log_event("report.schedule.error", code)
+            _ => log_event("report.schedule.error", "INTERNAL")
+          }
+          ignore(report_cleanup_expired()) catch {
+            Reject(_, code) => log_event("report.retention.cleanup.error", code)
+            _ => log_event("report.retention.cleanup.error", "INTERNAL")
+          }
+          lastReportScheduler = @env.now()
         }
         @async.sleep(WORKER_MAINTENANCE_TICK_MS)
       }

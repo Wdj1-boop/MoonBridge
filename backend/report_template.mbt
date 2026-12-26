@@ -1,0 +1,729 @@
+///|
+/// Report template lifecycle: personal, department and system templates,
+/// version snapshots, publish/review and template-level grants. Grants only
+/// control template actions; Agent/data permissions are always re-checked.
+
+fn report_query_map(query : String) -> Map[String, String] {
+  let map : Map[String, String] = Map([])
+  if query.is_empty() || query.length() > 1024 {
+    return map
+  }
+  for pair in query.split("&") {
+    let parts = pair.split("=").to_array()
+    let rawKey = if parts.length() > 0 { parts[0].to_owned() } else { "" }
+    let rawValue = if parts.length() > 1 { parts[1].to_owned() } else { "" }
+    let key = @percent.decode(rawKey.replace(old="+", new=" ")) catch { _ => "" }
+    let value = @percent.decode(rawValue.replace(old="+", new=" ")) catch { _ => "" }
+    if !key.is_empty() {
+      map[key] = value
+    }
+  }
+  map
+}
+
+///|
+fn report_query_int(query : Map[String, String], key : String, fallback : Int32) -> Int32 {
+  match query.get(key) {
+    Some(text) => {
+      let value = @string.parse_int(text) catch { _ => return fallback }
+      if value >= 1 { value } else { fallback }
+    }
+    None => fallback
+  }
+}
+
+///|
+fn report_page_items(items : Array[Json], page : Int32, pageSize : Int32) -> Array[Json] {
+  let start = (page - 1) * pageSize
+  let output : Array[Json] = []
+  let end = if start + pageSize > items.length() {
+    items.length()
+  } else {
+    start + pageSize
+  }
+  let mut index = start
+  while index < end {
+    if index >= 0 && index < items.length() {
+      output.push(items[index])
+    }
+    index += 1
+  }
+  output
+}
+
+///|
+fn report_page_envelope(
+  items : Array[Json],
+  total : Int32,
+  page : Int32,
+  pageSize : Int32,
+  listKey : String,
+) -> Json {
+  let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
+  let envelope : Json = {
+    "items": Json::array(items),
+    "total": total,
+    "page": page,
+    "pageSize": pageSize,
+    "pageCount": pageCount,
+  }
+  match listKey {
+    "" => envelope
+    _ => Json::object({
+      let map = obj(envelope).copy()
+      map[listKey] = Json::array(items)
+      map
+    })
+  }
+}
+
+///|
+fn report_template_row(id : String) -> Json raise {
+  check(valid_uuid(id), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  let row_ = db(
+    "select to_jsonb(t) from bridge.report_templates t where t.id=($1::jsonb->>'id')::uuid for update",
+    args={ "id": id },
+  )
+  check(row_ != @json.null, 404, "REPORT_TEMPLATE_NOT_FOUND")
+  row_
+}
+
+///|
+fn report_template_view_row(id : String) -> Json raise {
+  check(valid_uuid(id), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  let row_ = db(
+    "select to_jsonb(t) from bridge.report_templates t where t.id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  )
+  check(row_ != @json.null, 404, "REPORT_TEMPLATE_NOT_FOUND")
+  row_
+}
+
+///|
+fn report_template_grants_actions(templateId : String, a : Json) -> Array[String] raise {
+  strings(
+    db(
+      (
+        #|with recursive my_roles as (
+        #|  select oa.role_id from bridge.org_assignments oa
+        #|  where oa.subject=$1::jsonb->>'subject' and oa.department=$1::jsonb->>'department'
+        #|  union
+        #|  select r.parent_id from bridge.org_roles r join my_roles mr on r.id=mr.role_id
+        #|  where r.parent_id is not null
+        #|)
+        #|select coalesce(jsonb_agg(distinct x.action),'[]') from bridge.report_template_grants g
+        #|cross join lateral unnest(g.actions) x(action)
+        #|where g.template_id=($1::jsonb->>'templateId')::uuid and (
+        #|  (g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject') or
+        #|  (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or
+        #|  (g.subject_type='ROLE' and g.subject_id in (select role_id from my_roles))
+        #|)
+      ),
+      args={
+        "templateId": templateId,
+        "subject": s(a, "subject"),
+        "department": s(a, "department"),
+      },
+    ),
+  )
+}
+
+///|
+fn report_template_actions(row_ : Json, a : Json) -> Array[String] raise {
+  let actions : Array[String] = []
+  for action in ["VIEW", "USE", "COPY", "EDIT", "PUBLISH"] {
+    if report_template_can(row_, a, action) {
+      actions.push(action)
+    }
+  }
+  actions
+}
+
+///|
+fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
+  let ownerType = s(row_, "owner_type")
+  let status = s(row_, "status")
+  let sameDept = s(row_, "department") == s(a, "department")
+  let isAdmin = system_admin(a) || allowed(a, "catalog")
+  let isManager = allowed(a, "org.manage") || isAdmin
+  let isOwner = s(row_, "created_by") == s(a, "subject") ||
+    (ownerType == "PERSONAL" && s(row_, "owner_id") == s(a, "subject"))
+  let grants = report_template_grants_actions(s(row_, "id"), a)
+  if grants.contains(action) {
+    return true
+  }
+  if isAdmin && (ownerType == "SYSTEM" || sameDept || ownerType == "PERSONAL") {
+    return true
+  }
+  if action == "EDIT" || action == "PUBLISH" {
+    if isOwner {
+      return true
+    }
+    if ownerType == "DEPARTMENT" && sameDept && isManager {
+      return true
+    }
+    return false
+  }
+  // VIEW / USE / COPY
+  let active = status == "ACTIVE"
+  if action == "USE" || action == "COPY" {
+    if !active {
+      return false
+    }
+  }
+  if ownerType == "SYSTEM" {
+    // System templates are visible only through an explicit grant unless the
+    // caller is a system administrator. Agent/data permissions are checked
+    // independently when the template is executed.
+    if isAdmin || isOwner {
+      return true
+    }
+    return status == "PENDING_REVIEW" && isManager && sameDept
+  }
+  if ownerType == "DEPARTMENT" {
+    return sameDept &&
+      (active || isOwner || isAdmin ||
+        (status == "PENDING_REVIEW" && isManager) ||
+        ((status == "DISABLED" || status == "ARCHIVED") &&
+          action == "VIEW" && (isOwner || isManager)))
+  }
+  if ownerType == "PERSONAL" {
+    if isOwner {
+      return true
+    }
+    return status == "PENDING_REVIEW" && sameDept && isManager
+  }
+  false
+}
+
+///|
+fn report_template_public(row_ : Json, a : Json) -> Json raise {
+  let actions = report_template_actions(row_, a)
+  join(
+    select_fields(row_, [
+      "id", "name", "description", "owner_type", "owner_id", "department",
+      "spec", "status", "version", "rev", "created_by", "reviewed_by",
+      "review_note", "source_template_id", "source_version", "created_at",
+      "updated_at",
+    ]),
+    {
+      "templateId": s(row_, "id"),
+      "ownerType": s(row_, "owner_type"),
+      "ownerId": s(row_, "owner_id"),
+      "createdBy": s(row_, "created_by"),
+      "reviewedBy": s(row_, "reviewed_by"),
+      "reviewNote": s(row_, "review_note"),
+      "sourceTemplateId": s(row_, "source_template_id"),
+      "sourceVersion": n(row_, "source_version"),
+      "createdAt": s(row_, "created_at"),
+      "updatedAt": s(row_, "updated_at"),
+      "actions": Json::array(actions.map(x => Json::string(x))),
+      "canEdit": actions.contains("EDIT"),
+      "canUse": actions.contains("USE"),
+      "canCopy": actions.contains("COPY"),
+      "canPublish": actions.contains("PUBLISH"),
+    },
+  )
+}
+
+///|
+fn report_template_summary(row_ : Json, a : Json) -> Json raise {
+  let actions = report_template_actions(row_, a)
+  {
+    "id": s(row_, "id"),
+    "templateId": s(row_, "id"),
+    "name": s(row_, "name"),
+    "description": s(row_, "description"),
+    "ownerType": s(row_, "owner_type"),
+    "ownerId": s(row_, "owner_id"),
+    "department": s(row_, "department"),
+    "status": s(row_, "status"),
+    "version": n(row_, "version"),
+    "rev": n(row_, "rev"),
+    "createdBy": s(row_, "created_by"),
+    "reviewedBy": s(row_, "reviewed_by"),
+    "reviewNote": s(row_, "review_note"),
+    "updatedAt": s(row_, "updated_at"),
+    "usageCount": n(row_, "usage_count"),
+    "actions": Json::array(actions.map(x => Json::string(x))),
+    "spec": get(row_, "spec"),
+  }
+}
+
+///|
+fn report_template_all_rows(a : Json) -> Array[Json] raise {
+  arr(
+    db(
+      "select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or t.created_by=$1::jsonb->>'subject'",
+      args={ "department": s(a, "department"), "subject": s(a, "subject") },
+    ),
+  )
+}
+
+///|
+fn report_accessible_template_rows(a : Json) -> Array[Json] raise {
+  let rows = report_template_all_rows(a)
+  let output : Array[Json] = []
+  for row_ in rows {
+    if report_template_actions(row_, a).length() > 0 {
+      output.push(row_)
+    }
+  }
+  output
+}
+
+///|
+fn report_template_summary_list(a : Json) -> Json raise {
+  let rows = report_accessible_template_rows(a)
+  let summaries : Array[Json] = []
+  for row_ in rows {
+    if s(row_, "status") == "ACTIVE" || s(row_, "status") == "PENDING_REVIEW" {
+      summaries.push(report_template_summary(row_, a))
+    }
+  }
+  Json::array(summaries)
+}
+
+///|
+fn report_template_list(a : Json, query : String) -> Json raise {
+  console_only(a)
+  let params = report_query_map(query)
+  let page = report_query_int(params, "page", 1)
+  let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
+  let ownerType = params.get("ownerType").unwrap_or("")
+  let status = params.get("status").unwrap_or("")
+  let keyword = "%" + params.get("q").unwrap_or("").trim().to_lower().to_owned() + "%"
+  let isAdmin = system_admin(a) || allowed(a, "catalog")
+  let isManager = allowed(a, "org.manage") || isAdmin
+  let args : Json = {
+    "department": s(a, "department"), "subject": s(a, "subject"),
+    "admin": isAdmin, "manager": isManager, "ownerType": ownerType,
+    "status": status, "keyword": keyword, "pageSize": pageSize,
+    "offset": (page - 1) * pageSize,
+  }
+  let visible = (
+    "with recursive my_roles as (" +
+    " select oa.role_id from bridge.org_assignments oa where oa.subject=$1::jsonb->>'subject' and oa.department=$1::jsonb->>'department'" +
+    " union select r.parent_id from bridge.org_roles r join my_roles mr on r.id=mr.role_id where r.parent_id is not null)," +
+    "visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where" +
+    " (t.created_by=$1::jsonb->>'subject' or (t.owner_type='PERSONAL' and t.owner_id=$1::jsonb->>'subject')" +
+    " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department' or t.owner_type='PERSONAL'))" +
+    " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
+    " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
+    " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
+    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or (g.subject_type='ROLE' and g.subject_id in (select role_id from my_roles) and g.department in ('',$1::jsonb->>'department')))))" +
+    " and ($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword'))"
+  )
+  let rows = arr(db(
+    visible + " select coalesce(jsonb_agg(to_jsonb(v) order by v.updated_at desc),'[]') from (select * from visible order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)v",
+    args=args,
+  ))
+  let total = n(db(visible + " select jsonb_build_object('count',count(*)) from visible", args=args), "count")
+  let items = rows.map(row_ => report_template_summary(row_, a))
+  report_page_envelope(items, total, page, pageSize, "templates")
+}
+
+///|
+fn report_template_versions_view(a : Json, row_ : Json) -> Json raise {
+  if !report_template_can(row_, a, "VIEW") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  let versions = db(
+    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'version',version,'name',name,'description',description,'spec',spec,'status',status,'changeNote',change_note,'createdBy',created_by,'createdAt',created_at) order by version desc),'[]') from bridge.report_template_versions where template_id=($1::jsonb->>'id')::uuid",
+    args={ "id": s(row_, "id") },
+  )
+  let grants = db(
+    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'subjectType',subject_type,'subjectId',subject_id,'department',department,'actions',actions,'grantedBy',granted_by,'createdAt',created_at) order by created_at desc),'[]') from bridge.report_template_grants where template_id=($1::jsonb->>'id')::uuid",
+    args={ "id": s(row_, "id") },
+  )
+  join(report_template_public(row_, a), {
+    "versions": versions,
+    "grants": grants,
+  })
+}
+
+///|
+fn report_template_view(a : Json, id : String) -> Json raise {
+  console_only(a)
+  let row_ = report_template_view_row(id)
+  if !report_template_can(row_, a, "VIEW") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  let versions = db(
+    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'version',version,'name',name,'description',description,'spec',spec,'status',status,'changeNote',change_note,'createdBy',created_by,'createdAt',created_at) order by version desc),'[]') from bridge.report_template_versions where template_id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  )
+  let grants = db(
+    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'subjectType',subject_type,'subjectId',subject_id,'department',department,'actions',actions,'grantedBy',granted_by,'createdAt',created_at) order by created_at desc),'[]') from bridge.report_template_grants where template_id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  )
+  join(report_template_public(row_, a), {
+    "versions": versions,
+    "grants": grants,
+  })
+}
+
+///|
+fn report_template_usage_note(b : Json) -> String raise {
+  let note = s(b, "changeNote")
+  check(note.length() <= 500, 422, "REPORT_SPEC_INVALID")
+  if !note.is_empty() {
+    report_validate_text(note, 500)
+  }
+  note
+}
+
+///|
+fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
+  console_only(a)
+  exact(b, [
+    "id", "templateId", "name", "description", "ownerType", "spec",
+    "changeNote",
+  ])
+  let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let name = required(b, "name", limit=120)
+  report_validate_text(name, 120)
+  let description = s(b, "description")
+  report_validate_text(description, 1000)
+  let changeNote = report_template_usage_note(b)
+  let spec = get(b, "spec")
+  report_validate_spec_shape(spec)
+  // Validate Agent/metric/data permission against the current actor without
+  // storing the resolved variable values.
+  ignore(report_resolve_spec(a, spec))
+  let inputOwner = s(b, "ownerType")
+  if rawId.is_empty() {
+    let ownerType = if inputOwner.is_empty() { "PERSONAL" } else { inputOwner }
+    check(
+      ["PERSONAL", "DEPARTMENT", "SYSTEM"].contains(ownerType),
+      422,
+      "REPORT_TEMPLATE_INVALID",
+    )
+    if ownerType == "DEPARTMENT" {
+      check(
+        system_admin(a) || allowed(a, "org.manage") || allowed(a, "catalog"),
+        403,
+        "REPORT_TEMPLATE_FORBIDDEN",
+      )
+    }
+    if ownerType == "SYSTEM" {
+      check(system_admin(a) || allowed(a, "catalog"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+    let ownerId = match ownerType {
+      "PERSONAL" => s(a, "subject")
+      "DEPARTMENT" => s(a, "department")
+      _ => "system"
+    }
+    let department = if ownerType == "SYSTEM" { "" } else { s(a, "department") }
+    let created = db(
+      "insert into bridge.report_templates(name,description,owner_type,owner_id,department,spec,status,version,created_by) select $1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'ownerType',$1::jsonb->>'ownerId',$1::jsonb->>'department',$1::jsonb->'spec','ACTIVE',1,$1::jsonb->>'createdBy' returning to_jsonb(report_templates)",
+      args={
+        "name": name,
+        "description": description,
+        "ownerType": ownerType,
+        "ownerId": ownerId,
+        "department": department,
+        "spec": spec,
+        "createdBy": s(a, "subject"),
+      },
+    )
+    ignore(db(
+      "insert into bridge.report_template_versions(template_id,version,name,description,spec,status,change_note,created_by) select ($1::jsonb->>'id')::uuid,1,$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'spec','ACTIVE',$1::jsonb->>'changeNote',$1::jsonb->>'createdBy'",
+      args=join(created, { "changeNote": changeNote, "createdBy": s(a, "subject") }),
+    ))
+    event(s(a, "subject"), s(created, "id"), "report.template.create", details={
+      "ownerType": ownerType,
+      "version": 1,
+    })
+    return report_template_view(a, s(created, "id"))
+  }
+  check(valid_uuid(rawId), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  let existing = report_template_row(rawId)
+  if !report_template_can(existing, a, "EDIT") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  check(etag != "", 428, "IF_MATCH_REQUIRED")
+  check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
+  let version = n(existing, "version") + 1
+  let updated = db(
+    "update bridge.report_templates set name=$1::jsonb->>'name',description=$1::jsonb->>'description',spec=$1::jsonb->'spec',version=($1::jsonb->>'version')::int,rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_templates)",
+    args={
+      "id": rawId,
+      "name": name,
+      "description": description,
+      "spec": spec,
+      "version": version,
+    },
+  )
+  ignore(db(
+    "insert into bridge.report_template_versions(template_id,version,name,description,spec,status,change_note,created_by) select ($1::jsonb->>'id')::uuid,($1::jsonb->>'version')::int,$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'spec',$1::jsonb->>'status',$1::jsonb->>'changeNote',$1::jsonb->>'createdBy'",
+    args=join(updated, { "changeNote": changeNote, "createdBy": s(a, "subject") }),
+  ))
+  event(s(a, "subject"), rawId, "report.template.update", details={ "version": version })
+  report_template_view(a, rawId)
+}
+
+///|
+fn report_template_copy(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["id", "templateId", "name", "description"])
+  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
+  let source = report_template_view_row(id)
+  if !report_template_can(source, a, "COPY") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  check(s(source, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+  let requestedName = s(b, "name").trim()
+  let name = if requestedName.is_empty() {
+    s(source, "name") + "（副本）"
+  } else {
+    requestedName.to_owned()
+  }
+  report_validate_text(name, 120)
+  let description = if !s(b, "description").is_empty() {
+    s(b, "description")
+  } else {
+    s(source, "description")
+  }
+  report_validate_text(description, 1000)
+  let created = db(
+    "insert into bridge.report_templates(name,description,owner_type,owner_id,department,spec,status,version,created_by,source_template_id,source_version) select $1::jsonb->>'name',$1::jsonb->>'description','PERSONAL',$1::jsonb->>'owner',$1::jsonb->>'department',$1::jsonb->'spec','ACTIVE',1,$1::jsonb->>'owner',($1::jsonb->>'source')::uuid,($1::jsonb->>'sourceVersion')::int returning to_jsonb(report_templates)",
+    args={
+      "name": name,
+      "description": description,
+      "owner": s(a, "subject"),
+      "department": s(a, "department"),
+      "spec": get(source, "spec"),
+      "source": s(source, "id"),
+      "sourceVersion": n(source, "version"),
+    },
+  )
+  ignore(db(
+    "insert into bridge.report_template_versions(template_id,version,name,description,spec,status,change_note,created_by) select ($1::jsonb->>'id')::uuid,1,$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'spec','ACTIVE',$1::jsonb->>'changeNote',$1::jsonb->>'createdBy'",
+    args=join(created, {
+      "changeNote": "复制自模板 " + s(source, "name") + " v" + n(source, "version").to_string(),
+      "createdBy": s(a, "subject"),
+    }),
+  ))
+  event(s(a, "subject"), s(created, "id"), "report.template.copy", details={
+    "sourceTemplateId": s(source, "id"),
+    "sourceVersion": n(source, "version"),
+  })
+  report_template_view(a, s(created, "id"))
+}
+
+///|
+fn report_template_delete(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["id", "templateId"])
+  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
+  let existing = report_template_row(id)
+  if !report_template_can(existing, a, "EDIT") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  if s(existing, "owner_type") == "SYSTEM" {
+    check(system_admin(a) || allowed(a, "catalog"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  ignore(db("delete from bridge.report_templates where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
+  event(s(a, "subject"), id, "report.template.delete", details={
+    "name": s(existing, "name"),
+    "ownerType": s(existing, "owner_type"),
+  })
+  { "deleted": true, "id": id, "templateId": id }
+}
+
+///|
+fn report_template_publish(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["id", "templateId", "action", "note"])
+  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
+  let action = s(b, "action")
+  check(
+    ["submit", "publish", "disable", "archive", "enable"].contains(action),
+    422,
+    "REPORT_TEMPLATE_INVALID",
+  )
+  let note = s(b, "note")
+  if !note.is_empty() {
+    report_validate_text(note, 500)
+  }
+  let existing = report_template_row(id)
+  let ownerType = s(existing, "owner_type")
+  let status = s(existing, "status")
+  let who = s(a, "subject")
+  let isOwner = s(existing, "created_by") == who
+  let isAdmin = system_admin(a) || allowed(a, "catalog")
+  let isManager = allowed(a, "org.manage") || isAdmin
+  if action == "submit" {
+    check(isOwner || report_template_can(existing, a, "EDIT"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    check(["ACTIVE", "DRAFT"].contains(status), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+    check(ownerType == "PERSONAL", 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+    ignore(db(
+      "update bridge.report_templates set status='PENDING_REVIEW',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      args={ "id": id, "note": note },
+    ))
+    event(who, id, "report.template.submit", details={ "note": note })
+    return report_template_view(a, id)
+  }
+  if action == "enable" || action == "disable" || action == "archive" {
+    check(report_template_can(existing, a, "PUBLISH") || isOwner, 403, "REPORT_TEMPLATE_FORBIDDEN")
+    let next = match action {
+      "enable" => "ACTIVE"
+      "disable" => "DISABLED"
+      _ => "ARCHIVED"
+    }
+    ignore(db(
+      "update bridge.report_templates set status=$1::jsonb->>'status',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      args={ "id": id, "status": next, "note": note },
+    ))
+    event(who, id, "report.template." + action, details={ "status": next })
+    return report_template_view(a, id)
+  }
+  // publish: department manager/admin directly publishes department/system template.
+  check(report_template_can(existing, a, "PUBLISH"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+  check(["DRAFT", "DISABLED", "PENDING_REVIEW"].contains(status), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+  if ownerType == "PERSONAL" {
+    raise Reject(409, "REPORT_TEMPLATE_REVIEW_REQUIRED")
+  }
+  if ownerType == "DEPARTMENT" {
+    check(s(existing, "department") == s(a, "department") && isManager, 403, "REPORT_TEMPLATE_FORBIDDEN")
+  } else if ownerType == "SYSTEM" {
+    check(isAdmin, 403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  ignore(db(
+    "update bridge.report_templates set status='ACTIVE',reviewed_by=$1::jsonb->>'who',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
+    args={ "id": id, "who": who, "note": note },
+  ))
+  event(who, id, "report.template.publish", details={ "status": "ACTIVE" })
+  report_template_view(a, id)
+}
+
+///|
+fn report_template_review(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["id", "templateId", "decision", "note"])
+  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
+  let decision = s(b, "decision")
+  check(["approve", "reject"].contains(decision), 422, "REPORT_TEMPLATE_INVALID")
+  let note = s(b, "note")
+  if !note.is_empty() {
+    report_validate_text(note, 500)
+  }
+  let existing = report_template_row(id)
+  check(s(existing, "status") == "PENDING_REVIEW", 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+  check(
+    (allowed(a, "org.manage") || allowed(a, "catalog") || system_admin(a)) &&
+    s(existing, "department") == s(a, "department"),
+    403,
+    "REPORT_TEMPLATE_FORBIDDEN",
+  )
+  let who = s(a, "subject")
+  check(s(existing, "created_by") != who, 403, "REPORT_TEMPLATE_SELF_REVIEW")
+  let nextOwnerType = if decision == "approve" { "DEPARTMENT" } else { s(existing, "owner_type") }
+  let nextOwnerId = if decision == "approve" {
+    s(existing, "department")
+  } else {
+    s(existing, "owner_id")
+  }
+  let nextStatus = if decision == "approve" { "ACTIVE" } else { "ACTIVE" }
+  let version = n(existing, "version") + 1
+  let updated = db(
+    "update bridge.report_templates set owner_type=$1::jsonb->>'ownerType',owner_id=$1::jsonb->>'ownerId',status=$1::jsonb->>'status',reviewed_by=$1::jsonb->>'who',review_note=$1::jsonb->>'note',version=($1::jsonb->>'version')::int,rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_templates)",
+    args={
+      "id": id,
+      "ownerType": nextOwnerType,
+      "ownerId": nextOwnerId,
+      "status": nextStatus,
+      "who": who,
+      "note": note,
+      "version": version,
+    },
+  )
+  ignore(db(
+    "insert into bridge.report_template_versions(template_id,version,name,description,spec,status,change_note,created_by) select ($1::jsonb->>'id')::uuid,($1::jsonb->>'version')::int,$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'spec',$1::jsonb->>'status',$1::jsonb->>'changeNote',$1::jsonb->>'who'",
+    args=join(updated, {
+      "changeNote": if decision == "approve" { "审核通过并发布为部门模板" } else { "审核退回" },
+      "who": who,
+    }),
+  ))
+  event(who, id, "report.template.review", details={
+    "decision": decision,
+    "ownerType": nextOwnerType,
+    "version": version,
+  })
+  report_template_view(a, id)
+}
+
+///|
+fn report_template_grant_save(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["templateId", "subjectType", "subjectId", "department", "actions"])
+  let templateId = required(b, "templateId")
+  let row_ = report_template_row(templateId)
+  if !report_template_can(row_, a, "PUBLISH") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  let subjectType = s(b, "subjectType")
+  check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
+  let subjectId = required(b, "subjectId", limit=120)
+  let department = if s(b, "department").is_empty() {
+    s(row_, "department")
+  } else {
+    required(b, "department", limit=120)
+  }
+  if !system_admin(a) {
+    check(department == s(a, "department"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    if subjectType == "DEPARTMENT" {
+      check(subjectId == s(a, "department"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    } else if subjectType == "ROLE" {
+      check(db("select to_jsonb(exists(select 1 from bridge.org_assignments where department=$1::jsonb->>'department' and role_id=$1::jsonb->>'role'))", args={ "department": department, "role": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    } else {
+      check(db("select to_jsonb(exists(select 1 from bridge.bindings where department=$1::jsonb->>'department' and subject=$1::jsonb->>'subject' and active))", args={ "department": department, "subject": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+  }
+  let actions = strings(get(b, "actions"))
+  check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
+  for action in actions {
+    check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
+  }
+  ignore(db(
+    "insert into bridge.report_template_grants(template_id,subject_type,subject_id,department,actions,granted_by) values(($1::jsonb->>'templateId')::uuid,$1::jsonb->>'subjectType',$1::jsonb->>'subjectId',$1::jsonb->>'department',array(select jsonb_array_elements_text($1::jsonb->'actions')),$1::jsonb->>'grantedBy') on conflict(template_id,subject_type,subject_id,department) do update set actions=excluded.actions,granted_by=excluded.granted_by",
+    args={
+      "templateId": templateId,
+      "subjectType": subjectType,
+      "subjectId": subjectId,
+      "department": department,
+      "actions": Json::array(actions.map(x => Json::string(x))),
+      "grantedBy": s(a, "subject"),
+    },
+  ))
+  event(s(a, "subject"), templateId, "report.template.grant", details={
+    "subjectType": subjectType,
+    "subjectId": subjectId,
+    "actions": Json::array(actions.map(x => Json::string(x))),
+  })
+  report_template_view(a, templateId)
+}
+
+///|
+fn report_template_grant_delete(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["templateId", "grantId"])
+  let templateId = required(b, "templateId")
+  let grantId = required(b, "grantId")
+  let row_ = report_template_row(templateId)
+  if !report_template_can(row_, a, "PUBLISH") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  check(valid_uuid(grantId), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  ignore(db(
+    "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid",
+    args={ "id": grantId, "templateId": templateId },
+  ))
+  event(s(a, "subject"), templateId, "report.template.grant.delete", details={ "grantId": grantId })
+  report_template_view(a, templateId)
+}

@@ -81,6 +81,21 @@ fn read_route(
 ) -> Json raise {
   match path {
     ["outbox"] => outbox_events(a, query)
+    ["reports", "catalog"] => report_catalog(a)
+    ["reports", "metrics"] => report_metrics_view(a)
+    ["reports"] => report_my_list(a, query)
+    ["reports", "runs"] => report_run_list(a, query)
+    ["reports", "runs", id] => report_run_view(a, id)
+    ["reports", "runs", id, "dataset"] => report_run_dataset_page(a, id, query)
+    ["reports", "runs", id, "compare"] => report_run_compare(a, id, query)
+    ["report-templates"] => report_template_list(a, query)
+    ["report-templates", id] => report_template_view(a, id)
+    ["report-templates", id, "versions"] => report_template_versions_view(a, report_template_view_row(id))
+    ["report-exports"] => report_export_list(a, query)
+    ["report-exports", id] => report_export_view(a, id)
+    ["report-exports", id, "download"] => report_export_download(a, id)
+    ["report-schedules"] => report_schedule_list(a, query)
+    ["report-notifications"] => report_notification_list(a, query)
     ["alerts", "deliveries"] => alert_deliveries(a, query)
     ["alerts", "deliveries", "export"] => alert_history_export(a, query)
     ["audit", "events"] => audit_events(a, query)
@@ -228,6 +243,26 @@ fn command(
   etag : String,
 ) -> Json raise {
   match path {
+    ["reports", "assistant:generate"] => report_assistant_generate(a, b)
+    ["reports", "preview"] => report_preview_run(a, b)
+    ["reports", "runs"] => report_create_run(a, b)
+    ["reports", "runs", id, "export"] => report_export_create(a, id, b)
+    ["reports", "runs", id, "drilldown"] => report_run_drilldown(a, id, b)
+    ["reports", "runs", id, "cancel"] => report_run_cancel(a, b, routeId=id)
+    ["reports", "save"] => report_my_save(a, b, etag)
+    ["reports", "delete"] => report_my_delete(a, b)
+    ["reports", "refresh"] => report_my_refresh(a, b)
+    ["report-templates", "save"] => report_template_save(a, b, etag)
+    ["report-templates", "delete"] => report_template_delete(a, b)
+    ["report-templates", "copy"] => report_template_copy(a, b)
+    ["report-templates", "publish"] => report_template_publish(a, b)
+    ["report-templates", "review"] => report_template_review(a, b)
+    ["report-templates", "grants", "save"] => report_template_grant_save(a, b)
+    ["report-templates", "grants", "delete"] => report_template_grant_delete(a, b)
+    ["report-schedules", "save"] => report_schedule_save(a, b)
+    ["report-schedules", "delete"] => report_schedule_delete(a, b)
+    ["report-notifications", "read"] => report_notification_read(a, b)
+    ["report-notifications", "subscription"] => report_notification_subscription(a, b)
     ["outbox", id, "retry"] => retry_outbox(a, id, b)
     ["alerts", "deliveries", id, "retry"] => retry_alert_delivery(a, id, b)
     ["rag", "documents", "delete"] => delete_rag_document(a, b)
@@ -375,16 +410,22 @@ fn once(
     check(s(old, "digest") == s(p, "digest"), 409, "KEY_CONFLICT")
     let res = get(old, "response")
     if s(res, "id") != "" {
-      let current = row(s(res, "id"))
-      accessible(a, current)
-      let replay = join(
-        select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable", "retryOf", "operationId", "interfaceId", "executed"]),
-        public_resource(current),
+      let maybe = db(
+        "select to_jsonb(r) from bridge.resources r where r.id::text=$1::jsonb->>'id'",
+        args={ "id": s(res, "id") },
       )
-      if s(res, "operationId") != "" {
-        return join(replay, { "operationState": s(current, "state") })
+      if maybe != @json.null {
+        let current = row(s(res, "id"))
+        accessible(a, current)
+        let replay = join(
+          select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable", "retryOf", "operationId", "interfaceId", "executed"]),
+          public_resource(current),
+        )
+        if s(res, "operationId") != "" {
+          return join(replay, { "operationState": s(current, "state") })
+        }
+        return replay
       }
-      return replay
     }
     if res is Array(_) { return res }
     check(n(res, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED")

@@ -34,6 +34,84 @@ components:
         type: string
         format: uuid
   schemas:
+    ReportSpec:
+      type: object
+      required:
+        - schemaVersion
+        - name
+        - agentBindings
+        - dataScope
+        - filters
+        - metrics
+        - dimensions
+        - visualizations
+      properties:
+        schemaVersion:
+          type: string
+          const: moonbridge.report/v1
+        name:
+          type: string
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        agentBindings:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required:
+              - agentId
+            properties:
+              agentId:
+                type: string
+              capability:
+                type: string
+              version:
+                type: integer
+                minimum: 0
+        dataScope:
+          type: object
+          required:
+            - type
+          properties:
+            type:
+              type: string
+              enum:
+                - CURRENT_USER
+                - CURRENT_DEPARTMENT
+                - AUTHORIZED_SUBORDINATES
+        filters:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: true
+        metrics:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: true
+        dimensions:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+        visualizations:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            additionalProperties: true
+        comparisons:
+          type: array
+          maxItems: 6
+          items:
+            type: object
+            additionalProperties: true
+      additionalProperties: false
     Error:
       type: object
       required:
@@ -743,6 +821,573 @@ paths:
             schema:
               type: object
               additionalProperties: true
+  /api/v1/reports/catalog:
+    get:
+      summary: 查询当前用户可用的报表 Agent、指标、维度、筛选和模板
+      responses:
+        "200":
+          description: 查询成功
+        "403":
+          $ref: "#/components/responses/Error"
+  /api/v1/reports/metrics:
+    get:
+      summary: 查询报表运行质量、模板复用、导出和通知指标
+      responses:
+        "200":
+          description: 查询成功
+        "403":
+          $ref: "#/components/responses/Error"
+  /api/v1/reports/assistant:generate:
+    post:
+      summary: 使用默认模型或本地降级规划生成报表，执行前再次校验权限
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 报表执行已持久化，可轮询运行编号
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - question
+                - templateId
+                - conversationId
+              properties:
+                question:
+                  type: string
+                  maxLength: 3000
+                templateId:
+                  type: string
+                conversationId:
+                  type: string
+  /api/v1/reports/preview:
+    post:
+      summary: 校验报表定义并生成预览
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 预览执行已创建
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/reports:
+    get:
+      summary: 分页查询当前用户的报表
+      responses:
+        "200":
+          description: 返回分页报表列表
+    post:
+      summary: 按模板或 ReportSpec 创建报表执行
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 执行已创建
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSpec"
+  /api/v1/reports/save:
+    post:
+      summary: 保存或修改我的报表
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 保存成功
+        "403":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/reports/delete:
+    post:
+      summary: 删除当前用户的报表
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 删除成功
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/reports/refresh:
+    post:
+      summary: 刷新我的报表数据
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 刷新执行已创建
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/reports/runs:
+    get:
+      summary: 数据库分页查询报表运行记录
+      responses:
+        "200":
+          description: 返回分页运行记录
+    post:
+      summary: 创建正式报表执行
+      x-async: true
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "202":
+          description: 执行已创建
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSpec"
+  /api/v1/reports/runs/{id}:
+    get:
+      summary: 查询报表运行、数据、状态和证据
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 查询成功
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/reports/runs/{id}/dataset:
+    get:
+      summary: 固定窗口查询报表明细数据
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 返回分页数据
+        "403":
+          $ref: "#/components/responses/Error"
+  /api/v1/reports/runs/{id}/compare:
+    get:
+      summary: 对比两个报表运行的指标结果
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 对比成功
+        "403":
+          $ref: "#/components/responses/Error"
+  /api/v1/reports/runs/{id}/drilldown:
+    post:
+      summary: 按维度和值钻取当前权限内明细
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 钻取成功
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/reports/runs/{id}/cancel:
+    post:
+      summary: 取消当前用户的报表执行
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 已取消
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/reports/runs/{id}/export:
+    post:
+      summary: 导出 CSV、XLSX 或中文 PDF，导出前重新校验权限
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 导出记录已创建
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fileType:
+                  type: string
+                  enum:
+                    - CSV
+                    - XLSX
+                    - PDF
+                note:
+                  type: string
+                  maxLength: 500
+  /api/v1/report-templates:
+    get:
+      summary: 按当前用户权限和数据库分页查询模板
+      responses:
+        "200":
+          description: 返回分页模板列表
+  /api/v1/report-templates/{id}:
+    get:
+      summary: 查询模板、版本和授权
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 查询成功
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/report-templates/{id}/versions:
+    get:
+      summary: 查询模板历史版本
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 查询成功
+        "403":
+          $ref: "#/components/responses/Error"
+  /api/v1/report-templates/save:
+    post:
+      summary: 创建或修改个人、部门或系统模板
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 保存成功
+        "403":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-templates/delete:
+    post:
+      summary: 删除当前用户可编辑模板
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 删除成功
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-templates/copy:
+    post:
+      summary: 复制为个人模板
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 复制成功
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-templates/publish:
+    post:
+      summary: 发布、停用、归档或重新启用模板
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 状态已更新
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-templates/review:
+    post:
+      summary: 审核部门模板发布申请，禁止自审
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 审核完成
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-templates/grants/save:
+    post:
+      summary: 配置模板使用授权，不传递 Agent 或数据权限
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 授权已保存
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-templates/grants/delete:
+    post:
+      summary: 删除模板授权
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 授权已删除
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-exports:
+    get:
+      summary: 分页查询当前用户导出记录
+      responses:
+        "200":
+          description: 返回分页导出记录
+  /api/v1/report-exports/{id}:
+    get:
+      summary: 查询导出状态与过期信息
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 查询成功
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/report-exports/{id}/download:
+    get:
+      summary: 下载权限内 CSV、XLSX 或 PDF 文件
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: 文件内容，Content-Type 与导出格式一致
+        "403":
+          $ref: "#/components/responses/Error"
+        "410":
+          $ref: "#/components/responses/Error"
+  /api/v1/report-schedules:
+    get:
+      summary: 分页查询定时和异常报表任务
+      responses:
+        "200":
+          description: 返回分页任务列表
+  /api/v1/report-schedules/save:
+    post:
+      summary: 创建或修改定时和异常报表任务
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 保存成功
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-schedules/delete:
+    post:
+      summary: 删除定时或异常报表任务
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 删除成功
+        "403":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-notifications:
+    get:
+      summary: 分页查询当前用户站内通知和订阅状态
+      responses:
+        "200":
+          description: 返回通知、未读数和分页信息
+  /api/v1/report-notifications/read:
+    post:
+      summary: 标记当前用户通知为已读
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 已读
+        "404":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+  /api/v1/report-notifications/subscription:
+    post:
+      summary: 取消或恢复当前用户对某个定时任务的订阅
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 订阅状态已更新
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - scheduleId
+                - enabled
+              properties:
+                scheduleId:
+                  type: string
+                  format: uuid
+                enabled:
+                  type: boolean
   /api/v1/conversations:
     get:
       responses:
@@ -1664,6 +2309,46 @@ paths:
             schema:
               type: object
               additionalProperties: true
+  /api/v1/integration/remote-sources/host-key:
+    post:
+      responses:
+        "200":
+          description: 返回服务器公钥、SHA256 指纹和待信任的 known_hosts 内容
+        "400":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+      summary: 获取 SSH 服务器主机指纹，管理员确认后保存
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - sourceType
+                - host
+                - port
+                - repository
+              properties:
+                sourceType:
+                  type: string
+                  enum:
+                    - git_ssh
+                    - sftp
+                host:
+                  type: string
+                port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                repository:
+                  type: string
   /api/v1/integration/remote-sources/test:
     post:
       responses:

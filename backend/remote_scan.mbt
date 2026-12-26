@@ -324,6 +324,45 @@ async fn remote_worker(path : String, input : Json) -> Json {
 }
 
 ///|
+async fn discover_remote_host_key(req : @http.RequestHeader, input : Json) -> Json {
+  exact(input, ["sourceType", "host", "port", "repository"])
+  let a = transaction(() => {
+    let actor = authenticate(req)
+    enterprise_admin(actor)
+    actor
+  })
+  let sourceType = required(input, "sourceType")
+  check(["git_ssh", "sftp"].contains(sourceType), 422, "REMOTE_HOST_KEY_SOURCE_UNSUPPORTED")
+  check(n(input, "port") >= 1 && n(input, "port") <= 65535, 422, "REMOTE_PORT_INVALID")
+  if sourceType == "sftp" {
+    ignore(required(input, "host", limit=255))
+    check(remote_host_valid(s(input, "host")), 422, "REMOTE_HOST_INVALID")
+  } else {
+    ignore(required(input, "repository", limit=1000))
+    check(remote_repository_valid(s(input, "repository")), 422, "REMOTE_REPOSITORY_INVALID")
+  }
+  let result = remote_worker("/host-key", input)
+  check(
+    s(result, "fingerprint").has_prefix("SHA256:") &&
+    s(result, "knownHosts").length() > 0 &&
+    s(result, "knownHosts").length() <= 32768 &&
+    arr(get(result, "keys")).length() >= 1 &&
+    arr(get(result, "keys")).length() <= 6,
+    502,
+    "REMOTE_HOST_KEY_RESPONSE_INVALID",
+  )
+  event(s(a, "subject"), "remote-source.host-key", "discover", details={
+    "host": s(result, "host"),
+    "port": n(result, "port"),
+    "keyType": s(result, "keyType"),
+  })
+  join(result, {
+    "trustRequired": true,
+    "notice": "请与服务器管理员核对指纹。确认信任后，保存配置即可启用自动主机校验。",
+  })
+}
+
+///|
 async fn test_remote_source(req : @http.RequestHeader, input : Json) -> Json {
   exact(input, ["id"])
   let a = transaction(() => {

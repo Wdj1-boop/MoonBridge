@@ -1,0 +1,1114 @@
+///|
+/// Controlled report dataset execution. Only authorized Agent interface
+/// capabilities are invoked through `invoke_registered`; the report layer never
+/// constructs raw ERP/CRM requests, SQL or arbitrary URLs.
+
+const REPORT_DATASET_ROW_LIMIT : Int32 = 50000
+
+///|
+const REPORT_PREVIEW_ROW_LIMIT : Int32 = 100
+
+///|
+fn report_value_text(value : Json) -> String {
+  match value {
+    String(text) => text
+    Number(x, ..) => x.to_string()
+    True => "true"
+    False => "false"
+    _ => ""
+  }
+}
+
+///|
+fn report_compare_values(left : Json, right : Json) -> Int32 {
+  match (left, right) {
+    (Number(x, ..), Number(y, ..)) =>
+      if x < y {
+        -1
+      } else if x > y {
+        1
+      } else {
+        0
+      }
+    _ => {
+      let a = report_value_text(left)
+      let b = report_value_text(right)
+      a.compare(b)
+    }
+  }
+}
+
+///|
+fn report_desc_source_field(descriptor : Json, entity : Json, interfaceId : String) -> String {
+  let sourceFields = get(descriptor, "sourceFields")
+  if sourceFields is Object(_) {
+    let byEntity = s(sourceFields, s(entity, "code"))
+    if !byEntity.is_empty() {
+      return byEntity
+    }
+    let byInterface = s(sourceFields, interfaceId)
+    if !byInterface.is_empty() {
+      return byInterface
+    }
+    for entityItem in arr(get(descriptor, "sourceFields")) {
+      ignore(entityItem)
+    }
+  }
+  let source = s(descriptor, "sourceField")
+  if !source.is_empty() {
+    source
+  } else {
+    s(descriptor, "field")
+  }
+}
+
+///|
+fn report_dimension_value(row : Json, dimension : Json, entity : Json, interfaceId : String) -> String {
+  let field = report_desc_source_field(dimension, entity, interfaceId)
+  let raw = report_value_text(get(row, field))
+  let transform = s(dimension, "transform")
+  if raw.is_empty() {
+    ""
+  } else if transform == "MONTH" {
+    raw[:7].to_owned()
+  } else if transform == "DAY" {
+    raw[:10].to_owned()
+  } else if transform == "YEAR" {
+    raw[:4].to_owned()
+  } else if transform == "QUARTER" {
+    let month = if raw.length() >= 7 {
+      let m = @string.parse_int(raw[5:7].to_owned()) catch { _ => 0 }
+      if m <= 0 { 0 } else { (m - 1) / 3 + 1 }
+    } else {
+      0
+    }
+    raw[:4].to_owned() + "-Q" + month.to_string()
+  } else {
+    raw
+  }
+}
+
+///|
+fn report_metric_field_values_present(row : Json, metric : Json) -> Bool {
+  let expression = get(metric, "expression")
+  if expression is Object(_) {
+    for key in ["left", "right"] {
+      let value = get(row, s(expression, key))
+      if value == @json.null || (value is String(_) && str(value).is_empty()) {
+        return false
+      }
+    }
+    return true
+  }
+  let field = s(metric, "field")
+  if field.is_empty() {
+    return true
+  }
+  let value = get(row, field)
+  value != @json.null && (!(value is String(_)) || !str(value).is_empty())
+}
+
+///|
+fn report_metric_row_filter_ok(row : Json, metric : Json) -> Bool {
+  let rowFilter = get(metric, "rowFilter")
+  if !(rowFilter is Object(_)) || s(rowFilter, "field").is_empty() {
+    return true
+  }
+  let field = s(rowFilter, "field")
+  if get(row, field) == @json.null {
+    return false
+  }
+  report_filter_matches(row, rowFilter, rowFilter, {}, "")
+}
+
+///|
+fn report_is_date_like(value : Json) -> Bool {
+  if value is String(_) {
+    let text = str(value).trim()
+    if text.length() < 7 {
+      return false
+    }
+    let chars = text.to_array()
+    chars[0] >= '0' && chars[0] <= '9' && chars[1] >= '0' && chars[1] <= '9' &&
+    chars[2] >= '0' && chars[2] <= '9' && chars[3] >= '0' && chars[3] <= '9' &&
+    chars[4] == '-'
+  } else {
+    false
+  }
+}
+
+///|
+fn report_filter_matches(row : Json, filter : Json, descriptor : Json, entity : Json, interfaceId : String) -> Bool {
+  let field = report_desc_source_field(descriptor, entity, interfaceId)
+  if field.is_empty() {
+    return true
+  }
+  let value = get(row, field)
+  if value == @json.null {
+    return false
+  }
+  let operator_ = s(filter, "operator")
+  let expected = get(filter, "value")
+  match operator_ {
+    "BETWEEN" => {
+      let items = arr(expected)
+      if items.length() != 2 {
+        return false
+      }
+      let upper = if report_is_date_like(items[1]) {
+        report_compare_values(value, items[1]) < 0
+      } else {
+        report_compare_values(value, items[1]) <= 0
+      }
+      report_compare_values(value, items[0]) >= 0 && upper
+    }
+    "EQ" => report_compare_values(value, expected) == 0
+    "NE" => report_compare_values(value, expected) != 0
+    "IN" => arr(expected).iter().any(item => report_compare_values(value, item) == 0)
+    "GTE" => report_compare_values(value, expected) >= 0
+    "LTE" => report_compare_values(value, expected) <= 0
+    "GT" => report_compare_values(value, expected) > 0
+    "LT" => report_compare_values(value, expected) < 0
+    "CONTAINS" => report_value_text(value).contains(report_value_text(expected))
+    _ => false
+  }
+}
+
+///|
+fn report_department_field(capability : Json, entity : Json) -> (String, Bool) {
+  for key in [
+    s(entity, "departmentField"),
+    s(capability, "departmentField"),
+  ] {
+    if !key.is_empty() {
+      return (key, true)
+    }
+  }
+  match get(capability, "sourceExecution") {
+    Object(_) => {
+      let key = s(get(capability, "sourceExecution"), "departmentField")
+      if !key.is_empty() {
+        return (key, true)
+      }
+    }
+    _ => ()
+  }
+  ("department", false)
+}
+
+///|
+fn report_owner_field(capability : Json, entity : Json) -> String {
+  for key in [s(entity, "ownerField"), s(capability, "ownerField")] {
+    if !key.is_empty() {
+      return key
+    }
+  }
+  match get(capability, "sourceExecution") {
+    Object(_) => {
+      let key = s(get(capability, "sourceExecution"), "ownerField")
+      if !key.is_empty() {
+        return key
+      }
+    }
+    _ => ()
+  }
+  ""
+}
+
+///|
+fn report_row_owner(row : Json, capability : Json, entity : Json) -> String? {
+  let declared = report_owner_field(capability, entity)
+  let candidates : Array[String] = if !declared.is_empty() {
+    [declared]
+  } else {
+    ["ownerId", "owner_id", "employeeId", "salesperson", "salesRep", "createdBy", "created_by"]
+  }
+  for key in candidates {
+    let value = get(row, key)
+    if value != @json.null && !report_value_text(value).is_empty() {
+      return Some(report_value_text(value))
+    }
+  }
+  None
+}
+
+///|
+fn report_row_in_scope(
+  row : Json,
+  a : Json,
+  scope : Json,
+  capability : Json,
+  entity : Json,
+) -> Bool {
+  let (departmentField, explicitDepartment) = report_department_field(capability, entity)
+  let departmentValue = get(row, departmentField)
+  if departmentValue != @json.null && !report_value_text(departmentValue).is_empty() {
+    if report_value_text(departmentValue) != s(a, "department") {
+      return false
+    }
+  } else if explicitDepartment {
+    return false
+  }
+  let policy = s(scope, "rowPolicy")
+  if policy == "CURRENT_USER_ONLY" {
+    match report_row_owner(row, capability, entity) {
+      Some(owner) => owner == s(a, "subject")
+      None => false
+    }
+  } else if policy == "AUTHORIZED_SUBORDINATES" {
+    match report_row_owner(row, capability, entity) {
+      Some(owner) => strings(get(scope, "permittedSubjects")).contains(owner)
+      None => false
+    }
+  } else if policy == "CURRENT_DEPARTMENT" {
+    true
+  } else {
+    false
+  }
+}
+
+///|
+fn report_interface_input(
+  a : Json,
+  metricCtx : Json,
+  context : Json,
+  spec : Json,
+) -> Json raise {
+  ignore(a)
+  let interfaceRow = get(metricCtx, "interface")
+  let entity = get(metricCtx, "entity")
+  let capability = get(metricCtx, "reportCapability")
+  let schema = get(interfaceRow, "request_schema")
+  let properties = match get(schema, "properties") {
+    Object(map) => map
+    _ => raise Reject(422, "REPORT_INTERFACE_SCHEMA_INVALID")
+  }
+  let output : Map[String, Json] = Map([])
+  // Base input templates declared by the administrator, from broad to narrow.
+  let inputs : Array[Json] = []
+  match get(capability, "defaultInput") {
+    Object(_) => inputs.push(get(capability, "defaultInput"))
+    _ => ()
+  }
+  match get(capability, "sourceExecution") {
+    Object(_) => {
+      match get(get(capability, "sourceExecution"), "defaultInput") {
+        Object(_) => inputs.push(get(get(capability, "sourceExecution"), "defaultInput"))
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match get(entity, "defaultInput") {
+    Object(_) => inputs.push(get(entity, "defaultInput"))
+    _ => ()
+  }
+  for source in inputs {
+    for key, value in obj(source) {
+      if properties.contains(key) {
+        output[key] = value
+      }
+    }
+  }
+  // Map resolved report filters to matching interface properties.
+  let filterDefs = arr(get(context, "filterDefinitions"))
+  for filter in arr(get(spec, "filters")) {
+    let field = s(filter, "field")
+    if !properties.contains(field) {
+      continue
+    }
+    let value = get(filter, "value")
+    if value is String(_) || value is Number(_) || value is True || value is False {
+      output[field] = value
+    } else if s(filter, "operator") == "BETWEEN" && arr(value).length() == 2 {
+      let low = report_value_text(arr(value)[0])
+      if field.to_lower().contains("month") && low.length() >= 7 {
+        output[field] = @json.to_json(low[:7].to_owned())
+      } else {
+        output[field] = arr(value)[0]
+      }
+    } else if s(filter, "operator") == "EQ" && arr(value).length() == 1 {
+      output[field] = arr(value)[0]
+    }
+  }
+  // Fill required fields declaratively; demo fallback stays explicit.
+  let timeContext = get(context, "timeContext")
+  for key in strings(get(schema, "required")) {
+    let current = output.get(key).unwrap_or(@json.null)
+    if current != @json.null && !(current is String(_) && str(current).is_empty()) {
+      continue
+    }
+    let lower = key.to_lower()
+    if local_demo() && lower.contains("month") && !s(timeContext, "currentMonth").is_empty() {
+      output[key] = @json.to_json(s(timeContext, "currentMonth"))
+    } else if local_demo() && lower.contains("customer") {
+      output[key] = @json.to_json("C-102")
+    } else if local_demo() && lower.contains("supplier") {
+      output[key] = @json.to_json("V-102")
+    } else {
+      let fieldDef = filterDefs.iter().any(item => s(item, "field") == key)
+      ignore(fieldDef)
+      raise Reject(422, "REPORT_INPUT_MISSING")
+    }
+  }
+  Json::object(output)
+}
+
+///|
+fn report_extract_rows(output : Json) -> Array[Json] raise {
+  let raw = if output is Array(_) {
+    arr(output)
+  } else if get(output, "items") is Array(_) {
+    arr(get(output, "items"))
+  } else if get(output, "rows") is Array(_) {
+    arr(get(output, "rows"))
+  } else if get(output, "data") is Array(_) {
+    arr(get(output, "data"))
+  } else if output is Object(_) && !obj(output).is_empty() {
+    [output]
+  } else {
+    []
+  }
+  let rows : Array[Json] = []
+  for item in raw {
+    check(item is Object(_), 502, "REPORT_SOURCE_INVALID")
+    rows.push(item)
+  }
+  rows
+}
+
+///|
+async fn report_fetch_scoped_rows(
+  a : Json,
+  metricCtx : Json,
+  context : Json,
+  spec : Json,
+) -> Json raise {
+  let interfaceId = s(metricCtx, "interfaceId")
+  let entity = get(metricCtx, "entity")
+  let capability = get(metricCtx, "reportCapability")
+  let input = report_interface_input(a, metricCtx, context, spec)
+  let output = invoke_registered(a, interfaceId, input)
+  let rawRows = report_extract_rows(output)
+  let (departmentField, _) = report_department_field(capability, entity)
+  for row in rawRows {
+    let departmentValue = get(row, departmentField)
+    if departmentValue != @json.null && !report_value_text(departmentValue).is_empty() &&
+      report_value_text(departmentValue) != s(a, "department") {
+      raise Reject(502, "REPORT_SCOPE_MISMATCH")
+    }
+  }
+  let scope = get(context, "dataScope")
+  let filterDefs = arr(get(context, "filterDefinitions"))
+  let rows : Array[Json] = []
+  for row in rawRows {
+    if !report_row_in_scope(row, a, scope, capability, entity) {
+      continue
+    }
+    let mut matches = true
+    for filter in arr(get(spec, "filters")) {
+      let field = s(filter, "field")
+      let descriptor = report_find_by_field(filterDefs, field)
+      if descriptor == @json.null {
+        matches = false
+        break
+      }
+      let definition = get(descriptor, "definition")
+      let sourceField = report_desc_source_field(definition, entity, interfaceId)
+      check(get(row, sourceField) != @json.null, 502, "REPORT_FILTER_FIELD_MISSING")
+      if !report_filter_matches(row, filter, definition, entity, interfaceId) {
+        matches = false
+        break
+      }
+    }
+    if matches {
+      rows.push(row)
+    }
+  }
+  let meta : Json = {
+    "snapshot": s(output, "snapshot"),
+    "asOf": s(output, "asOf"),
+    "evidenceId": s(output, "evidenceId"),
+    "version": n(output, "version"),
+    "total": n(output, "total"),
+    "sourceRowCount": rawRows.length(),
+    "scopedRowCount": rows.length(),
+    "inputHash": hash(input),
+  }
+  { "rows": Json::array(rows), "meta": meta, "input": input }
+}
+
+///|
+fn report_dimensions_for_row(
+  row : Json,
+  context : Json,
+  entity : Json,
+  interfaceId : String,
+) -> Json {
+  let values : Map[String, Json] = Map([])
+  for item in arr(get(context, "dimensions")) {
+    let code = s(item, "code")
+    let descriptor = get(item, "dimension")
+    values[code] = @json.to_json(report_dimension_value(row, descriptor, entity, interfaceId))
+  }
+  Json::object(values)
+}
+
+///|
+fn report_group_key(dimensions : Json) -> String {
+  let values : Array[Json] = []
+  for _, value in obj(dimensions) {
+    values.push(value)
+  }
+  Json::array(values).stringify()
+}
+
+///|
+fn report_metric_group_values(
+  rows : Array[Json],
+  metricCtx : Json,
+  context : Json,
+) -> Json {
+  let metric = get(metricCtx, "metric")
+  let aggregation = s(metricCtx, "aggregation")
+  let entity = get(metricCtx, "entity")
+  let interfaceId = s(metricCtx, "interfaceId")
+  let sums : Map[String, Double] = Map([])
+  let counts : Map[String, Int32] = Map([])
+  let distincts : Map[String, Map[String, Bool]] = Map([])
+  let maxs : Map[String, Double] = Map([])
+  let mins : Map[String, Double] = Map([])
+  let dimMaps : Map[String, Json] = Map([])
+  let field = s(metric, "field")
+  for row in rows {
+    if !report_metric_row_filter_ok(row, metric) {
+      continue
+    }
+    let dims = report_dimensions_for_row(row, context, entity, interfaceId)
+    let key = report_group_key(dims)
+    if !dimMaps.contains(key) {
+      dimMaps[key] = dims
+    }
+    if aggregation == "COUNT" && field.is_empty() {
+      counts[key] = counts.get(key).unwrap_or(0) + 1
+      continue
+    }
+    if aggregation == "DISTINCT_COUNT" || (aggregation == "COUNT" && !field.is_empty()) {
+      if !report_metric_field_values_present(row, metric) {
+        continue
+      }
+      let valueText = if field.is_empty() {
+        report_group_key(dims) + "|" + rows.length().to_string()
+      } else {
+        report_value_text(get(row, field))
+      }
+      let bucket = distincts.get(key)
+      match bucket {
+        Some(map) => map[valueText] = true
+        None => {
+          let map : Map[String, Bool] = Map([])
+          map[valueText] = true
+          distincts[key] = map
+        }
+      }
+      counts[key] = counts.get(key).unwrap_or(0) + 1
+      continue
+    }
+    if !report_metric_field_values_present(row, metric) {
+      continue
+    }
+    let value = report_metric_value(row, metric)
+    counts[key] = counts.get(key).unwrap_or(0) + 1
+    sums[key] = sums.get(key).unwrap_or(0.0) + value
+    match maxs.get(key) {
+      Some(old) => if value > old { maxs[key] = value }
+      None => maxs[key] = value
+    }
+    match mins.get(key) {
+      Some(old) => if value < old { mins[key] = value }
+      None => mins[key] = value
+    }
+  }
+  let keys = if dimMaps.length() > 0 {
+    dimMaps.keys().collect()
+  } else {
+    []
+  }
+  let values : Map[String, Json] = Map([])
+  for key in keys {
+    let value = if aggregation == "COUNT" && field.is_empty() {
+      counts.get(key).unwrap_or(0).to_double()
+    } else if aggregation == "COUNT" || aggregation == "DISTINCT_COUNT" {
+      match distincts.get(key) {
+        Some(map) => map.length().to_double()
+        None => 0.0
+      }
+    } else if aggregation == "SUM" {
+      sums.get(key).unwrap_or(0.0)
+    } else if aggregation == "AVG" {
+      let count = counts.get(key).unwrap_or(0)
+      if count == 0 { 0.0 } else { sums.get(key).unwrap_or(0.0) / count.to_double() }
+    } else if aggregation == "MAX" {
+      maxs.get(key).unwrap_or(0.0)
+    } else if aggregation == "MIN" {
+      mins.get(key).unwrap_or(0.0)
+    } else {
+      0.0
+    }
+    values[key] = @json.to_json(value)
+  }
+  { "values": Json::object(values), "dimensions": Json::object(dimMaps) }
+}
+
+///|
+fn report_aggregate_all_rows(rows : Array[Json], metricCtx : Json, context : Json) -> Double {
+  ignore(context)
+  let metric = get(metricCtx, "metric")
+  let aggregation = s(metricCtx, "aggregation")
+  let field = s(metric, "field")
+  let entity = get(metricCtx, "entity")
+  let interfaceId = s(metricCtx, "interfaceId")
+  ignore(entity)
+  ignore(interfaceId)
+  let seen : Map[String, Bool] = Map([])
+  let mut count = 0
+  let mut sum = 0.0
+  let mut maximum = 0.0
+  let mut minimum = 0.0
+  let mut first = true
+  for row in rows {
+    if !report_metric_row_filter_ok(row, metric) {
+      continue
+    }
+    if aggregation == "COUNT" && field.is_empty() {
+      count += 1
+      continue
+    }
+    if aggregation == "COUNT" || aggregation == "DISTINCT_COUNT" {
+      if !report_metric_field_values_present(row, metric) {
+        continue
+      }
+      let valueText = report_value_text(get(row, field))
+      if !seen.contains(valueText) {
+        seen[valueText] = true
+        count += 1
+      }
+      continue
+    }
+    if !report_metric_field_values_present(row, metric) {
+      continue
+    }
+    let value = report_metric_value(row, metric)
+    count += 1
+    sum += value
+    if first || value > maximum {
+      maximum = value
+    }
+    if first || value < minimum {
+      minimum = value
+    }
+    first = false
+  }
+  if aggregation == "COUNT" || aggregation == "DISTINCT_COUNT" {
+    count.to_double()
+  } else if aggregation == "SUM" {
+    sum
+  } else if aggregation == "AVG" {
+    if count == 0 { 0.0 } else { sum / count.to_double() }
+  } else if aggregation == "MAX" {
+    maximum
+  } else if aggregation == "MIN" {
+    minimum
+  } else {
+    0.0
+  }
+}
+
+///|
+fn report_project_detail_rows(
+  rows : Array[Json],
+  spec : Json,
+  context : Json,
+  primaryMetric : Json,
+  allowedFields : Array[String],
+) -> Array[Json] {
+  let entity = get(primaryMetric, "entity")
+  let interfaceId = s(primaryMetric, "interfaceId")
+  let capability = get(primaryMetric, "reportCapability")
+  let columns : Array[String] = []
+  for visualization in arr(get(spec, "visualizations")) {
+    if s(visualization, "type") == "TABLE" {
+      for item in arr(get(visualization, "columns")) {
+        let column = str(item)
+        if !columns.contains(column) {
+          columns.push(column)
+        }
+      }
+    }
+  }
+  for code in arr(get(spec, "dimensions")) {
+    let code = str(code)
+    if !columns.contains(code) {
+      columns.push(code)
+    }
+  }
+  for field in strings(get(capability, "fields")) {
+    if !columns.contains(field) && report_field_allowed(allowedFields, field) {
+      columns.push(field)
+    }
+  }
+  for item in arr(get(context, "metrics")) {
+    let metric = get(item, "metric")
+    for field in [s(metric, "field"), s(metric, "timeField")] {
+      if !field.is_empty() && !columns.contains(field) && report_field_allowed(allowedFields, field) {
+        columns.push(field)
+      }
+    }
+    match get(metric, "expression") {
+      Object(_) => {
+        for key in ["left", "right"] {
+          let field = s(get(metric, "expression"), key)
+          if !field.is_empty() && !columns.contains(field) && report_field_allowed(allowedFields, field) {
+            columns.push(field)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  for item in arr(get(context, "dimensions")) {
+    let descriptor = get(item, "dimension")
+    let field = report_desc_source_field(descriptor, entity, interfaceId)
+    if !field.is_empty() && !columns.contains(field) && report_field_allowed(allowedFields, field) {
+      columns.push(field)
+    }
+  }
+  let metricMap : Map[String, Json] = Map([])
+  for item in arr(get(context, "metrics")) {
+    metricMap[s(item, "code")] = get(item, "metric")
+  }
+  let dimensionMap : Map[String, Json] = Map([])
+  for item in arr(get(context, "dimensions")) {
+    dimensionMap[s(item, "code")] = get(item, "dimension")
+  }
+  let output : Array[Json] = []
+  for row in rows {
+    let projected : Map[String, Json] = Map([])
+    for column in columns {
+      if dimensionMap.contains(column) {
+        let value = report_dimension_value(row, dimensionMap[column], entity, interfaceId)
+        projected[column] = @json.to_json(value)
+      } else if metricMap.contains(column) {
+        let metric = metricMap[column]
+        let value = if report_metric_field_values_present(row, metric) {
+          report_metric_value(row, metric)
+        } else {
+          0.0
+        }
+        projected[column] = @json.to_json(value)
+      } else if get(row, column) != @json.null {
+        projected[column] = get(row, column)
+      }
+    }
+    output.push(Json::object(projected))
+  }
+  output
+}
+
+///|
+fn report_dataset_schema(rows : Array[Json], context : Json) -> Json {
+  let keys : Array[String] = []
+  for row in rows {
+    for key, _ in obj(row) {
+      if !keys.contains(key) {
+        keys.push(key)
+      }
+    }
+  }
+  let columns : Array[Json] = []
+  for key in keys {
+    let label = key
+    let dataType = "string"
+    columns.push({
+      "key": key,
+      "label": label,
+      "type": dataType,
+    })
+  }
+  ignore(context)
+  Json::array(columns)
+}
+
+///|
+async fn report_execute_context(
+  a : Json,
+  context : Json,
+  spec : Json,
+) -> Json raise {
+  let metrics = arr(get(context, "metrics"))
+  let interfaceCache : Map[String, Json] = Map([])
+  let sourceExecutions : Array[Json] = []
+  let partialErrors : Array[Json] = []
+  let successfulMetrics : Array[Json] = []
+  let successfulValues : Array[Json] = []
+  let kpiList : Array[Json] = []
+  let kpiMap : Map[String, Json] = Map([])
+  let failedMetricCodes : Array[String] = []
+  // Fetch each unique Agent interface capability once with row-level scope.
+  for metricCtx in metrics {
+    let interfaceId = s(metricCtx, "interfaceId")
+    let entityCode = s(get(metricCtx, "entity"), "code")
+    let cacheKey = interfaceId + "|" + entityCode
+    if !interfaceCache.contains(cacheKey) {
+      let executionId = "exec-" + uuid()
+      let fetched : Json = try {
+        let result = report_fetch_scoped_rows(a, metricCtx, context, spec)
+        let meta = get(result, "meta")
+        let record : Json = {
+          "executionId": executionId,
+          "interfaceId": interfaceId,
+          "agentId": s(metricCtx, "agentId"),
+          "capability": s(metricCtx, "interfaceId"),
+          "state": "SUCCEEDED",
+          "rowCount": arr(get(result, "rows")).length(),
+          "sourceRowCount": n(meta, "sourceRowCount"),
+          "scopedRowCount": n(meta, "scopedRowCount"),
+          "snapshot": s(meta, "snapshot"),
+          "asOf": s(meta, "asOf"),
+          "evidenceId": s(meta, "evidenceId"),
+          "version": n(meta, "version"),
+          "inputHash": s(meta, "inputHash"),
+          "error": "",
+        }
+        sourceExecutions.push(record)
+        ({ "ok": true, "rows": get(result, "rows"), "meta": meta, "executionId": executionId } : Json)
+      } catch {
+        Reject(_, code) => {
+          let record : Json = {
+            "executionId": executionId,
+            "interfaceId": interfaceId,
+            "agentId": s(metricCtx, "agentId"),
+            "capability": s(metricCtx, "interfaceId"),
+            "state": "FAILED",
+            "rowCount": 0,
+            "sourceRowCount": 0,
+            "scopedRowCount": 0,
+            "snapshot": "",
+            "asOf": "",
+            "evidenceId": "",
+            "version": 0,
+            "inputHash": "",
+            "error": code,
+          }
+          sourceExecutions.push(record)
+          ({ "ok": false, "error": code, "rows": Json::array([]), "meta": Json::empty_object(), "executionId": executionId } : Json)
+        }
+        _ => {
+          sourceExecutions.push({
+            "executionId": executionId,
+            "interfaceId": interfaceId,
+            "agentId": s(metricCtx, "agentId"),
+            "capability": s(metricCtx, "interfaceId"),
+            "state": "FAILED",
+            "rowCount": 0,
+            "error": "REPORT_SOURCE_UNAVAILABLE",
+          })
+          ({ "ok": false, "error": "REPORT_SOURCE_UNAVAILABLE", "rows": Json::array([]), "meta": Json::empty_object(), "executionId": executionId } : Json)
+        }
+      }
+      interfaceCache[cacheKey] = fetched
+    }
+    let fetched = interfaceCache[cacheKey]
+    if !flag(fetched, "ok") {
+      failedMetricCodes.push(s(metricCtx, "code"))
+      partialErrors.push({
+        "metric": s(metricCtx, "code"),
+        "agentId": s(metricCtx, "agentId"),
+        "interfaceId": interfaceId,
+        "error": s(fetched, "error"),
+        "message": "指标 " + s(get(metricCtx, "metric"), "label") + " 获取失败，请稍后重试或联系部门负责人",
+      })
+      continue
+    }
+    let rows = arr(get(fetched, "rows"))
+    successfulMetrics.push(metricCtx)
+    successfulValues.push({
+      "metric": metricCtx,
+      "aggregation": report_metric_group_values(rows, metricCtx, context),
+    })
+    let metric = get(metricCtx, "metric")
+    let value = report_aggregate_all_rows(rows, metricCtx, context)
+    let currency = s(metric, "currency")
+    let decimals = if currency.is_empty() { 0 } else { 2 }
+    let kpi : Json = {
+      "code": s(metricCtx, "code"),
+      "label": s(metric, "label"),
+      "description": s(metric, "description"),
+      "unit": s(metric, "unit"),
+      "currency": currency,
+      "aggregation": s(metric, "aggregation"),
+      "formulaVersion": s(metric, "formulaVersion"),
+      "permissionScope": s(metric, "permissionScope"),
+      "exportable": get(metric, "exportable") != Json::boolean(false),
+      "value": @json.to_json(value),
+      "formatted": report_format_number(value, decimals),
+      "executionId": s(fetched, "executionId"),
+    }
+    kpiList.push(kpi)
+    kpiMap[s(metricCtx, "code")] = kpi
+  }
+  // Merge grouped metrics into one aggregated table.
+  let merged : Map[String, Map[String, Json]] = Map([])
+  let mergedDimensions : Map[String, Json] = Map([])
+  for entry in successfulValues {
+    let metricCtx = get(entry, "metric")
+    let code = s(metricCtx, "code")
+    let grouped = get(entry, "aggregation")
+    for key, value in obj(get(grouped, "values")) {
+      let row = match merged.get(key) {
+        Some(existing) => existing
+        None => {
+          let map : Map[String, Json] = Map([])
+          merged[key] = map
+          map
+        }
+      }
+      if !mergedDimensions.contains(key) {
+        mergedDimensions[key] = get(get(grouped, "dimensions"), key)
+      }
+      row[code] = value
+    }
+  }
+  // Keep rows with only dimensions + metrics; include missing metric as 0.
+  let dimensionList = arr(get(context, "dimensions"))
+  let metricCodes = successfulMetrics.map(item => s(item, "code"))
+  let keys = merged.keys().collect()
+  let firstDimension = if dimensionList.is_empty() {
+    ""
+  } else {
+    s(dimensionList[0], "code")
+  }
+  let firstDesc = if dimensionList.is_empty() {
+    @json.null
+  } else {
+    get(dimensionList[0], "dimension")
+  }
+  let descending = s(firstDesc, "defaultSort") == "desc"
+  keys.sort_by((left, right) => {
+    let leftDims = mergedDimensions.get(left).unwrap_or(@json.null)
+    let rightDims = mergedDimensions.get(right).unwrap_or(@json.null)
+    let l = report_value_text(get(leftDims, firstDimension))
+    let r = report_value_text(get(rightDims, firstDimension))
+    let cmp = l.compare(r)
+    if descending { -cmp } else { cmp }
+  })
+  let aggregatedRows : Array[Json] = []
+  for key in keys {
+    let rowMap = merged[key]
+    let dims = mergedDimensions.get(key).unwrap_or(@json.null)
+    let out = obj(dims).copy()
+    for code in metricCodes {
+      if rowMap.contains(code) {
+        out[code] = rowMap[code]
+      } else {
+        out[code] = @json.to_json(0)
+      }
+    }
+    aggregatedRows.push(Json::object(out))
+  }
+  let comparisons = report_compute_comparisons(spec, context, aggregatedRows)
+  let allFailed = successfulMetrics.is_empty()
+  let partial = !allFailed && !failedMetricCodes.is_empty()
+  let state = if allFailed {
+    "FAILED"
+  } else if partial {
+    "PARTIAL"
+  } else {
+    "COMPLETED"
+  }
+  let firstError = if partialErrors.is_empty() {
+    ""
+  } else {
+    s(partialErrors[0], "error")
+  }
+  let primaryMetric = if successfulMetrics.is_empty() {
+    @json.null
+  } else {
+    successfulMetrics[0]
+  }
+  let detailRows = if primaryMetric == @json.null {
+    []
+  } else {
+    let cacheKey = s(primaryMetric, "interfaceId") + "|" + s(get(primaryMetric, "entity"), "code")
+    let fetched = interfaceCache[cacheKey]
+    let rawRows = arr(get(fetched, "rows"))
+    let projected = report_project_detail_rows(
+      rawRows,
+      spec,
+      context,
+      primaryMetric,
+      strings(get(context, "allowedFields")),
+    )
+    let limit = REPORT_DATASET_ROW_LIMIT
+    let limited : Array[Json] = []
+    let max = if projected.length() < limit { projected.length() } else { limit }
+    for i in 0..<max {
+      limited.push(projected[i])
+    }
+    limited
+  }
+  let totalRows = if primaryMetric == @json.null {
+    0
+  } else {
+    let cacheKey = s(primaryMetric, "interfaceId") + "|" + s(get(primaryMetric, "entity"), "code")
+    arr(get(interfaceCache[cacheKey], "rows")).length()
+  }
+  let truncated = detailRows.length() < totalRows
+  let empty = totalRows == 0 || aggregatedRows.is_empty()
+  let schema = report_dataset_schema(detailRows, context)
+  let dataAsOf = str(db("select to_jsonb(now())"))
+  {
+    "state": state,
+    "errorCode": firstError,
+    "errorMessage": if partialErrors.is_empty() {
+      ""
+    } else {
+      "部分指标获取失败：" + partialErrors.map(item => s(item, "message")).join("；")
+    },
+    "schema": schema,
+    "rows": Json::array(detailRows),
+    "totalRows": totalRows,
+    "aggregatedRows": Json::array(aggregatedRows),
+    "comparisons": Json::array(comparisons),
+    "kpi": Json::object(kpiMap),
+    "kpiList": Json::array(kpiList),
+    "partialErrors": Json::array(partialErrors),
+    "failedMetricCodes": Json::array(failedMetricCodes.map(x => Json::string(x))),
+    "sourceExecutions": Json::array(sourceExecutions),
+    "dataAsOf": dataAsOf,
+    "empty": empty,
+    "truncated": truncated,
+    "completeness": if state == "PARTIAL" { "PARTIAL" } else if state == "COMPLETED" { "COMPLETE" } else { "FAILED" },
+    "executionIds": Json::array(sourceExecutions.map(item => Json::string(s(item, "executionId")))),
+  }
+}
+///|
+/// Controlled period-over-period comparison (同比/环比). It only compares
+/// already fetched, permission-filtered aggregate rows; if the base period is
+/// not present in the current scope it reports unavailable instead of guessing.
+fn report_compute_comparisons(
+  spec : Json,
+  context : Json,
+  aggregatedRows : Array[Json],
+) -> Array[Json] {
+  let output : Array[Json] = []
+  let requested = arr(get(spec, "comparisons"))
+  if requested.is_empty() {
+    return output
+  }
+  let mut dimensionCode = ""
+  let mut granularity = ""
+  for item in arr(get(context, "dimensions")) {
+    let descriptor = get(item, "dimension")
+    let code = s(item, "code")
+    let transform = s(descriptor, "transform")
+    let lower = code.to_lower()
+    if transform == "MONTH" || lower.contains("month") {
+      dimensionCode = code
+      granularity = "MONTH"
+      break
+    }
+    if transform == "YEAR" || lower.contains("year") {
+      dimensionCode = code
+      granularity = "YEAR"
+    }
+  }
+  let sorted = aggregatedRows.copy()
+  if !dimensionCode.is_empty() {
+    sorted.sort_by((left, right) => report_value_text(get(left, dimensionCode)).compare(report_value_text(get(right, dimensionCode))))
+  }
+  for comparison in requested {
+    let metric = s(comparison, "metric")
+    let kind = s(comparison, "type")
+    if dimensionCode.is_empty() || sorted.length() < 2 || granularity.is_empty() {
+      output.push({
+        "metric": metric,
+        "type": kind,
+        "available": false,
+        "reason": "当前报表缺少可比较的月份或年度维度数据",
+        "currentPeriod": "",
+        "basePeriod": "",
+        "current": @json.null,
+        "base": @json.null,
+        "delta": @json.null,
+        "deltaPercent": "",
+      })
+      continue
+    }
+    let currentRow = sorted[sorted.length() - 1]
+    let currentPeriod = report_value_text(get(currentRow, dimensionCode))
+    let mut baseRow : Json = @json.null
+    let mut basePeriod = ""
+    if kind == "MOM" {
+      let previous = sorted[sorted.length() - 2]
+      baseRow = previous
+      basePeriod = report_value_text(get(previous, dimensionCode))
+    } else {
+      // YOY: match the same month/year label in an older period.
+      let currentYear = if currentPeriod.length() >= 4 {
+        currentPeriod[:4].to_owned()
+      } else {
+        ""
+      }
+      let currentMonth = if currentPeriod.length() >= 7 {
+        currentPeriod[5:7].to_owned()
+      } else {
+        ""
+      }
+      for row_ in sorted {
+        let label = report_value_text(get(row_, dimensionCode))
+        if label.length() >= 4 && label[:4].to_owned() < currentYear &&
+          (currentMonth.is_empty() || (label.length() >= 7 && label[5:7].to_owned() == currentMonth)) {
+          baseRow = row_
+          basePeriod = label
+        }
+      }
+    }
+    if baseRow == @json.null {
+      output.push({
+        "metric": metric,
+        "type": kind,
+        "available": false,
+        "reason": "当前数据范围不包含上一周期，请选择包含对比周期的筛选范围",
+        "currentPeriod": currentPeriod,
+        "basePeriod": "",
+        "current": @json.to_json(report_json_double(get(currentRow, metric))),
+        "base": @json.null,
+        "delta": @json.null,
+        "deltaPercent": "",
+      })
+      continue
+    }
+    let current = report_json_double(get(currentRow, metric))
+    let base = report_json_double(get(baseRow, metric))
+    let delta = current - base
+    let pct = if base == 0.0 {
+      ""
+    } else {
+      report_format_number(delta / base * 100.0, 2) + "%"
+    }
+    output.push({
+      "metric": metric,
+      "type": kind,
+      "available": true,
+      "reason": "",
+      "currentPeriod": currentPeriod,
+      "basePeriod": basePeriod,
+      "current": @json.to_json(current),
+      "base": @json.to_json(base),
+      "delta": @json.to_json(delta),
+      "deltaPercent": pct,
+    })
+  }
+  output
+}

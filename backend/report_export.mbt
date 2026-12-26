@@ -1,0 +1,334 @@
+///|
+/// Controlled report export: current permissions are re-evaluated at export
+/// time, CSV cells are neutralized against spreadsheet formula injection, and
+/// downloads expire and remain permission-bound.
+
+const REPORT_EXPORT_MAX_ROWS : Int32 = 50000
+
+///|
+fn report_csv_cell(value : String) -> String {
+  let mut text = value
+  if !text.is_empty() {
+    let first = text.to_array()[0]
+    if first == '=' || first == '+' || first == '-' || first == '@' ||
+      first == '\t' || first == '\r' {
+      text = "'" + text
+    }
+  }
+  if text.contains(",") || text.contains("\"") || text.contains("\n") ||
+    text.contains("\r") {
+    "\"" + text.replace(old="\"", new="\"\"") + "\""
+  } else {
+    text
+  }
+}
+
+///|
+fn report_csv_line(cells : Array[String]) -> String {
+  let encoded : Array[String] = []
+  for cell in cells {
+    encoded.push(report_csv_cell(cell))
+  }
+  encoded.join(",") + "\r\n"
+}
+
+///|
+fn report_export_public(row_ : Json) -> Json raise {
+  let expired = db(
+    "select to_jsonb(coalesce(($1::jsonb->>'expires')::timestamptz<=now(),true))",
+    args={ "expires": s(row_, "expires_at") },
+  ) == Json::boolean(true)
+  let status = if expired && s(row_, "file_status") == "READY" {
+    "EXPIRED"
+  } else {
+    s(row_, "file_status")
+  }
+  let downloadUrl = if status == "READY" {
+    "/api/v1/report-exports/" + s(row_, "id") + "/download"
+  } else {
+    ""
+  }
+  {
+    "id": s(row_, "id"),
+    "exportId": s(row_, "id"),
+    "runId": s(row_, "run_id"),
+    "requestedBy": s(row_, "requested_by"),
+    "department": s(row_, "department"),
+    "policySnapshot": get(row_, "policy_snapshot"),
+    "fileType": s(row_, "file_type"),
+    "fileStatus": status,
+    "status": status,
+    "fileRef": s(row_, "file_ref"),
+    "filename": s(row_, "filename"),
+    "rowCount": n(row_, "row_count"),
+    "mimeType": report_export_mime(s(row_, "file_type")),
+    "errorCode": s(row_, "error_code"),
+    "expiresAt": s(row_, "expires_at"),
+    "createdAt": s(row_, "created_at"),
+    "completedAt": s(row_, "completed_at"),
+    "downloadUrl": downloadUrl,
+    "expired": expired,
+  }
+}
+
+///|
+fn report_export_row(id : String) -> Json raise {
+  check(valid_uuid(id), 404, "REPORT_EXPORT_NOT_FOUND")
+  let row_ = db(
+    "select to_jsonb(e) from bridge.report_exports e where e.id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  )
+  check(row_ != @json.null, 404, "REPORT_EXPORT_NOT_FOUND")
+  row_
+}
+
+///|
+fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["fileType", "note"])
+  let fileType = if s(b, "fileType").is_empty() {
+    "CSV"
+  } else {
+    s(b, "fileType").to_upper()
+  }
+  check(["CSV", "XLSX", "PDF"].contains(fileType), 422, "REPORT_EXPORT_TYPE_UNSUPPORTED")
+  let note = s(b, "note")
+  if !note.is_empty() {
+    report_validate_text(note, 500)
+  }
+  let run_ = report_run_view_row(runId)
+  check(
+    s(run_, "requested_by") == s(a, "subject") &&
+    s(run_, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  check(["COMPLETED", "PARTIAL"].contains(s(run_, "state")), 409, "REPORT_RUN_NOT_READY")
+  let context = report_check_run_access(a, run_)
+  for agent in arr(get(context, "agents")) {
+    let capability = get(agent, "reportCapability")
+    if capability is Object(_) && get(capability, "exportAllowed") == Json::boolean(false) {
+      raise Reject(403, "REPORT_EXPORT_DENIED")
+    }
+  }
+  for metric in arr(get(context, "metrics")) {
+    if get(get(metric, "metric"), "exportable") == Json::boolean(false) {
+      raise Reject(403, "REPORT_EXPORT_DENIED")
+    }
+  }
+  let dataset = report_dataset_row(runId)
+  check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  if flag(dataset, "expired") {
+    ignore(db(
+      "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      args={ "id": runId },
+    ))
+    raise Reject(409, "REPORT_EXPIRED")
+  }
+  let rows = arr(get(dataset, "rows"))
+  if rows.length() > REPORT_EXPORT_MAX_ROWS {
+    raise Reject(413, "REPORT_EXPORT_LIMIT")
+  }
+  let spec = get(run_, "resolved_spec")
+  let unitMeta = get(dataset, "unit_metadata")
+  let name = if !s(spec, "name").is_empty() {
+    s(spec, "name")
+  } else if !s(run_, "template_name").is_empty() {
+    s(run_, "template_name")
+  } else {
+    "报表导出"
+  }
+  let generatedAt = s(run_, "completed_at")
+  let dataAsOf = s(dataset, "data_as_of")
+  let completeness = s(unitMeta, "completeness")
+  let scope = get(unitMeta, "dataScope")
+  let rowPolicy = s(scope, "rowPolicy")
+  let partialErrors = arr(get(unitMeta, "partialErrors"))
+  let metricsMeta = arr(get(unitMeta, "metrics"))
+  let definitionParts : Array[String] = []
+  for metric in metricsMeta {
+    definitionParts.push(
+      s(metric, "label") + "(" + s(metric, "code") + " " + s(metric, "aggregation") +
+      " v" + s(metric, "formulaVersion") + ")",
+    )
+  }
+  let csvBuf = StringBuilder()
+  csvBuf.write_string("\uFEFF")
+  let exportRows : Array[Array[Json]] = [
+    [Json::string("报表名称"), Json::string(name), Json::string("生成时间"), Json::string(generatedAt), Json::string("数据截止"), Json::string(dataAsOf)],
+    [Json::string("完整性"), Json::string(completeness), Json::string("数据范围"), Json::string(rowPolicy), Json::string("导出时间"), str(db("select to_jsonb(now())"))],
+    [Json::string("统计口径"), Json::string(definitionParts.join("；"))],
+  ]
+  csvBuf.write_string(report_csv_line(["报表名称", name, "生成时间", generatedAt, "数据截止", dataAsOf]))
+  csvBuf.write_string(report_csv_line(["完整性", completeness, "数据范围", rowPolicy, "导出时间", str(db("select to_jsonb(now())"))]))
+  csvBuf.write_string(report_csv_line(["统计口径", definitionParts.join("；")]))
+  let partialText = if partialErrors.is_empty() {
+    "无"
+  } else {
+    partialErrors.map(item => s(item, "message")).join("；")
+  }
+  csvBuf.write_string(report_csv_line(["部分成功说明", partialText, "导出说明", note]))
+  exportRows.push([Json::string("部分成功说明"), Json::string(partialText), Json::string("导出说明"), Json::string(note)])
+  csvBuf.write_string("\r\n")
+  let schema = arr(get(dataset, "schema"))
+  let columns : Array[String] = []
+  let header : Array[String] = []
+  for column in schema {
+    columns.push(s(column, "key"))
+    header.push(if !s(column, "label").is_empty() { s(column, "label") } else { s(column, "key") })
+  }
+  if columns.is_empty() && !rows.is_empty() {
+    for key, _ in obj(rows[0]) {
+      columns.push(key)
+      header.push(key)
+    }
+  }
+  csvBuf.write_string(report_csv_line(header))
+  exportRows.push(header.map(item => Json::string(item)))
+  for row_ in rows {
+    let cells : Array[String] = []
+    let values : Array[Json] = []
+    for column in columns {
+      let value = get(row_, column)
+      values.push(value)
+      let text = if value == @json.null {
+        ""
+      } else if value is String(_) {
+        str(value)
+      } else if value is Number(_) || value is True || value is False {
+        report_value_text(value)
+      } else {
+        value.stringify()
+      }
+      cells.push(text)
+    }
+    exportRows.push(values)
+    csvBuf.write_string(report_csv_line(cells))
+  }
+  let content = if fileType == "XLSX" {
+    @base64.encode(report_xlsx(exportRows))
+  } else if fileType == "PDF" {
+    @base64.encode(report_pdf(exportRows, name))
+  } else {
+    csvBuf.to_string()
+  }
+  let exportId = uuid()
+  let policy = report_policy_snapshot(a)
+  let row_ = db(
+    "insert into bridge.report_exports(id,run_id,requested_by,binding,department,policy_snapshot,file_type,file_status,file_ref,filename,content,row_count,expires_at,completed_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'requestedBy',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->'policy',$1::jsonb->>'fileType','READY',$1::jsonb->>'fileRef',$1::jsonb->>'filename',$1::jsonb->>'content',($1::jsonb->>'rowCount')::int,now()+interval '24 hours',now()) returning to_jsonb(report_exports)",
+    args={
+      "id": exportId,
+      "run": runId,
+      "requestedBy": s(a, "subject"),
+      "binding": s(a, "id"),
+      "department": s(a, "department"),
+      "policy": policy,
+      "fileType": fileType,
+      "fileRef": "/api/v1/report-exports/" + exportId + "/download",
+      "filename": "report-" + runId[:8].to_owned() + "." + report_export_extension(fileType),
+      "content": content,
+      "rowCount": rows.length(),
+    },
+  )
+  event(s(a, "subject"), runId, "report.export", details={
+    "exportId": exportId,
+    "fileType": fileType,
+    "rowCount": rows.length(),
+    "fileStatus": "READY",
+  })
+  report_export_public(row_)
+}
+
+///|
+fn report_export_view(a : Json, id : String) -> Json raise {
+  console_only(a)
+  let row_ = report_export_row(id)
+  check(
+    s(row_, "department") == s(a, "department") &&
+    (s(row_, "requested_by") == s(a, "subject") || report_auditor(a)),
+    403,
+    "REPORT_EXPORT_FORBIDDEN",
+  )
+  let view = report_export_public(row_)
+  if flag(view, "expired") && s(row_, "file_status") == "READY" {
+    ignore(db(
+      "update bridge.report_exports set file_status='EXPIRED' where id=($1::jsonb->>'id')::uuid",
+      args={ "id": id },
+    ))
+  }
+  view
+}
+
+///|
+fn report_export_list(a : Json, query : String) -> Json raise {
+  console_only(a)
+  let params = report_query_map(query)
+  let page = report_query_int(params, "page", 1)
+  let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
+  let stateFilter = params.get("status").unwrap_or("")
+  let args : Json = {
+    "department": s(a, "department"), "subject": s(a, "subject"),
+    "auditor": report_auditor(a), "status": stateFilter,
+    "pageSize": pageSize, "offset": (page - 1) * pageSize,
+  }
+  let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'status'='' or file_status=$1::jsonb->>'status' or ($1::jsonb->>'status'='EXPIRED' and expires_at<=now()))"
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(e) order by created_at desc),'[]') from (select * from bridge.report_exports where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)e",
+    args=args,
+  ))
+  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_exports where " + predicate, args=args), "count")
+  let items : Array[Json] = []
+  for row_ in rows {
+    let view = report_export_public(row_)
+    if stateFilter.is_empty() || s(view, "fileStatus") == stateFilter {
+      items.push(view)
+    }
+  }
+  report_page_envelope(items, total, page, pageSize, "exports")
+}
+
+///|
+fn report_export_download(a : Json, id : String) -> Json raise {
+  console_only(a)
+  let row_ = report_export_row(id)
+  check(
+    s(row_, "requested_by") == s(a, "subject") &&
+    s(row_, "department") == s(a, "department"),
+    403,
+    "REPORT_EXPORT_FORBIDDEN",
+  )
+  let expired = db(
+    "select to_jsonb(coalesce(($1::jsonb->>'expires')::timestamptz<=now(),true))",
+    args={ "expires": s(row_, "expires_at") },
+  ) == Json::boolean(true)
+  if expired {
+    ignore(db(
+      "update bridge.report_exports set file_status='EXPIRED' where id=($1::jsonb->>'id')::uuid",
+      args={ "id": id },
+    ))
+    raise Reject(410, "REPORT_EXPORT_EXPIRED")
+  }
+  check(s(row_, "file_status") == "READY", 410, "REPORT_EXPORT_EXPIRED")
+  // Re-check the source run's current permission before releasing content.
+  let run_ = report_run_view_row(s(row_, "run_id"))
+  let allowedNow = try {
+    ignore(report_check_run_access(a, run_))
+    true
+  } catch {
+    _ => false
+  }
+  if !allowedNow {
+    raise Reject(403, "REPORT_EXPORT_DENIED")
+  }
+  {
+    "csv": if s(row_, "file_type") == "CSV" { s(row_, "content") } else { "" },
+    "contentBase64": if s(row_, "file_type") == "CSV" { "" } else { s(row_, "content") },
+    "mimeType": report_export_mime(s(row_, "file_type")),
+    "filename": s(row_, "filename"),
+    "rowCount": n(row_, "row_count"),
+    "fileType": s(row_, "file_type"),
+    "exportId": id,
+    "runId": s(row_, "run_id"),
+    "expiresAt": s(row_, "expires_at"),
+  }
+}

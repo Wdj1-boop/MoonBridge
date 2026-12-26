@@ -12,6 +12,7 @@ The API and Worker are MoonBit native applications, the console is React, and Po
 
 | Area | What is included |
 | --- | --- |
+| Report center | A dedicated workspace with natural-language KPI, trend, ranking, pie, and detail reports; personal/department/system templates, comparisons, drilldown, CSV/XLSX/Chinese PDF exports, scheduled and anomaly tasks, in-app notifications, and unsubscribe controls. Reports use authorized Agents only, and template sharing never expands data permissions. |
 | AI assistant | Automatic conversation creation and continuity, streaming responses, deletable conversations, context compression, reusable session memory, structured intent recognition, low-confidence clarification, multi-intent subtasks, answerability checks, and answer feedback. Employees do not select models, tools, or knowledge bases manually. |
 | Cross-system orchestration | Service → module → interface catalogs, GET/POST contracts, JSON Schema argument validation, response mappings, credentials, and multi-step read-only task plans. |
 | Knowledge and RAG | TXT, Markdown, HTML, JSON, CSV, PDF, and DOCX import; fixed, semantic, and hybrid chunking; OpenAI-compatible embeddings; vector plus keyword retrieval and reranking. |
@@ -44,6 +45,20 @@ Read-only execution → normalized results → evidence → AI answer
       │
       └── R2/R3 writes → preview → independent approval → controlled commit → reconciliation
 ```
+
+## Report center and Agent report capabilities
+
+The report center is the visualization layer for authorized Agents. Administrators use the structured editor under **Task Orchestration → Agent Management → Edit Agent** to configure entities, source interfaces, metrics, dimensions, filters, owner/department fields, default data scope, export, and scheduling. Full JSON remains available for advanced configurations.
+
+Employees can ask for monthly order trends and customer rankings. The default model proposes a `ReportSpec`, while the server revalidates every Agent, metric, dimension, field, data scope, and forbidden expression. Deterministic planning remains available when the model is unavailable. System templates require explicit grants, and template sharing never transfers Agent or data permissions.
+
+The template library provides both **AI generation** and **manual design**. Conversational creation reuses the same planner and includes progress, cancellation, failure recovery, draft revisions, real-data previews, regeneration, edit-then-apply, and direct apply. Model failures explicitly fall back to controlled rule-based drafts without discarding the previous draft.
+
+- Personal, department, and system templates with version history.
+- Real CSV, XLSX OpenXML, and Chinese PDF downloads with permission rechecks.
+- Scheduled and anomaly tasks run under each recipient's current Binding, with in-app notifications, read state, and unsubscribe.
+- Expired datasets and export payloads are physically removed by the Worker.
+- Runs, templates, exports, and schedules use database filtering, counting, and pagination.
 
 MoonBridge is **not an unrestricted arbitrary-URL executor**. External systems must have a registered interface and a verified connector contract. Write operations are disabled by default in the local demo; previews never imply that an external change has been committed.
 

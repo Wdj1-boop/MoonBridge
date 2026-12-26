@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { applyMigrations, migrationFiles } from "./migrations.mjs";
-import { scanSource, createRemoteWorker, remoteWorkerStartConfig } from "../remote-worker/index.mjs";
+import { scanSource, createRemoteWorker, remoteWorkerStartConfig, sshHostKeyTarget, parseSshHostKeyScan } from "../remote-worker/index.mjs";
 import { t100AdapterStartConfig } from "../../examples/t100-adapter/index.mjs";
 
 const require = createRequire(new URL("./package.json", import.meta.url));
@@ -238,6 +238,28 @@ try {
     assert.equal(scanned.interfacesFound, 1);
     pass("remote metadata fetch limits and connection errors");
   }
+  // SSH host-key discovery parses and fingerprints only the requested host's public keys.
+  {
+    assert.deepEqual(sshHostKeyTarget({ sourceType: "sftp", host: "server.example", port: 22 }), { host: "server.example", port: 22 });
+    assert.deepEqual(sshHostKeyTarget({ sourceType: "git_ssh", repository: "git@example.com:group/project.git", port: 22 }), { host: "example.com", port: 22 });
+    assert.deepEqual(sshHostKeyTarget({ sourceType: "git_ssh", repository: "ssh://git@example.com:2222/group/project.git", port: 22 }), { host: "example.com", port: 2222 });
+    assert.throws(() => sshHostKeyTarget({ sourceType: "sftp", host: "-bad", port: 22 }), /REMOTE_HOST_INVALID/);
+    assert.throws(() => sshHostKeyTarget({ sourceType: "t100_adapter" }), /REMOTE_HOST_KEY_SOURCE_UNSUPPORTED/);
+    const publicKey = Buffer.from("moonbridge-test-host-public-key").toString("base64");
+    const parsed = parseSshHostKeyScan(`# comment
+server.example ssh-ed25519 ${publicKey}
+`, { host: "server.example", port: 22 });
+    assert.equal(parsed.keyType, "ssh-ed25519");
+    assert.match(parsed.fingerprint, /^SHA256:/);
+    assert.equal(parsed.knownHosts, `server.example ssh-ed25519 ${publicKey}
+`);
+    assert.equal(parsed.keys.length, 1);
+    assert.throws(() => parseSshHostKeyScan(`other.example ssh-ed25519 ${publicKey}`, { host: "server.example", port: 22 }), /REMOTE_HOST_KEY_RESPONSE_INVALID/);
+    assert.throws(() => parseSshHostKeyScan("server.example ssh-dss short", { host: "server.example", port: 22 }), /REMOTE_HOST_KEY_RESPONSE_INVALID/);
+    assert.throws(() => parseSshHostKeyScan("# no keys", { host: "server.example", port: 22 }), /REMOTE_HOST_KEY_NOT_FOUND/);
+    pass("SSH host-key target, parsing and SHA256 fingerprints");
+  }
+
   // T100 adapter declares its real auth mode and validates the complete input schema.
   {
     const port = await freePort();

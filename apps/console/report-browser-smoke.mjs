@@ -1,0 +1,262 @@
+// Browser smoke test for the Report Center against the running local demo.
+// Usage: node apps/console/report-browser-smoke.mjs
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { chromium } from "playwright";
+
+const base = (process.env.MB_REPORT_BASE || "http://127.0.0.1:3210").replace(/\/$/, "");
+const password = process.env.MB_LOCAL_PASSWORD || "Demo@12345";
+const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const screenshotDir = process.env.MB_REPORT_SCREENSHOT_DIR || "ui-review-evidence-report-center";
+
+const browser = await chromium.launch({ executablePath: chrome, headless: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+const page = await context.newPage();
+const pageErrors = [];
+page.on("pageerror", error => pageErrors.push(error.message));
+page.on("console", message => {
+  if (message.type() === "error") pageErrors.push(message.text());
+});
+
+try {
+  await page.goto(base, { waitUntil: "networkidle" });
+  await page.locator('input[name="username"]').fill("sales");
+  await page.locator("#password").fill(password);
+  await page.locator('button[type="submit"]').click();
+  await page.getByRole("button", { name: /报表中心/ }).first().waitFor({ timeout: 20000 });
+  await page.getByRole("button", { name: /报表中心/ }).first().click();
+  await page.getByRole("heading", { name: "报表中心" }).waitFor({ timeout: 15000 });
+  await page.getByRole("tab", { name: /报表工作台/ }).waitFor();
+  await page.locator(".report-kpi-card").first().waitFor({ timeout: 45000 });
+
+  await page.locator("#report-question").fill("统计我今年每月开了多少单，按客户排名，展示趋势图和明细表");
+  await page.getByRole("button", { name: "生成报表", exact: true }).click();
+  await page.locator('.report-viewer[aria-busy="false"] .report-evidence').waitFor({ timeout: 45000 });
+  const kpiText = await page.locator(".report-kpi-grid").innerText();
+  assert.ok(kpiText.includes("订单量"), "KPI should include order_count label: " + kpiText);
+  assert.ok(kpiText.includes("3"), "KPI should show 3 valid orders for the current year: " + kpiText);
+  assert.ok((await page.locator(".report-chart-card svg").count()) >= 2, "LINE and BAR charts should render as SVG");
+  assert.ok((await page.locator(".report-table").count()) >= 1, "detail table should render");
+  assert.ok((await page.locator(".report-evidence").count()) >= 1, "evidence panel should render");
+  await page.getByRole("button", { name: "配置报表", exact: true }).click();
+  const configText = await page.locator(".report-config").innerText();
+  assert.ok(configText.includes("指标") && configText.includes("维度") && configText.includes("筛选条件"));
+  assert.equal(await page.locator(".report-config .report-spec-preview").count(), 0, "JSON must not be part of the visual configuration panel");
+  await page.getByRole("button", { name: "收起配置", exact: true }).click();
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 20000 }),
+    page.locator(".report-viewer-actions").getByRole("button", { name: /导出 CSV/ }).click(),
+  ]);
+  const csvFilename = download.suggestedFilename();
+  assert.match(csvFilename, /^report-.+\.csv$/);
+  const csv = fs.readFileSync(await download.path(), "utf8");
+  assert.ok(csv.includes("报表名称") && csv.includes("订单量") && csv.includes("C-102"));
+  assert.ok(csv.includes("部分成功说明"));
+  for (const [type, signature] of [["XLSX", "PK\u0003\u0004"], ["PDF", "%PDF-"]]) {
+    const [file] = await Promise.all([
+      page.waitForEvent("download", { timeout: 20000 }),
+      page.locator(".report-viewer-actions").getByRole("button", { name: new RegExp(`导出 ${type}`) }).click(),
+    ]);
+    const bytes = fs.readFileSync(await file.path());
+    assert.equal(bytes.subarray(0, signature.length).toString("ascii"), signature, `${type} binary signature should be valid`);
+    assert.match(file.suggestedFilename(), new RegExp(`report-.+\\.${type.toLowerCase()}$`));
+  }
+
+  const sidebar = page.locator(".report-template-sidebar");
+  await sidebar.getByLabel("搜索模板").fill("部门月度经营分析");
+  const systemCard = sidebar.locator(".report-template-card").filter({ hasText: "部门月度经营分析" }).first();
+  await systemCard.waitFor();
+  await systemCard.getByRole("button", { name: /使用/ }).click();
+  await page.waitForTimeout(700);
+  await page.locator(".report-viewer .report-kpi-grid").waitFor({ timeout: 45000 });
+
+  await page.getByRole("tab", { name: /模板管理/ }).click();
+  await page.getByRole("heading", { name: "模板管理" }).waitFor();
+  assert.ok((await page.locator(".report-template-card").count()) >= 2);
+
+  await page.getByRole("tab", { name: /我的报表/ }).click();
+  await page.getByRole("heading", { name: "我的报表" }).waitFor();
+
+  await page.getByRole("tab", { name: /生成与导出记录/ }).click();
+  await page.getByRole("heading", { name: "报表运行记录" }).waitFor();
+  await page.locator(".report-history-table").waitFor();
+  const historyText = await page.locator(".report-history-table").innerText();
+  assert.ok(historyText.includes("已完成") || historyText.includes("成功"));
+  await page.getByRole("tab", { name: /^通知/ }).click();
+  await page.getByText("报表通知与订阅", { exact: true }).waitFor();
+
+  await page.getByRole("tab", { name: /报表工作台/ }).click();
+  await page.getByRole("button", { name: "存为模板", exact: true }).click();
+  await page.locator(".visual-template-editor").waitFor();
+  await page.locator(".visual-template-preview .report-kpi-card").first().waitFor({ timeout: 45000 });
+  assert.equal(await page.locator(".visual-json-editor").count(), 0, "visual template editing must be the default");
+  assert.ok((await page.locator(".visual-template-preview .report-chart-card").count()) >= 2, "template editor should preview real charts");
+  const desktopScroll = await page.evaluate(() => ({
+    dialogOverflow: getComputedStyle(document.querySelector("dialog")).overflowY,
+    contentHeight: document.querySelector("dialog .modalContent")?.clientHeight || 0,
+    contentScroll: document.querySelector("dialog .modalContent")?.scrollHeight || 0,
+    innerConfigOverflow: getComputedStyle(document.querySelector(".visual-template-config .report-config")).overflowY,
+  }));
+  assert.equal(desktopScroll.dialogOverflow, "hidden", "desktop dialog must not add a duplicate scrollbar");
+  assert.ok(desktopScroll.contentScroll <= desktopScroll.contentHeight + 1, "desktop modal content should fit the fixed dialog");
+  assert.equal(desktopScroll.innerConfigOverflow, "visible", "inner report config must not create a nested scrollbar");
+  await page.getByRole("tab", { name: "高级 JSON", exact: true }).click();
+  await page.locator(".visual-json-editor").waitFor();
+  await page.getByRole("tab", { name: "可视化设计", exact: true }).click();
+  await page.locator(".visual-template-preview").waitFor();
+  assert.equal(await page.getByLabel("选择要添加的指标").count(), 0, "metric add panel should be collapsed by default");
+  await page.getByRole("button", { name: "展开添加指标", exact: true }).click();
+  const metricSelect = page.getByLabel("选择要添加的指标");
+  await metricSelect.selectOption({ index: 1 });
+  await page.getByRole("button", { name: "添加指标", exact: true }).click();
+  assert.equal(await page.getByLabel("选择要添加的维度").count(), 0, "dimension add panel should be collapsed by default");
+  await page.getByRole("button", { name: "展开添加维度", exact: true }).click();
+  const dimensionSelect = page.getByLabel("选择要添加的维度");
+  await dimensionSelect.selectOption({ index: 1 });
+  await page.getByRole("button", { name: "添加维度", exact: true }).click();
+  await page.getByRole("button", { name: "手动选择日期", exact: true }).click();
+  await page.getByLabel("开始日期").fill("2026-01-01");
+  await page.getByLabel("结束日期").fill("2026-12-31");
+  await page.locator(".visual-preview-head button").click();
+  await page.locator('.visual-template-preview .report-viewer[aria-busy="false"] .report-kpi-card').first().waitFor({ timeout: 45000 });
+  assert.ok((await page.locator(".visual-template-preview .report-kpi-grid").innerText()).includes("3"), "manual date range should return the current-year orders");
+  await page.getByRole("tab", { name: "高级 JSON", exact: true }).click();
+  const editedSpec = await page.locator(".report-spec-input").inputValue();
+  assert.ok(editedSpec.includes("2026-01-01T00:00:00+08:00"), "manual start date should use the start of day");
+  assert.ok(editedSpec.includes("2026-12-31T23:59:59+08:00"), "manual end date should include the selected day");
+  await page.getByRole("tab", { name: "可视化设计", exact: true }).click();
+  await page.getByRole("button", { name: "使用动态变量", exact: true }).click();
+  assert.equal(await page.getByLabel("起始值").inputValue(), "{{currentYearStart}}");
+  assert.equal(await page.getByLabel("结束值").inputValue(), "{{currentYearEnd}}");
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("button", { name: "放弃修改", exact: true }).click();
+  if (await page.getByRole("button", { name: "收起模板库", exact: true }).count()) {
+    await page.getByRole("button", { name: "收起模板库", exact: true }).click();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  await page.getByRole("button", { name: "展开模板库", exact: true }).click();
+  await page.locator(".report-template-sidebar").waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.locator(".visual-template-preview .report-kpi-card").first().waitFor({ timeout: 45000 });
+  const mobileScroll = await page.evaluate(() => ({
+    dialogOverflow: getComputedStyle(document.querySelector("dialog")).overflowY,
+    contentHeight: document.querySelector("dialog .modalContent")?.clientHeight || 0,
+    contentScroll: document.querySelector("dialog .modalContent")?.scrollHeight || 0,
+    gridOverflow: getComputedStyle(document.querySelector(".visual-template-editor-grid")).overflowY,
+    configOverflow: getComputedStyle(document.querySelector(".visual-template-config")).overflowY,
+  }));
+  assert.equal(mobileScroll.dialogOverflow, "hidden", "mobile dialog must not add a duplicate scrollbar");
+  assert.ok(mobileScroll.contentScroll <= mobileScroll.contentHeight + 1, "mobile modal content should fit the fixed dialog");
+  assert.equal(mobileScroll.gridOverflow, "auto", "mobile editor should use one unified content scroll area");
+  assert.equal(mobileScroll.configOverflow, "visible", "mobile config must not create another scrollbar");
+  await page.screenshot({ path: screenshotDir + "/report-template-editor-mobile.png", fullPage: false });
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("button", { name: "配置报表", exact: true }).click();
+  await page.locator(".report-config").waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "收起配置", exact: true }).click();
+  await page.getByRole("button", { name: "收起模板库", exact: true }).click();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(overflow <= 1, "mobile Report Center must not overflow horizontally: " + overflow);
+  fs.mkdirSync(screenshotDir, { recursive: true });
+  await page.screenshot({ path: screenshotDir + "/report-center-mobile.png", fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole("tab", { name: /报表工作台/ }).click();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: screenshotDir + "/report-center-workbench.png", fullPage: false });
+
+  // Conversational template draft: generate, regenerate, stop, recover, edit and apply.
+  await page.getByRole("tab", { name: /模板管理/ }).click();
+  await page.getByRole("button", { name: "AI 生成", exact: true }).click();
+  await page.locator(".template-conversation").waitFor();
+  await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板，统计订单量、订单金额和已入账毛利，按月展示趋势，按客户排名，并保留订单明细");
+  await page.route("**/api/v1/reports/assistant:generate", async route => {
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟模型不可用" }) });
+  });
+  await page.getByRole("button", { name: "生成模板", exact: true }).click();
+  await page.locator(".template-draft-ready").waitFor({ timeout: 45000 });
+  assert.ok((await page.locator(".template-draft-panel").innerText()).includes("草案 v1"));
+  await page.getByText("本草案由本地规则生成", { exact: false }).waitFor();
+  await page.unroute("**/api/v1/reports/assistant:generate");
+  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("增加出货单量，其他配置保持不变");
+  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+  await page.locator(".template-draft-panel").filter({ hasText: "草案 v2" }).waitFor({ timeout: 45000 });
+  assert.ok((await page.locator(".template-draft-panel").innerText()).includes("出货单量"));
+
+  await page.route("**/api/v1/reports/assistant:generate", async route => {
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    try { await route.continue(); } catch { /* The stop action aborts this request. */ }
+  });
+  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("再生成一个版本");
+  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+  await page.locator(".template-generation-steps").waitFor();
+  await page.getByRole("button", { name: "停止生成", exact: true }).click();
+  await page.getByText("已停止本次生成", { exact: false }).waitFor();
+  assert.ok(await page.getByRole("button", { name: "直接应用", exact: true }).isEnabled(), "stopped generation must keep the previous draft applicable");
+  assert.equal(await page.getByRole("button", { name: "停止生成", exact: true }).count(), 0, "stop must not resubmit the form");
+  await page.unroute("**/api/v1/reports/assistant:generate");
+
+  await page.route("**/api/v1/reports/assistant:generate", async route => {
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟生成失败" }) });
+  });
+  await page.route("**/api/v1/reports/preview", async route => {
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟规则兜底失败" }) });
+  });
+  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("再次重新生成");
+  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+  await page.getByText("生成失败：", { exact: false }).waitFor({ timeout: 15000 });
+  assert.ok(await page.getByRole("button", { name: "直接应用", exact: true }).isEnabled(), "failed regeneration must keep the previous draft applicable");
+  await page.unroute("**/api/v1/reports/assistant:generate");
+  await page.unroute("**/api/v1/reports/preview");
+
+  await page.getByRole("button", { name: "编辑后应用", exact: true }).click();
+  await page.locator(".visual-template-editor").waitFor();
+  assert.ok(await page.getByRole("button", { name: "保存并应用", exact: true }).count());
+  await page.getByRole("tab", { name: "对话生成", exact: true }).click();
+  await page.locator(".template-draft-ready").waitFor();
+  const draftName = await page.locator(".template-draft-basic input").inputValue();
+  await page.getByRole("button", { name: "直接应用", exact: true }).click();
+  await page.locator(".template-conversation").waitFor({ state: "detached", timeout: 45000 });
+  await page.locator('.report-main-column .report-viewer[aria-busy="false"] .report-kpi-card').first().waitFor({ timeout: 45000 });
+  await page.locator(".report-workbench-toolbar strong").filter({ hasText: draftName }).waitFor({ timeout: 15000 });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("tab", { name: /模板管理/ }).click();
+  await page.getByRole("button", { name: "AI 生成", exact: true }).click();
+  await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板，统计订单量，按月展示趋势");
+  await page.getByRole("button", { name: "生成模板", exact: true }).click();
+  await page.locator(".template-draft-ready").waitFor({ timeout: 45000 });
+  assert.equal(await page.getByRole("tab", { name: /模板预览/ }).getAttribute("aria-selected"), "true");
+  await page.screenshot({ path: screenshotDir + "/report-template-conversation-mobile.png", fullPage: false });
+  await page.getByRole("button", { name: "取消/返回", exact: true }).click();
+  await page.getByRole("button", { name: "放弃修改", exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  try {
+    const adminPage = await adminContext.newPage();
+    adminPage.on("pageerror", error => pageErrors.push(error.message));
+    await adminPage.goto(base, { waitUntil: "networkidle" });
+    await adminPage.locator('input[name="username"]').fill("admin");
+    await adminPage.locator("#password").fill(password);
+    await adminPage.locator('button[type="submit"]').click();
+    const adminNav = adminPage.locator("aside nav button").filter({ hasText: "报表中心" });
+    await adminNav.waitFor({ timeout: 30000 });
+    await adminNav.click();
+    await adminPage.locator(".report-empty-preview-note").waitFor({ timeout: 45000 });
+    assert.ok((await adminPage.locator(".report-kpi-card").count()) >= 3, "empty admin preview must keep zero-value KPI cards");
+    assert.ok((await adminPage.locator(".report-chart-card").count()) >= 3, "empty admin preview must keep chart and table cards");
+    assert.ok((await adminPage.locator(".report-table").count()) >= 1, "empty admin preview must keep detail headers");
+    assert.ok((await adminPage.locator(".report-kpi-grid").innerText()).includes("0"), "empty KPI values must be real zeroes");
+    await adminPage.screenshot({ path: screenshotDir + "/report-empty-preview-admin.png", fullPage: false });
+  } finally {
+    await adminContext.close();
+  }
+
+  const realErrors = pageErrors.filter(message => !/401|Failed to load resource/.test(message));
+  assert.deepEqual(realErrors, [], "browser console/page errors: " + realErrors.join(" | "));
+  console.log(JSON.stringify({ ok: true, kpiText, csvFilename, mobileOverflow: overflow }, null, 2));
+} finally {
+  await browser.close();
+}

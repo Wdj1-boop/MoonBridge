@@ -24,6 +24,9 @@ const OVERDUE_NOTIFY_INTERVAL_MS : UInt64 = 30000UL
 const ALERT_DISPATCH_INTERVAL_MS : Int32 = 30000
 
 ///|
+const REPORT_SCHEDULER_INTERVAL_MS : UInt64 = 5000UL
+
+///|
 /// True when a periodic action is due at `now_ms` given the previous run time
 /// `last_ms`. A zero `last_ms` means the action has not run yet and is due
 /// immediately. The comparison tolerates a backwards clock by waiting for the

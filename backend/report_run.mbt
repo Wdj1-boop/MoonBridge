@@ -1,0 +1,1367 @@
+///|
+/// Report run lifecycle, saved reports, dataset pagination and drilldown.
+/// Every read/export/drilldown path re-computes effective permissions.
+
+fn report_auditor(a : Json) -> Bool {
+  system_admin(a) || allowed(a, "audit") || allowed(a, "catalog")
+}
+
+///|
+fn report_run_row(id : String) -> Json raise {
+  check(valid_uuid(id), 404, "REPORT_RUN_NOT_FOUND")
+  let row_ = db(
+    "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid for update",
+    args={ "id": id },
+  )
+  check(row_ != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  row_
+}
+
+///|
+fn report_run_view_row(id : String) -> Json raise {
+  check(valid_uuid(id), 404, "REPORT_RUN_NOT_FOUND")
+  let row_ = db(
+    "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  )
+  check(row_ != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  row_
+}
+
+///|
+fn report_dataset_row(runId : String) -> Json raise {
+  db(
+    "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
+    args={ "id": runId },
+  )
+}
+
+///|
+fn report_dataset_ttl_seconds() -> Int32 {
+  match @env.get_env_var("MB_REPORT_DATASET_TTL_SECONDS") {
+    Some(text) => {
+      let value = @string.parse_int(text) catch { _ => return 3600 }
+      if value >= 60 && value <= 86400 { value } else { 3600 }
+    }
+    None => 3600
+  }
+}
+
+///|
+fn report_run_visible(a : Json, run : Json) -> Bool {
+  s(run, "department") == s(a, "department") &&
+  (s(run, "requested_by") == s(a, "subject") || report_auditor(a))
+}
+
+///|
+fn report_check_run_access(a : Json, run : Json) -> Json raise {
+  check(
+    s(run, "requested_by") == s(a, "subject") &&
+    s(run, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  let spec = get(run, "resolved_spec")
+  check(spec is Object(_) && !obj(spec).is_empty(), 409, "REPORT_RUN_NOT_READY")
+  report_resolve_spec(a, spec)
+}
+
+///|
+fn report_run_summary(row_ : Json) -> Json {
+  {
+    "id": s(row_, "id"),
+    "runId": s(row_, "id"),
+    "templateId": s(row_, "template_id"),
+    "templateVersion": n(row_, "template_version"),
+    "templateName": s(row_, "template_name"),
+    "reportId": s(row_, "report_id"),
+    "scheduleId": s(row_, "schedule_id"),
+    "trigger": s(row_, "trigger"),
+    "requestedBy": s(row_, "requested_by"),
+    "department": s(row_, "department"),
+    "question": s(row_, "question"),
+    "state": s(row_, "state"),
+    "status": s(row_, "state"),
+    "errorCode": s(row_, "error_code"),
+    "errorMessage": s(row_, "error_message"),
+    "message": s(row_, "message"),
+    "createdAt": s(row_, "created_at"),
+    "completedAt": s(row_, "completed_at"),
+    "updatedAt": s(row_, "updated_at"),
+    "expiresAt": s(row_, "expires_at"),
+    "agentExecutionIds": get(row_, "agent_execution_ids"),
+    "hasDataset": s(row_, "dataset_id") != "",
+  }
+}
+
+///|
+fn report_insert_run(a : Json, fields : Json) -> Json raise {
+  let id = if s(fields, "id").is_empty() { uuid() } else { s(fields, "id") }
+  let payload = join(fields, {
+    "id": id,
+    "requestedBy": s(a, "subject"),
+    "binding": s(a, "id"),
+    "department": s(a, "department"),
+  })
+  db(
+    (
+      #|insert into bridge.report_runs(
+      #| id,template_id,template_version,template_name,report_id,schedule_id,
+      #| trigger,requested_by,binding,department,question,resolved_spec,
+      #| data_scope_snapshot,policy_snapshot,agent_execution_ids,dataset_id,
+      #| state,error_code,error_message,message,cache_key,job_id,completed_at,expires_at
+      #|)
+      #|select ($1::jsonb->>'id')::uuid,
+      #| nullif($1::jsonb->>'templateId','')::uuid,
+      #| coalesce(($1::jsonb->>'templateVersion')::int,0),
+      #| coalesce($1::jsonb->>'templateName',''),
+      #| nullif($1::jsonb->>'reportId','')::uuid,
+      #| nullif($1::jsonb->>'scheduleId','')::uuid,
+      #| coalesce(nullif($1::jsonb->>'trigger',''),'USER'),
+      #| $1::jsonb->>'requestedBy',
+      #| ($1::jsonb->>'binding')::uuid,
+      #| $1::jsonb->>'department',
+      #| coalesce($1::jsonb->>'question',''),
+      #| coalesce($1::jsonb->'resolvedSpec','{}'::jsonb),
+      #| coalesce($1::jsonb->'dataScopeSnapshot','{}'::jsonb),
+      #| coalesce($1::jsonb->'policySnapshot','{}'::jsonb),
+      #| coalesce($1::jsonb->'agentExecutionIds','[]'::jsonb),
+      #| nullif($1::jsonb->>'dataset_id','')::uuid,
+      #| $1::jsonb->>'state',
+      #| coalesce($1::jsonb->>'errorCode',''),
+      #| coalesce($1::jsonb->>'errorMessage',''),
+      #| coalesce($1::jsonb->>'message',''),
+      #| coalesce($1::jsonb->>'cacheKey',''),
+      #| nullif($1::jsonb->>'jobId','')::uuid,
+      #| case when nullif($1::jsonb->>'completedAt','') is not null then ($1::jsonb->>'completedAt')::timestamptz else null end,
+      #| case when nullif($1::jsonb->>'expiresAt','') is not null then ($1::jsonb->>'expiresAt')::timestamptz else null end
+      #|returning to_jsonb(report_runs)
+    ),
+    args=payload,
+  )
+}
+
+///|
+fn report_terminal_run(
+  a : Json,
+  state : String,
+  errorCode : String,
+  message : String,
+  question~ : String = "",
+  spec~ : Json = @json.null,
+  templateId~ : String = "",
+  templateVersion~ : Int32 = 0,
+  templateName~ : String = "",
+) -> Json raise {
+  let safeSpec = if spec is Object(_) {
+    spec
+  } else {
+    {
+      "schemaVersion": REPORT_SCHEMA_VERSION,
+      "name": if question.is_empty() { "报表请求" } else { question[:80].to_owned() },
+      "description": "",
+      "agentBindings": [],
+      "dataScope": { "type": "CURRENT_USER" },
+      "filters": [],
+      "metrics": [],
+      "dimensions": [],
+      "visualizations": [],
+    }
+  }
+  let row_ = report_insert_run(a, {
+    "templateId": templateId,
+    "templateVersion": templateVersion,
+    "templateName": templateName,
+    "question": question,
+    "resolvedSpec": safeSpec,
+    "dataScopeSnapshot": {},
+    "policySnapshot": report_policy_snapshot(a),
+    "state": state,
+    "errorCode": errorCode,
+    "errorMessage": message,
+    "message": message,
+    "completedAt": str(db("select to_jsonb(now())")),
+  })
+  event(s(a, "subject"), s(row_, "id"), "report.run." + state, details={
+    "errorCode": errorCode,
+  })
+  report_run_summary(row_)
+}
+
+///|
+fn report_queue_run(
+  a : Json,
+  spec : Json,
+  question~ : String = "",
+  template_id~ : String = "",
+  template_version~ : Int32 = 0,
+  template_name~ : String = "",
+  report_id~ : String = "",
+  schedule_id~ : String = "",
+  trigger~ : String = "USER",
+) -> Json raise {
+  if !template_id.is_empty() {
+    check(valid_uuid(template_id), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  }
+  if !report_id.is_empty() {
+    check(valid_uuid(report_id), 404, "REPORT_NOT_FOUND")
+  }
+  if !schedule_id.is_empty() {
+    check(valid_uuid(schedule_id), 404, "REPORT_SCHEDULE_NOT_FOUND")
+  }
+  let context = report_resolve_spec(a, spec)
+  let resolvedSpec = get(context, "spec")
+  let cacheKey = hash({
+    "subject": s(a, "subject"),
+    "department": s(a, "department"),
+    "epoch": n(a, "epoch"),
+    "agents": get(context, "agents"),
+    "spec": resolvedSpec,
+    "dataScope": get(context, "dataScope"),
+    "policy": get(context, "policy"),
+  })
+  let runId = uuid()
+  let run_ = report_insert_run(a, {
+    "id": runId,
+    "templateId": template_id,
+    "templateVersion": template_version,
+    "templateName": template_name,
+    "reportId": report_id,
+    "scheduleId": schedule_id,
+    "trigger": trigger,
+    "question": question,
+    "resolvedSpec": resolvedSpec,
+    "dataScopeSnapshot": get(context, "dataScope"),
+    "policySnapshot": get(context, "policy"),
+    "state": "QUEUED",
+    "cacheKey": cacheKey,
+  })
+  let job = create_resource(
+    a,
+    definition("report.generate", department=s(a, "department")),
+    "runs",
+    "QUEUED",
+    runId,
+    { "input": { "reportRunId": runId } },
+    scope=planning_scope(a),
+  )
+  ignore(db(
+    "update bridge.report_runs set job_id=($1::jsonb->>'job')::uuid,updated_at=now() where id=($1::jsonb->>'id')::uuid",
+    args={ "job": s(job, "id"), "id": runId },
+  ))
+  event(s(a, "subject"), runId, "report.run.queued", details={
+    "templateId": template_id,
+    "trigger": trigger,
+    "cacheKey": cacheKey,
+  })
+  let fresh = report_run_view_row(runId)
+  ignore(run_)
+  join(report_run_summary(fresh), {
+    "spec": resolvedSpec,
+    "dataScopeSnapshot": get(context, "dataScope"),
+    "policySnapshot": get(context, "policy"),
+    "result": {
+      "state": "QUEUED",
+      "message": "报表任务已提交，正在按当前权限生成数据。",
+    },
+    "jobId": s(job, "id"),
+  })
+}
+
+///|
+fn report_error_message_for(code : String) -> String {
+  match code {
+    "REPORT_NO_AGENT" => "当前账号没有可用于报表的 Agent，请联系部门负责人授权。"
+    "REPORT_AGENT_DENIED" => "当前账号无权使用该报表 Agent，请联系部门负责人确认授权。"
+    "REPORT_METRIC_DENIED" => "当前账号无权查看所选指标，请联系部门负责人确认指标权限。"
+    "REPORT_DIMENSION_DENIED" => "当前账号无权使用所选分析维度，请联系部门负责人确认权限。"
+    "REPORT_FILTER_DENIED" => "当前账号无权按所选字段筛选，请调整筛选条件或联系部门负责人。"
+    "REPORT_DATA_SCOPE_DENIED" => "当前账号的数据范围不支持该报表请求，请改为本人范围或申请授权。"
+    "REPORT_METRIC_UNAVAILABLE" => "当前已授权的 Agent 缺少所需指标能力，请联系部门负责人调整 Agent 报表能力。"
+    "REPORT_DIMENSION_UNAVAILABLE" => "当前已授权的 Agent 缺少所需维度能力，请联系部门负责人调整 Agent 报表能力。"
+    "REPORT_SPEC_FORBIDDEN" => "报表定义包含不允许的内容（SQL、URL、脚本或未知表达式），已拒绝执行。"
+    "REPORT_SPEC_INVALID" => "报表定义不完整或字段不受支持，请检查后重试。"
+    "REPORT_INPUT_MISSING" => "报表缺少必要的查询条件，请补充业务对象或时间范围后重试。"
+    "REPORT_SCOPE_MISMATCH" => "来源数据未通过部门隔离校验，已停止展示。"
+    "REPORT_SOURCE_UNAVAILABLE" => "来源 Agent 暂时无法返回数据，请稍后重试。"
+    "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
+    _ => "报表生成未成功，请稍后重试或联系部门负责人。"
+  }
+}
+
+///|
+fn report_safe_error_state(status : Int32, code : String) -> String {
+  if status == 403 || code.contains("DENIED") || code.contains("UNAVAILABLE") {
+    "PERMISSION_DENIED"
+  } else if code.contains("INPUT_MISSING") || code.contains("NEEDS_INPUT") {
+    "NEEDS_INPUT"
+  } else {
+    "FAILED"
+  }
+}
+
+///|
+fn report_assistant_generate(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["question", "templateId", "conversationId"])
+  let question = required(b, "question", limit=3000)
+  report_validate_text(question, 3000)
+  let templateId = s(b, "templateId")
+  if !s(b, "conversationId").is_empty() {
+    ignore(conversation_row(a, s(b, "conversationId")))
+  }
+  if !templateId.is_empty() {
+    let template = report_template_view_row(templateId)
+    if !report_template_can(template, a, "USE") {
+      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+    return try {
+      report_queue_run(
+        a,
+        get(template, "spec"),
+        question~,
+        template_id=templateId,
+        template_version=n(template, "version"),
+        template_name=s(template, "name"),
+        trigger="TEMPLATE",
+      )
+    } catch {
+      Reject(status, code) => {
+        let errorState = report_safe_error_state(status, code)
+        report_terminal_run(
+          a,
+          errorState,
+          code,
+          report_error_message_for(code),
+          question~,
+          spec=get(template, "spec"),
+          templateId=templateId,
+          templateVersion=n(template, "version"),
+          templateName=s(template, "name"),
+        )
+      }
+      _ => {
+        report_terminal_run(
+          a,
+          "FAILED",
+          "REPORT_EXECUTION_FAILED",
+          report_error_message_for("REPORT_EXECUTION_FAILED"),
+          question~,
+          spec=get(template, "spec"),
+          templateId=templateId,
+          templateVersion=n(template, "version"),
+          templateName=s(template, "name"),
+        )
+      }
+    }
+  }
+  report_assistant_generate_plan(a, b, report_plan_from_question(a, question))
+}
+
+///|
+fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise {
+  console_only(a)
+  let question = required(b, "question", limit=3000)
+  report_validate_text(question, 3000)
+  if !s(b, "conversationId").is_empty() {
+    ignore(conversation_row(a, s(b, "conversationId")))
+  }
+  let planState = s(plan, "state")
+  if planState != "READY" {
+    return report_terminal_run(
+      a,
+      planState,
+      s(plan, "errorCode"),
+      s(plan, "message"),
+      question~,
+    )
+  }
+  let spec = get(plan, "spec")
+  try {
+    let result = report_queue_run(a, spec, question~, trigger="ASSISTANT")
+    join(result, {
+      "plannerMessage": s(plan, "message"),
+      "plannerMode": s(plan, "plannerMode"),
+      "matchedAgents": get(plan, "matchedAgents"),
+    })
+  } catch {
+    Reject(status, code) => {
+      let errorState = report_safe_error_state(status, code)
+      report_terminal_run(
+        a,
+        errorState,
+        code,
+        report_error_message_for(code),
+        question~,
+        spec~,
+      )
+    }
+    _ => {
+      report_terminal_run(
+        a,
+        "FAILED",
+        "REPORT_EXECUTION_FAILED",
+        report_error_message_for("REPORT_EXECUTION_FAILED"),
+        question~,
+        spec~,
+      )
+    }
+  }
+}
+
+///|
+async fn report_assistant_generate_api(req : @http.RequestHeader, input : Json) -> Json {
+  exact(input, ["question", "templateId", "conversationId"])
+  let a = transaction(() => {
+    let actor = authenticate(req)
+    console_only(actor)
+    actor
+  })
+  if !s(input, "templateId").is_empty() {
+    return transaction(() => once(a, req.path, header(req, "Idempotency-Key"), input, () => report_assistant_generate(a, input)))
+  }
+  let question = required(input, "question", limit=3000)
+  let plan = report_plan_with_model(a, question)
+  transaction(() => once(a, req.path, header(req, "Idempotency-Key"), input, () => report_assistant_generate_plan(a, input, plan)))
+}
+
+///|
+fn report_preview_run(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, [
+    "templateId", "reportId", "spec", "question", "filters", "metrics",
+    "dimensions", "visualizations", "dataScope", "name",
+  ])
+  let templateId = s(b, "templateId")
+  let reportId = s(b, "reportId")
+  let mut template : Json = @json.null
+  if !templateId.is_empty() {
+    template = report_template_view_row(templateId)
+    if !report_template_can(template, a, "USE") {
+      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+  }
+  let mut spec = get(b, "spec")
+  if !(spec is Object(_)) {
+    if !reportId.is_empty() {
+      let saved = db(
+        "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
+        args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
+      )
+      check(saved != @json.null, 404, "REPORT_NOT_FOUND")
+      spec = get(saved, "spec")
+    } else if template != @json.null {
+      spec = get(template, "spec")
+    } else if !s(b, "question").is_empty() {
+      let plan = report_plan_from_question(a, required(b, "question", limit=3000))
+      if s(plan, "state") != "READY" {
+        return report_terminal_run(
+          a,
+          s(plan, "state"),
+          s(plan, "errorCode"),
+          s(plan, "message"),
+          question=s(b, "question"),
+        )
+      }
+      spec = get(plan, "spec")
+    } else {
+      raise Reject(422, "REPORT_SPEC_INVALID")
+    }
+  } else if template != @json.null {
+    let base = get(template, "spec")
+    if base is Object(_) {
+      let merged = obj(spec).copy()
+      if !merged.contains("schemaVersion") {
+        merged["schemaVersion"] = get(base, "schemaVersion")
+      }
+      if !merged.contains("agentBindings") {
+        merged["agentBindings"] = get(base, "agentBindings")
+      }
+      if !merged.contains("filters") {
+        merged["filters"] = get(base, "filters")
+      }
+      if !merged.contains("metrics") {
+        merged["metrics"] = get(base, "metrics")
+      }
+      if !merged.contains("dimensions") {
+        merged["dimensions"] = get(base, "dimensions")
+      }
+      if !merged.contains("visualizations") {
+        merged["visualizations"] = get(base, "visualizations")
+      }
+      if !merged.contains("dataScope") {
+        merged["dataScope"] = get(base, "dataScope")
+      }
+      if !merged.contains("name") {
+        merged["name"] = get(base, "name")
+      }
+      if !merged.contains("description") {
+        merged["description"] = get(base, "description")
+      }
+      spec = Json::object(merged)
+    }
+  }
+  report_queue_run(
+    a,
+    spec,
+    question=s(b, "question"),
+    template_id=templateId,
+    template_version=if template == @json.null { 0 } else { n(template, "version") },
+    template_name=if template == @json.null { "" } else { s(template, "name") },
+    report_id=reportId,
+    trigger="PREVIEW",
+  )
+}
+
+///|
+fn report_create_run(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, [
+    "templateId", "reportId", "spec", "question", "filters", "metrics",
+    "dimensions", "visualizations", "dataScope", "name",
+  ])
+  let templateId = s(b, "templateId")
+  let reportId = s(b, "reportId")
+  let mut template : Json = @json.null
+  if !templateId.is_empty() {
+    template = report_template_view_row(templateId)
+    if !report_template_can(template, a, "USE") {
+      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+  }
+  let mut spec = get(b, "spec")
+  if !(spec is Object(_)) {
+    if !reportId.is_empty() {
+      let saved = db(
+        "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
+        args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
+      )
+      check(saved != @json.null, 404, "REPORT_NOT_FOUND")
+      spec = get(saved, "spec")
+    } else if template != @json.null {
+      spec = get(template, "spec")
+    } else {
+      raise Reject(422, "REPORT_SPEC_INVALID")
+    }
+  }
+  let result = report_queue_run(
+    a,
+    spec,
+    question=s(b, "question"),
+    template_id=templateId,
+    template_version=if template == @json.null { 0 } else { n(template, "version") },
+    template_name=if template == @json.null { "" } else { s(template, "name") },
+    report_id=reportId,
+    trigger="USER",
+  )
+  if !reportId.is_empty() {
+    ignore(db(
+      "update bridge.reports set last_run_id=($1::jsonb->>'run')::uuid,updated_at=now() where id=($1::jsonb->>'report')::uuid",
+      args={ "run": s(result, "runId"), "report": reportId },
+    ))
+  }
+  result
+}
+
+///|
+fn report_run_view(a : Json, id : String) -> Json raise {
+  let run_ = report_run_view_row(id)
+  if !report_run_visible(a, run_) {
+    raise Reject(403, "REPORT_RUN_FORBIDDEN")
+  }
+  let mut state = s(run_, "state")
+  if (state == "QUEUED" || state == "RUNNING") && !s(run_, "job_id").is_empty() {
+    let job = db(
+      "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
+      args={ "id": s(run_, "job_id") },
+    )
+    if job != @json.null {
+      let jobState = s(job, "state")
+      if ["INVALIDATED", "EXPIRED", "CANCELLED", "FAILED"].contains(jobState) {
+        let nextState = if jobState == "INVALIDATED" || jobState == "EXPIRED" {
+          "PERMISSION_DENIED"
+        } else if jobState == "CANCELLED" {
+          "CANCELLED"
+        } else {
+          "FAILED"
+        }
+        let errorCode = if nextState == "PERMISSION_DENIED" {
+          "REPORT_PERMISSION_CHANGED"
+        } else if nextState == "CANCELLED" {
+          "REPORT_CANCELLED"
+        } else {
+          "REPORT_EXECUTION_FAILED"
+        }
+        ignore(db(
+          "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=coalesce(nullif(error_message,''),$1::jsonb->>'message'),completed_at=coalesce(completed_at,now()),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+          args={
+            "id": id,
+            "state": nextState,
+            "code": errorCode,
+            "message": report_error_message_for(errorCode),
+          },
+        ))
+        state = nextState
+      }
+    }
+  }
+  let owner = s(run_, "requested_by") == s(a, "subject") &&
+    s(run_, "department") == s(a, "department")
+  let dataset = report_dataset_row(id)
+  let mut expired = false
+  let mut accessDenied = false
+  let mut dataRestricted = false
+  let mut context : Json = @json.null
+  if dataset != @json.null {
+    if flag(dataset, "expired") || state == "EXPIRED" {
+      expired = true
+      if state != "EXPIRED" {
+        ignore(db(
+          "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid and state in ('COMPLETED','PARTIAL')",
+          args={ "id": id },
+        ))
+        state = "EXPIRED"
+      }
+    } else if ["COMPLETED", "PARTIAL"].contains(state) {
+      if owner {
+        context = try {
+          report_check_run_access(a, run_)
+        } catch {
+          Reject(_, _) => {
+            accessDenied = true
+            @json.null
+          }
+          _ => {
+            accessDenied = true
+            @json.null
+          }
+        }
+      } else {
+        dataRestricted = true
+      }
+    }
+  }
+  if owner && !expired && !accessDenied &&
+    !["NEEDS_INPUT", "PERMISSION_DENIED", "FAILED", "CANCELLED", "QUEUED", "RUNNING"].contains(state) &&
+    context == @json.null && get(run_, "resolved_spec") is Object(_) &&
+    !obj(get(run_, "resolved_spec")).is_empty() {
+    context = report_check_run_access(a, run_) catch {
+      _ => {
+        accessDenied = true
+        @json.null
+      }
+    }
+  }
+  let stateView = if accessDenied { "PERMISSION_DENIED" } else { state }
+  let mut datasetView : Json = @json.null
+  let mut resultView : Json = @json.null
+  if dataset != @json.null && !expired && !accessDenied && !dataRestricted && owner {
+    let rows = arr(get(dataset, "rows"))
+    let preview : Array[Json] = []
+    let max = if rows.length() > REPORT_PREVIEW_ROW_LIMIT { REPORT_PREVIEW_ROW_LIMIT } else { rows.length() }
+    for i in 0..<max {
+      preview.push(rows[i])
+    }
+    let unitMeta = get(dataset, "unit_metadata")
+    datasetView = {
+      "id": s(dataset, "id"),
+      "datasetId": s(dataset, "id"),
+      "runId": id,
+      "schema": get(dataset, "schema"),
+      "columns": get(dataset, "schema"),
+      "rows": Json::array(preview),
+      "rowCount": n(dataset, "total_rows"),
+      "totalRows": n(dataset, "total_rows"),
+      "previewLimit": 100,
+      "unitMetadata": unitMeta,
+      "sourceExecutions": get(dataset, "source_executions"),
+      "dataAsOf": s(dataset, "data_as_of"),
+      "sensitivity": s(dataset, "sensitivity"),
+      "expiresAt": s(dataset, "expires_at"),
+      "createdAt": s(dataset, "created_at"),
+    }
+    resultView = {
+      "kpi": get(unitMeta, "kpi"),
+      "kpiList": get(unitMeta, "kpiList"),
+      "aggregatedRows": get(unitMeta, "aggregatedRows"),
+      "comparisons": get(unitMeta, "comparisons"),
+      "dimensions": get(unitMeta, "dimensions"),
+      "metrics": get(unitMeta, "metrics"),
+      "filters": get(unitMeta, "filters"),
+      "dataScope": get(unitMeta, "dataScope"),
+      "partialErrors": get(unitMeta, "partialErrors"),
+      "failedMetricCodes": get(unitMeta, "failedMetricCodes"),
+      "empty": get(unitMeta, "empty"),
+      "truncated": get(unitMeta, "truncated"),
+      "completeness": get(unitMeta, "completeness"),
+      "dataAsOf": s(dataset, "data_as_of"),
+      "generatedAt": s(run_, "completed_at"),
+      "spec": get(run_, "resolved_spec"),
+      "visualizations": get(unitMeta, "visualizations"),
+    }
+  } else if dataset != @json.null && dataRestricted {
+    datasetView = {
+      "id": s(dataset, "id"),
+      "datasetId": s(dataset, "id"),
+      "runId": id,
+      "schema": get(dataset, "schema"),
+      "rowCount": n(dataset, "total_rows"),
+      "totalRows": n(dataset, "total_rows"),
+      "dataAsOf": s(dataset, "data_as_of"),
+      "expiresAt": s(dataset, "expires_at"),
+      "restricted": true,
+    }
+  }
+  let evidence : Json = {
+    "runId": id,
+    "templateId": s(run_, "template_id"),
+    "templateVersion": n(run_, "template_version"),
+    "templateName": s(run_, "template_name"),
+    "agentExecutionIds": get(run_, "agent_execution_ids"),
+    "policySnapshot": get(run_, "policy_snapshot"),
+    "dataScopeSnapshot": get(run_, "data_scope_snapshot"),
+    "sourceExecutions": if datasetView == @json.null { [] } else { get(datasetView, "sourceExecutions") },
+    "generatedAt": s(run_, "completed_at"),
+    "dataAsOf": if datasetView == @json.null { "" } else { s(datasetView, "dataAsOf") },
+    "cacheKey": s(run_, "cache_key"),
+    "completeness": if resultView == @json.null { "" } else { s(resultView, "completeness") },
+    "message": s(run_, "message"),
+    "errorCode": s(run_, "error_code"),
+    "errorMessage": s(run_, "error_message"),
+  }
+  let base = report_run_summary(run_)
+  join(base, {
+    "state": stateView,
+    "status": stateView,
+    "originalState": state,
+    "spec": get(run_, "resolved_spec"),
+    "resolvedSpec": get(run_, "resolved_spec"),
+    "dataScopeSnapshot": get(run_, "data_scope_snapshot"),
+    "policySnapshot": get(run_, "policy_snapshot"),
+    "dataset": datasetView,
+    "result": resultView,
+    "evidence": evidence,
+    "expired": expired,
+    "accessRevoked": accessDenied,
+    "dataRestricted": dataRestricted,
+    "partial": state == "PARTIAL",
+    "empty": if resultView == @json.null { false } else { flag(resultView, "empty") },
+    "canExport": owner && !expired && !accessDenied &&
+      ["COMPLETED", "PARTIAL"].contains(state) && dataset != @json.null,
+    "canDrilldown": owner && !expired && !accessDenied &&
+      ["COMPLETED", "PARTIAL"].contains(state) && dataset != @json.null,
+  })
+}
+
+///|
+fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise {
+  let run_ = report_run_view_row(id)
+  if !report_run_visible(a, run_) {
+    raise Reject(403, "REPORT_RUN_FORBIDDEN")
+  }
+  check(
+    s(run_, "requested_by") == s(a, "subject") &&
+    s(run_, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  let params = report_query_map(query)
+  let page = report_query_int(params, "page", 1)
+  let requestedSize = report_query_int(params, "pageSize", 100)
+  let pageSize = if requestedSize > 100 { 100 } else { requestedSize }
+  let state = s(run_, "state")
+  check(["COMPLETED", "PARTIAL"].contains(state), 409, "REPORT_RUN_NOT_READY")
+  let dataset = report_dataset_row(id)
+  check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  if flag(dataset, "expired") {
+    ignore(db(
+      "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      args={ "id": id },
+    ))
+    raise Reject(409, "REPORT_EXPIRED")
+  }
+  ignore(report_check_run_access(a, run_))
+  let rows = arr(get(dataset, "rows"))
+  let total = rows.length()
+  let pageRows = report_page_items(rows, page, pageSize)
+  let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
+  {
+    "runId": id,
+    "datasetId": s(dataset, "id"),
+    "page": page,
+    "pageSize": pageSize,
+    "totalRows": total,
+    "totalPages": pageCount,
+    "pageCount": pageCount,
+    "rows": Json::array(pageRows),
+    "schema": get(dataset, "schema"),
+    "columns": get(dataset, "schema"),
+    "unitMetadata": get(dataset, "unit_metadata"),
+    "sourceExecutions": get(dataset, "source_executions"),
+    "dataAsOf": s(dataset, "data_as_of"),
+    "expiresAt": s(dataset, "expires_at"),
+    "partial": state == "PARTIAL",
+    "completeness": if state == "PARTIAL" { "PARTIAL" } else { "COMPLETE" },
+  }
+}
+
+///|
+fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["dimension", "value", "metric", "page", "pageSize", "filters"])
+  let run_ = report_run_view_row(id)
+  ignore(report_check_run_access(a, run_))
+  let state = s(run_, "state")
+  check(["COMPLETED", "PARTIAL"].contains(state), 409, "REPORT_RUN_NOT_READY")
+  let dataset = report_dataset_row(id)
+  check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  if flag(dataset, "expired") {
+    raise Reject(409, "REPORT_EXPIRED")
+  }
+  let dimension = s(b, "dimension")
+  if !dimension.is_empty() {
+    check(report_safe_id(dimension), 422, "REPORT_SPEC_INVALID")
+    let spec = get(run_, "resolved_spec")
+    let exists = arr(get(spec, "dimensions")).iter().any(item => str(item) == dimension)
+    check(exists, 422, "REPORT_FIELD_DENIED")
+  }
+  let value = s(b, "value")
+  let page = if get(b, "page") != @json.null { n(b, "page") } else { 1 }
+  let requestedSize = if get(b, "pageSize") != @json.null { n(b, "pageSize") } else { 100 }
+  let pageSize = if requestedSize < 1 {
+    100
+  } else if requestedSize > 100 {
+    100
+  } else {
+    requestedSize
+  }
+  let rows = arr(get(dataset, "rows"))
+  let filtered : Array[Json] = []
+  for row_ in rows {
+    if !dimension.is_empty() && report_value_text(get(row_, dimension)) != value {
+      continue
+    }
+    filtered.push(row_)
+  }
+  let pageRows = report_page_items(filtered, if page < 1 { 1 } else { page }, pageSize)
+  let total = filtered.length()
+  let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
+  {
+    "runId": id,
+    "datasetId": s(dataset, "id"),
+    "dimension": dimension,
+    "value": value,
+    "page": if page < 1 { 1 } else { page },
+    "pageSize": pageSize,
+    "totalRows": total,
+    "totalPages": pageCount,
+    "rows": Json::array(pageRows),
+    "schema": get(dataset, "schema"),
+    "dataAsOf": s(dataset, "data_as_of"),
+    "partial": state == "PARTIAL",
+  }
+}
+
+///|
+fn report_run_cancel(a : Json, b : Json, routeId~ : String = "") -> Json raise {
+  console_only(a)
+  exact(b, ["id", "runId"])
+  let id = if !routeId.is_empty() { routeId } else if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "runId") }
+  check(valid_uuid(id), 404, "REPORT_RUN_NOT_FOUND")
+  let run_ = report_run_row(id)
+  check(
+    s(run_, "requested_by") == s(a, "subject") &&
+    s(run_, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  check(
+    ["QUEUED", "RUNNING", "DRAFT", "VALIDATING"].contains(s(run_, "state")),
+    409,
+    "REPORT_RUN_STATE_CONFLICT",
+  )
+  ignore(db(
+    "update bridge.report_runs set state='CANCELLED',error_code='REPORT_CANCELLED',error_message='报表生成已取消',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  ))
+  if !s(run_, "job_id").is_empty() {
+    ignore(db(
+      "update bridge.resources set state='CANCELLED',rev=rev+1,updated=clock_timestamp() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')",
+      args={ "id": s(run_, "job_id") },
+    ))
+  }
+  event(s(a, "subject"), id, "report.run.cancel")
+  let fresh = report_run_view_row(id)
+  report_run_summary(fresh)
+}
+
+///|
+fn report_run_list(a : Json, query : String) -> Json raise {
+  console_only(a)
+  let params = report_query_map(query)
+  let page = report_query_int(params, "page", 1)
+  let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
+  let stateFilter = params.get("state").unwrap_or("")
+  let keyword = "%" + params.get("q").unwrap_or("").trim().to_lower().to_owned() + "%"
+  let args : Json = {
+    "department": s(a, "department"), "subject": s(a, "subject"),
+    "auditor": report_auditor(a), "state": stateFilter, "keyword": keyword,
+    "pageSize": pageSize, "offset": (page - 1) * pageSize,
+  }
+  let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'state'='' or state=$1::jsonb->>'state') and ($1::jsonb->>'keyword'='%%' or lower(question) like $1::jsonb->>'keyword' or lower(template_name) like $1::jsonb->>'keyword' or lower(id::text) like $1::jsonb->>'keyword')"
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(r) order by created_at desc),'[]') from (select * from bridge.report_runs where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
+    args=args,
+  ))
+  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_runs where " + predicate, args=args), "count")
+  let items = rows.map(report_run_summary)
+  report_page_envelope(items, total, page, pageSize, "runs")
+}
+
+///|
+fn report_my_report_row(id : String) -> Json raise {
+  check(valid_uuid(id), 404, "REPORT_NOT_FOUND")
+  let row_ = db(
+    "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid for update",
+    args={ "id": id },
+  )
+  check(row_ != @json.null, 404, "REPORT_NOT_FOUND")
+  row_
+}
+
+///|
+fn report_my_report_public(row_ : Json) -> Json {
+  join(
+    select_fields(row_, [
+      "id", "name", "description", "business_type", "owner", "department",
+      "template_id", "template_version", "spec", "filters", "status", "rev",
+      "last_run_id", "created_at", "updated_at",
+    ]),
+    {
+      "reportId": s(row_, "id"),
+      "businessType": s(row_, "business_type"),
+      "templateId": s(row_, "template_id"),
+      "templateVersion": n(row_, "template_version"),
+      "lastRunId": s(row_, "last_run_id"),
+      "createdAt": s(row_, "created_at"),
+      "updatedAt": s(row_, "updated_at"),
+    },
+  )
+}
+
+///|
+fn report_my_list(a : Json, query : String) -> Json raise {
+  console_only(a)
+  let params = report_query_map(query)
+  let page = report_query_int(params, "page", 1)
+  let pageSize = if report_query_int(params, "pageSize", 12) > 100 { 100 } else { report_query_int(params, "pageSize", 12) }
+  let keyword = "%" + params.get("q").unwrap_or("").trim().to_lower().to_owned() + "%"
+  let businessType = params.get("businessType").unwrap_or("")
+  let status = params.get("status").unwrap_or("")
+  let args : Json = {
+    "owner": s(a, "subject"), "department": s(a, "department"),
+    "businessType": businessType, "status": status, "keyword": keyword,
+    "pageSize": pageSize, "offset": (page - 1) * pageSize,
+  }
+  let predicate = "owner=$1::jsonb->>'owner' and department=$1::jsonb->>'department' and ($1::jsonb->>'businessType'='' or business_type=$1::jsonb->>'businessType') and ($1::jsonb->>'status'='' or status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(name) like $1::jsonb->>'keyword' or lower(description) like $1::jsonb->>'keyword')"
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(r) order by updated_at desc),'[]') from (select * from bridge.reports where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
+    args=args,
+  ))
+  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.reports where " + predicate, args=args), "count")
+  let items : Array[Json] = []
+  for row_ in rows {
+    let item = report_my_report_public(row_)
+    let lastRun = if s(row_, "last_run_id").is_empty() { @json.null } else {
+      db("select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid", args={ "id": s(row_, "last_run_id") })
+    }
+    let lastSummary = if lastRun == @json.null { @json.null } else { report_run_summary(lastRun) }
+    items.push(join(item, { "lastRun": lastSummary }))
+  }
+  report_page_envelope(items, total, page, pageSize, "reports")
+}
+
+///|
+fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
+  console_only(a)
+  exact(b, [
+    "id", "reportId", "name", "description", "businessType", "templateId",
+    "templateVersion", "spec", "filters",
+  ])
+  ignore(etag)
+  let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
+  let name = required(b, "name", limit=120)
+  report_validate_text(name, 120)
+  let description = s(b, "description")
+  report_validate_text(description, 1000)
+  let businessType = s(b, "businessType")
+  if !businessType.is_empty() {
+    report_validate_text(businessType, 60)
+  }
+  let templateId = s(b, "templateId")
+  let mut template : Json = @json.null
+  if !templateId.is_empty() {
+    template = report_template_view_row(templateId)
+    if !report_template_can(template, a, "USE") {
+      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+  }
+  let mut spec = get(b, "spec")
+  if !(spec is Object(_)) {
+    if template != @json.null {
+      spec = get(template, "spec")
+    } else {
+      raise Reject(422, "REPORT_SPEC_INVALID")
+    }
+  }
+  report_validate_spec_shape(spec)
+  ignore(report_resolve_spec(a, spec))
+  let templateVersion = if template == @json.null {
+    n(b, "templateVersion")
+  } else {
+    n(template, "version")
+  }
+  let filters = if get(b, "filters") is Object(_) { get(b, "filters") } else { Json::empty_object() }
+  if rawId.is_empty() {
+    let created = db(
+      "insert into bridge.reports(name,description,business_type,owner,binding,department,template_id,template_version,spec,filters,status,rev) values($1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'businessType',$1::jsonb->>'owner',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->'spec',$1::jsonb->'filters','ACTIVE',1) returning to_jsonb(reports)",
+      args={
+        "name": name,
+        "description": description,
+        "businessType": businessType,
+        "owner": s(a, "subject"),
+        "binding": s(a, "id"),
+        "department": s(a, "department"),
+        "templateId": templateId,
+        "templateVersion": templateVersion,
+        "spec": spec,
+        "filters": filters,
+      },
+    )
+    event(s(a, "subject"), s(created, "id"), "report.save", details={ "name": name })
+    return report_my_report_public(created)
+  }
+  check(valid_uuid(rawId), 404, "REPORT_NOT_FOUND")
+  let existing = report_my_report_row(rawId)
+  check(
+    s(existing, "owner") == s(a, "subject") &&
+    s(existing, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  if !etag.is_empty() {
+    check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
+  }
+  let updated = db(
+    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=coalesce(nullif($1::jsonb->>'templateId','')::uuid,template_id),template_version=case when $1::jsonb->>'templateId'<>'' then ($1::jsonb->>'templateVersion')::int else template_version end,spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(reports)",
+    args={
+      "id": rawId,
+      "name": name,
+      "description": description,
+      "businessType": businessType,
+      "templateId": templateId,
+      "templateVersion": templateVersion,
+      "spec": spec,
+      "filters": filters,
+    },
+  )
+  event(s(a, "subject"), rawId, "report.save.update", details={ "name": name })
+  report_my_report_public(updated)
+}
+
+///|
+fn report_my_delete(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["id", "reportId"])
+  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
+  check(valid_uuid(id), 404, "REPORT_NOT_FOUND")
+  let existing = report_my_report_row(id)
+  check(
+    s(existing, "owner") == s(a, "subject") &&
+    s(existing, "department") == s(a, "department"),
+    403,
+    "REPORT_NOT_FOUND",
+  )
+  ignore(db("delete from bridge.reports where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
+  event(s(a, "subject"), id, "report.delete", details={ "name": s(existing, "name") })
+  { "deleted": true, "id": id, "reportId": id }
+}
+
+///|
+fn report_my_refresh(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, ["id", "reportId", "filters"])
+  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
+  check(valid_uuid(id), 404, "REPORT_NOT_FOUND")
+  let existing = report_my_report_row(id)
+  check(
+    s(existing, "owner") == s(a, "subject") &&
+    s(existing, "department") == s(a, "department"),
+    403,
+    "REPORT_NOT_FOUND",
+  )
+  check(s(existing, "status") == "ACTIVE", 409, "REPORT_RUN_STATE_CONFLICT")
+  let templateId = s(existing, "template_id")
+  let template = if templateId.is_empty() {
+    @json.null
+  } else {
+    report_template_view_row(templateId)
+  }
+  if template != @json.null {
+    if !report_template_can(template, a, "USE") {
+      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+  }
+  let result = report_queue_run(
+    a,
+    get(existing, "spec"),
+    template_id=templateId,
+    template_version=n(existing, "template_version"),
+    template_name=if template == @json.null { "" } else { s(template, "name") },
+    report_id=id,
+    trigger="REFRESH",
+  )
+  ignore(db(
+    "update bridge.reports set last_run_id=($1::jsonb->>'run')::uuid,updated_at=now() where id=($1::jsonb->>'id')::uuid",
+    args={ "run": s(result, "runId"), "id": id },
+  ))
+  result
+}
+
+///|
+fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
+  let current = report_run_view_row(id)
+  if !report_run_visible(a, current) {
+    raise Reject(403, "REPORT_RUN_FORBIDDEN")
+  }
+  let params = report_query_map(query)
+  let baseId = params.get("baseRunId").unwrap_or("")
+  check(valid_uuid(baseId), 422, "REPORT_SPEC_INVALID")
+  let base = report_run_view_row(baseId)
+  if !report_run_visible(a, base) {
+    raise Reject(403, "REPORT_RUN_FORBIDDEN")
+  }
+  ignore(report_check_run_access(a, current))
+  ignore(report_check_run_access(a, base))
+  let currentDataset = report_dataset_row(id)
+  let baseDataset = report_dataset_row(baseId)
+  check(currentDataset != @json.null && baseDataset != @json.null, 409, "REPORT_RUN_NOT_READY")
+  if flag(currentDataset, "expired") || flag(baseDataset, "expired") {
+    raise Reject(409, "REPORT_EXPIRED")
+  }
+  let currentKpi = get(get(currentDataset, "unit_metadata"), "kpi")
+  let baseKpi = get(get(baseDataset, "unit_metadata"), "kpi")
+  let metrics : Array[Json] = []
+  for code, currentItem in obj(currentKpi) {
+    let baseItem = get(baseKpi, code)
+    let cv = report_json_double(get(currentItem, "value"))
+    let bv = report_json_double(get(baseItem, "value"))
+    let delta = cv - bv
+    let pct = if bv == 0.0 {
+      ""
+    } else {
+      report_format_number(delta / bv * 100.0, 2) + "%"
+    }
+    metrics.push({
+      "code": code,
+      "label": s(currentItem, "label"),
+      "unit": s(currentItem, "unit"),
+      "currency": s(currentItem, "currency"),
+      "base": @json.to_json(bv),
+      "current": @json.to_json(cv),
+      "delta": @json.to_json(delta),
+      "deltaPercent": pct,
+    })
+  }
+  {
+    "baseRunId": baseId,
+    "currentRunId": id,
+    "specChanged": get(current, "resolved_spec") != get(base, "resolved_spec"),
+    "metrics": Json::array(metrics),
+  }
+}
+
+///|
+async fn execute_report_run_job(r : Json) -> Json {
+  let input = get(get(r, "data"), "input")
+  let runId = if !s(input, "reportRunId").is_empty() {
+    s(input, "reportRunId")
+  } else {
+    s(r, "target")
+  }
+  let a = authorized(r)
+  let run_ = db(
+    "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": runId },
+  )
+  if run_ == @json.null || s(run_, "binding") != s(r, "binding") {
+    return { "status": "FAILED", "errorCode": "REPORT_RUN_NOT_FOUND", "reportRunId": runId }
+  }
+  if ["CANCELLED", "COMPLETED", "PARTIAL", "FAILED", "PERMISSION_DENIED", "EXPIRED"].contains(s(run_, "state")) {
+    return { "status": s(run_, "state"), "reportRunId": runId }
+  }
+  ignore(db(
+    "update bridge.report_runs set state='RUNNING',updated_at=now() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')",
+    args={ "id": runId },
+  ))
+  let context = try {
+    report_check_run_access(a, run_)
+  } catch {
+    Reject(_, code) => {
+      ignore(db(
+        "update bridge.report_runs set state='PERMISSION_DENIED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+        args={ "id": runId, "code": code, "message": report_error_message_for(code) },
+      ))
+      event("worker", runId, "report.run.permission_denied", details={ "error": code })
+      return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
+    }
+    _ => {
+      ignore(db(
+        "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+        args={ "id": runId, "message": report_error_message_for("REPORT_PERMISSION_DENIED") },
+      ))
+      return { "status": "FAILED", "errorCode": "REPORT_PERMISSION_DENIED", "reportRunId": runId }
+    }
+  }
+  let spec = get(context, "spec")
+  let result : Json = try {
+    report_execute_context(a, context, spec)
+  } catch {
+    Reject(_, code) => {
+      ignore(db(
+        "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+        args={ "id": runId, "code": code, "message": report_error_message_for(code) },
+      ))
+      event("worker", runId, "report.run.failed", details={ "error": code })
+      return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
+    }
+    _ => {
+      ignore(db(
+        "update bridge.report_runs set state='FAILED',error_code='REPORT_EXECUTION_FAILED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+        args={ "id": runId, "message": report_error_message_for("REPORT_EXECUTION_FAILED") },
+      ))
+      event("worker", runId, "report.run.failed", details={ "error": "REPORT_EXECUTION_FAILED" })
+      return { "status": "FAILED", "errorCode": "REPORT_EXECUTION_FAILED", "reportRunId": runId }
+    }
+  }
+  let state = s(result, "state")
+  let errorCode = s(result, "errorCode")
+  let errorMessage = s(result, "errorMessage")
+  if state == "FAILED" {
+    ignore(db(
+      "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',agent_execution_ids=$1::jsonb->'executionIds',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      args={
+        "id": runId,
+        "code": if errorCode.is_empty() { "REPORT_SOURCE_UNAVAILABLE" } else { errorCode },
+        "message": if errorMessage.is_empty() { report_error_message_for(errorCode) } else { errorMessage },
+        "executionIds": get(result, "executionIds"),
+      },
+    ))
+    event("worker", runId, "report.run.failed", details={ "error": errorCode })
+    return { "status": "FAILED", "errorCode": errorCode, "reportRunId": runId }
+  }
+  let dimensionsMeta : Array[Json] = []
+  for item in arr(get(context, "dimensions")) {
+    let descriptor = get(item, "dimension")
+    dimensionsMeta.push({
+      "code": s(item, "code"),
+      "label": s(descriptor, "label"),
+      "dataType": s(descriptor, "dataType"),
+      "transform": s(descriptor, "transform"),
+      "sourceField": s(descriptor, "sourceField"),
+      "sourceFields": get(descriptor, "sourceFields"),
+      "defaultSort": s(descriptor, "defaultSort"),
+      "permissionScope": s(descriptor, "permissionScope"),
+    })
+  }
+  let metricsMeta : Array[Json] = []
+  for item in arr(get(context, "metrics")) {
+    let metric = get(item, "metric")
+    metricsMeta.push({
+      "code": s(item, "code"),
+      "label": s(metric, "label"),
+      "description": s(metric, "description"),
+      "unit": s(metric, "unit"),
+      "currency": s(metric, "currency"),
+      "aggregation": s(metric, "aggregation"),
+      "formulaVersion": s(metric, "formulaVersion"),
+      "permissionScope": s(metric, "permissionScope"),
+      "exportable": get(metric, "exportable") != Json::boolean(false),
+      "agentId": s(item, "agentId"),
+      "interfaceId": s(item, "interfaceId"),
+    })
+  }
+  let unitMeta : Json = {
+    "kpi": get(result, "kpi"),
+    "kpiList": get(result, "kpiList"),
+    "aggregatedRows": get(result, "aggregatedRows"),
+    "comparisons": get(result, "comparisons"),
+    "partialErrors": get(result, "partialErrors"),
+    "failedMetricCodes": get(result, "failedMetricCodes"),
+    "filters": get(spec, "filters"),
+    "dataScope": get(context, "dataScope"),
+    "dimensions": Json::array(dimensionsMeta),
+    "metrics": Json::array(metricsMeta),
+    "allowedFields": get(context, "allowedFields"),
+    "empty": get(result, "empty"),
+    "truncated": get(result, "truncated"),
+    "completeness": get(result, "completeness"),
+    "executionIds": get(result, "executionIds"),
+    "visualizations": get(spec, "visualizations"),
+  }
+  let datasetId = uuid()
+  let ttl = report_dataset_ttl_seconds()
+  let expiresAt = str(db(
+    "select to_jsonb(now()+make_interval(secs=>($1::jsonb->>'ttl')::int))",
+    args={ "ttl": ttl },
+  ))
+  ignore(db(
+    "insert into bridge.report_datasets(id,run_id,schema,rows,total_rows,unit_metadata,source_executions,data_as_of,cache_key,expires_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->'schema',$1::jsonb->'rows',($1::jsonb->>'totalRows')::int,$1::jsonb->'unitMetadata',$1::jsonb->'sourceExecutions',($1::jsonb->>'dataAsOf')::timestamptz,$1::jsonb->>'cacheKey',($1::jsonb->>'expiresAt')::timestamptz)",
+    args={
+      "id": datasetId,
+      "run": runId,
+      "schema": get(result, "schema"),
+      "rows": get(result, "rows"),
+      "totalRows": n(result, "totalRows"),
+      "unitMetadata": unitMeta,
+      "sourceExecutions": get(result, "sourceExecutions"),
+      "dataAsOf": s(result, "dataAsOf"),
+      "cacheKey": s(run_, "cache_key"),
+      "expiresAt": expiresAt,
+    },
+  ))
+  ignore(db(
+    "update bridge.report_runs set state=$1::jsonb->>'state',dataset_id=($1::jsonb->>'dataset')::uuid,agent_execution_ids=$1::jsonb->'executionIds',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now(),expires_at=($1::jsonb->>'expiresAt')::timestamptz where id=($1::jsonb->>'id')::uuid",
+    args={
+      "id": runId,
+      "state": state,
+      "dataset": datasetId,
+      "executionIds": get(result, "executionIds"),
+      "code": errorCode,
+      "message": errorMessage,
+      "expiresAt": expiresAt,
+    },
+  ))
+  event("worker", runId, "report.run.complete", details={
+    "state": state,
+    "datasetId": datasetId,
+    "metrics": arr(get(result, "kpiList")).length(),
+    "executionIds": get(result, "executionIds"),
+    "completeness": s(result, "completeness"),
+  })
+  if !s(run_, "schedule_id").is_empty() {
+    report_schedule_after_run(runId, s(run_, "schedule_id"), result) catch {
+      Reject(_, code) => log_event("report.schedule.after.error", code)
+      _ => log_event("report.schedule.after.error", "INTERNAL")
+    }
+  }
+  if get(result, "empty") == Json::boolean(true) {
+    { "status": state, "reportRunId": runId, "datasetId": datasetId, "empty": true }
+  } else {
+    { "status": state, "reportRunId": runId, "datasetId": datasetId }
+  }
+}

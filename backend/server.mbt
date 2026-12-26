@@ -168,6 +168,11 @@ async fn dispatch(
     200
   } else if path == "/api/v1/plans" {
     201
+  } else if path == "/api/v1/reports/assistant:generate" ||
+    path == "/api/v1/reports/preview" ||
+    path == "/api/v1/reports/runs" ||
+    path == "/api/v1/reports/refresh" {
+    202
   } else if path == "/api/v1/operations" ||
     path == "/api/v1/runs" ||
     path == "/api/v1/integration/remote-scans" ||
@@ -298,7 +303,7 @@ pub async fn serve() -> Unit {
           assistant_chat_stream(req, conn, input)
           return
         }
-        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test", "/api/v1/integration/document-import", "/api/v1/integration/remote-sources/test"].contains(routePath) && req.meth == Post {
+        if ["/api/v1/rag/documents", "/api/v1/rag/search", "/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/middleware/test", "/api/v1/integration/document-import", "/api/v1/integration/remote-sources/test", "/api/v1/integration/remote-sources/host-key", "/api/v1/reports/assistant:generate"].contains(routePath) && req.meth == Post {
           check(
             header(req, "Origin") == "" ||
             header(req, "Origin") == env("MB_ORIGIN"),
@@ -317,9 +322,11 @@ pub async fn serve() -> Unit {
             "/api/v1/middleware/test" => middleware_test(req, input)
             "/api/v1/integration/document-import" => integration_document_import(req, input)
             "/api/v1/integration/remote-sources/test" => test_remote_source(req, input)
+            "/api/v1/integration/remote-sources/host-key" => discover_remote_host_key(req, input)
+            "/api/v1/reports/assistant:generate" => report_assistant_generate_api(req, input)
             _ => queue_orchestration(req, input)
           }
-          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans"].contains(routePath) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
+          (if ["/api/v1/integration/invoke", "/api/v1/orchestrations", "/api/v1/assistant/orchestrate", "/api/v1/rag/documents", "/api/v1/assistant/plan", "/api/v1/integration/remote-scans", "/api/v1/reports/assistant:generate"].contains(routePath) && (!s(output, "runId").is_empty() || !s(output, "planningRunId").is_empty()) { 202 } else { 200 }, output)
         } else if ["/api/v1/assistant/intent:analyze", "/api/v1/assistant/respond", "/api/v1/assistant/intent:confirm"].contains(routePath) && req.meth == Post {
           check(header(req, "Origin") == "" || header(req, "Origin") == env("MB_ORIGIN"), 403, "ORIGIN_DENIED")
           check(json_request(req), 415, "JSON_REQUIRED")
@@ -424,6 +431,19 @@ pub async fn serve() -> Unit {
       let export_route = status == 200 &&
         (routePath == "/api/v1/audit/events/export" ||
           routePath == "/api/v1/alerts/deliveries/export")
+      let report_download = status == 200 &&
+        routePath.has_prefix("/api/v1/report-exports/") &&
+        routePath.has_suffix("/download")
+      if report_download {
+        let filename = s(out, "filename")
+        let safe = !filename.is_empty() && filename.length() <= 120 &&
+          !filename.contains("\"") && !filename.contains("\r") &&
+          !filename.contains("\n") && control_free(filename)
+        h["Content-Type"] = s(out, "mimeType")
+        if h["Content-Type"].is_empty() { h["Content-Type"] = "text/csv; charset=utf-8" }
+        h["Content-Disposition"] = "attachment; filename=\"" +
+          (if safe { filename } else { "report.csv" }) + "\""
+      }
       let csv_export = export_route && accepts_csv_export(header(req, "Accept"))
       if export_route {
         h["Vary"] = "Accept"
@@ -455,8 +475,11 @@ pub async fn serve() -> Unit {
         },
         extra_headers=h,
       )
-      if csv_export {
+      if csv_export || (report_download && s(out, "fileType") == "CSV") {
         write_csv_response(conn, s(out, "csv"))
+      } else if report_download {
+        let binary = @base64.decode(s(out, "contentBase64")) catch { _ => Default::default() }
+        conn.write(binary)
       } else if !(routePath == "/mcp" && status == 202) {
         conn.text.write(out.stringify())
       }

@@ -1,0 +1,461 @@
+// End-to-end smoke test for the Agent Report Center against a running local demo.
+// Usage: node apps/console/report-smoke.mjs
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { unzipSync, strFromU8 } from "fflate";
+
+const base = (process.env.MB_REPORT_BASE || "http://127.0.0.1:3210").replace(/\/$/, "");
+const origin = process.env.MB_REPORT_ORIGIN || base;
+const password = process.env.MB_LOCAL_PASSWORD || "Demo@12345";
+const terminal = new Set(["COMPLETED", "PARTIAL", "NEEDS_INPUT", "PERMISSION_DENIED", "FAILED", "EXPIRED", "CANCELLED"]);
+
+async function request(token, department, method, path, body, extraHeaders = {}) {
+  const headers = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    Origin: origin,
+    ...extraHeaders,
+  };
+  if (token) headers.Authorization = "Bearer " + token;
+  if (department) headers["X-MoonBridge-Department"] = department;
+  if (method === "POST") headers["Idempotency-Key"] = randomUUID();
+  const response = await fetch(base + "/api/v1/" + path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const contentType = response.headers.get("content-type") || "";
+  const data = contentType.includes("application/json") ? await response.json() : await response.text();
+  return { status: response.status, data, headers: response.headers };
+}
+
+async function expectOk(token, department, method, path, body, extraHeaders = {}) {
+  const result = await request(token, department, method, path, body, extraHeaders);
+  if (result.status < 200 || result.status >= 300) {
+    throw new Error(`${method} ${path} -> ${result.status} ${JSON.stringify(result.data)}`);
+  }
+  return result;
+}
+
+async function expectError(token, department, method, path, body, status, code) {
+  const result = await request(token, department, method, path, body);
+  assert.equal(result.status, status, `${method} ${path}: expected ${status}, got ${result.status} ${JSON.stringify(result.data)}`);
+  if (code) assert.equal(result.data?.code, code, `${method} ${path}: expected code ${code}, got ${JSON.stringify(result.data)}`);
+  return result;
+}
+
+async function downloadBinary(actor, path) {
+  const response = await fetch(base + path, {
+    headers: { Authorization: "Bearer " + actor.token, "X-MoonBridge-Department": actor.department, Origin: origin },
+  });
+  assert.equal(response.status, 200, `download ${path} failed with ${response.status}`);
+  return { bytes: Buffer.from(await response.arrayBuffer()), contentType: response.headers.get("content-type") || "", headers: response.headers };
+}
+
+async function login(username, department = "") {
+  const result = await expectOk("", "", "POST", "local-login", { username, password }, department ? { "X-MoonBridge-Department": department } : {});
+  return { token: result.data.token, department: result.data.department };
+}
+
+async function waitRun(actor, runId, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    const result = await expectOk(actor.token, actor.department, "GET", "reports/runs/" + runId);
+    last = result.data;
+    if (terminal.has(last.state)) return last;
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+  throw new Error("report run timeout: " + JSON.stringify(last));
+}
+
+function assertOwnerRows(run, owner) {
+  const rows = run.dataset?.rows || [];
+  for (const row of rows) {
+    if ("ownerId" in row) assert.equal(row.ownerId, owner, "CURRENT_USER report must only contain the current user's rows");
+  }
+}
+
+const admin = await login("admin");
+const sales = await login("sales");
+const finance = await login("finance", "finance-only");
+const results = {};
+
+// 1. Catalog exposes only authorized Agent capabilities and chart types.
+const catalog = (await expectOk(sales.token, sales.department, "GET", "reports/catalog")).data;
+assert.ok(catalog.agents.some(agent => agent.agentId === "agent-executor"), "demo report agent should be visible to sales");
+assert.ok(catalog.agents.find(agent => agent.agentId === "agent-executor").metrics.some(metric => metric.code === "order_count"));
+assert.ok(catalog.chartTypes.includes("KPI") && catalog.chartTypes.includes("TABLE"));
+assert.ok(catalog.templates.some(template => template.ownerType === "SYSTEM"), "system demo template should be listed");
+results.catalog = { agents: catalog.agents.length, templates: catalog.templates.length };
+
+// 2. Natural language generation: current-year monthly orders, customer ranking, trend and detail table.
+const generated = await expectOk(sales.token, sales.department, "POST", "reports/assistant:generate", {
+  question: "统计我今年每月开了多少单，按客户排名，展示趋势图和明细表",
+  templateId: "",
+  conversationId: "",
+});
+assert.equal(generated.status, 202);
+assert.ok(generated.data.runId);
+const run = await waitRun(sales, generated.data.runId);
+assert.equal(run.state, "COMPLETED", JSON.stringify(run));
+assert.equal(Number(run.result.kpi.order_count.value), 3, "2026 valid orders for sales: O1, O2, O4");
+assert.ok(run.result.visualizations.some(item => item.type === "KPI"));
+assert.ok(run.result.visualizations.some(item => item.type === "LINE"));
+assert.ok(run.result.visualizations.some(item => item.type === "BAR"));
+assert.ok(run.result.visualizations.some(item => item.type === "TABLE"));
+assert.ok((run.dataset.rows || []).length >= 3);
+assert.ok(run.evidence.sourceExecutions.length >= 1);
+assertOwnerRows(run, "sales");
+results.assistantGenerate = run.runId;
+
+// 3. Explicit month filter matches the demo ERP monthly counts (2 valid orders, 650.00 gross profit in 2026-11).
+const novSpec = JSON.parse(JSON.stringify(run.resolvedSpec));
+novSpec.name = "2026-11 月度经营核对";
+novSpec.filters = [{ field: "orderedAt", operator: "BETWEEN", value: ["2026-11-01T00:00:00+08:00", "2026-12-01T00:00:00+08:00"] }];
+novSpec.metrics = [
+  { code: "order_count", aggregation: "COUNT" },
+  { code: "order_amount", aggregation: "SUM" },
+  { code: "posted_gross_profit", aggregation: "SUM" },
+];
+const novQueued = await expectOk(sales.token, sales.department, "POST", "reports/preview", {
+  templateId: "",
+  reportId: "",
+  spec: novSpec,
+  question: "",
+  filters: null,
+  metrics: null,
+  dimensions: null,
+  visualizations: null,
+  dataScope: null,
+  name: "",
+});
+assert.equal(novQueued.status, 202);
+const novRun = await waitRun(sales, novQueued.data.runId);
+assert.equal(novRun.state, "COMPLETED", JSON.stringify(novRun));
+assert.equal(Number(novRun.result.kpi.order_count.value), 2);
+assert.equal(Number(novRun.result.kpi.order_amount.value), 2200);
+assert.equal(Number(novRun.result.kpi.posted_gross_profit.value), 650);
+assertOwnerRows(novRun, "sales");
+results.preview = { runId: novRun.runId, orderCount: 2, grossProfit: 650 };
+
+// 4. Sales cannot widen data scope to the department.
+const widened = JSON.parse(JSON.stringify(novSpec));
+widened.dataScope = { type: "CURRENT_DEPARTMENT" };
+await expectError(sales.token, sales.department, "POST", "reports/preview", {
+  templateId: "", reportId: "", spec: widened, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 403, "REPORT_DATA_SCOPE_DENIED");
+
+// 5. Spec whitelist rejects unknown fields, client permission fields and forbidden content.
+const badUnknown = JSON.parse(JSON.stringify(novSpec));
+badUnknown.permissions = ["*"];
+await expectError(sales.token, sales.department, "POST", "reports/preview", {
+  templateId: "", reportId: "", spec: badUnknown, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 422, "REPORT_SPEC_INVALID");
+const badSql = JSON.parse(JSON.stringify(novSpec));
+badSql.filters = [{ field: "orderedAt", operator: "EQ", value: "'; DROP TABLE bridge.reports; --" }];
+await expectError(sales.token, sales.department, "POST", "reports/preview", {
+  templateId: "", reportId: "", spec: badSql, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 422, "REPORT_SPEC_FORBIDDEN");
+
+// 6. Dataset pagination is bounded and drilldown filters the current user's detail rows.
+const page = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${novRun.runId}/dataset?page=1&pageSize=1`)).data;
+assert.equal(page.rows.length, 1);
+assert.ok(page.totalRows >= 1);
+const drill = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/drilldown`, {
+  dimension: "customer", value: "C-102", metric: "", page: 1, pageSize: 100, filters: {},
+})).data;
+assert.ok(drill.rows.length >= 1);
+assert.ok(drill.rows.every(row => row.customer === "C-102"));
+results.pagination = { totalRows: page.totalRows, drillRows: drill.rows.length };
+
+// 7. CSV export re-checks permissions and is downloadable as text/csv; another user cannot export it.
+const exported = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "CSV", note: "smoke" })).data;
+assert.equal(exported.fileStatus, "READY");
+assert.match(exported.downloadUrl, /^\/api\/v1\/report-exports\/.+\/download$/);
+const csvResponse = await fetch(base + exported.downloadUrl, {
+  headers: { Authorization: "Bearer " + sales.token, "X-MoonBridge-Department": sales.department },
+});
+assert.equal(csvResponse.status, 200);
+assert.ok((csvResponse.headers.get("content-type") || "").includes("text/csv"));
+const csvText = await csvResponse.text();
+assert.ok(csvText.includes("报表名称"));
+assert.ok(csvText.includes("订单量"));
+assert.ok(csvText.includes("C-102"));
+assert.ok(csvText.includes("部分成功说明"));
+assert.equal(exported.rowCount, novRun.dataset.totalRows);
+await expectError(admin.token, admin.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "CSV", note: "" }, 403, "REPORT_RUN_FORBIDDEN");
+const xlsxExport = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "XLSX", note: "" })).data;
+const xlsxDownload = await downloadBinary(sales, xlsxExport.downloadUrl);
+assert.equal(xlsxDownload.bytes.subarray(0, 4).toString("ascii"), "PK\u0003\u0004");
+assert.ok(xlsxDownload.contentType.includes("spreadsheetml"));
+const xlsxParts = unzipSync(new Uint8Array(xlsxDownload.bytes));
+for (const part of ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/worksheets/sheet1.xml"]) assert.ok(xlsxParts[part], `missing XLSX part ${part}`);
+assert.ok(strFromU8(xlsxParts["xl/worksheets/sheet1.xml"]).includes("order_count"));
+const pdfExport = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "PDF", note: "" })).data;
+const pdfDownload = await downloadBinary(sales, pdfExport.downloadUrl);
+assert.equal(pdfDownload.bytes.subarray(0, 5).toString("ascii"), "%PDF-");
+assert.ok(pdfDownload.contentType.includes("application/pdf"));
+results.export = { exportId: exported.id, rowCount: exported.rowCount, csvBytes: csvText.length, xlsxBytes: xlsxDownload.bytes.length, pdfBytes: pdfDownload.bytes.length };
+
+const localDbPassword = path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev", "dbpass");
+
+// 8. Personal template create/edit/copy/publish review flow.
+const personal = (await expectOk(sales.token, sales.department, "POST", "report-templates/save", {
+  id: "",
+  templateId: "",
+  name: "我的月度开单分析",
+  description: "按客户和月份查看有效订单量",
+  ownerType: "PERSONAL",
+  spec: novSpec,
+  changeNote: "初始版本",
+})).data;
+assert.equal(personal.ownerType, "PERSONAL");
+assert.equal(personal.version, 1);
+assert.equal(personal.rev, 1);
+const editBody = {
+  id: personal.id,
+  templateId: personal.id,
+  name: "我的月度开单分析（更新）",
+  description: "按客户和月份查看有效订单量与毛利",
+  ownerType: "PERSONAL",
+  spec: novSpec,
+  changeNote: "补充说明",
+};
+await expectError(sales.token, sales.department, "POST", "report-templates/save", editBody, 428, "IF_MATCH_REQUIRED");
+const edited = (await expectOk(sales.token, sales.department, "POST", "report-templates/save", editBody, { "If-Match": `"${personal.rev}"` })).data;
+assert.equal(edited.version, 2);
+const versions = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}/versions`)).data;
+assert.ok(versions.versions.length >= 2);
+
+const systemTemplate = catalog.templates.find(template => template.ownerType === "SYSTEM");
+assert.ok(systemTemplate);
+const isolated = { token: sales.token, department: "finance-only" };
+let isolatedBinding;
+if (fs.existsSync(localDbPassword)) {
+  const { default: pg } = await import("pg");
+  const fixture = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(localDbPassword, "utf8").trim(), ssl: false });
+  await fixture.connect();
+  try {
+    const inserted = await fixture.query("insert into bridge.bindings(subject,department,client,agent,token_hash,person_scopes,client_scopes,agent_scopes,valid_until) select subject,'finance-only',client,agent,token_hash,'{}','{}','{}',now()+interval '1 hour' from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' on conflict(subject,department,client,agent) do update set active=true,valid_until=excluded.valid_until,person_scopes='{}',client_scopes='{}',agent_scopes='{}' returning id", []);
+    isolatedBinding = inserted.rows[0]?.id;
+  } finally { await fixture.end(); }
+}
+const financeCatalog = (await expectOk(isolated.token, isolated.department, "GET", "reports/catalog")).data;
+assert.equal(financeCatalog.templates.some(template => template.id === systemTemplate.id), false, "system template must not leak to an ungranted department");
+if (isolatedBinding && fs.existsSync(localDbPassword)) {
+  const { default: pg } = await import("pg");
+  const fixture = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(localDbPassword, "utf8").trim(), ssl: false });
+  await fixture.connect();
+  try { await fixture.query("delete from bridge.bindings where id=$1", [isolatedBinding]); } finally { await fixture.end(); }
+}
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", {
+  templateId: personal.id, subjectType: "DEPARTMENT", subjectId: "finance-only", department: "finance-only", actions: ["VIEW", "USE"],
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
+const copied = (await expectOk(sales.token, sales.department, "POST", "report-templates/copy", {
+  id: systemTemplate.id, templateId: systemTemplate.id, name: "系统模板副本", description: "",
+})).data;
+assert.equal(copied.ownerType, "PERSONAL");
+assert.equal(copied.sourceTemplateId, systemTemplate.id);
+
+// Generate from a template through the formal run endpoint.
+const templateRunQueued = await expectOk(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: personal.id,
+  reportId: "",
+  spec: null,
+  question: "使用我的模板生成",
+  filters: null,
+  metrics: null,
+  dimensions: null,
+  visualizations: null,
+  dataScope: null,
+  name: "",
+});
+assert.equal(templateRunQueued.status, 202);
+const templateRun = await waitRun(sales, templateRunQueued.data.runId);
+assert.equal(templateRun.state, "COMPLETED", JSON.stringify(templateRun));
+assert.equal(Number(templateRun.result.kpi.order_count.value), 2);
+assertOwnerRows(templateRun, "sales");
+
+// Submit personal template for department publication, then review.
+const submitted = (await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: personal.id, templateId: personal.id, action: "submit", note: "申请部门发布",
+})).data;
+assert.equal(submitted.status, "PENDING_REVIEW");
+await expectError(sales.token, sales.department, "POST", "report-templates/review", {
+  id: personal.id, templateId: personal.id, decision: "approve", note: "self",
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
+const approved = (await expectOk(admin.token, admin.department, "POST", "report-templates/review", {
+  id: personal.id, templateId: personal.id, decision: "approve", note: "同意发布",
+})).data;
+assert.equal(approved.status, "ACTIVE");
+assert.equal(approved.ownerType, "DEPARTMENT");
+assert.equal(approved.reviewedBy, "admin");
+results.templates = { personal: personal.id, version: edited.version, copied: copied.id, departmentApproved: approved.id };
+
+// 9. Saved report save/list/refresh/compare/delete.
+const saved = (await expectOk(sales.token, sales.department, "POST", "reports/save", {
+  id: "",
+  reportId: "",
+  name: "我的月度开单",
+  description: "持续关注自身订单量",
+  businessType: "销售月度分析",
+  templateId: personal.id,
+  templateVersion: approved.version,
+  spec: novSpec,
+  filters: {},
+})).data;
+assert.ok(saved.id && saved.rev === 1);
+const savedList = (await expectOk(sales.token, sales.department, "GET", "reports?page=1&pageSize=12&q=月度")).data;
+assert.ok(savedList.items.some(item => item.id === saved.id));
+const refreshed = await expectOk(sales.token, sales.department, "POST", "reports/refresh", { id: saved.id, reportId: saved.id, filters: {} });
+assert.equal(refreshed.status, 202);
+const refreshedRun = await waitRun(sales, refreshed.data.runId);
+assert.equal(refreshedRun.state, "COMPLETED");
+const compare = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${refreshedRun.runId}/compare?baseRunId=${novRun.runId}`)).data;
+assert.ok(compare.metrics.some(metric => metric.code === "order_count"));
+results.saved = { id: saved.id, refreshedRunId: refreshedRun.runId, compareMetrics: compare.metrics.length };
+
+// 10. Run history, export list, and permission-limited refusal states.
+const runList = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=10&state=COMPLETED")).data;
+assert.ok(runList.items.some(item => item.id === novRun.runId));
+const exportList = (await expectOk(sales.token, sales.department, "GET", "report-exports?page=1&pageSize=20")).data;
+assert.ok(exportList.items.some(item => item.id === exported.id));
+const unavailable = await expectOk(sales.token, sales.department, "POST", "reports/assistant:generate", {
+  question: "生成库存报表，按仓库排名",
+  templateId: "",
+  conversationId: "",
+});
+assert.equal(unavailable.status, 202);
+const unavailableRun = await waitRun(sales, unavailable.data.runId);
+assert.equal(unavailableRun.state, "PERMISSION_DENIED");
+assert.ok(unavailableRun.errorMessage.includes("Agent") || unavailableRun.errorMessage.includes("报表"));
+results.history = { runs: runList.total, exports: exportList.total, unavailableState: unavailableRun.state };
+
+// 11. Admin scheduled / anomaly task API lifecycle, batching and notifications.
+const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "",
+  scheduleId: "",
+  name: "销售月度异常检查",
+  kind: "ANOMALY",
+  templateId: systemTemplate.id,
+  reportId: "",
+  spec: novSpec,
+  recipients: ["sales", "admin"],
+  cadence: "DAILY",
+  hour: 8,
+  dayOfWeek: 1,
+  dayOfMonth: 1,
+  enabled: true,
+  anomaly: { metric: "order_count", comparator: "BELOW", threshold: 5, severity: "warning" },
+})).data;
+assert.ok(schedule.id);
+const secondSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "销售定时月报", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+})).data;
+assert.ok(secondSchedule.id);
+const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
+assert.ok(schedules.items.some(item => item.id === schedule.id));
+assert.ok(schedules.items.some(item => item.id === secondSchedule.id));
+if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !== "1") {
+  const { default: pg } = await import("pg");
+  const db = new pg.Client({
+    host: "127.0.0.1",
+    port: Number(process.env.MB_LOCAL_PG_PORT || 55439),
+    database: "moonbridge_local",
+    user: "mbtest",
+    password: fs.readFileSync(localDbPassword, "utf8").trim(),
+    ssl: false,
+  });
+  await db.connect();
+  try {
+    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id in ($1,$2)", [schedule.id, secondSchedule.id]);
+    let scheduledRun, secondScheduledRun, adminScheduledRun;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const list = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50")).data.items || [];
+      scheduledRun = list.find(item => item.scheduleId === schedule.id);
+      secondScheduledRun = list.find(item => item.scheduleId === secondSchedule.id);
+      const adminRuns = (await expectOk(admin.token, admin.department, "GET", "reports/runs?page=1&pageSize=50")).data.items || [];
+      adminScheduledRun = adminRuns.find(item => item.scheduleId === schedule.id && item.requestedBy === "admin");
+      if (scheduledRun && secondScheduledRun && adminScheduledRun) break;
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    assert.ok(scheduledRun, "worker should trigger the due scheduled report within the maintenance window");
+    assert.ok(secondScheduledRun, "a second schedule due in the same batch must not be skipped");
+    assert.ok(adminScheduledRun, "the second recipient must run under their own binding");
+    assert.equal(scheduledRun.requestedBy, "sales");
+    assert.equal(scheduledRun.trigger, "SCHEDULE");
+    const completed = await waitRun(sales, scheduledRun.runId);
+    assert.equal(completed.state, "COMPLETED", JSON.stringify(completed));
+    assert.equal(Number(completed.result.kpi.order_count.value), 2);
+    assertOwnerRows(completed, "sales");
+    await waitRun(sales, secondScheduledRun.runId);
+    let anomaly;
+    for (let i = 0; i < 20 && !anomaly; i++) {
+      const events = await db.query("select details from bridge.events where action='report.anomaly.detected' and details->>'scheduleId'=$1 order by seq desc limit 1", [schedule.id]);
+      anomaly = events.rows[0]?.details;
+      if (!anomaly) await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    assert.ok(anomaly, "anomaly Agent rule should emit a detected event after the scheduled run completes");
+    assert.equal(anomaly.metric, "order_count");
+    const salesNotifications = (await expectOk(sales.token, sales.department, "GET", "report-notifications?page=1&pageSize=50")).data;
+    const anomalyNotification = salesNotifications.items.find(item => item.runId === scheduledRun.runId && item.kind === "ANOMALY");
+    assert.ok(anomalyNotification, "anomaly must create an in-app notification for the recipient");
+    const secondNotification = salesNotifications.items.find(item => item.runId === secondScheduledRun.runId && item.kind === "SCHEDULE");
+    assert.ok(secondNotification, "scheduled report must create an in-app notification");
+    await expectOk(sales.token, sales.department, "POST", "report-notifications/read", { id: anomalyNotification.id, notificationId: anomalyNotification.id });
+    await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: false });
+    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id=$1", [schedule.id]);
+    let adminFollowup;
+    for (let i = 0; i < 25 && !adminFollowup; i++) {
+      const adminRuns = (await expectOk(admin.token, admin.department, "GET", "reports/runs?page=1&pageSize=50")).data.items || [];
+      adminFollowup = adminRuns.find(item => item.scheduleId === schedule.id && item.requestedBy === "admin" && item.id !== adminScheduledRun.id);
+      if (!adminFollowup) await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    assert.ok(adminFollowup, "unsubscribing one recipient must not block other recipients");
+    const salesFollowup = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50")).data.items.find(item => item.scheduleId === schedule.id && item.id !== scheduledRun.id);
+    assert.equal(salesFollowup, undefined, "unsubscribed recipient must not receive a new scheduled run");
+    await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: true });
+    results.scheduleRun = { runId: scheduledRun.runId, secondRunId: secondScheduledRun.runId, requestedBy: scheduledRun.requestedBy, anomalySeverity: anomaly.severity, notificationId: anomalyNotification.id, adminFollowupRunId: adminFollowup.id };
+  } finally {
+    await db.end();
+  }
+}
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id });
+results.schedules = { created: schedule.id, second: secondSchedule.id };
+
+// 12. Database pagination beyond 500 rows and physical retention cleanup.
+if (fs.existsSync(localDbPassword)) {
+  const { default: pg } = await import("pg");
+  const db = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(localDbPassword, "utf8").trim(), ssl: false });
+  await db.connect();
+  try {
+    const inserted = await db.query("insert into bridge.report_runs(requested_by,binding,department,resolved_spec,state) select 'sales',(select id from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' limit 1),'sales-east','{}','COMPLETED' from generate_series(1,505) returning id");
+    const pageTwo = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=2&pageSize=50")).data;
+    assert.equal(pageTwo.items.length, 50);
+    assert.ok(pageTwo.total >= 505);
+    await db.query("delete from bridge.report_runs where id=any($1::uuid[])", [inserted.rows.map(row => row.id)]);
+    await db.query("update bridge.report_datasets set expires_at=now()-interval '1 hour' where run_id=$1", [novRun.runId]);
+    await db.query("update bridge.report_exports set expires_at=now()-interval '1 hour' where id=$1", [exported.id]);
+    let cleaned = false;
+    for (let i = 0; i < 25; i++) {
+      const remaining = await db.query("select (select count(*) from bridge.report_datasets where run_id=$1) as datasets,(select content from bridge.report_exports where id=$2) as content", [novRun.runId, exported.id]);
+      if (Number(remaining.rows[0].datasets) === 0 && remaining.rows[0].content === "") { cleaned = true; break; }
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    assert.ok(cleaned, "expired dataset and export payload must be physically removed");
+    results.retention = { datasetDeleted: true, exportCleared: true };
+  } finally { await db.end(); }
+}
+
+// 13. Delete saved report.
+// 12. Delete saved report.
+const deleted = (await expectOk(sales.token, sales.department, "POST", "reports/delete", { id: saved.id, reportId: saved.id })).data;
+assert.equal(deleted.deleted, true);
+
+console.log(JSON.stringify({ ok: true, results }, null, 2));
