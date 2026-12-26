@@ -500,3 +500,28 @@ test "report anomaly comparisons use only the recipient's own baseline" {
   assert_false(report_anomaly_triggered("CHANGE_PCT_BELOW", 50.0, -10.0, 0.0))
   assert_false(report_anomaly_triggered("UNKNOWN", 6.0, 5.0, 1.0))
 }
+
+///|
+test "report schedule template gate stops inactive and missing templates" {
+  assert_eq(report_schedule_template_skip_reason({ "status": "ACTIVE" }), "")
+  assert_eq(report_schedule_template_skip_reason({ "status": "DISABLED" }), "TEMPLATE_INACTIVE")
+  assert_eq(report_schedule_template_skip_reason({ "status": "ARCHIVED" }), "TEMPLATE_INACTIVE")
+  assert_eq(report_schedule_template_skip_reason({ "status": "PENDING_REVIEW" }), "TEMPLATE_INACTIVE")
+  assert_eq(report_schedule_template_skip_reason(@json.null), "TEMPLATE_MISSING")
+  assert_eq(
+    report_test_error_code(() => report_require_active_template({ "status": "ACTIVE" })),
+    "OK",
+  )
+  assert_eq(
+    report_test_error_code(() => report_require_active_template({ "status": "DISABLED" })),
+    "REPORT_TEMPLATE_INACTIVE",
+  )
+  assert_eq(
+    report_test_error_code(() => report_require_active_template({ "status": "ARCHIVED" })),
+    "REPORT_TEMPLATE_INACTIVE",
+  )
+  assert_eq(
+    report_error_message_for("REPORT_TEMPLATE_INACTIVE"),
+    "该报表模板已停用或归档，无法继续生成。",
+  )
+}

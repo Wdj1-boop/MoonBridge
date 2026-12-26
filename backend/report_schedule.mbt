@@ -48,6 +48,20 @@ fn report_schedule_can_manage(a : Json) -> Bool {
 }
 
 ///|
+/// A schedule bound to a template must stop generating once the template is no
+/// longer ACTIVE (and fail closed if the referenced template row is missing),
+/// even when every recipient still holds the Agent and data permissions.
+fn report_schedule_template_skip_reason(template : Json) -> String {
+  if template == @json.null {
+    "TEMPLATE_MISSING"
+  } else if s(template, "status") != "ACTIVE" {
+    "TEMPLATE_INACTIVE"
+  } else {
+    ""
+  }
+}
+
+///|
 fn report_validate_anomaly(input : Json) -> Json raise {
   if input == @json.null || !(input is Object(_)) || obj(input).is_empty() {
     return @json.null
@@ -256,15 +270,24 @@ fn report_scheduler_tick() -> Unit raise {
     let templateId = s(schedule, "template_id")
     let mut templateName = ""
     let mut templateVersion = 0
+    let mut templateSkip = ""
     if !templateId.is_empty() {
       let template = db(
         "select to_jsonb(t) from bridge.report_templates t where t.id=($1::jsonb->>'id')::uuid",
         args={ "id": templateId },
       )
-      if template != @json.null {
+      templateSkip = report_schedule_template_skip_reason(template)
+      if templateSkip.is_empty() {
         templateName = s(template, "name")
         templateVersion = n(template, "version")
       }
+    }
+    if !templateSkip.is_empty() {
+      event("worker", scheduleId, "report.schedule.skipped", details={
+        "reason": templateSkip,
+        "templateId": templateId,
+      })
+      continue
     }
     for recipient in recipients {
       let bound = try {

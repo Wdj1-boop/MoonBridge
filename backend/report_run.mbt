@@ -222,6 +222,14 @@ fn report_terminal_run(
 }
 
 ///|
+/// Enforce the template lifecycle gate at the single run-creation boundary so
+/// no caller (including scheduled jobs and future paths) can generate a run
+/// from a pending, disabled or archived template.
+fn report_require_active_template(template : Json) -> Unit raise {
+  check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+}
+
+///|
 fn report_queue_run(
   a : Json,
   spec : Json,
@@ -235,6 +243,7 @@ fn report_queue_run(
 ) -> Json raise {
   if !template_id.is_empty() {
     check(valid_uuid(template_id), 404, "REPORT_TEMPLATE_NOT_FOUND")
+    report_require_active_template(report_template_view_row(template_id))
   }
   if !report_id.is_empty() {
     check(valid_uuid(report_id), 404, "REPORT_NOT_FOUND")
@@ -321,6 +330,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_SCOPE_MISMATCH" => "来源数据未通过部门隔离校验，已停止展示。"
     "REPORT_SOURCE_UNAVAILABLE" => "来源 Agent 暂时无法返回数据，请稍后重试。"
     "REPORT_SCHEDULE_DENIED" => "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力。"
+    "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
     _ => "报表生成未成功，请稍后重试或联系部门负责人。"
   }
