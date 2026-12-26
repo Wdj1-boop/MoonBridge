@@ -54,6 +54,10 @@ Employees can ask for monthly order trends and customer rankings. The default mo
 
 The template library provides both **AI generation** and **manual design**. Conversational creation reuses the same planner and includes progress, cancellation, failure recovery, draft revisions, real-data previews, regeneration, edit-then-apply, and direct apply. Model failures explicitly fall back to controlled rule-based drafts without discarding the previous draft.
 
+Detail columns are selected, deduplicated, and completed from authorized Agent fields, while actual values still come from source interfaces. Missing specialized fields fall back to the closest authorized basic fields with an explicit notice; material or other business data is never fabricated. Missing core metrics, dimensions, or permissions remains a hard rejection.
+
+Natural-language instructions control the complete `ReportSpec`: add, remove, or replace metrics, adjust dimensions and filters, and update KPI, line, area, bar, pie, and table views consistently. Templates can also append multiple views with different metrics and dimensions, plus YOY and MOM comparison cards, instead of being limited to their initial layout.
+
 - Personal, department, and system templates with version history.
 - Real CSV, XLSX OpenXML, and Chinese PDF downloads with permission rechecks.
 - Scheduled and anomaly tasks run under each recipient's current Binding, with in-app notifications, read state, and unsubscribe.

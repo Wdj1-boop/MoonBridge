@@ -172,6 +172,10 @@ try {
   await page.locator(".template-conversation").waitFor();
   await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板，统计订单量、订单金额和已入账毛利，按月展示趋势，按客户排名，并保留订单明细");
   await page.route("**/api/v1/reports/assistant:generate", async route => {
+    const payload = JSON.parse(route.request().postData() || "{}");
+    assert.ok(!payload.question.includes("purchase_count"), "capability hints must not leak into the user's planning question");
+    assert.ok(!payload.question.includes("agent-executor\n指标"), "the planner question must not contain the capability catalog");
+    assert.ok(!payload.question.includes("supplierId(供应商)"), "filter metadata must not be parsed as user intent");
     await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟模型不可用" }) });
   });
   await page.getByRole("button", { name: "生成模板", exact: true }).click();
@@ -179,10 +183,59 @@ try {
   assert.ok((await page.locator(".template-draft-panel").innerText()).includes("草案 v1"));
   await page.getByText("本草案由本地规则生成", { exact: false }).waitFor();
   await page.unroute("**/api/v1/reports/assistant:generate");
+  await page.route("**/api/v1/reports/assistant:generate", async route => {
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟模型不可用" }) });
+  });
   await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("增加出货单量，其他配置保持不变");
   await page.getByRole("button", { name: "生成新版本", exact: true }).click();
   await page.locator(".template-draft-panel").filter({ hasText: "草案 v2" }).waitFor({ timeout: 45000 });
   assert.ok((await page.locator(".template-draft-panel").innerText()).includes("出货单量"));
+  await page.unroute("**/api/v1/reports/assistant:generate");
+
+  await page.route("**/api/v1/reports/assistant:generate", async route => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ runId: crypto.randomUUID(), state: "PERMISSION_DENIED", errorCode: "REPORT_DIMENSION_UNAVAILABLE", message: "缺少物料基础信息能力", resolvedSpec: {} }) });
+  });
+  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("明细表中的字段缺少物料的基础信息");
+  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+  await page.locator(".template-draft-panel").filter({ hasText: "草案 v3" }).waitFor({ timeout: 45000 });
+  const detailChat = await page.locator(".template-chat-panel").innerText();
+  assert.ok(detailChat.includes("未提供完全匹配的专用字段"), "missing specialized fields should use authorized substitutes instead of failing");
+  assert.ok(!detailChat.includes("缺少物料基础信息能力"), "the recovered draft must not retain the previous capability error");
+  const detailHeaders = await page.locator(".template-draft-panel .report-detail thead").innerText();
+  assert.ok(detailHeaders.includes("订单编号") && detailHeaders.includes("客户编号") && detailHeaders.includes("开单时间"), "AI detail completion should populate readable authorized columns");
+  await page.screenshot({ path: screenshotDir + "/report-template-detail-fields.png", fullPage: false });
+  await page.unroute("**/api/v1/reports/assistant:generate");
+
+  const controlledRegeneration = async (instruction, revision) => {
+    await page.route("**/api/v1/reports/assistant:generate", async route => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ runId: crypto.randomUUID(), state: "PERMISSION_DENIED", errorCode: "REPORT_METRIC_UNAVAILABLE", message: "模拟能力不匹配", resolvedSpec: {} }) });
+    });
+    await page.getByRole("textbox", { name: "修改意见", exact: true }).fill(instruction);
+    await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+    await page.locator(".template-draft-panel").filter({ hasText: `草案 v${revision}` }).waitFor({ timeout: 45000 });
+    await page.unroute("**/api/v1/reports/assistant:generate");
+  };
+  await controlledRegeneration("把订单量改成出货单量，把趋势折线图改成面积图，把排名柱状图改成饼图", 4);
+  let controlledText = await page.locator(".template-draft-panel").innerText();
+  assert.ok(controlledText.includes("出货单量") && controlledText.includes("面积趋势图") && controlledText.includes("占比饼图"), "AI should replace metrics and chart types together");
+  assert.ok(!controlledText.includes("趋势折线图") && !controlledText.includes("排名柱状图"), "replaced chart types must not remain in the preview");
+  await controlledRegeneration("删除出货单量，只保留订单金额和已入账毛利的KPI和明细表", 5);
+  controlledText = await page.locator(".template-draft-panel").innerText();
+  assert.ok(controlledText.includes("订单金额") && controlledText.includes("已入账毛利") && !controlledText.includes("出货单量"), "AI should remove metrics while retaining selected content");
+  assert.ok(!controlledText.includes("面积趋势图") && !controlledText.includes("占比饼图"), "AI should remove charts excluded by the instruction");
+  await controlledRegeneration("增加一个按业务员统计订单量的柱状图", 6);
+  controlledText = await page.locator(".template-draft-panel").innerText();
+  assert.ok(controlledText.includes("订单量") && controlledText.includes("排名柱状图") && controlledText.includes("业务员"), "AI should add a metric chart with an authorized dimension");
+  await page.screenshot({ path: screenshotDir + "/report-template-ai-full-control.png", fullPage: false });
+  await controlledRegeneration("增加订单金额的面积趋势图、出货单量的占比饼图和订单量同比、环比", 7);
+  controlledText = await page.locator(".template-draft-panel").innerText();
+  assert.ok(controlledText.includes("面积趋势图") && controlledText.includes("占比饼图"), "AI should append additional views instead of only editing existing ones");
+  assert.ok(controlledText.includes("同比") && controlledText.includes("环比"), "AI should add YOY and MOM comparison views");
+  const areaCard = await page.locator(".template-draft-panel .report-chart-card").filter({ hasText: "面积趋势图" }).innerText();
+  const pieCard = await page.locator(".template-draft-panel .report-chart-card").filter({ hasText: "占比饼图" }).innerText();
+  assert.ok(areaCard.includes("订单金额"), "the additional area view must use order_amount");
+  assert.ok(pieCard.includes("出货单量"), "the additional pie view must use shipment_count");
+  await page.screenshot({ path: screenshotDir + "/report-template-ai-multi-view.png", fullPage: false });
 
   await page.route("**/api/v1/reports/assistant:generate", async route => {
     await new Promise(resolve => setTimeout(resolve, 1200));
@@ -225,8 +278,12 @@ try {
   await page.getByRole("tab", { name: /模板管理/ }).click();
   await page.getByRole("button", { name: "AI 生成", exact: true }).click();
   await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板，统计订单量，按月展示趋势");
+  await page.route("**/api/v1/reports/assistant:generate", async route => {
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟模型不可用" }) });
+  });
   await page.getByRole("button", { name: "生成模板", exact: true }).click();
   await page.locator(".template-draft-ready").waitFor({ timeout: 45000 });
+  await page.unroute("**/api/v1/reports/assistant:generate");
   assert.equal(await page.getByRole("tab", { name: /模板预览/ }).getAttribute("aria-selected"), "true");
   await page.screenshot({ path: screenshotDir + "/report-template-conversation-mobile.png", fullPage: false });
   await page.getByRole("button", { name: "取消/返回", exact: true }).click();

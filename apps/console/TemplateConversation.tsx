@@ -32,6 +32,7 @@ export type TemplateDraft = {
   previewRun: ReportRun;
   plannerMode?: string;
   degraded?: boolean;
+  notice?: string;
 };
 
 const generating = (phase: TemplateDraftPhase) => phase === "PLANNING" || phase === "RUNNING";
@@ -106,7 +107,7 @@ export function TemplateConversation({
         </div>
         {busy && <GenerationSteps phase={phase} />}
         {error && <p className="template-conversation-error" role="alert">{error}</p>}
-        {draft?.degraded && <PanelWarning message="当前模型服务不可用，本草案由本地规则生成。你可以继续编辑，或稍后重新生成。" />}
+        {draft?.notice ? <PanelWarning message={draft.notice} /> : draft?.degraded && <PanelWarning message="当前模型服务不可用，本草案由本地规则生成。你可以继续编辑，或稍后重新生成。" />}
         <div className="template-chat-composer">
           {!draft && !busy && <div className="template-prompt-suggestions">
             <button type="button" onClick={() => onInput("创建销售月度分析模板，统计订单量、订单金额和已入账毛利，按月展示趋势，按客户排名，并保留订单明细")}>销售月度分析</button>

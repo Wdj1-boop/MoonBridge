@@ -27,6 +27,9 @@ export type ReportBucket = {
   required?: boolean;
   defaultValue?: unknown;
   agentId?: string;
+  ownerField?: string;
+  departmentField?: string;
+  fields?: string[];
 };
 
 export type ReportAgent = {

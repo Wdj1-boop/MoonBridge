@@ -48,6 +48,7 @@ import { ReportTemplateList } from "./ReportTemplateList";
 import { ReportHistory } from "./ReportHistory";
 import { VisualReportTemplateEditor, type VisualTemplateEditorValue } from "./VisualReportTemplateEditor";
 import { TemplateConversation, type TemplateDraft, type TemplateDraftMessage, type TemplateDraftPhase } from "./TemplateConversation";
+import { fieldsForAgent, reconcileTemplateSpec, safeDetailField } from "./templateSpecAI";
 import "./report.css";
 
 type Api = <T = any>(path: string, body?: unknown, rev?: number, signal?: AbortSignal) => Promise<T>;
@@ -97,12 +98,85 @@ const draftRegenerateQuestion = (draft: TemplateDraft, instruction: string) => {
   const spec = draft.spec;
   const visualizations = spec.visualizations.map(item => `${item.type}${item.x ? `(${item.x})` : ""}`).join("、");
   const filters = spec.filters.map(item => `${item.field} ${item.operator} ${Array.isArray(item.value) ? item.value.join("~") : item.value}`).join("；") || "无";
+  const comparisons = (spec.comparisons || []).map(item => `${item.metric}:${item.type}`).join("、") || "无";
   return [
     "请基于当前模板草案生成一个完整的新版本，保留未要求修改的配置。",
     `原始需求：${draft.sourcePrompt}`,
-    `当前草案：名称=${spec.name}；指标=${spec.metrics.map(item => item.code).join("、")}；维度=${spec.dimensions.join("、") || "无"}；图表=${visualizations}；筛选=${filters}；数据范围=${spec.dataScope.type}`,
+    `当前草案：名称=${spec.name}；指标=${spec.metrics.map(item => item.code).join("、")}；维度=${spec.dimensions.join("、") || "无"}；图表=${visualizations}；对比=${comparisons}；筛选=${filters}；数据范围=${spec.dataScope.type}`,
     `修改要求：${instruction}`,
-  ].join("\n").slice(0, 2900);
+  ].join("\n").slice(0, 1800);
+};
+
+const detailFieldRequest = (instruction: string) => /明细|字段|列|基础信息/.test(instruction) && /缺少|不足|补充|添加|增加|完善|自动|填充|需要/.test(instruction);
+
+const detailFieldScore = (field: string, instruction: string) => {
+  const text = field.toLowerCase();
+  const rules: [RegExp, RegExp][] = [
+    [/物料|商品|产品|存货|sku/i, /material|item|product|sku|goods/i],
+    [/编码|编号|单号/i, /id|code|no|number/i],
+    [/名称/i, /name|label|title/i],
+    [/规格|型号/i, /spec|model|type/i],
+    [/单位/i, /unit|uom/i],
+    [/客户/i, /customer/i],
+    [/供应商/i, /supplier/i],
+    [/仓库|库存/i, /warehouse|stock|inventory/i],
+    [/数量/i, /qty|quantity|count/i],
+    [/金额|价格|单价/i, /amount|price|revenue|value/i],
+    [/时间|日期/i, /at$|date|time/i],
+    [/状态/i, /state|status/i],
+    [/业务员|人员|员工/i, /owner|employee|salesperson|salesrep/i],
+  ];
+  let score = 0;
+  for (const [requested, candidate] of rules) if (requested.test(instruction) && candidate.test(text)) score += 10;
+  if (/id|code|name|no$/i.test(text)) score += 1;
+  return score;
+};
+
+const completeDetailColumns = (spec: ReportSpec, catalog: ReportCatalog | undefined, instruction: string) => {
+  const boundAgents = (catalog?.agents || []).filter(agent => spec.agentBindings.some(binding => binding.agentId === agent.agentId));
+  const allowed = [...new Set(boundAgents.flatMap(fieldsForAgent))].filter(safeDetailField);
+  const selected = new Set([...spec.metrics.map(item => item.code), ...spec.dimensions]);
+  const ranked = allowed.map((field, index) => ({ field, index, score: detailFieldScore(field, instruction) })).sort((left, right) => right.score - left.score || left.index - right.index);
+  let hasTable = false;
+  const visualizations = spec.visualizations.map(visualization => {
+    if (visualization.type !== "TABLE") return visualization;
+    hasTable = true;
+    const used = new Set<string>();
+    const columns = (visualization.columns || []).filter(column => {
+      if (used.has(column) || (!selected.has(column) && !allowed.includes(column))) return false;
+      used.add(column);
+      return true;
+    });
+    for (const item of ranked) {
+      if (columns.length >= 12) break;
+      if (!used.has(item.field)) {
+        used.add(item.field);
+        columns.push(item.field);
+      }
+    }
+    return { ...visualization, columns };
+  });
+  if (!hasTable && ranked.length) {
+    const used = new Set<string>();
+    const columns = [...selected, ...ranked.map(item => item.field)].filter(column => {
+      if (used.has(column)) return false;
+      used.add(column);
+      return true;
+    }).slice(0, 12);
+    visualizations.push({ type: "TABLE", columns });
+    hasTable = true;
+  }
+  const changed = JSON.stringify(visualizations) !== JSON.stringify(spec.visualizations);
+  const specializedMatch = [
+    [/物料|商品|产品|存货|sku/i, /material|item|product|sku|goods/i],
+    [/仓库|库存/i, /warehouse|stock|inventory/i],
+    [/供应商/i, /supplier/i],
+    [/客户/i, /customer/i],
+    [/规格|型号/i, /spec|model|type/i],
+    [/单位/i, /unit|uom/i],
+  ].every(([requested, candidate]) => !requested.test(instruction) || allowed.some(field => candidate.test(field.toLowerCase())));
+  const exactMatch = specializedMatch && ranked.some(item => item.score >= 10);
+  return { spec: { ...spec, visualizations }, changed, canProvide: hasTable && allowed.length > 0, exactMatch };
 };
 
 const saveTextFile = (text: string | Blob, filename: string) => {
@@ -523,14 +597,57 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
         queued = { ...fallback, plannerMode: "rules", degraded: true, degradationReason: "REPORT_MODEL_UNAVAILABLE" };
       }
       if (draftSequenceRef.current !== token) return;
-      draftRequestRef.current = { token, controller, runId: queued.runId };
-      let current = queued;
-      if (!terminalStates.includes(current.state)) setDraftPhase("RUNNING");
-      const deadline = Date.now() + 65000;
-      while (!terminalStates.includes(current.state) && Date.now() < deadline && draftSequenceRef.current === token) {
-        await wait(650);
-        if (draftSequenceRef.current !== token) return;
-        current = await api<ReportRun>(`reports/runs/${current.runId}`, undefined, undefined, controller.signal);
+      const pollRun = async (initial: ReportRun) => {
+        draftRequestRef.current = { token, controller, runId: initial.runId };
+        let current = initial;
+        if (!terminalStates.includes(current.state)) setDraftPhase("RUNNING");
+        const deadline = Date.now() + 65000;
+        while (!terminalStates.includes(current.state) && Date.now() < deadline && draftSequenceRef.current === token) {
+          await wait(650);
+          if (draftSequenceRef.current !== token) return current;
+          current = await api<ReportRun>(`reports/runs/${current.runId}`, undefined, undefined, controller.signal);
+        }
+        return current;
+      };
+      let current = await pollRun(queued);
+      let nextSpec = current.resolvedSpec || current.spec;
+      let draftNotice = "";
+      const previewControlledSpec = async (controlledSpec: ReportSpec) => {
+        const recovering = !["COMPLETED", "PARTIAL"].includes(current.state);
+        const completedQueued = await api<ReportRun>("reports/preview", {
+          templateId: "",
+          reportId: "",
+          spec: sanitizeReportSpec(controlledSpec),
+          question: `AI 调整模板：${instruction}`,
+          filters: {},
+          metrics: [],
+          dimensions: [],
+          visualizations: [],
+          dataScope: controlledSpec.dataScope,
+          name: controlledSpec.name,
+        }, undefined, controller.signal);
+        current = await pollRun(completedQueued);
+        nextSpec = current.resolvedSpec || controlledSpec;
+        queued = { ...completedQueued, plannerMode: "controlled", degraded: queued.degraded || recovering };
+        if (recovering && !draftNotice) draftNotice = "模型未能直接完成本次调整，已按当前授权能力自动完成可执行配置。";
+      };
+      const controlSource = nextSpec?.metrics?.length ? nextSpec : baseDraft?.spec;
+      if (controlSource) {
+        const reconciliation = reconcileTemplateSpec(controlSource, catalog, instruction);
+        if (reconciliation.changed && reconciliation.canProvide) await previewControlledSpec(reconciliation.spec);
+        if (reconciliation.notices.length) draftNotice = reconciliation.notices.join("；");
+      }
+      if (detailFieldRequest(instruction)) {
+        const successful = ["COMPLETED", "PARTIAL"].includes(current.state) && nextSpec?.metrics?.length && nextSpec.agentBindings?.length;
+        const recoverable = successful || (!!baseDraft && ["PERMISSION_DENIED", "FAILED", "NEEDS_INPUT"].includes(current.state));
+        const sourceSpec = successful ? nextSpec : baseDraft?.spec;
+        if (recoverable && sourceSpec) {
+          const completion = completeDetailColumns(sourceSpec, catalog, instruction);
+          if (completion.canProvide && (completion.changed || !successful)) {
+            await previewControlledSpec(completion.spec);
+          }
+          if (completion.canProvide && !completion.exactMatch) draftNotice = "当前接口未提供完全匹配的专用字段，已自动使用权限内最接近的基础字段补齐明细，未虚构业务数据。";
+        }
       }
       if (draftSequenceRef.current !== token) return;
       if (!terminalStates.includes(current.state)) {
@@ -538,29 +655,30 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
         setDraftError("本次生成时间较长，请稍后重试；当前草案未受影响。");
         return;
       }
-      const nextSpec = current.resolvedSpec || current.spec;
-      if (["COMPLETED", "PARTIAL"].includes(current.state) && nextSpec?.metrics?.length && nextSpec.agentBindings?.length) {
+      const completedSpec = nextSpec;
+      if (["COMPLETED", "PARTIAL"].includes(current.state) && completedSpec?.metrics?.length && completedSpec.agentBindings?.length) {
         const nextDraft: TemplateDraft = {
           runId: current.runId,
           revision,
           sourcePrompt,
           instruction,
-          spec: nextSpec,
+          spec: completedSpec,
           previewRun: current,
           plannerMode: queued.plannerMode,
           degraded: queued.degraded,
+          notice: draftNotice || undefined,
         };
         setDraft(nextDraft);
         setTemplateEditor(editor => editor ? {
           ...editor,
-          name: nextSpec.name,
-          description: nextSpec.description,
-          spec: nextSpec,
-          specText: JSON.stringify(nextSpec, null, 2),
+          name: completedSpec.name,
+          description: completedSpec.description,
+          spec: completedSpec,
+          specText: JSON.stringify(completedSpec, null, 2),
           previewRun: current,
         } : editor);
         setDraftPhase("READY");
-        setDraftMessages(messages => [...messages, templateMessage("agent", `草案 v${revision} 已生成，包含 ${nextSpec.metrics.length} 项指标、${nextSpec.dimensions.length} 个维度和 ${nextSpec.visualizations.length} 个可视化区域。你可以直接应用、继续编辑或重新生成。`)]);
+        setDraftMessages(messages => [...messages, templateMessage("agent", `草案 v${revision} 已生成，包含 ${completedSpec.metrics.length} 项指标、${completedSpec.dimensions.length} 个维度和 ${completedSpec.visualizations.length} 个可视化区域。${detailFieldRequest(instruction) ? "明细字段已自动选择、去重并补齐。" : ""}${draftNotice ? "存在字段替代说明，请查看提示。" : "你可以直接应用、继续编辑或重新生成。"}`)]);
         setDraftInput("");
       } else {
         const nextPhase: TemplateDraftPhase = current.state === "NEEDS_INPUT" ? "NEEDS_INPUT" : current.state === "PERMISSION_DENIED" ? "PERMISSION_DENIED" : current.state === "CANCELLED" ? "CANCELLED" : "FAILED";
