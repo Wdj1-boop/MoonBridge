@@ -1996,6 +1996,23 @@ test "report schedule validates anomaly metric and duplicate recipients" {
 }
 
 ///|
+test "report schedule rejects recipients without active bindings" {
+  assert_eq(report_schedule_missing_recipients([], []), [])
+  assert_eq(
+    report_schedule_missing_recipients(["sales", "admin"], ["admin", "sales"]),
+    [],
+  )
+  assert_eq(
+    report_schedule_missing_recipients(
+      ["sales", "ghost", "admin", "phantom"],
+      ["admin", "sales"],
+    ),
+    ["ghost", "phantom"],
+  )
+  assert_eq(report_schedule_missing_recipients(["ghost"], []), ["ghost"])
+}
+
+///|
 test "report interface fetch cache keys are isolated per agent" {
   let shared = report_interface_cache_key(
     "demo.sales.orders",

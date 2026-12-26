@@ -524,6 +524,13 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
   id: "", scheduleId: "", name: "重复接收人任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
   recipients: ["sales", "sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 }, 422, "REPORT_SPEC_INVALID");
+// Explicitly supplied recipients must resolve to active console bindings in
+// the schedule department; unknown names fail at save time instead of being
+// silently skipped on every trigger.
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "不存在的接收人任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["missing-recipient"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+}, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID");
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",
@@ -581,6 +588,10 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
   templateId: adminPersonal.id,
   reportId: "",
 }, 422, "REPORT_TEMPLATE_MISMATCH", { "If-Match": `"${updatedSchedule.rev}"` });
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  ...scheduleUpdateBody,
+  recipients: ["missing-recipient"],
+}, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID", { "If-Match": `"${updatedSchedule.rev}"` });
 // Partial schedule updates preserve omitted options instead of resetting
 // creation defaults: explicit false disables, then an omitted field keeps it.
 const disabledSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {

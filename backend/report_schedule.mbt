@@ -135,6 +135,47 @@ fn report_schedule_recipients_unique(recipients : Array[String]) -> Bool {
 }
 
 ///|
+/// Returns the recipients that have no active console binding in the schedule
+/// department, preserving request order. Save-time validation rejects typos or
+/// users outside the department instead of silently skipping them at tick time.
+fn report_schedule_missing_recipients(
+  recipients : Array[String],
+  bound : Array[String],
+) -> Array[String] {
+  let known : Map[String, Bool] = Map([])
+  for subject in bound {
+    known[subject] = true
+  }
+  let missing : Array[String] = []
+  for recipient in recipients {
+    if !known.contains(recipient) {
+      missing.push(recipient)
+    }
+  }
+  missing
+}
+
+///|
+/// Active console bindings in the schedule department for the requested
+/// recipient subjects. Mirrors the resolution used by the scheduler tick.
+fn report_schedule_active_recipient_subjects(
+  department : String,
+  recipients : Array[String],
+) -> Array[String] raise {
+  if recipients.is_empty() {
+    return []
+  }
+  let row = db(
+    "select jsonb_build_object('subjects', coalesce(jsonb_agg(distinct b.subject),'[]'::jsonb)) from bridge.bindings b where b.department=$1::jsonb->>'department' and b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() and b.subject in (select jsonb_array_elements_text($1::jsonb->'recipients'))",
+    args={
+      "department": department,
+      "recipients": Json::array(recipients.map(x => Json::string(x))),
+    },
+  )
+  strings(get(row, "subjects"))
+}
+
+///|
 /// An anomaly rule must reference a metric declared by the schedule spec;
 /// otherwise the rule would silently never evaluate after the run completes.
 fn report_anomaly_metric_in_spec(anomaly : Json, spec : Json) -> Bool {
@@ -427,6 +468,20 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   for recipient in recipients {
     check(!recipient.is_empty() && recipient.length() <= 120 &&
       control_free(recipient), 422, "REPORT_SPEC_INVALID")
+  }
+  // Explicitly supplied recipients must resolve to active console bindings in
+  // this department now; partial updates that omit recipients keep the stored
+  // list so a departed recipient never blocks renaming or disabling a schedule.
+  if report_schedule_request_has(b, "recipients") && !recipients.is_empty() {
+    let bound = report_schedule_active_recipient_subjects(
+      s(a, "department"),
+      recipients,
+    )
+    check(
+      report_schedule_missing_recipients(recipients, bound).is_empty(),
+      422,
+      "REPORT_SCHEDULE_RECIPIENT_INVALID",
+    )
   }
   let reportId = report_schedule_effective_report_id(
     s(b, "reportId"),

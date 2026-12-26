@@ -1348,7 +1348,7 @@ paths:
           description: 返回分页任务列表
   /api/v1/report-schedules/save:
     post:
-      summary: 创建或修改定时和异常报表任务；修改需携带与当前 rev 一致的 If-Match，省略的配置项继承已有值
+      summary: 创建或修改定时和异常报表任务；修改需携带与当前 rev 一致的 If-Match，省略的配置项继承已有值；显式传入的接收人须为当前部门有效控制台账号
       x-idempotent: true
       parameters:
         - $ref: "#/components/parameters/idempotency"
@@ -1358,6 +1358,8 @@ paths:
         "403":
           $ref: "#/components/responses/Error"
         "412":
+          $ref: "#/components/responses/Error"
+        "422":
           $ref: "#/components/responses/Error"
         "428":
           $ref: "#/components/responses/Error"
