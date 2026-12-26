@@ -322,7 +322,7 @@ const exportHeaderNumber = (headers: Headers, name: string, fallback = 0) => {
 async function readCsvResponseBody(response: Response): Promise<string> {
   if (!response.body) return response.text();
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const chunks: string[] = [];
   for (;;) {
     const { done, value } = await reader.read();
