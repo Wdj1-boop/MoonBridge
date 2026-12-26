@@ -1013,9 +1013,163 @@ async fn report_execute_context(
   }
 }
 ///|
+/// Parse the leading `YYYY` or `YYYY-MM` period from a time dimension label.
+/// Non-calendar or unsupported labels return `None` so comparisons fail closed
+/// instead of silently choosing an unrelated row.
+fn report_period_parse(label : String, granularity : String) -> (Int32, Int32)? {
+  let length = label.length()
+  if length < 4 {
+    return None
+  }
+  for i in 0..<4 {
+    let code = label[i]
+    if code < '0' || code > '9' {
+      return None
+    }
+  }
+  let year = @string.parse_int(label[0:4].to_owned()) catch { _ => -1 }
+  if year < 0 {
+    return None
+  }
+  if granularity == "YEAR" {
+    return Some((year, 0))
+  }
+  if granularity != "MONTH" || length < 7 || label[4] != '-' ||
+    label[5] < '0' || label[5] > '9' || label[6] < '0' || label[6] > '9' {
+    return None
+  }
+  let month = @string.parse_int(label[5:7].to_owned()) catch { _ => -1 }
+  if month < 1 || month > 12 {
+    return None
+  }
+  Some((year, month))
+}
+
+///|
+fn report_period_pad(value : Int32, width : Int32) -> String {
+  let text = value.to_string()
+  let padding = width - text.length()
+  if padding <= 0 {
+    return text
+  }
+  let builder = StringBuilder()
+  for _ in 0..<padding {
+    builder.write_string("0")
+  }
+  builder.write_string(text)
+  builder.to_string()
+}
+
+///|
+fn report_period_key(year : Int32, month : Int32, granularity : String) -> String {
+  if granularity == "MONTH" {
+    report_period_pad(year, 4) + "-" + report_period_pad(month, 2)
+  } else {
+    report_period_pad(year, 4)
+  }
+}
+
+///|
+/// Calendar-adjacent base period: MOM is the exact previous month (wrapping
+/// January to December of the previous year), YOY is the same month one year
+/// earlier, and YEAR dimensions only support YOY. A missing calendar period
+/// is never guessed from an arbitrary preceding row.
+fn report_comparison_base_key(
+  currentKey : String,
+  kind : String,
+  granularity : String,
+) -> String? {
+  match report_period_parse(currentKey, granularity) {
+    None => None
+    Some((year, month)) => {
+      if granularity == "MONTH" {
+        if kind == "YOY" {
+          return Some(report_period_key(year - 1, month, granularity))
+        }
+        if kind == "MOM" {
+          if month == 1 {
+            return Some(report_period_key(year - 1, 12, granularity))
+          }
+          return Some(report_period_key(year, month - 1, granularity))
+        }
+        return None
+      }
+      if granularity == "YEAR" && kind == "YOY" {
+        return Some(report_period_key(year - 1, 0, granularity))
+      }
+      None
+    }
+  }
+}
+
+///|
+fn report_comparison_aggregation(context : Json, metric : String) -> String {
+  for item in arr(get(context, "metrics")) {
+    if s(item, "code") == metric {
+      return s(item, "aggregation")
+    }
+  }
+  ""
+}
+
+///|
+/// Combine the already grouped rows of one period. Additive (SUM/COUNT) and
+/// extreme (MAX/MIN) aggregations can be folded safely across the remaining
+/// dimensions; AVG and DISTINCT_COUNT cannot be reconstructed from group
+/// values and fail closed when several groups are present.
+fn report_comparison_period_value(
+  rows : Array[Json],
+  metric : String,
+  aggregation : String,
+) -> Double? {
+  if rows.is_empty() {
+    return None
+  }
+  if rows.length() == 1 {
+    let value = get(rows[0], metric)
+    if value == @json.null {
+      return None
+    }
+    return Some(report_json_double(value))
+  }
+  if aggregation == "SUM" || aggregation == "COUNT" {
+    let mut total = 0.0
+    for row in rows {
+      let value = get(row, metric)
+      if value == @json.null {
+        return None
+      }
+      total += report_json_double(value)
+    }
+    return Some(total)
+  }
+  if aggregation == "MAX" || aggregation == "MIN" {
+    let first = get(rows[0], metric)
+    if first == @json.null {
+      return None
+    }
+    let mut result = report_json_double(first)
+    for row in rows {
+      let value = get(row, metric)
+      if value == @json.null {
+        return None
+      }
+      let number = report_json_double(value)
+      if (aggregation == "MAX" && number > result) ||
+        (aggregation == "MIN" && number < result) {
+        result = number
+      }
+    }
+    return Some(result)
+  }
+  None
+}
+
+///|
 /// Controlled period-over-period comparison (同比/环比). It only compares
-/// already fetched, permission-filtered aggregate rows; if the base period is
-/// not present in the current scope it reports unavailable instead of guessing.
+/// already fetched, permission-filtered aggregate rows; if the exact calendar
+/// base period is not present in the current scope it reports unavailable
+/// instead of guessing from whichever row happens to precede it.
 fn report_compute_comparisons(
   spec : Json,
   context : Json,
@@ -1038,97 +1192,135 @@ fn report_compute_comparisons(
       granularity = "MONTH"
       break
     }
-    if transform == "YEAR" || lower.contains("year") {
+    if granularity.is_empty() &&
+      (transform == "YEAR" || lower.contains("year")) {
       dimensionCode = code
       granularity = "YEAR"
     }
   }
-  let sorted = aggregatedRows.copy()
-  if !dimensionCode.is_empty() {
-    sorted.sort_by((left, right) => report_value_text(get(left, dimensionCode)).compare(report_value_text(get(right, dimensionCode))))
+  let mut currentKey = ""
+  let mut currentYear = -1
+  let mut currentMonth = -1
+  if !dimensionCode.is_empty() && !granularity.is_empty() {
+    for row in aggregatedRows {
+      let label = report_value_text(get(row, dimensionCode))
+      match report_period_parse(label, granularity) {
+        Some((year, month)) => {
+          if year > currentYear ||
+            (year == currentYear && month > currentMonth) {
+            currentYear = year
+            currentMonth = month
+            currentKey = report_period_key(year, month, granularity)
+          }
+        }
+        None => ()
+      }
+    }
   }
   for comparison in requested {
     let metric = s(comparison, "metric")
     let kind = s(comparison, "type")
-    if dimensionCode.is_empty() || sorted.length() < 2 || granularity.is_empty() {
-      output.push({
-        "metric": metric,
-        "type": kind,
-        "available": false,
-        "reason": "当前报表缺少可比较的月份或年度维度数据",
-        "currentPeriod": "",
-        "basePeriod": "",
-        "current": @json.null,
-        "base": @json.null,
-        "delta": @json.null,
-        "deltaPercent": "",
-      })
-      continue
-    }
-    let currentRow = sorted[sorted.length() - 1]
-    let currentPeriod = report_value_text(get(currentRow, dimensionCode))
-    let mut baseRow : Json = @json.null
+    let aggregation = report_comparison_aggregation(context, metric)
+    let mut reason = ""
+    let mut currentPeriod = ""
     let mut basePeriod = ""
-    if kind == "MOM" {
-      let previous = sorted[sorted.length() - 2]
-      baseRow = previous
-      basePeriod = report_value_text(get(previous, dimensionCode))
+    let mut currentValue : Double? = None
+    let mut baseValue : Double? = None
+    if dimensionCode.is_empty() || granularity.is_empty() ||
+      currentKey.is_empty() {
+      reason = "当前报表缺少可比较的月份或年度维度数据"
+    } else if aggregation.is_empty() {
+      reason = "当前报表指标未声明可比较的聚合方式"
     } else {
-      // YOY: match the same month/year label in an older period.
-      let currentYear = if currentPeriod.length() >= 4 {
-        currentPeriod[:4].to_owned()
-      } else {
-        ""
-      }
-      let currentMonth = if currentPeriod.length() >= 7 {
-        currentPeriod[5:7].to_owned()
-      } else {
-        ""
-      }
-      for row_ in sorted {
-        let label = report_value_text(get(row_, dimensionCode))
-        if label.length() >= 4 && label[:4].to_owned() < currentYear &&
-          (currentMonth.is_empty() || (label.length() >= 7 && label[5:7].to_owned() == currentMonth)) {
-          baseRow = row_
-          basePeriod = label
+      match report_comparison_base_key(currentKey, kind, granularity) {
+        None => reason = "当前对比类型需要月份维度数据"
+        Some(baseKey) => {
+          let currentRows : Array[Json] = []
+          let baseRows : Array[Json] = []
+          for row in aggregatedRows {
+            let label = report_value_text(get(row, dimensionCode))
+            match report_period_parse(label, granularity) {
+              Some((year, month)) => {
+                let key = report_period_key(year, month, granularity)
+                if key == currentKey {
+                  currentRows.push(row)
+                  if currentPeriod.is_empty() || label > currentPeriod {
+                    currentPeriod = label
+                  }
+                } else if key == baseKey {
+                  baseRows.push(row)
+                  if basePeriod.is_empty() || label > basePeriod {
+                    basePeriod = label
+                  }
+                }
+              }
+              None => ()
+            }
+          }
+          if currentRows.is_empty() {
+            reason = "当前数据范围不包含最新统计周期"
+          } else if baseRows.is_empty() {
+            reason = "当前数据范围不包含上一周期，请选择包含对比周期的筛选范围"
+          } else {
+            match report_comparison_period_value(currentRows, metric, aggregation) {
+              None => {
+                reason = "当前报表的分组维度或指标聚合方式无法可靠计算对比"
+              }
+              Some(value) => {
+                match report_comparison_period_value(baseRows, metric, aggregation) {
+                  None => {
+                    reason = "当前报表的分组维度或指标聚合方式无法可靠计算对比"
+                  }
+                  Some(base) => {
+                    currentValue = Some(value)
+                    baseValue = Some(base)
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
-    if baseRow == @json.null {
-      output.push({
-        "metric": metric,
-        "type": kind,
-        "available": false,
-        "reason": "当前数据范围不包含上一周期，请选择包含对比周期的筛选范围",
-        "currentPeriod": currentPeriod,
-        "basePeriod": "",
-        "current": @json.to_json(report_json_double(get(currentRow, metric))),
-        "base": @json.null,
-        "delta": @json.null,
-        "deltaPercent": "",
-      })
-      continue
+    match (currentValue, baseValue) {
+      (Some(current), Some(base)) => {
+        let delta = current - base
+        let pct = if base == 0.0 {
+          ""
+        } else {
+          report_format_number(delta / base * 100.0, 2) + "%"
+        }
+        output.push({
+          "metric": metric,
+          "type": kind,
+          "available": true,
+          "reason": "",
+          "currentPeriod": currentPeriod,
+          "basePeriod": basePeriod,
+          "current": @json.to_json(current),
+          "base": @json.to_json(base),
+          "delta": @json.to_json(delta),
+          "deltaPercent": pct,
+        })
+      }
+      _ => {
+        if reason.is_empty() {
+          reason = "当前数据范围不包含上一周期，请选择包含对比周期的筛选范围"
+        }
+        output.push({
+          "metric": metric,
+          "type": kind,
+          "available": false,
+          "reason": reason,
+          "currentPeriod": currentPeriod,
+          "basePeriod": "",
+          "current": @json.null,
+          "base": @json.null,
+          "delta": @json.null,
+          "deltaPercent": "",
+        })
+      }
     }
-    let current = report_json_double(get(currentRow, metric))
-    let base = report_json_double(get(baseRow, metric))
-    let delta = current - base
-    let pct = if base == 0.0 {
-      ""
-    } else {
-      report_format_number(delta / base * 100.0, 2) + "%"
-    }
-    output.push({
-      "metric": metric,
-      "type": kind,
-      "available": true,
-      "reason": "",
-      "currentPeriod": currentPeriod,
-      "basePeriod": basePeriod,
-      "current": @json.to_json(current),
-      "base": @json.to_json(base),
-      "delta": @json.to_json(delta),
-      "deltaPercent": pct,
-    })
   }
   output
 }

@@ -1653,3 +1653,172 @@ test "report center deletes and grants require matching If-Match revision" {
   let predicate = report_revision_guard_predicate()
   assert_true(predicate.contains("rev=($1::jsonb->>'expectedRev')::int"))
 }
+
+///|
+fn report_test_comparison_context(granularity : String, aggregation : String) -> Json {
+  let dimensions : Array[Json] = if granularity == "YEAR" {
+    [
+      { "code": "order_year", "dimension": { "code": "order_year", "transform": "YEAR" } },
+      { "code": "customer", "dimension": { "code": "customer" } },
+    ]
+  } else {
+    [
+      { "code": "order_month", "dimension": { "code": "order_month", "transform": "MONTH" } },
+      { "code": "customer", "dimension": { "code": "customer" } },
+    ]
+  }
+  {
+    "dimensions": Json::array(dimensions),
+    "metrics": [{ "code": "order_count", "aggregation": aggregation }],
+  }
+}
+
+///|
+fn report_test_comparison_item(items : Array[Json], kind : String) -> Json {
+  for item in items {
+    if s(item, "type") == kind {
+      return item
+    }
+  }
+  @json.null
+}
+
+///|
+test "report comparisons require exact calendar base period and nearest prior year" {
+  let spec : Json = {
+    "comparisons": [
+      { "metric": "order_count", "type": "YOY" },
+      { "metric": "order_count", "type": "MOM" },
+    ],
+  }
+  let rows : Array[Json] = [
+    { "order_month": "2024-11", "customer": "C1", "order_count": 10 },
+    { "order_month": "2025-11", "customer": "C1", "order_count": 20 },
+    { "order_month": "2026-10", "customer": "C1", "order_count": 15 },
+    { "order_month": "2026-11", "customer": "C1", "order_count": 30 },
+  ]
+  let context = report_test_comparison_context("MONTH", "SUM")
+  let result = report_compute_comparisons(spec, context, rows)
+  assert_eq(result.length(), 2)
+  let yoy = report_test_comparison_item(result, "YOY")
+  assert_true(flag(yoy, "available"))
+  assert_eq(s(yoy, "currentPeriod"), "2026-11")
+  assert_eq(s(yoy, "basePeriod"), "2025-11")
+  assert_eq(report_json_double(get(yoy, "current")), 30.0)
+  assert_eq(report_json_double(get(yoy, "base")), 20.0)
+  assert_eq(report_json_double(get(yoy, "delta")), 10.0)
+  assert_eq(s(yoy, "deltaPercent"), "50.00%")
+  let mom = report_test_comparison_item(result, "MOM")
+  assert_true(flag(mom, "available"))
+  assert_eq(s(mom, "currentPeriod"), "2026-11")
+  assert_eq(s(mom, "basePeriod"), "2026-10")
+  assert_eq(report_json_double(get(mom, "current")), 30.0)
+  assert_eq(report_json_double(get(mom, "base")), 15.0)
+  assert_eq(s(mom, "deltaPercent"), "100.00%")
+  // January MOM wraps to December of the previous year.
+  let janSpec : Json = {
+    "comparisons": [{ "metric": "order_count", "type": "MOM" }],
+  }
+  let janRows : Array[Json] = [
+    { "order_month": "2025-12", "customer": "C1", "order_count": 8 },
+    { "order_month": "2026-01", "customer": "C1", "order_count": 12 },
+  ]
+  let jan = report_test_comparison_item(
+    report_compute_comparisons(janSpec, context, janRows),
+    "MOM",
+  )
+  assert_true(flag(jan, "available"))
+  assert_eq(s(jan, "currentPeriod"), "2026-01")
+  assert_eq(s(jan, "basePeriod"), "2025-12")
+  assert_eq(report_json_double(get(jan, "base")), 8.0)
+  // A missing calendar month is unavailable and never guessed from an older row.
+  let gapRows : Array[Json] = [
+    { "order_month": "2026-09", "customer": "C1", "order_count": 5 },
+    { "order_month": "2026-11", "customer": "C1", "order_count": 15 },
+  ]
+  let gap = report_test_comparison_item(
+    report_compute_comparisons(janSpec, context, gapRows),
+    "MOM",
+  )
+  assert_false(flag(gap, "available"))
+  assert_true(s(gap, "reason").contains("上一周期"))
+  // Malformed labels fail closed instead of throwing.
+  let badRows : Array[Json] = [
+    { "order_month": "unknown", "customer": "C1", "order_count": 5 },
+  ]
+  let badItem = report_test_comparison_item(
+    report_compute_comparisons(spec, context, badRows),
+    "YOY",
+  )
+  assert_false(flag(badItem, "available"))
+}
+
+///|
+test "report comparisons aggregate extra dimension groups and refuse unsafe averages" {
+  let spec : Json = {
+    "comparisons": [{ "metric": "order_count", "type": "YOY" }],
+  }
+  let rows : Array[Json] = [
+    { "order_month": "2025-11", "customer": "C1", "order_count": 4 },
+    { "order_month": "2025-11", "customer": "C2", "order_count": 7 },
+    { "order_month": "2026-11", "customer": "C1", "order_count": 12 },
+    { "order_month": "2026-11", "customer": "C2", "order_count": 18 },
+  ]
+  let summed = report_test_comparison_item(
+    report_compute_comparisons(spec, report_test_comparison_context("MONTH", "SUM"), rows),
+    "YOY",
+  )
+  assert_true(flag(summed, "available"))
+  assert_eq(report_json_double(get(summed, "current")), 30.0)
+  assert_eq(report_json_double(get(summed, "base")), 11.0)
+  assert_eq(report_json_double(get(summed, "delta")), 19.0)
+  let maxed = report_test_comparison_item(
+    report_compute_comparisons(spec, report_test_comparison_context("MONTH", "MAX"), rows),
+    "YOY",
+  )
+  assert_true(flag(maxed, "available"))
+  assert_eq(report_json_double(get(maxed, "current")), 18.0)
+  assert_eq(report_json_double(get(maxed, "base")), 7.0)
+  // AVG/DISTINCT_COUNT cannot be reconstructed from grouped averages, so the
+  // comparison must fail closed when more than one group exists per period.
+  for aggregation in ["AVG", "DISTINCT_COUNT"] {
+    let unsafeItem = report_test_comparison_item(
+      report_compute_comparisons(
+        spec,
+        report_test_comparison_context("MONTH", aggregation),
+        rows,
+      ),
+      "YOY",
+    )
+    assert_false(flag(unsafeItem, "available"))
+    assert_true(s(unsafeItem, "reason").contains("无法可靠计算"))
+  }
+}
+
+///|
+test "report comparisons on year dimensions only support year over year" {
+  let spec : Json = {
+    "comparisons": [
+      { "metric": "order_count", "type": "YOY" },
+      { "metric": "order_count", "type": "MOM" },
+    ],
+  }
+  let rows : Array[Json] = [
+    { "order_year": "2024", "customer": "C1", "order_count": 10 },
+    { "order_year": "2025", "customer": "C1", "order_count": 20 },
+    { "order_year": "2026", "customer": "C1", "order_count": 30 },
+  ]
+  let result = report_compute_comparisons(
+    spec,
+    report_test_comparison_context("YEAR", "SUM"),
+    rows,
+  )
+  let yoy = report_test_comparison_item(result, "YOY")
+  assert_true(flag(yoy, "available"))
+  assert_eq(s(yoy, "currentPeriod"), "2026")
+  assert_eq(s(yoy, "basePeriod"), "2025")
+  assert_eq(report_json_double(get(yoy, "base")), 20.0)
+  let mom = report_test_comparison_item(result, "MOM")
+  assert_false(flag(mom, "available"))
+  assert_true(s(mom, "reason").contains("月份维度"))
+}
