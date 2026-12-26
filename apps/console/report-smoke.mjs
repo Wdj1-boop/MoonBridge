@@ -511,6 +511,26 @@ const restrictedSchedule = (await expectOk(admin.token, admin.department, "POST"
   recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 })).data;
 assert.ok(restrictedSchedule.id);
+// Updating an existing schedule requires a matching If-Match revision.
+const scheduleUpdateBody = {
+  id: inheritedSchedule.id,
+  scheduleId: inheritedSchedule.id,
+  name: "继承保存报表模板绑定的定时任务（已更新）",
+  kind: "SCHEDULE",
+  templateId: "",
+  reportId: adminSaved.id,
+  spec: novSpec,
+  recipients: ["admin"],
+  cadence: "DAILY",
+  hour: 8,
+  dayOfWeek: 1,
+  dayOfMonth: 1,
+  enabled: true,
+};
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, 428, "IF_MATCH_REQUIRED");
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, 412, "REVISION_CHANGED", { "If-Match": `"${inheritedSchedule.rev + 1}"` });
+const updatedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, { "If-Match": `"${inheritedSchedule.rev}"` })).data;
+assert.equal(updatedSchedule.rev, inheritedSchedule.rev + 1);
 const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
 assert.ok(schedules.items.some(item => item.id === schedule.id));
 assert.ok(schedules.items.some(item => item.id === secondSchedule.id));

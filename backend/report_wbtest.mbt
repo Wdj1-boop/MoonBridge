@@ -1356,3 +1356,30 @@ test "saved report update requires matching If-Match revision" {
     "OK",
   )
 }
+///|
+test "scheduled report update requires matching If-Match revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("", 2))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("\"1\"", 2))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("2", 2))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("\"2\"", 2))
+    }),
+    "OK",
+  )
+}

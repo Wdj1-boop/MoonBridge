@@ -170,7 +170,7 @@ fn report_schedule_list(a : Json, query : String) -> Json raise {
 }
 
 ///|
-fn report_schedule_save(a : Json, b : Json) -> Json raise {
+fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, [
     "id", "scheduleId", "name", "kind", "templateId", "reportId", "spec",
@@ -287,10 +287,12 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
     403,
     "REPORT_SCHEDULE_FORBIDDEN",
   )
+  let expectedRev = report_schedule_save_expected_rev(etag, n(existing, "rev"))
   let updated = db(
-    "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then to_timestamp(($1::jsonb->>'nextRunAt')::double precision) else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_schedules)",
+    "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then to_timestamp(($1::jsonb->>'nextRunAt')::double precision) else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and rev=($1::jsonb->>'expectedRev')::int returning to_jsonb(report_schedules)",
     args={
       "id": rawId,
+      "expectedRev": expectedRev,
       "name": name,
       "kind": kind,
       "templateId": templateId,
@@ -308,12 +310,25 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
       "anomaly": if anomaly == @json.null { Json::empty_object() } else { anomaly },
     },
   )
+  check(updated != @json.null, 412, "REVISION_CHANGED")
   ignore(db(
     "delete from bridge.report_schedule_states where schedule_id=($1::jsonb->>'id')::uuid",
     args={ "id": rawId },
   ))
   event(s(a, "subject"), rawId, "report.schedule.update", details={ "kind": kind })
   report_schedule_public(updated)
+}
+
+///|
+/// Schedule updates require the caller's `If-Match` revision header and must
+/// match the stored row. Absent headers fail closed (428) instead of skipping
+/// the optimistic lock check, and the update statement re-checks the expected
+/// revision so a concurrent writer from another process cannot cause a silent
+/// lost update.
+fn report_schedule_save_expected_rev(etag : String, existingRev : Int32) -> Int32 raise {
+  check(etag != "", 428, "IF_MATCH_REQUIRED")
+  check(etag == "\"" + existingRev.to_string() + "\"", 412, "REVISION_CHANGED")
+  existingRev
 }
 
 ///|

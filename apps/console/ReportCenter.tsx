@@ -71,6 +71,7 @@ type SavedReportEditorState = {
 
 type ScheduleEditorState = {
   id?: string;
+  rev?: number;
   name: string;
   kind: "SCHEDULE" | "ANOMALY";
   templateId: string;
@@ -975,6 +976,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const openEditSchedule = (schedule: ReportSchedule) => {
     setScheduleEditor({
       id: schedule.id,
+      rev: schedule.rev,
       name: schedule.name,
       kind: schedule.kind === "ANOMALY" ? "ANOMALY" : "SCHEDULE",
       templateId: schedule.templateId || "",
@@ -1018,7 +1020,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
           }
         : null,
     };
-    await api("report-schedules/save", payload);
+    await api("report-schedules/save", payload, scheduleEditor.rev);
     setScheduleEditor(undefined);
     await loadHistory(runPage);
     setNotice("定时 / 异常任务已保存，将按接收人的当前权限执行");
@@ -1048,7 +1050,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
       enabled: !schedule.enabled,
       anomaly: schedule.anomaly && Object.keys(schedule.anomaly || {}).length ? schedule.anomaly : null,
     };
-    await api("report-schedules/save", payload);
+    await api("report-schedules/save", payload, schedule.rev);
     await loadHistory(runPage);
     setNotice(schedule.enabled ? "任务已停用" : "任务已启用");
   });

@@ -1302,7 +1302,7 @@ paths:
           description: 返回分页任务列表
   /api/v1/report-schedules/save:
     post:
-      summary: 创建或修改定时和异常报表任务
+      summary: 创建或修改定时和异常报表任务；修改需携带与当前 rev 一致的 If-Match
       x-idempotent: true
       parameters:
         - $ref: "#/components/parameters/idempotency"
@@ -1310,6 +1310,10 @@ paths:
         "200":
           description: 保存成功
         "403":
+          $ref: "#/components/responses/Error"
+        "412":
+          $ref: "#/components/responses/Error"
+        "428":
           $ref: "#/components/responses/Error"
       requestBody:
         required: true
