@@ -325,6 +325,23 @@ const approved = (await expectOk(admin.token, admin.department, "POST", "report-
 assert.equal(approved.status, "ACTIVE");
 assert.equal(approved.ownerType, "DEPARTMENT");
 assert.equal(approved.reviewedBy, "admin");
+// Approval transfers ownership to the department: the original submitter may
+// keep using it as a department member but must not edit, publish/disable,
+// delete or manage grants on the shared department template.
+const approvedView = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}`)).data;
+assert.ok(approvedView.actions.includes("USE"));
+assert.equal(approvedView.actions.includes("EDIT"), false, "department template must not stay editable by its historical submitter");
+assert.equal(approvedView.actions.includes("PUBLISH"), false, "department template must not stay publishable by its historical submitter");
+await expectError(sales.token, sales.department, "POST", "report-templates/save", {
+  id: personal.id, templateId: personal.id, name: "越权修改部门模板", description: "提交人不再拥有编辑权",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "越权验证",
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
+await expectError(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: personal.id, templateId: personal.id, action: "disable", note: "越权停用验证",
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
+await expectError(sales.token, sales.department, "POST", "report-templates/delete", {
+  id: personal.id, templateId: personal.id,
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
 results.templates = { personal: personal.id, version: edited.version, copied: copied.id, departmentApproved: approved.id };
 
 // 9. Saved report save/list/refresh/compare/delete.
@@ -350,7 +367,7 @@ const compare = (await expectOk(sales.token, sales.department, "GET", `reports/r
 assert.ok(compare.metrics.some(metric => metric.code === "order_count"));
 // A refreshed saved report keeps its saved template version/name snapshot even
 // after the template is renamed and bumped to a newer version.
-const renamed = (await expectOk(sales.token, sales.department, "POST", "report-templates/save", {
+const renamed = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
   id: personal.id,
   templateId: personal.id,
   name: "我的月度开单分析（改名）",

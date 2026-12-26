@@ -853,3 +853,77 @@ test "report saved report save snapshots template metadata from the bound templa
   assert_eq(unboundVersion, 0)
   assert_eq(unboundName, "")
 }
+
+///|
+test "report department template management stays restricted to managers after approval" {
+  let creator : Json = {
+    "client": "console",
+    "subject": "sales",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let manager : Json = {
+    "client": "console",
+    "subject": "manager",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["org.manage", "sales.customer_month"],
+    "agent_scopes": ["org.manage", "sales.customer_month"],
+    "client_scopes": ["org.manage", "sales.customer_month"],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  let departmentTemplate : Json = {
+    "owner_type": "DEPARTMENT",
+    "owner_id": "sales-east",
+    "created_by": "sales",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  // After a personal template is approved into a department template, its
+  // original submitter keeps USE (same department, ACTIVE) but loses all
+  // management actions unless explicitly granted or promoted.
+  assert_true(report_template_decision(departmentTemplate, creator, "USE", []))
+  assert_false(report_template_decision(departmentTemplate, creator, "EDIT", []))
+  assert_false(report_template_decision(departmentTemplate, creator, "PUBLISH", []))
+  assert_true(report_template_decision(departmentTemplate, creator, "EDIT", ["EDIT"]))
+  assert_true(report_template_decision(departmentTemplate, creator, "PUBLISH", ["PUBLISH"]))
+  // Department managers and administrators retain management rights.
+  assert_true(report_template_decision(departmentTemplate, manager, "EDIT", []))
+  assert_true(report_template_decision(departmentTemplate, manager, "PUBLISH", []))
+  assert_true(report_template_decision(departmentTemplate, admin, "EDIT", []))
+  assert_true(report_template_decision(departmentTemplate, admin, "PUBLISH", []))
+  // A manager from another department cannot manage the template.
+  let otherManager : Json = {
+    "client": "console",
+    "subject": "finance-manager",
+    "department": "finance-only",
+    "denied": [],
+    "person_scopes": ["org.manage"],
+    "agent_scopes": ["org.manage"],
+    "client_scopes": ["org.manage"],
+  }
+  assert_false(report_template_decision(departmentTemplate, otherManager, "EDIT", []))
+  assert_false(report_template_decision(departmentTemplate, otherManager, "PUBLISH", []))
+  // Personal template owners keep full management of their own template.
+  let personal : Json = {
+    "owner_type": "PERSONAL",
+    "owner_id": "sales",
+    "created_by": "sales",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  assert_true(report_template_decision(personal, creator, "EDIT", []))
+  assert_true(report_template_decision(personal, creator, "PUBLISH", []))
+  assert_false(report_template_decision(personal, manager, "EDIT", []))
+}

@@ -170,11 +170,16 @@ fn report_template_decision(
     if ownerType == "SYSTEM" {
       return false
     }
-    if isOwner {
-      return true
+    // A personal template is managed by its owner. Once a submitted personal
+    // template is approved it becomes a DEPARTMENT-owned template: its
+    // historical submitter (created_by) must not retain EDIT/PUBLISH/DELETE or
+    // grant-management rights; only department managers, administrators or
+    // explicit grantees may manage it.
+    if ownerType == "PERSONAL" {
+      return isOwner
     }
-    if ownerType == "DEPARTMENT" && sameDept && isManager {
-      return true
+    if ownerType == "DEPARTMENT" {
+      return sameDept && isManager
     }
     return false
   }
