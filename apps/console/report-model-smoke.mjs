@@ -4,7 +4,10 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 
-const origin = "http://127.0.0.1:3210";
+const base = (process.env.MB_REPORT_BASE || "http://127.0.0.1:3210").replace(/\/$/, "");
+const origin = process.env.MB_REPORT_ORIGIN || base;
+const localRoot = process.env.MB_LOCAL_ROOT || path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev");
+const pgPort = Number(process.env.MB_LOCAL_PG_PORT || 55439);
 const demoAgent = "agent-executor";
 const reportSpec = {
   schemaVersion: "moonbridge.report/v1",
@@ -44,7 +47,7 @@ const mock = createServer(async (req, res) => {
 await new Promise(resolve => mock.listen(0, "127.0.0.1", resolve));
 const baseUrl = `http://127.0.0.1:${mock.address().port}/v1`;
 const request = async (token, department, method, route, body, extraHeaders = {}) => {
-  const response = await fetch(origin + "/api/v1/" + route, {
+  const response = await fetch(base + "/api/v1/" + route, {
     method,
     headers: { "Content-Type": "application/json", Origin: origin, Authorization: "Bearer " + token, "X-MoonBridge-Department": department, ...(method === "POST" ? { "Idempotency-Key": randomUUID() } : {}), ...extraHeaders },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -98,14 +101,14 @@ try {
   console.log(JSON.stringify({ ok: true, plannerMode: queued.data.plannerMode, runId: queued.data.runId }, null, 2));
 } finally {
   mock.close();
-  const dbpass = path.join(process.env.MB_LOCAL_ROOT || path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev"), "dbpass");
+  const dbpass = path.join(localRoot, "dbpass");
   if (createdId && fs.existsSync(dbpass)) {
     if (originalDefault) {
       if (originalDefault.enabled) await request(login.token, login.department, "POST", "model-config/default", { id: originalDefault.id });
       else await request(login.token, login.department, "POST", "model-config", { ...originalDefault, enabled: false, isDefault: true, apiKey: "", clearApiKey: false });
     }
     const { default: pg } = await import("pg");
-    const db = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
+    const db = new pg.Client({ host: "127.0.0.1", port: pgPort, database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
     await db.connect();
     try { await db.query("delete from bridge.model_providers where id=$1", [createdId]); } finally { await db.end(); }
   }
