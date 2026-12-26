@@ -88,8 +88,8 @@ fn report_schedule_list(a : Json, query : String) -> Json raise {
   }
   let predicate = "department=$1::jsonb->>'department' and (owner=$1::jsonb->>'subject' or ($1::jsonb->>'manager')::boolean)"
   let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(s) order by updated_at desc),'[]') from (select * from bridge.report_schedules where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)s",
-    args=args,
+    "select coalesce(jsonb_agg(to_jsonb(s) || jsonb_build_object('last_state',coalesce(st.last_state,'')) order by s.updated_at desc),'[]') from (select * from bridge.report_schedules where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)s left join bridge.report_schedule_states st on st.schedule_id=s.id and st.binding=($1::jsonb->>'binding')::uuid",
+    args=join(args, { "binding": s(a, "id") }),
   ))
   let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_schedules where " + predicate, args=args), "count")
   let items = rows.map(report_schedule_public)
@@ -216,6 +216,10 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
       "anomaly": if anomaly == @json.null { Json::empty_object() } else { anomaly },
     },
   )
+  ignore(db(
+    "delete from bridge.report_schedule_states where schedule_id=($1::jsonb->>'id')::uuid",
+    args={ "id": rawId },
+  ))
   event(s(a, "subject"), rawId, "report.schedule.update", details={ "kind": kind })
   report_schedule_public(updated)
 }
@@ -331,6 +335,19 @@ fn report_scheduler_tick() -> Unit raise {
 }
 
 ///|
+fn report_anomaly_triggered(comparator : String, value : Double, threshold : Double, previous : Double) -> Bool {
+  match comparator {
+    "ABOVE" => value > threshold
+    "BELOW" => value < threshold
+    "CHANGE_PCT_ABOVE" => previous != 0.0 &&
+      ((value - previous) / (if previous < 0.0 { -previous } else { previous }) * 100.0) > threshold
+    "CHANGE_PCT_BELOW" => previous != 0.0 &&
+      ((value - previous) / (if previous < 0.0 { -previous } else { previous }) * 100.0) < threshold
+    _ => false
+  }
+}
+
+///|
 fn report_schedule_after_run(runId : String, scheduleId : String, result : Json) -> Unit raise {
   let schedule = db(
     "select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid",
@@ -347,19 +364,27 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
   let metric = s(anomaly, "metric")
   let kpi = get(get(result, "kpi"), metric)
   if kpi == @json.null { return }
+  let run_ = db(
+    "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'run')::uuid and r.schedule_id=($1::jsonb->>'schedule')::uuid and r.department=($1::jsonb->>'department')",
+    args={
+      "run": runId,
+      "schedule": scheduleId,
+      "department": s(schedule, "department"),
+    },
+  )
+  if run_ == @json.null { return }
+  let binding = s(run_, "binding")
+  if !valid_uuid(binding) { return }
+  let recipient = s(run_, "requested_by")
+  let previousRaw = str(db(
+    "select to_jsonb(coalesce((select last_state from bridge.report_schedule_states where schedule_id=($1::jsonb->>'schedule')::uuid and binding=($1::jsonb->>'binding')::uuid),''))",
+    args={ "schedule": scheduleId, "binding": binding },
+  ))
   let value = report_json_double(get(kpi, "value"))
   let threshold = report_json_double(get(anomaly, "threshold"))
   let comparator = s(anomaly, "comparator")
-  let previous = report_parse_double(s(schedule, "last_state"))
-  let triggered = match comparator {
-    "ABOVE" => value > threshold
-    "BELOW" => value < threshold
-    "CHANGE_PCT_ABOVE" => previous != 0.0 &&
-      ((value - previous) / (if previous < 0.0 { -previous } else { previous }) * 100.0) > threshold
-    "CHANGE_PCT_BELOW" => previous != 0.0 &&
-      ((value - previous) / (if previous < 0.0 { -previous } else { previous }) * 100.0) < threshold
-    _ => false
-  }
+  let previous = report_parse_double(previousRaw)
+  let triggered = report_anomaly_triggered(comparator, value, threshold, previous)
   let severity = if s(anomaly, "severity").is_empty() { "warning" } else { s(anomaly, "severity") }
   if triggered {
     let message = s(schedule, "name") + " 检测到异常：" + s(kpi, "label") +
@@ -367,7 +392,8 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
       s(kpi, "unit") + "，触发规则 " + comparator
     let details : Json = {
       "scheduleId": scheduleId, "runId": runId, "metric": metric,
-      "value": @json.to_json(value), "threshold": get(anomaly, "threshold"),
+      "recipient": recipient, "value": @json.to_json(value),
+      "threshold": get(anomaly, "threshold"),
       "comparator": comparator, "severity": severity, "message": message,
     }
     event("worker", runId, "report.anomaly.detected", details=details)
@@ -375,7 +401,13 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
     report_notification_create(scheduleId, runId, "ANOMALY", "发现报表异常", message, details)
   }
   ignore(db(
-    "update bridge.report_schedules set last_state=$1::jsonb->>'value',updated_at=now() where id=($1::jsonb->>'id')::uuid",
-    args={ "id": scheduleId, "value": report_format_number(value, 6) },
+    "insert into bridge.report_schedule_states(schedule_id,binding,recipient,department,last_state,updated_at) values(($1::jsonb->>'schedule')::uuid,($1::jsonb->>'binding')::uuid,$1::jsonb->>'recipient',$1::jsonb->>'department',$1::jsonb->>'value',now()) on conflict(schedule_id,binding) do update set recipient=excluded.recipient,department=excluded.department,last_state=excluded.last_state,updated_at=now()",
+    args={
+      "schedule": scheduleId,
+      "binding": binding,
+      "recipient": recipient,
+      "department": s(run_, "department"),
+      "value": report_format_number(value, 6),
+    },
   ))
 }

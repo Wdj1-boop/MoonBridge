@@ -419,6 +419,18 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     assert.ok(adminFollowup, "unsubscribing one recipient must not block other recipients");
     const salesFollowup = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50")).data.items.find(item => item.scheduleId === schedule.id && item.id !== scheduledRun.id);
     assert.equal(salesFollowup, undefined, "unsubscribed recipient must not receive a new scheduled run");
+    let states = [];
+    for (let i = 0; i < 30; i++) {
+      states = (await db.query("select binding::text, recipient, last_state from bridge.report_schedule_states where schedule_id=$1 order by recipient", [schedule.id])).rows;
+      if (states.length === 2) break;
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    assert.equal(states.length, 2, "each recipient must keep an independent anomaly baseline");
+    assert.equal(new Set(states.map(row => row.binding)).size, 2, "anomaly baselines must be keyed by recipient binding");
+    for (const row of states) assert.ok(Number.isFinite(Number(row.last_state)), "recipient baseline must persist the observed metric value");
+    const adminScheduleView = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data.items.find(item => item.id === schedule.id);
+    const adminState = states.find(row => row.recipient === "admin");
+    assert.equal(adminScheduleView.lastState, adminState.last_state, "schedule view must expose only the viewer's own anomaly baseline");
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: true });
     results.scheduleRun = { runId: scheduledRun.runId, secondRunId: secondScheduledRun.runId, requestedBy: scheduledRun.requestedBy, anomalySeverity: anomaly.severity, notificationId: anomalyNotification.id, adminFollowupRunId: adminFollowup.id };
   } finally {

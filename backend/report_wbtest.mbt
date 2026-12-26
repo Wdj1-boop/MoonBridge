@@ -430,3 +430,16 @@ test "report dataset ttl defaults, accepts bounds, and fails closed" {
   assert_eq(report_dataset_ttl_checked(60), 60)
   assert_eq(report_dataset_ttl_checked(86400), 86400)
 }
+
+///|
+test "report anomaly comparisons use only the recipient's own baseline" {
+  assert_true(report_anomaly_triggered("ABOVE", 6.0, 5.0, 0.0))
+  assert_false(report_anomaly_triggered("BELOW", 6.0, 5.0, 0.0))
+  assert_true(report_anomaly_triggered("CHANGE_PCT_ABOVE", 150.0, 10.0, 100.0))
+  assert_false(report_anomaly_triggered("CHANGE_PCT_ABOVE", 150.0, 10.0, 150.0))
+  assert_true(report_anomaly_triggered("CHANGE_PCT_ABOVE", -50.0, 10.0, -100.0))
+  assert_true(report_anomaly_triggered("CHANGE_PCT_BELOW", 50.0, -10.0, 100.0))
+  assert_false(report_anomaly_triggered("CHANGE_PCT_ABOVE", 150.0, 10.0, 0.0))
+  assert_false(report_anomaly_triggered("CHANGE_PCT_BELOW", 50.0, -10.0, 0.0))
+  assert_false(report_anomaly_triggered("UNKNOWN", 6.0, 5.0, 1.0))
+}
