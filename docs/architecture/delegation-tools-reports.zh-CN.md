@@ -84,4 +84,4 @@ DSL 示例：
 
 `npm run test:advanced` 在隔离数据库中覆盖委派内省、真实下游头、错误 audience/服务凭证、20 次调用触发审核、独立归档、契约漂移、SOAP/MTOM 正反例和浏览器入口。`npm run test:local` 同时执行旧回归和上述专项验收；主分支报表中心继续由 `npm run test:report`、`npm run test:report:model`、`npm run test:report:browser` 和 `npm run test:report:ci` 验证。
 
-异步 AI 生成使用“预留—完成—失败释放”幂等状态机，覆盖动态工具和文档扫描导入；报表中心沿用其自身已验证的异步任务与幂等机制。预留发生在模型调用之前，相同 Binding、路由和 Idempotency-Key 的重试返回同一任务或 `importId`；同键不同输入返回 `KEY_CONFLICT`。进行中请求返回 `IN_PROGRESS`，超过 5 分钟的遗留预留允许安全恢复，普通失败会释放预留。`053_async_idempotency.sql` 仅为 `bridge.requests` 增加完成更新与失败释放权限。
+异步 AI 生成使用“预留—完成—失败释放”幂等状态机，覆盖动态工具和文档扫描导入；报表中心沿用其自身已验证的异步任务与幂等机制。预留发生在模型调用之前，相同 Binding、路由和 Idempotency-Key 的重试返回同一任务或 `importId`；同键不同输入返回 `KEY_CONFLICT`。进行中请求返回 `IN_PROGRESS`，超过 5 分钟的遗留预留允许安全恢复，普通失败会释放预留。`055_async_idempotency.sql` 仅为 `bridge.requests` 增加完成更新与失败释放权限。

@@ -240,16 +240,18 @@ fn report_row_in_scope(
   capability : Json,
   entity : Json,
 ) -> Bool {
+  let policy = s(scope, "rowPolicy")
   let (departmentField, explicitDepartment) = report_department_field(capability, entity)
   let departmentValue = get(row, departmentField)
   if departmentValue != @json.null && !report_value_text(departmentValue).is_empty() {
     if report_value_text(departmentValue) != s(a, "department") {
       return false
     }
-  } else if explicitDepartment {
+  } else if explicitDepartment || policy == "CURRENT_DEPARTMENT" {
+    // Department-wide rows require a verifiable department value; a missing
+    // or empty value must fail closed instead of being treated as in-scope.
     return false
   }
-  let policy = s(scope, "rowPolicy")
   if policy == "CURRENT_USER_ONLY" {
     match report_row_owner(row, capability, entity) {
       Some(owner) => owner == s(a, "subject")
@@ -390,15 +392,22 @@ async fn report_fetch_scoped_rows(
   let input = report_interface_input(a, metricCtx, context, spec)
   let output = invoke_registered(a, interfaceId, input)
   let rawRows = report_extract_rows(output)
+  let scope = get(context, "dataScope")
+  let departmentScope = s(scope, "rowPolicy") == "CURRENT_DEPARTMENT"
   let (departmentField, _) = report_department_field(capability, entity)
   for row in rawRows {
     let departmentValue = get(row, departmentField)
-    if departmentValue != @json.null && !report_value_text(departmentValue).is_empty() &&
-      report_value_text(departmentValue) != s(a, "department") {
+    let departmentText = report_value_text(departmentValue)
+    if departmentValue != @json.null && !departmentText.is_empty() {
+      if departmentText != s(a, "department") {
+        raise Reject(502, "REPORT_SCOPE_MISMATCH")
+      }
+    } else if departmentScope {
+      // A department-scoped report cannot verify rows from a source that
+      // omits the department field; stop instead of returning partial data.
       raise Reject(502, "REPORT_SCOPE_MISMATCH")
     }
   }
-  let scope = get(context, "dataScope")
   let filterDefs = arr(get(context, "filterDefinitions"))
   let rows : Array[Json] = []
   for row in rawRows {

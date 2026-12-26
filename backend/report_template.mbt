@@ -133,6 +133,9 @@ fn report_template_grants_actions(templateId : String, a : Json) -> Array[String
 fn report_template_actions(row_ : Json, a : Json) -> Array[String] raise {
   let actions : Array[String] = []
   for action in ["VIEW", "USE", "COPY", "EDIT", "PUBLISH"] {
+    if action == "EDIT" && report_template_content_locked(s(row_, "status")) {
+      continue
+    }
     if report_template_can(row_, a, action) {
       actions.push(action)
     }
@@ -160,6 +163,12 @@ fn report_template_decision(
   if (action == "USE" || action == "COPY") && !active {
     return false
   }
+  // System templates are managed only by administrators; explicit EDIT or
+  // PUBLISH grants cannot let a non-admin rewrite or republish them.
+  if ownerType == "SYSTEM" && !isAdmin &&
+    (action == "EDIT" || action == "PUBLISH") {
+    return false
+  }
   if grants.contains(action) {
     return true
   }
@@ -170,11 +179,16 @@ fn report_template_decision(
     if ownerType == "SYSTEM" {
       return false
     }
-    if isOwner {
-      return true
+    // A personal template is managed by its owner. Once a submitted personal
+    // template is approved it becomes a DEPARTMENT-owned template: its
+    // historical submitter (created_by) must not retain EDIT/PUBLISH/DELETE or
+    // grant-management rights; only department managers, administrators or
+    // explicit grantees may manage it.
+    if ownerType == "PERSONAL" {
+      return isOwner
     }
-    if ownerType == "DEPARTMENT" && sameDept && isManager {
-      return true
+    if ownerType == "DEPARTMENT" {
+      return sameDept && isManager
     }
     return false
   }
@@ -202,6 +216,22 @@ fn report_template_decision(
     return status == "PENDING_REVIEW" && sameDept && isManager
   }
   false
+}
+
+///|
+/// Explicit template lifecycle state machine. `ARCHIVED` is terminal: it can
+/// never be re-enabled, published, disabled or archived again, and a
+/// `PENDING_REVIEW` template cannot be enabled directly without review.
+fn report_template_transition_allowed(status : String, action : String) -> Bool {
+  match action {
+    "submit" => status == "ACTIVE" || status == "DRAFT"
+    "publish" =>
+      status == "DRAFT" || status == "DISABLED" || status == "PENDING_REVIEW"
+    "disable" => status == "ACTIVE"
+    "enable" => status == "DISABLED"
+    "archive" => status == "ACTIVE" || status == "DISABLED"
+    _ => false
+  }
 }
 
 ///|
@@ -354,6 +384,7 @@ fn report_template_list(a : Json, query : String) -> Json raise {
 
 ///|
 fn report_template_versions_view(a : Json, row_ : Json) -> Json raise {
+  console_only(a)
   if !report_template_can(row_, a, "VIEW") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
@@ -479,6 +510,11 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
   if !report_template_can(existing, a, "EDIT") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
+  check(
+    !report_template_content_locked(s(existing, "status")),
+    409,
+    "REPORT_TEMPLATE_STATE_CONFLICT",
+  )
   check(etag != "", 428, "IF_MATCH_REQUIRED")
   check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
   let version = n(existing, "version") + 1
@@ -563,6 +599,13 @@ fn report_template_delete(a : Json, b : Json) -> Json raise {
   if s(existing, "owner_type") == "SYSTEM" {
     check(system_admin(a) || allowed(a, "catalog"), 403, "REPORT_TEMPLATE_FORBIDDEN")
   }
+  // A template referenced by saved reports or schedules must not be deleted:
+  // their template binding would be nulled out and the template gate bypassed.
+  let refs = db(
+    "select jsonb_build_object('schedules',(select count(*) from bridge.report_schedules where template_id=($1::jsonb->>'id')::uuid),'reports',(select count(*) from bridge.reports where template_id=($1::jsonb->>'id')::uuid))",
+    args={ "id": id },
+  )
+  report_template_delete_guard(n(refs, "schedules"), n(refs, "reports"))
   ignore(db("delete from bridge.report_templates where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
   event(s(a, "subject"), id, "report.template.delete", details={
     "name": s(existing, "name"),
@@ -596,7 +639,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   let isManager = allowed(a, "org.manage") || isAdmin
   if action == "submit" {
     check(isOwner || report_template_can(existing, a, "EDIT"), 403, "REPORT_TEMPLATE_FORBIDDEN")
-    check(["ACTIVE", "DRAFT"].contains(status), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+    check(report_template_transition_allowed(status, action), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     check(ownerType == "PERSONAL", 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     ignore(db(
       "update bridge.report_templates set status='PENDING_REVIEW',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
@@ -607,6 +650,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   }
   if action == "enable" || action == "disable" || action == "archive" {
     check(report_template_can(existing, a, "PUBLISH"), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    check(report_template_transition_allowed(status, action), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     let next = match action {
       "enable" => "ACTIVE"
       "disable" => "DISABLED"
@@ -621,7 +665,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   }
   // publish: department manager/admin directly publishes department/system template.
   check(report_template_can(existing, a, "PUBLISH"), 403, "REPORT_TEMPLATE_FORBIDDEN")
-  check(["DRAFT", "DISABLED", "PENDING_REVIEW"].contains(status), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
+  check(report_template_transition_allowed(status, action), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
   if ownerType == "PERSONAL" {
     raise Reject(409, "REPORT_TEMPLATE_REVIEW_REQUIRED")
   }
@@ -763,4 +807,22 @@ fn report_template_grant_delete(a : Json, b : Json) -> Json raise {
   ))
   event(s(a, "subject"), templateId, "report.template.grant.delete", details={ "grantId": grantId })
   report_template_view(a, templateId)
+}
+///|
+/// Content of a template under review or in the terminal archived state is
+/// frozen so a reviewer always approves exactly the submitted version and an
+/// archived template can never be rewritten.
+fn report_template_content_locked(status : String) -> Bool {
+  status == "PENDING_REVIEW" || status == "ARCHIVED"
+}
+
+///|
+/// Deleting a template that is still referenced by a saved report or schedule
+/// would null their template binding and silently bypass the template gate,
+/// so deletion fails closed with a conflict instead.
+fn report_template_delete_guard(
+  scheduleRefs : Int32,
+  reportRefs : Int32,
+) -> Unit raise {
+  check(scheduleRefs == 0 && reportRefs == 0, 409, "REPORT_TEMPLATE_IN_USE")
 }

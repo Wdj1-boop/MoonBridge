@@ -39,8 +39,8 @@ async function expectOk(token, department, method, path, body, extraHeaders = {}
   return result;
 }
 
-async function expectError(token, department, method, path, body, status, code) {
-  const result = await request(token, department, method, path, body);
+async function expectError(token, department, method, path, body, status, code, extraHeaders = {}) {
+  const result = await request(token, department, method, path, body, extraHeaders);
   assert.equal(result.status, status, `${method} ${path}: expected ${status}, got ${result.status} ${JSON.stringify(result.data)}`);
   if (code) assert.equal(result.data?.code, code, `${method} ${path}: expected code ${code}, got ${JSON.stringify(result.data)}`);
   return result;
@@ -190,6 +190,10 @@ assert.ok(csvText.includes("C-102"));
 assert.ok(csvText.includes("部分成功说明"));
 assert.equal(exported.rowCount, novRun.dataset.totalRows);
 await expectError(admin.token, admin.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "CSV", note: "" }, 403, "REPORT_RUN_FORBIDDEN");
+const restrictedRun = (await expectOk(admin.token, admin.department, "GET", `reports/runs/${novRun.runId}`)).data;
+assert.equal(restrictedRun.dataRestricted, true);
+assert.equal((restrictedRun.dataset?.schema || []).length, 0, "restricted run views must not expose historical dataset schema");
+assert.equal(restrictedRun.dataset?.rows, undefined);
 const xlsxExport = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "XLSX", note: "" })).data;
 const xlsxDownload = await downloadBinary(sales, xlsxExport.downloadUrl);
 assert.equal(xlsxDownload.bytes.subarray(0, 4).toString("ascii"), "PK\u0003\u0004");
@@ -309,6 +313,16 @@ const submitted = (await expectOk(sales.token, sales.department, "POST", "report
   id: personal.id, templateId: personal.id, action: "submit", note: "申请部门发布",
 })).data;
 assert.equal(submitted.status, "PENDING_REVIEW");
+const pendingView = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}`)).data;
+assert.equal(pendingView.canEdit, false, "pending review templates must not advertise edit capability");
+assert.equal((pendingView.actions || []).includes("EDIT"), false);
+await expectError(sales.token, sales.department, "POST", "report-templates/save", {
+  id: personal.id, templateId: personal.id, name: "待审核模板被修改", description: "待审核期间不得变更",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "待审核期间修改应拒绝",
+}, 409, "REPORT_TEMPLATE_STATE_CONFLICT", { "If-Match": `"${submitted.rev}"` });
+await expectError(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: personal.id, templateId: personal.id, action: "enable", note: "待审核不可直接启用",
+}, 409, "REPORT_TEMPLATE_STATE_CONFLICT");
 await expectError(sales.token, sales.department, "POST", "report-templates/review", {
   id: personal.id, templateId: personal.id, decision: "approve", note: "self",
 }, 403, "REPORT_TEMPLATE_FORBIDDEN");
@@ -318,6 +332,23 @@ const approved = (await expectOk(admin.token, admin.department, "POST", "report-
 assert.equal(approved.status, "ACTIVE");
 assert.equal(approved.ownerType, "DEPARTMENT");
 assert.equal(approved.reviewedBy, "admin");
+// Approval transfers ownership to the department: the original submitter may
+// keep using it as a department member but must not edit, publish/disable,
+// delete or manage grants on the shared department template.
+const approvedView = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}`)).data;
+assert.ok(approvedView.actions.includes("USE"));
+assert.equal(approvedView.actions.includes("EDIT"), false, "department template must not stay editable by its historical submitter");
+assert.equal(approvedView.actions.includes("PUBLISH"), false, "department template must not stay publishable by its historical submitter");
+await expectError(sales.token, sales.department, "POST", "report-templates/save", {
+  id: personal.id, templateId: personal.id, name: "越权修改部门模板", description: "提交人不再拥有编辑权",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "越权验证",
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
+await expectError(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: personal.id, templateId: personal.id, action: "disable", note: "越权停用验证",
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
+await expectError(sales.token, sales.department, "POST", "report-templates/delete", {
+  id: personal.id, templateId: personal.id,
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
 results.templates = { personal: personal.id, version: edited.version, copied: copied.id, departmentApproved: approved.id };
 
 // 9. Saved report save/list/refresh/compare/delete.
@@ -341,6 +372,67 @@ const refreshedRun = await waitRun(sales, refreshed.data.runId);
 assert.equal(refreshedRun.state, "COMPLETED");
 const compare = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${refreshedRun.runId}/compare?baseRunId=${novRun.runId}`)).data;
 assert.ok(compare.metrics.some(metric => metric.code === "order_count"));
+// A refreshed saved report keeps its saved template version/name snapshot even
+// after the template is renamed and bumped to a newer version.
+const renamed = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
+  id: personal.id,
+  templateId: personal.id,
+  name: "我的月度开单分析（改名）",
+  description: "按客户和月份查看有效订单量与毛利",
+  ownerType: "PERSONAL",
+  spec: novSpec,
+  changeNote: "改名验证快照",
+}, { "If-Match": `"${approved.rev}"` })).data;
+assert.ok(renamed.version > approved.version);
+const snapshotRefresh = await expectOk(sales.token, sales.department, "POST", "reports/refresh", { id: saved.id, reportId: saved.id, filters: {} });
+assert.equal(snapshotRefresh.status, 202);
+const snapshotRun = await waitRun(sales, snapshotRefresh.data.runId);
+assert.equal(snapshotRun.state, "COMPLETED", JSON.stringify(snapshotRun));
+assert.equal(snapshotRun.templateVersion, approved.version);
+assert.equal(snapshotRun.templateName, approved.name);
+// A saved report run keeps its own template binding: an explicit conflicting
+// templateId is rejected, and an omitted templateId inherits the saved binding
+// and its frozen snapshot instead of bypassing the template gate.
+const otherTemplate = (await expectOk(sales.token, sales.department, "POST", "report-templates/save", {
+  id: "", templateId: "", name: "我的第二份模板", description: "模板绑定一致性验证",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "模板绑定一致性回归",
+})).data;
+assert.ok(otherTemplate.id && otherTemplate.id !== personal.id);
+await expectError(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: otherTemplate.id, reportId: saved.id, spec: novSpec, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 422, "REPORT_TEMPLATE_MISMATCH");
+const inheritedReply = await expectOk(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: "", reportId: saved.id, spec: null, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+});
+assert.equal(inheritedReply.status, 202);
+const inheritedRun = await waitRun(sales, inheritedReply.data.runId);
+assert.equal(inheritedRun.state, "COMPLETED", JSON.stringify(inheritedRun));
+assert.equal(inheritedRun.templateVersion, approved.version);
+assert.equal(inheritedRun.templateName, approved.name);
+// Editing a saved report without a templateId keeps its binding, re-checks
+// template USE permission and re-freezes the template snapshot; a client
+// supplied templateVersion is ignored.
+const updateSavedBody = {
+  id: saved.id, reportId: saved.id, name: "我的月度开单（更新）", description: "更新后重新冻结模板快照",
+  businessType: "销售月度分析", templateId: "", templateVersion: 0, spec: novSpec, filters: {},
+};
+await expectError(sales.token, sales.department, "POST", "reports/save", updateSavedBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "reports/save", updateSavedBody, 412, "REVISION_CHANGED", { "If-Match": `"${saved.rev + 1}"` });
+const resaved = (await expectOk(sales.token, sales.department, "POST", "reports/save", updateSavedBody, { "If-Match": `"${saved.rev}"` })).data;
+assert.equal(resaved.rev, saved.rev + 1, "saved report update must advance its revision");
+assert.equal(resaved.templateId, personal.id);
+assert.equal(resaved.templateVersion, renamed.version);
+assert.equal(resaved.templateName, renamed.name);
+// A client supplied reportId must resolve to a saved report owned by the caller,
+// even when a complete spec is provided; cross-user or unknown ids fail closed.
+for (const endpoint of ["reports/preview", "reports/runs"]) {
+  await expectError(admin.token, admin.department, "POST", endpoint, {
+    templateId: "", reportId: saved.id, spec: novSpec, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+  }, 404, "REPORT_NOT_FOUND");
+}
+await expectError(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: "", reportId: randomUUID(), spec: novSpec, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 404, "REPORT_NOT_FOUND");
 results.saved = { id: saved.id, refreshedRunId: refreshedRun.runId, compareMetrics: compare.metrics.length };
 
 // 10. Run history, export list, and permission-limited refusal states.
@@ -360,6 +452,37 @@ assert.ok(unavailableRun.errorMessage.includes("Agent") || unavailableRun.errorM
 results.history = { runs: runList.total, exports: exportList.total, unavailableState: unavailableRun.state };
 
 // 11. Admin scheduled / anomaly task API lifecycle, batching and notifications.
+// A personal template owned by admin is not usable by another department member.
+const adminPersonal = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
+  id: "", templateId: "", name: "管理员个人模板（定时权限门禁）", description: "仅拥有者可用",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "模板权限回归",
+})).data;
+assert.ok(adminPersonal.id);
+await expectError(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: adminPersonal.id, reportId: "", spec: null, question: "", filters: null,
+  metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 403, "REPORT_TEMPLATE_FORBIDDEN");
+// A schedule created from a saved report inherits that report's template
+// binding; a conflicting templateId is rejected and stored template metadata
+// always comes from the bound template row instead of the request body.
+const adminSaved = (await expectOk(admin.token, admin.department, "POST", "reports/save", {
+  id: "", reportId: "", name: "管理员的保存报表", description: "定时绑定一致性回归",
+  businessType: "销售月度分析", templateId: systemTemplate.id, templateVersion: 999, spec: novSpec, filters: {},
+})).data;
+assert.equal(adminSaved.templateVersion, systemTemplate.version);
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "冲突模板绑定的定时任务", kind: "SCHEDULE",
+  templateId: adminPersonal.id, reportId: adminSaved.id, spec: novSpec,
+  recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+}, 422, "REPORT_TEMPLATE_MISMATCH");
+const inheritedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "继承保存报表模板绑定的定时任务", kind: "SCHEDULE",
+  templateId: "", reportId: adminSaved.id, spec: novSpec,
+  recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+})).data;
+assert.equal(inheritedSchedule.templateId, systemTemplate.id);
+assert.equal(inheritedSchedule.templateVersion, systemTemplate.version);
+assert.equal(inheritedSchedule.templateName, systemTemplate.name);
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",
@@ -382,6 +505,32 @@ const secondSchedule = (await expectOk(admin.token, admin.department, "POST", "r
   recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 })).data;
 assert.ok(secondSchedule.id);
+const restrictedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "无模板授权接收人定时任务", kind: "SCHEDULE",
+  templateId: adminPersonal.id, reportId: "", spec: novSpec,
+  recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+})).data;
+assert.ok(restrictedSchedule.id);
+// Updating an existing schedule requires a matching If-Match revision.
+const scheduleUpdateBody = {
+  id: inheritedSchedule.id,
+  scheduleId: inheritedSchedule.id,
+  name: "继承保存报表模板绑定的定时任务（已更新）",
+  kind: "SCHEDULE",
+  templateId: "",
+  reportId: adminSaved.id,
+  spec: novSpec,
+  recipients: ["admin"],
+  cadence: "DAILY",
+  hour: 8,
+  dayOfWeek: 1,
+  dayOfMonth: 1,
+  enabled: true,
+};
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, 428, "IF_MATCH_REQUIRED");
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, 412, "REVISION_CHANGED", { "If-Match": `"${inheritedSchedule.rev + 1}"` });
+const updatedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, { "If-Match": `"${inheritedSchedule.rev}"` })).data;
+assert.equal(updatedSchedule.rev, inheritedSchedule.rev + 1);
 const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
 assert.ok(schedules.items.some(item => item.id === schedule.id));
 assert.ok(schedules.items.some(item => item.id === secondSchedule.id));
@@ -397,7 +546,7 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
   });
   await db.connect();
   try {
-    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id in ($1,$2)", [schedule.id, secondSchedule.id]);
+    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id in ($1,$2,$3)", [schedule.id, secondSchedule.id, restrictedSchedule.id]);
     let scheduledRun, secondScheduledRun, adminScheduledRun;
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
@@ -419,6 +568,16 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     assert.equal(Number(completed.result.kpi.order_count.value), 2);
     assertOwnerRows(completed, "sales");
     await waitRun(sales, secondScheduledRun.runId);
+    let restrictedSkip;
+    for (let i = 0; i < 40 && !restrictedSkip; i++) {
+      const events = await db.query("select details from bridge.events where action='report.schedule.skipped' and details->>'scheduleId'=$1 and details->>'reason'='TEMPLATE_FORBIDDEN' order by seq desc limit 1", [restrictedSchedule.id]);
+      restrictedSkip = events.rows[0]?.details;
+      if (!restrictedSkip) await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    assert.ok(restrictedSkip, "scheduled recipient without template USE permission must be skipped");
+    assert.equal(restrictedSkip.recipient, "sales");
+    const restrictedRecipientRuns = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50")).data.items || [];
+    assert.equal(restrictedRecipientRuns.some(item => item.scheduleId === restrictedSchedule.id), false, "unauthorized recipient must not receive a run from a restricted template");
     let anomaly;
     for (let i = 0; i < 20 && !anomaly; i++) {
       const events = await db.query("select details from bridge.events where action='report.anomaly.detected' and details->>'scheduleId'=$1 order by seq desc limit 1", [schedule.id]);
@@ -464,6 +623,26 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
 }
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id });
+// A template referenced by a schedule or saved report cannot be deleted,
+// because nulling its binding would bypass the template ACTIVE/USE gate.
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
+  id: adminPersonal.id, templateId: adminPersonal.id,
+}, 409, "REPORT_TEMPLATE_IN_USE");
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: restrictedSchedule.id, scheduleId: restrictedSchedule.id });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: adminPersonal.id, templateId: adminPersonal.id });
+const refTemplate = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
+  id: "", templateId: "", name: "引用保护回归模板", description: "保存报表引用时不得删除",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "引用保护回归",
+})).data;
+const refSaved = (await expectOk(admin.token, admin.department, "POST", "reports/save", {
+  id: "", reportId: "", name: "引用保护保存报表", description: "模板引用保护回归",
+  businessType: "销售月度分析", templateId: refTemplate.id, templateVersion: 0, spec: novSpec, filters: {},
+})).data;
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
+  id: refTemplate.id, templateId: refTemplate.id,
+}, 409, "REPORT_TEMPLATE_IN_USE");
+await expectOk(admin.token, admin.department, "POST", "reports/delete", { id: refSaved.id, reportId: refSaved.id });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: refTemplate.id, templateId: refTemplate.id });
 results.schedules = { created: schedule.id, second: secondSchedule.id };
 
 // 12. Database pagination beyond 500 rows and physical retention cleanup.
@@ -491,8 +670,17 @@ if (fs.existsSync(localDbPassword)) {
 }
 
 // 13. Delete saved report.
-// 12. Delete saved report.
 const deleted = (await expectOk(sales.token, sales.department, "POST", "reports/delete", { id: saved.id, reportId: saved.id })).data;
 assert.equal(deleted.deleted, true);
+
+// 14. Archived templates are terminal and cannot be re-enabled or published.
+await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: copied.id, templateId: copied.id, action: "archive", note: "归档后验证终态",
+});
+for (const action of ["enable", "publish", "disable", "archive"]) {
+  await expectError(sales.token, sales.department, "POST", "report-templates/publish", {
+    id: copied.id, templateId: copied.id, action, note: "",
+  }, 409, "REPORT_TEMPLATE_STATE_CONFLICT");
+}
 
 console.log(JSON.stringify({ ok: true, results }, null, 2));

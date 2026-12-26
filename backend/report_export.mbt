@@ -33,16 +33,45 @@ fn report_csv_line(cells : Array[String]) -> String {
 }
 
 ///|
-fn report_export_public(row_ : Json) -> Json raise {
-  let expired = db(
-    "select to_jsonb(coalesce(($1::jsonb->>'expires')::timestamptz<=now(),true))",
-    args={ "expires": s(row_, "expires_at") },
-  ) == Json::boolean(true)
-  let status = if expired && s(row_, "file_status") == "READY" {
+fn report_export_effective_status(
+  storedStatus : String,
+  expired : Bool,
+) -> String {
+  if expired && storedStatus == "READY" {
     "EXPIRED"
   } else {
-    s(row_, "file_status")
+    storedStatus
   }
+}
+
+///|
+/// Effective export status is computed once in SQL so list filtering and
+/// pagination operate on the same value that the public view displays. This
+/// expression must mirror `report_export_effective_status`.
+fn report_export_effective_status_sql() -> String {
+  "case when file_status='READY' and (expires_at is null or expires_at<=now()) then 'EXPIRED' else file_status end"
+}
+
+///|
+fn report_export_list_status_predicate() -> String {
+  "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'status'='' or (" +
+  report_export_effective_status_sql() + ")=$1::jsonb->>'status')"
+}
+
+///|
+fn report_export_status_filter_matches(
+  storedStatus : String,
+  expired : Bool,
+  filter : String,
+) -> Bool {
+  filter.is_empty() ||
+  report_export_effective_status(storedStatus, expired) == filter
+}
+
+///|
+fn report_export_public_with_expired(row_ : Json, expired : Bool) -> Json {
+  let storedStatus = s(row_, "file_status")
+  let status = report_export_effective_status(storedStatus, expired)
   let downloadUrl = if status == "READY" {
     "/api/v1/report-exports/" + s(row_, "id") + "/download"
   } else {
@@ -69,6 +98,15 @@ fn report_export_public(row_ : Json) -> Json raise {
     "downloadUrl": downloadUrl,
     "expired": expired,
   }
+}
+
+///|
+fn report_export_public(row_ : Json) -> Json raise {
+  let expired = db(
+    "select to_jsonb(coalesce(($1::jsonb->>'expires')::timestamptz<=now(),true))",
+    args={ "expires": s(row_, "expires_at") },
+  ) == Json::boolean(true)
+  report_export_public_with_expired(row_, expired)
 }
 
 ///|
@@ -262,20 +300,34 @@ fn report_export_list(a : Json, query : String) -> Json raise {
     "auditor": report_auditor(a), "status": stateFilter,
     "pageSize": pageSize, "offset": (page - 1) * pageSize,
   }
-  let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'status'='' or file_status=$1::jsonb->>'status' or ($1::jsonb->>'status'='EXPIRED' and expires_at<=now()))"
+  let predicate = report_export_list_status_predicate()
   let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(e) order by created_at desc),'[]') from (select * from bridge.report_exports where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)e",
+    "select coalesce(jsonb_agg((to_jsonb(e) || jsonb_build_object('__expired',coalesce(e.expires_at<=now(),true))) order by e.created_at desc),'[]') from (select * from bridge.report_exports where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)e",
     args=args,
   ))
   let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_exports where " + predicate, args=args), "count")
   let items : Array[Json] = []
   for row_ in rows {
-    let view = report_export_public(row_)
-    if stateFilter.is_empty() || s(view, "fileStatus") == stateFilter {
+    let view = report_export_public_with_expired(row_, flag(row_, "__expired"))
+    if report_export_status_filter_matches(
+      s(view, "fileStatus"),
+      flag(view, "expired"),
+      stateFilter,
+    ) {
       items.push(view)
     }
   }
   report_page_envelope(items, total, page, pageSize, "exports")
+}
+
+///|
+/// Preserve the documented `REPORT_SCOPE_CHANGED` contract when the source
+/// run's data scope no longer covers its saved snapshot. Other access or
+/// export-permission failures remain export-specific denials.
+fn report_export_download_scope_error(code : String) -> Unit raise {
+  if code == "REPORT_SCOPE_CHANGED" {
+    raise Reject(403, "REPORT_SCOPE_CHANGED")
+  }
 }
 
 ///|
@@ -307,6 +359,10 @@ fn report_export_download(a : Json, id : String) -> Json raise {
   try {
     currentContext = report_check_run_access(a, run_)
   } catch {
+    Reject(_, code) => {
+      report_export_download_scope_error(code)
+      allowedNow = false
+    }
     _ => {
       allowedNow = false
     }

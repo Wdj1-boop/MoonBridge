@@ -265,7 +265,7 @@ fn command(
     ["report-templates", "review"] => report_template_review(a, b)
     ["report-templates", "grants", "save"] => report_template_grant_save(a, b)
     ["report-templates", "grants", "delete"] => report_template_grant_delete(a, b)
-    ["report-schedules", "save"] => report_schedule_save(a, b)
+    ["report-schedules", "save"] => report_schedule_save(a, b, etag)
     ["report-schedules", "delete"] => report_schedule_delete(a, b)
     ["report-notifications", "read"] => report_notification_read(a, b)
     ["report-notifications", "subscription"] => report_notification_subscription(a, b)

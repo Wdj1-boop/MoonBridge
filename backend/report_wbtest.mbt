@@ -509,18 +509,6 @@ test "report schedule template gate stops inactive and missing templates" {
   assert_eq(report_schedule_template_skip_reason({ "status": "PENDING_REVIEW" }), "TEMPLATE_INACTIVE")
   assert_eq(report_schedule_template_skip_reason(@json.null), "TEMPLATE_MISSING")
   assert_eq(
-    report_test_error_code(() => report_require_active_template({ "status": "ACTIVE" })),
-    "OK",
-  )
-  assert_eq(
-    report_test_error_code(() => report_require_active_template({ "status": "DISABLED" })),
-    "REPORT_TEMPLATE_INACTIVE",
-  )
-  assert_eq(
-    report_test_error_code(() => report_require_active_template({ "status": "ARCHIVED" })),
-    "REPORT_TEMPLATE_INACTIVE",
-  )
-  assert_eq(
     report_error_message_for("REPORT_TEMPLATE_INACTIVE"),
     "该报表模板已停用或归档，无法继续生成。",
   )
@@ -619,4 +607,795 @@ test "report dataset rows and schema drop fields removed from current permission
   assert_true(report_columns_within_context(["orderId", "order_count"], context))
   assert_false(report_columns_within_context(["orderId", "removedField"], context))
   assert_false(report_columns_within_context(["orderId"], @json.null))
+}
+///|
+test "report allowed fields drop sensitive names from capability references" {
+  let allowed : Array[String] = []
+  report_add_allowed_field(allowed, "orderId")
+  report_add_allowed_field(allowed, "orderId")
+  report_add_allowed_field(allowed, "password")
+  report_add_allowed_field(allowed, "api_key")
+  report_add_allowed_field(allowed, "secretToken")
+  report_add_allowed_field(allowed, "bad field")
+  report_add_allowed_field(allowed, "")
+  assert_eq(allowed, ["orderId"])
+  let context : Json = {
+    "allowedFields": ["orderId", "password", "api_key", "amount"],
+    "metrics": [{ "code": "order_count" }],
+    "dimensions": [],
+  }
+  let keys = report_visible_dataset_keys(context)
+  assert_true(keys.contains("orderId"))
+  assert_true(keys.contains("amount"))
+  assert_true(keys.contains("order_count"))
+  assert_false(keys.contains("password"))
+  assert_false(keys.contains("api_key"))
+  let rows : Array[Json] = [
+    { "orderId": "O1", "password": "leaked", "amount": 3 },
+  ]
+  let visible = report_dataset_rows_visible(rows, context)
+  assert_eq(visible.length(), 1)
+  assert_eq(s(visible[0], "orderId"), "O1")
+  assert_true(get(visible[0], "password") == @json.null)
+  assert_false(report_columns_within_context(["orderId", "password"], context))
+  assert_true(report_columns_within_context(["orderId", "order_count"], context))
+  let schema : Json = [
+    { "key": "orderId", "label": "订单" },
+    { "key": "password", "label": "口令" },
+  ]
+  let visibleSchema = report_dataset_schema_visible(schema, context)
+  assert_eq(arr(visibleSchema).length(), 1)
+  assert_eq(s(arr(visibleSchema)[0], "key"), "orderId")
+  assert_eq(arr(report_dataset_schema_visible(schema, @json.null)).length(), 0)
+}
+
+///|
+test "report template lifecycle transitions reject archived revival and review bypass" {
+  assert_true(report_template_transition_allowed("ACTIVE", "disable"))
+  assert_true(report_template_transition_allowed("ACTIVE", "archive"))
+  assert_true(report_template_transition_allowed("ACTIVE", "submit"))
+  assert_true(report_template_transition_allowed("DRAFT", "submit"))
+  assert_true(report_template_transition_allowed("DRAFT", "publish"))
+  assert_true(report_template_transition_allowed("DISABLED", "publish"))
+  assert_true(report_template_transition_allowed("DISABLED", "enable"))
+  assert_true(report_template_transition_allowed("DISABLED", "archive"))
+  assert_true(report_template_transition_allowed("PENDING_REVIEW", "publish"))
+  assert_false(report_template_transition_allowed("PENDING_REVIEW", "submit"))
+  assert_false(report_template_transition_allowed("PENDING_REVIEW", "enable"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "enable"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "publish"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "archive"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "disable"))
+  assert_false(report_template_transition_allowed("ARCHIVED", "submit"))
+  assert_false(report_template_transition_allowed("ACTIVE", "enable"))
+  assert_false(report_template_transition_allowed("ACTIVE", "publish"))
+  assert_false(report_template_transition_allowed("DRAFT", "enable"))
+  assert_false(report_template_transition_allowed("UNKNOWN", "archive"))
+  assert_false(report_template_transition_allowed("ACTIVE", "unknown"))
+}
+
+///|
+test "report saved report refresh keeps template metadata snapshot" {
+  let template : Json = {
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v2",
+    "version": 2,
+  }
+  let (version, name) = report_saved_report_template_meta(
+    1,
+    "monthly-analysis-v1",
+    template,
+  )
+  assert_eq(version, 1)
+  assert_eq(name, "monthly-analysis-v1")
+  // Rows saved before the name snapshot fall back to current metadata.
+  let (legacyVersion, legacyName) = report_saved_report_template_meta(0, "", template)
+  assert_eq(legacyVersion, 2)
+  assert_eq(legacyName, "monthly-analysis-v2")
+  // A partial legacy row only falls back for the missing field.
+  let (partialVersion, partialName) = report_saved_report_template_meta(
+    1,
+    "",
+    template,
+  )
+  assert_eq(partialVersion, 1)
+  assert_eq(partialName, "monthly-analysis-v2")
+  let (noTemplateVersion, noTemplateName) = report_saved_report_template_meta(
+    3,
+    "frozen",
+    @json.null,
+  )
+  assert_eq(noTemplateVersion, 3)
+  assert_eq(noTemplateName, "frozen")
+}
+///|
+test "report schedule recipient template gate enforces USE and ACTIVE" {
+  let operator : Json = {
+    "client": "console",
+    "subject": "operator",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let system : Json = {
+    "owner_type": "SYSTEM",
+    "owner_id": "system",
+    "created_by": "admin",
+    "department": "",
+    "status": "ACTIVE",
+  }
+  let adminPersonal : Json = {
+    "owner_type": "PERSONAL",
+    "owner_id": "admin",
+    "created_by": "admin",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  let departmentTemplate : Json = {
+    "owner_type": "DEPARTMENT",
+    "owner_id": "sales-east",
+    "created_by": "admin",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      system,
+      operator,
+      [],
+    ),
+    "TEMPLATE_FORBIDDEN",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      system,
+      operator,
+      ["USE"],
+    ),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(system, admin, []),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      adminPersonal,
+      operator,
+      [],
+    ),
+    "TEMPLATE_FORBIDDEN",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      adminPersonal,
+      admin,
+      [],
+    ),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      departmentTemplate,
+      operator,
+      [],
+    ),
+    "",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      {
+        "owner_type": "SYSTEM",
+        "owner_id": "system",
+        "created_by": "admin",
+        "department": "",
+        "status": "DISABLED",
+      },
+      operator,
+      ["USE"],
+    ),
+    "TEMPLATE_INACTIVE",
+  )
+  assert_eq(
+    report_schedule_template_recipient_skip_reason_with_grants(
+      @json.null,
+      operator,
+      ["USE"],
+    ),
+    "TEMPLATE_MISSING",
+  )
+  assert_eq(
+    report_error_message_for("REPORT_TEMPLATE_FORBIDDEN"),
+    "当前账号无权使用该报表模板，请联系部门负责人确认授权。",
+  )
+}
+///|
+test "report saved template binding inherits or rejects mismatched templates" {
+  assert_eq(report_saved_template_binding("", ""), "")
+  assert_eq(report_saved_template_binding("tpl-a", ""), "tpl-a")
+  assert_eq(report_saved_template_binding("", "tpl-a"), "tpl-a")
+  assert_eq(report_saved_template_binding("tpl-a", "tpl-a"), "tpl-a")
+  assert_eq(
+    report_test_error_code(() => ignore(report_saved_template_binding("tpl-b", "tpl-a"))),
+    "REPORT_TEMPLATE_MISMATCH",
+  )
+  assert_eq(
+    report_error_message_for("REPORT_TEMPLATE_MISMATCH"),
+    "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。",
+  )
+  assert_eq(report_safe_error_state(422, "REPORT_TEMPLATE_MISMATCH"), "FAILED")
+}
+
+///|
+test "report saved report save snapshots template metadata from the bound template" {
+  let template : Json = {
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v3",
+    "version": 3,
+  }
+  let (version, name) = report_saved_save_template_meta(template)
+  assert_eq(version, 3)
+  assert_eq(name, "monthly-analysis-v3")
+  // An unbound saved report never carries a template version or name snapshot,
+  // even when the client sends templateVersion in the request body.
+  let (unboundVersion, unboundName) = report_saved_save_template_meta(@json.null)
+  assert_eq(unboundVersion, 0)
+  assert_eq(unboundName, "")
+}
+
+///|
+test "report department template management stays restricted to managers after approval" {
+  let creator : Json = {
+    "client": "console",
+    "subject": "sales",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let manager : Json = {
+    "client": "console",
+    "subject": "manager",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["org.manage", "sales.customer_month"],
+    "agent_scopes": ["org.manage", "sales.customer_month"],
+    "client_scopes": ["org.manage", "sales.customer_month"],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  let departmentTemplate : Json = {
+    "owner_type": "DEPARTMENT",
+    "owner_id": "sales-east",
+    "created_by": "sales",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  // After a personal template is approved into a department template, its
+  // original submitter keeps USE (same department, ACTIVE) but loses all
+  // management actions unless explicitly granted or promoted.
+  assert_true(report_template_decision(departmentTemplate, creator, "USE", []))
+  assert_false(report_template_decision(departmentTemplate, creator, "EDIT", []))
+  assert_false(report_template_decision(departmentTemplate, creator, "PUBLISH", []))
+  assert_true(report_template_decision(departmentTemplate, creator, "EDIT", ["EDIT"]))
+  assert_true(report_template_decision(departmentTemplate, creator, "PUBLISH", ["PUBLISH"]))
+  // Department managers and administrators retain management rights.
+  assert_true(report_template_decision(departmentTemplate, manager, "EDIT", []))
+  assert_true(report_template_decision(departmentTemplate, manager, "PUBLISH", []))
+  assert_true(report_template_decision(departmentTemplate, admin, "EDIT", []))
+  assert_true(report_template_decision(departmentTemplate, admin, "PUBLISH", []))
+  // A manager from another department cannot manage the template.
+  let otherManager : Json = {
+    "client": "console",
+    "subject": "finance-manager",
+    "department": "finance-only",
+    "denied": [],
+    "person_scopes": ["org.manage"],
+    "agent_scopes": ["org.manage"],
+    "client_scopes": ["org.manage"],
+  }
+  assert_false(report_template_decision(departmentTemplate, otherManager, "EDIT", []))
+  assert_false(report_template_decision(departmentTemplate, otherManager, "PUBLISH", []))
+  // Personal template owners keep full management of their own template.
+  let personal : Json = {
+    "owner_type": "PERSONAL",
+    "owner_id": "sales",
+    "created_by": "sales",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  assert_true(report_template_decision(personal, creator, "EDIT", []))
+  assert_true(report_template_decision(personal, creator, "PUBLISH", []))
+  assert_false(report_template_decision(personal, manager, "EDIT", []))
+}///|
+test "report data scope narrowing fails closed for historical datasets" {
+  let currentUser : Json = {
+    "type": "CURRENT_USER",
+    "department": "sales-east",
+    "subjectId": "sales",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales"],
+  }
+  assert_true(report_data_scope_covers(currentUser, currentUser))
+  let department : Json = {
+    "type": "CURRENT_DEPARTMENT",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "CURRENT_DEPARTMENT",
+    "permittedSubjects": [],
+  }
+  // A wider current scope still covers the narrower stored snapshot.
+  assert_true(report_data_scope_covers(currentUser, department))
+  assert_true(report_data_scope_covers(department, department))
+  // A department-wide snapshot is not covered by a narrower subject scope.
+  assert_false(report_data_scope_covers(department, currentUser))
+  let team : Json = {
+    "type": "AUTHORIZED_SUBORDINATES",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": ["sales", "sales-2"],
+  }
+  assert_true(report_data_scope_covers(team, department))
+  let shrunk : Json = {
+    "type": "AUTHORIZED_SUBORDINATES",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": ["sales"],
+  }
+  // Losing one authorized subordinate hides the historical rows until the
+  // report is regenerated under the new permissions.
+  assert_false(report_data_scope_covers(team, shrunk))
+  let grown : Json = {
+    "type": "AUTHORIZED_SUBORDINATES",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": ["sales-2", "sales", "sales-3"],
+  }
+  assert_true(report_data_scope_covers(team, grown))
+  // A subject-level snapshot is covered only by the same identity.
+  assert_true(report_data_scope_covers(shrunk, currentUser))
+  let otherUser : Json = {
+    "type": "CURRENT_USER",
+    "department": "sales-east",
+    "subjectId": "sales-2",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales-2"],
+  }
+  assert_false(report_data_scope_covers(shrunk, otherUser))
+  // Department changes, unknown policies and missing snapshots fail closed.
+  let otherDepartment : Json = {
+    "type": "CURRENT_USER",
+    "department": "finance-only",
+    "subjectId": "sales",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales"],
+  }
+  assert_false(report_data_scope_covers(currentUser, otherDepartment))
+  let unknown : Json = { "department": "sales-east", "rowPolicy": "ALL" }
+  assert_false(report_data_scope_covers(unknown, currentUser))
+  assert_false(report_data_scope_covers(currentUser, unknown))
+  assert_false(report_data_scope_covers(@json.null, currentUser))
+  assert_false(report_data_scope_covers(currentUser, @json.null))
+  assert_eq(report_safe_error_state(403, "REPORT_SCOPE_CHANGED"), "PERMISSION_DENIED")
+  assert_eq(
+    report_error_message_for("REPORT_SCOPE_CHANGED"),
+    "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。",
+  )
+}///|
+test "report pending review and archived templates freeze content edits" {
+  assert_true(report_template_content_locked("PENDING_REVIEW"))
+  assert_true(report_template_content_locked("ARCHIVED"))
+  assert_false(report_template_content_locked("ACTIVE"))
+  assert_false(report_template_content_locked("DISABLED"))
+  assert_false(report_template_content_locked("DRAFT"))
+  assert_eq(
+    report_test_error_code(() => report_template_delete_guard(1, 0)),
+    "REPORT_TEMPLATE_IN_USE",
+  )
+  assert_eq(
+    report_test_error_code(() => report_template_delete_guard(0, 1)),
+    "REPORT_TEMPLATE_IN_USE",
+  )
+  report_template_delete_guard(0, 0)
+  assert_eq(
+    report_error_message_for("REPORT_TEMPLATE_IN_USE"),
+    "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档。",
+  )
+}
+
+///|
+test "report system template management requires admin even with explicit grants" {
+  let operator : Json = {
+    "client": "console",
+    "subject": "operator",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  let system : Json = {
+    "owner_type": "SYSTEM",
+    "owner_id": "system",
+    "created_by": "admin",
+    "department": "",
+    "status": "ACTIVE",
+  }
+  // Explicit EDIT/PUBLISH grants cannot grant non-admin management of a
+  // system-wide template, while VIEW/USE grants still work.
+  assert_false(report_template_decision(system, operator, "EDIT", ["EDIT", "PUBLISH"]))
+  assert_false(report_template_decision(system, operator, "PUBLISH", ["EDIT", "PUBLISH"]))
+  assert_true(report_template_decision(system, operator, "VIEW", ["VIEW"]))
+  assert_true(report_template_decision(system, operator, "USE", ["USE"]))
+  // Administrators retain management without grants.
+  assert_true(report_template_decision(system, admin, "EDIT", []))
+  assert_true(report_template_decision(system, admin, "PUBLISH", []))
+}
+
+///|
+test "report read endpoints require an interactive console client" {
+  let agent : Json = {
+    "client": "mcp",
+    "subject": "sales",
+    "department": "sales-east",
+  }
+  assert_eq(
+    report_test_error_code(() => ignore(report_catalog(agent))),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => ignore(report_run_view(agent, "not-a-uuid"))),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_run_dataset_page(agent, "not-a-uuid", ""))
+    }),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_run_compare(agent, "not-a-uuid", ""))
+    }),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_versions_view(agent, {}))
+    }),
+    "INTERACTIVE_ONLY",
+  )
+}
+
+///|
+test "report schedule next run aligns to business calendar and configured time" {
+  assert_eq(report_schedule_days_from_civil(1970L, 1, 1), 0L)
+  assert_eq(report_schedule_civil_from_days(0L), (1970L, 1, 1))
+  let (leapYear, leapMonth, leapDay) = report_schedule_civil_from_days(
+    report_schedule_days_from_civil(2024L, 2, 29),
+  )
+  assert_eq((leapYear, leapMonth, leapDay), (2024L, 2, 29))
+  // 2026-12-23T00:00:00Z is Wednesday 08:00 in Asia/Shanghai.
+  let wednesdayEight = 1797984000L
+  let wednesdayEightLocal = 1797991200L
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEight, "DAILY", 8, 1, 1),
+    wednesdayEight + 86400L,
+  )
+  // Crossing UTC midnight in the window before 08:00 Shanghai still resolves
+  // to the same local calendar day.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEight - 60L, "DAILY", 8, 1, 1),
+    wednesdayEight,
+  )
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEight - 1L, "DAILY", 8, 1, 1),
+    wednesdayEight,
+  )
+  // At 10:00 Shanghai, daily 08:00 moves to the next local day.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "DAILY", 8, 1, 1),
+    wednesdayEight + 86400L,
+  )
+  // Weekly Friday (5) 09:00 Shanghai from Wednesday 10:00 = 47 hours later.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "WEEKLY", 9, 5, 1),
+    wednesdayEightLocal + 47L * 3600L,
+  )
+  // Weekly same weekday later today stays on today; at exact target advances 7 days.
+  assert_eq(
+    report_schedule_next_epoch(
+      wednesdayEightLocal - 3600L,
+      "WEEKLY",
+      10,
+      3,
+      1,
+    ),
+    wednesdayEightLocal,
+  )
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "WEEKLY", 10, 3, 1),
+    wednesdayEightLocal + 7L * 86400L,
+  )
+  // Monthly day 1 08:00 Shanghai from Dec 23 = Jan 1 2027 00:00 UTC.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "MONTHLY", 8, 1, 1),
+    1798761600L,
+  )
+  // Monthly same day at 12:00 Shanghai stays today; after that moves a month.
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal, "MONTHLY", 12, 1, 23),
+    wednesdayEightLocal + 2L * 3600L,
+  )
+  assert_eq(
+    report_schedule_next_epoch(wednesdayEightLocal + 3L * 3600L, "MONTHLY", 12, 1, 23),
+    wednesdayEightLocal + 2L * 3600L + 31L * 86400L,
+  )
+}
+
+///|
+test "report row scope fails closed on missing department for department scope" {
+  let actor : Json = { "subject": "sales", "department": "sales-east" }
+  let capability : Json = {
+    "ownerField": "ownerId",
+    "allowedDataScopes": ["CURRENT_USER", "CURRENT_DEPARTMENT"],
+  }
+  let entity : Json = { "code": "order" }
+  let departmentScope : Json = {
+    "type": "CURRENT_DEPARTMENT",
+    "department": "sales-east",
+    "subjectId": "sales-east",
+    "rowPolicy": "CURRENT_DEPARTMENT",
+    "permittedSubjects": [],
+  }
+  // The implicit default `department` field must be present and match the
+  // current department; missing, null or empty values are rejected instead of
+  // being treated as in-scope rows.
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "amount": 100 },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "" },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": @json.null },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_true(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "sales-east" },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "finance-only" },
+      actor,
+      departmentScope,
+      capability,
+      entity,
+    ),
+  )
+  // An explicitly configured department field also fails closed when absent.
+  let explicitCapability = join(capability, { "departmentField": "deptCode" })
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "sales", "department": "sales-east" },
+      actor,
+      departmentScope,
+      explicitCapability,
+      entity,
+    ),
+  )
+  assert_true(
+    report_row_in_scope(
+      { "ownerId": "sales", "deptCode": "sales-east" },
+      actor,
+      departmentScope,
+      explicitCapability,
+      entity,
+    ),
+  )
+  // Owner-scoped policies still require a matching owner and never fall open.
+  let userScope : Json = {
+    "type": "CURRENT_USER",
+    "department": "sales-east",
+    "subjectId": "sales",
+    "rowPolicy": "CURRENT_USER_ONLY",
+    "permittedSubjects": ["sales"],
+  }
+  assert_true(
+    report_row_in_scope(
+      { "ownerId": "sales" },
+      actor,
+      userScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "ownerId": "other" },
+      actor,
+      userScope,
+      capability,
+      entity,
+    ),
+  )
+  assert_false(
+    report_row_in_scope(
+      { "department": "sales-east" },
+      actor,
+      userScope,
+      capability,
+      entity,
+    ),
+  )
+}
+
+///|
+test "report export list filters effective status before pagination" {
+  // Effective status must mirror the public view: only READY exports past
+  // their expiry become EXPIRED; other statuses are unaffected.
+  assert_eq(report_export_effective_status("READY", false), "READY")
+  assert_eq(report_export_effective_status("READY", true), "EXPIRED")
+  assert_eq(report_export_effective_status("EXPIRED", true), "EXPIRED")
+  assert_eq(report_export_effective_status("FAILED", true), "FAILED")
+  assert_true(report_export_status_filter_matches("READY", false, "READY"))
+  assert_false(report_export_status_filter_matches("READY", true, "READY"))
+  assert_true(report_export_status_filter_matches("READY", true, "EXPIRED"))
+  assert_true(report_export_status_filter_matches("FAILED", true, "FAILED"))
+  assert_false(report_export_status_filter_matches("FAILED", true, "EXPIRED"))
+  assert_true(report_export_status_filter_matches("FAILED", true, ""))
+  // List filtering and total counting share one SQL predicate over the same
+  // computed effective status, so expired READY rows are excluded from READY
+  // pages and totals instead of being post-filtered after pagination.
+  let predicate = report_export_list_status_predicate()
+  assert_true(
+    predicate.contains(
+      "case when file_status='READY' and (expires_at is null or expires_at<=now()) then 'EXPIRED' else file_status end",
+    ),
+  )
+  assert_true(predicate.contains("($1::jsonb->>'status'='' or ("))
+  assert_true(predicate.contains(")=$1::jsonb->>'status')"))
+}
+
+///|
+test "report run completion cannot overwrite cancelled or terminal states" {
+  assert_true(report_run_active_state("QUEUED"))
+  assert_true(report_run_active_state("RUNNING"))
+  for state in [
+    "COMPLETED", "PARTIAL", "CANCELLED", "FAILED", "PERMISSION_DENIED",
+    "EXPIRED", "NEEDS_INPUT",
+  ] {
+    assert_false(report_run_active_state(state))
+  }
+  let predicate = report_run_active_sql_predicate()
+  assert_true(predicate.contains("state in"))
+  assert_true(predicate.contains("'QUEUED'"))
+  assert_true(predicate.contains("'RUNNING'"))
+  assert_false(predicate.contains("CANCELLED"))
+  assert_false(predicate.contains("COMPLETED"))
+}
+
+///|
+test "saved report update requires matching If-Match revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("", 3))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("\"2\"", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("3", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_my_save_expected_rev("\"3\"", 3))
+    }),
+    "OK",
+  )
+}
+///|
+test "scheduled report update requires matching If-Match revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("", 2))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("\"1\"", 2))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("2", 2))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_save_expected_rev("\"2\"", 2))
+    }),
+    "OK",
+  )
+}
+
+///|
+test "report export download preserves scope-changed error contract" {
+  assert_eq(
+    report_test_error_code(() => {
+      report_export_download_scope_error("REPORT_SCOPE_CHANGED")
+    }),
+    "REPORT_SCOPE_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      report_export_download_scope_error("REPORT_RUN_FORBIDDEN")
+    }),
+    "OK",
+  )
 }

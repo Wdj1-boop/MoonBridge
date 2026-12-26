@@ -46,7 +46,7 @@ fn report_notification_read(a : Json, b : Json) -> Json raise {
     "update bridge.report_notifications set status='READ',read_at=coalesce(read_at,now()) where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department'",
     args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") },
   ))
-  check(db("select to_jsonb(exists(select 1 from bridge.report_notifications where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid))", args={ "id": id, "binding": s(a, "id") }) == Json::boolean(true), 404, "REPORT_NOTIFICATION_NOT_FOUND")
+  check(db("select to_jsonb(exists(select 1 from bridge.report_notifications where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department'))", args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") }) == Json::boolean(true), 404, "REPORT_NOTIFICATION_NOT_FOUND")
   { "read": true, "notificationId": id }
 }
 

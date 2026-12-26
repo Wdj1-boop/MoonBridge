@@ -29,6 +29,27 @@ fn report_run_view_row(id : String) -> Json raise {
 }
 
 ///|
+/// A report run may only transition while it is still active. Cancellation or
+/// another terminal state must never be overwritten by a late Worker result.
+fn report_run_active_state(state : String) -> Bool {
+  state == "QUEUED" || state == "RUNNING"
+}
+
+///|
+fn report_run_active_sql_predicate() -> String {
+  "state in ('QUEUED','RUNNING')"
+}
+
+///|
+fn report_run_current_state(runId : String) -> String raise {
+  let row_ = db(
+    "select jsonb_build_object('state',state) from bridge.report_runs where id=($1::jsonb->>'id')::uuid",
+    args={ "id": runId },
+  )
+  s(row_, "state")
+}
+
+///|
 fn report_dataset_row(runId : String) -> Json raise {
   db(
     "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
@@ -96,7 +117,40 @@ fn report_check_run_access(a : Json, run : Json) -> Json raise {
   )
   let spec = get(run, "resolved_spec")
   check(spec is Object(_) && !obj(spec).is_empty(), 409, "REPORT_RUN_NOT_READY")
-  report_resolve_spec(a, spec)
+  let context = report_resolve_spec(a, spec)
+  // A historical dataset keeps the row scope it was generated with. Once the
+  // current data scope no longer covers that snapshot (narrowed subordinate
+  // set, lost department scope or changed identity), fail closed instead of
+  // serving rows this identity may no longer see.
+  check(
+    report_data_scope_covers(
+      get(run, "data_scope_snapshot"),
+      get(context, "dataScope"),
+    ),
+    403,
+    "REPORT_SCOPE_CHANGED",
+  )
+  context
+}
+
+///|
+/// Re-check the bound template at execution time: a queued run must not keep
+/// generating after its template is disabled/archived or the recipient loses
+/// template USE permission. Runs without a template skip this gate.
+fn report_run_template_usable(a : Json, run : Json) -> Unit raise {
+  let templateId = s(run, "template_id")
+  if templateId.is_empty() {
+    return
+  }
+  check(valid_uuid(templateId), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  let template = db(
+    "select to_jsonb(t) from bridge.report_templates t where t.id=($1::jsonb->>'id')::uuid",
+    args={ "id": templateId },
+  )
+  if template == @json.null {
+    raise Reject(409, "REPORT_TEMPLATE_INACTIVE")
+  }
+  report_template_require_usable(template, a)
 }
 
 ///|
@@ -222,14 +276,6 @@ fn report_terminal_run(
 }
 
 ///|
-/// Enforce the template lifecycle gate at the single run-creation boundary so
-/// no caller (including scheduled jobs and future paths) can generate a run
-/// from a pending, disabled or archived template.
-fn report_require_active_template(template : Json) -> Unit raise {
-  check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
-}
-
-///|
 fn report_queue_run(
   a : Json,
   spec : Json,
@@ -241,12 +287,30 @@ fn report_queue_run(
   schedule_id~ : String = "",
   trigger~ : String = "USER",
 ) -> Json raise {
-  if !template_id.is_empty() {
-    check(valid_uuid(template_id), 404, "REPORT_TEMPLATE_NOT_FOUND")
-    report_require_active_template(report_template_view_row(template_id))
-  }
+  let mut runTemplateId = template_id
+  let mut runTemplateVersion = template_version
+  let mut runTemplateName = template_name
+  let mut templateChecked = false
   if !report_id.is_empty() {
-    check(valid_uuid(report_id), 404, "REPORT_NOT_FOUND")
+    let saved = report_saved_report_row(a, report_id)
+    let savedTemplateId = s(saved, "template_id")
+    runTemplateId = report_saved_template_binding(template_id, savedTemplateId)
+    if !savedTemplateId.is_empty() {
+      let template = report_template_view_row(savedTemplateId)
+      report_template_require_usable(template, a)
+      let (version, name_) = report_saved_report_template_meta(
+        n(saved, "template_version"),
+        s(saved, "template_name"),
+        template,
+      )
+      runTemplateVersion = version
+      runTemplateName = name_
+      templateChecked = true
+    }
+  }
+  if !runTemplateId.is_empty() && !templateChecked {
+    check(valid_uuid(runTemplateId), 404, "REPORT_TEMPLATE_NOT_FOUND")
+    report_template_require_usable(report_template_view_row(runTemplateId), a)
   }
   if !schedule_id.is_empty() {
     check(valid_uuid(schedule_id), 404, "REPORT_SCHEDULE_NOT_FOUND")
@@ -268,9 +332,9 @@ fn report_queue_run(
   let runId = uuid()
   let run_ = report_insert_run(a, {
     "id": runId,
-    "templateId": template_id,
-    "templateVersion": template_version,
-    "templateName": template_name,
+    "templateId": runTemplateId,
+    "templateVersion": runTemplateVersion,
+    "templateName": runTemplateName,
     "reportId": report_id,
     "scheduleId": schedule_id,
     "trigger": trigger,
@@ -295,7 +359,7 @@ fn report_queue_run(
     args={ "job": s(job, "id"), "id": runId },
   ))
   event(s(a, "subject"), runId, "report.run.queued", details={
-    "templateId": template_id,
+    "templateId": runTemplateId,
     "trigger": trigger,
     "cacheKey": cacheKey,
   })
@@ -331,6 +395,10 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_SOURCE_UNAVAILABLE" => "来源 Agent 暂时无法返回数据，请稍后重试。"
     "REPORT_SCHEDULE_DENIED" => "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力。"
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
+    "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
+    "REPORT_TEMPLATE_IN_USE" => "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档。"
+    "REPORT_TEMPLATE_MISMATCH" => "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。"
+    "REPORT_SCOPE_CHANGED" => "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
     _ => "报表生成未成功，请稍后重试或联系部门负责人。"
   }
@@ -486,14 +554,14 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
     report_template_require_usable(template, a)
   }
   let mut spec = get(b, "spec")
+  let savedReport = if !reportId.is_empty() {
+    report_saved_report_row(a, reportId)
+  } else {
+    @json.null
+  }
   if !(spec is Object(_)) {
-    if !reportId.is_empty() {
-      let saved = db(
-        "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
-        args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
-      )
-      check(saved != @json.null, 404, "REPORT_NOT_FOUND")
-      spec = get(saved, "spec")
+    if savedReport != @json.null {
+      spec = get(savedReport, "spec")
     } else if template != @json.null {
       spec = get(template, "spec")
     } else if !s(b, "question").is_empty() {
@@ -572,14 +640,14 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
     report_template_require_usable(template, a)
   }
   let mut spec = get(b, "spec")
+  let savedReport = if !reportId.is_empty() {
+    report_saved_report_row(a, reportId)
+  } else {
+    @json.null
+  }
   if !(spec is Object(_)) {
-    if !reportId.is_empty() {
-      let saved = db(
-        "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
-        args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
-      )
-      check(saved != @json.null, 404, "REPORT_NOT_FOUND")
-      spec = get(saved, "spec")
+    if savedReport != @json.null {
+      spec = get(savedReport, "spec")
     } else if template != @json.null {
       spec = get(template, "spec")
     } else {
@@ -607,6 +675,7 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
 
 ///|
 fn report_run_view(a : Json, id : String) -> Json raise {
+  console_only(a)
   let run_ = report_run_view_row(id)
   if !report_run_visible(a, run_) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
@@ -747,7 +816,10 @@ fn report_run_view(a : Json, id : String) -> Json raise {
       "id": s(dataset, "id"),
       "datasetId": s(dataset, "id"),
       "runId": id,
-      "schema": get(dataset, "schema"),
+      // Restricted viewers get only run metadata and evidence; historical
+      // schema keys are withheld because their current field permissions are
+      // not established for these runs.
+      "schema": Json::array([]),
       "rowCount": n(dataset, "total_rows"),
       "totalRows": n(dataset, "total_rows"),
       "dataAsOf": s(dataset, "data_as_of"),
@@ -800,6 +872,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
 
 ///|
 fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise {
+  console_only(a)
   let run_ = report_run_view_row(id)
   if !report_run_visible(a, run_) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
@@ -987,18 +1060,70 @@ fn report_my_report_row(id : String) -> Json raise {
 }
 
 ///|
+/// A saved report freezes the template version/name it was saved against
+/// together with its own spec snapshot. Refreshes keep that stored metadata so
+/// a historical spec is never paired with a newer template name; rows saved
+/// before the name snapshot (empty name or version 0) fall back to the current
+/// active template metadata.
+fn report_saved_report_template_meta(
+  storedVersion : Int32,
+  storedName : String,
+  template : Json,
+) -> (Int32, String) {
+  if template == @json.null {
+    (storedVersion, storedName)
+  } else {
+    let version = if storedVersion > 0 { storedVersion } else { n(template, "version") }
+    let name = if storedName.is_empty() { s(template, "name") } else { storedName }
+    (version, name)
+  }
+}
+
+///|
+/// Resolves the template a run, schedule or saved-report write actually binds
+/// to when a saved report is referenced: an explicit template id must match
+/// the saved report's frozen binding, while an omitted id inherits it so a
+/// template-bound saved report can never skip its template gate.
+fn report_saved_template_binding(
+  explicitTemplateId : String,
+  savedTemplateId : String,
+) -> String raise {
+  if savedTemplateId.is_empty() {
+    return explicitTemplateId
+  }
+  if !explicitTemplateId.is_empty() && explicitTemplateId != savedTemplateId {
+    raise Reject(422, "REPORT_TEMPLATE_MISMATCH")
+  }
+  savedTemplateId
+}
+
+///|
+/// A saved report snapshots the template version and name it is saved against.
+/// The snapshot is always derived from the bound template row; client supplied
+/// template metadata is ignored so an unbound report never carries a template
+/// version or name.
+fn report_saved_save_template_meta(template : Json) -> (Int32, String) {
+  if template == @json.null {
+    (0, "")
+  } else {
+    (n(template, "version"), s(template, "name"))
+  }
+}
+
+///|
 fn report_my_report_public(row_ : Json) -> Json {
   join(
     select_fields(row_, [
       "id", "name", "description", "business_type", "owner", "department",
-      "template_id", "template_version", "spec", "filters", "status", "rev",
-      "last_run_id", "created_at", "updated_at",
+      "template_id", "template_version", "template_name", "spec", "filters",
+      "status", "rev", "last_run_id", "created_at", "updated_at",
     ]),
     {
       "reportId": s(row_, "id"),
       "businessType": s(row_, "business_type"),
       "templateId": s(row_, "template_id"),
       "templateVersion": n(row_, "template_version"),
+      "templateName": s(row_, "template_name"),
       "lastRunId": s(row_, "last_run_id"),
       "createdAt": s(row_, "created_at"),
       "updatedAt": s(row_, "updated_at"),
@@ -1045,7 +1170,6 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     "id", "reportId", "name", "description", "businessType", "templateId",
     "templateVersion", "spec", "filters",
   ])
-  ignore(etag)
   let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
   let name = required(b, "name", limit=120)
   report_validate_text(name, 120)
@@ -1055,7 +1179,29 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
   if !businessType.is_empty() {
     report_validate_text(businessType, 60)
   }
-  let templateId = s(b, "templateId")
+  let mut existing : Json = @json.null
+  let mut expectedRev = 0
+  if !rawId.is_empty() {
+    check(valid_uuid(rawId), 404, "REPORT_NOT_FOUND")
+    existing = report_my_report_row(rawId)
+    check(
+      s(existing, "owner") == s(a, "subject") &&
+      s(existing, "department") == s(a, "department"),
+      403,
+      "REPORT_RUN_FORBIDDEN",
+    )
+    expectedRev = report_my_save_expected_rev(etag, n(existing, "rev"))
+  }
+  let savedTemplateId = if existing == @json.null {
+    ""
+  } else {
+    s(existing, "template_id")
+  }
+  // Editing a saved report keeps its template binding unless another template
+  // is chosen. The binding is re-checked and re-frozen on every save so an
+  // archived, revoked or renamed template can never pair a new spec with stale
+  // template metadata, and client supplied metadata is never trusted.
+  let templateId = report_saved_template_binding(s(b, "templateId"), savedTemplateId)
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
@@ -1071,15 +1217,11 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
   }
   report_validate_spec_shape(spec)
   ignore(report_resolve_spec(a, spec))
-  let templateVersion = if template == @json.null {
-    n(b, "templateVersion")
-  } else {
-    n(template, "version")
-  }
+  let (templateVersion, templateName) = report_saved_save_template_meta(template)
   let filters = if get(b, "filters") is Object(_) { get(b, "filters") } else { Json::empty_object() }
   if rawId.is_empty() {
     let created = db(
-      "insert into bridge.reports(name,description,business_type,owner,binding,department,template_id,template_version,spec,filters,status,rev) values($1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'businessType',$1::jsonb->>'owner',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->'spec',$1::jsonb->'filters','ACTIVE',1) returning to_jsonb(reports)",
+      "insert into bridge.reports(name,description,business_type,owner,binding,department,template_id,template_version,template_name,spec,filters,status,rev) values($1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'businessType',$1::jsonb->>'owner',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->>'templateName',$1::jsonb->'spec',$1::jsonb->'filters','ACTIVE',1) returning to_jsonb(reports)",
       args={
         "name": name,
         "description": description,
@@ -1089,6 +1231,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
         "department": s(a, "department"),
         "templateId": templateId,
         "templateVersion": templateVersion,
+        "templateName": templateName,
         "spec": spec,
         "filters": filters,
       },
@@ -1096,31 +1239,27 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     event(s(a, "subject"), s(created, "id"), "report.save", details={ "name": name })
     return report_my_report_public(created)
   }
-  check(valid_uuid(rawId), 404, "REPORT_NOT_FOUND")
-  let existing = report_my_report_row(rawId)
-  check(
-    s(existing, "owner") == s(a, "subject") &&
-    s(existing, "department") == s(a, "department"),
-    403,
-    "REPORT_RUN_FORBIDDEN",
-  )
-  if !etag.is_empty() {
-    check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
-  }
   let updated = db(
-    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=coalesce(nullif($1::jsonb->>'templateId','')::uuid,template_id),template_version=case when $1::jsonb->>'templateId'<>'' then ($1::jsonb->>'templateVersion')::int else template_version end,spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(reports)",
+    "update bridge.reports set name=$1::jsonb->>'name',description=$1::jsonb->>'description',business_type=$1::jsonb->>'businessType',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',spec=$1::jsonb->'spec',filters=$1::jsonb->'filters',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and rev=($1::jsonb->>'expectedRev')::int returning to_jsonb(reports)",
     args={
       "id": rawId,
+      "expectedRev": expectedRev,
       "name": name,
       "description": description,
       "businessType": businessType,
       "templateId": templateId,
       "templateVersion": templateVersion,
+      "templateName": templateName,
       "spec": spec,
       "filters": filters,
     },
   )
-  event(s(a, "subject"), rawId, "report.save.update", details={ "name": name })
+  check(updated != @json.null, 412, "REVISION_CHANGED")
+  event(s(a, "subject"), rawId, "report.save.update", details={
+    "name": name,
+    "templateId": templateId,
+    "templateVersion": templateVersion,
+  })
   report_my_report_public(updated)
 }
 
@@ -1165,12 +1304,17 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
   if template != @json.null {
     report_template_require_usable(template, a)
   }
+  let (runTemplateVersion, runTemplateName) = report_saved_report_template_meta(
+    n(existing, "template_version"),
+    s(existing, "template_name"),
+    template,
+  )
   let result = report_queue_run(
     a,
     get(existing, "spec"),
     template_id=templateId,
-    template_version=n(existing, "template_version"),
-    template_name=if template == @json.null { "" } else { s(template, "name") },
+    template_version=runTemplateVersion,
+    template_name=runTemplateName,
     report_id=id,
     trigger="REFRESH",
   )
@@ -1183,6 +1327,7 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
 
 ///|
 fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
+  console_only(a)
   let current = report_run_view_row(id)
   if !report_run_visible(a, current) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
@@ -1253,24 +1398,36 @@ async fn execute_report_run_job(r : Json) -> Json {
   if ["CANCELLED", "COMPLETED", "PARTIAL", "FAILED", "PERMISSION_DENIED", "EXPIRED"].contains(s(run_, "state")) {
     return { "status": s(run_, "state"), "reportRunId": runId }
   }
-  ignore(db(
-    "update bridge.report_runs set state='RUNNING',updated_at=now() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')",
+  let started = db(
+    "update bridge.report_runs set state='RUNNING',updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+    report_run_active_sql_predicate() + " returning to_jsonb(id)",
     args={ "id": runId },
-  ))
+  )
+  if started == @json.null {
+    return {
+      "status": report_run_current_state(runId) catch { _ => "FAILED" },
+      "reportRunId": runId,
+    }
+  }
   let context = try {
+    report_run_template_usable(a, run_)
     report_check_run_access(a, run_)
   } catch {
     Reject(_, code) => {
-      ignore(db(
-        "update bridge.report_runs set state='PERMISSION_DENIED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      let updated = db(
+        "update bridge.report_runs set state='PERMISSION_DENIED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate() + " returning to_jsonb(id)",
         args={ "id": runId, "code": code, "message": report_error_message_for(code) },
-      ))
-      event("worker", runId, "report.run.permission_denied", details={ "error": code })
+      )
+      if updated != @json.null {
+        event("worker", runId, "report.run.permission_denied", details={ "error": code })
+      }
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
       ignore(db(
-        "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+        "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate(),
         args={ "id": runId, "message": report_error_message_for("REPORT_PERMISSION_DENIED") },
       ))
       return { "status": "FAILED", "errorCode": "REPORT_PERMISSION_DENIED", "reportRunId": runId }
@@ -1281,18 +1438,34 @@ async fn execute_report_run_job(r : Json) -> Json {
     report_execute_context(a, context, spec)
   } catch {
     Reject(_, code) => {
-      ignore(db(
-        "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      let updated = db(
+        "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate() + " returning to_jsonb(id)",
         args={ "id": runId, "code": code, "message": report_error_message_for(code) },
-      ))
+      )
+      if updated == @json.null {
+        return {
+          "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
+          "errorCode": code,
+          "reportRunId": runId,
+        }
+      }
       event("worker", runId, "report.run.failed", details={ "error": code })
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
-      ignore(db(
-        "update bridge.report_runs set state='FAILED',error_code='REPORT_EXECUTION_FAILED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      let updated = db(
+        "update bridge.report_runs set state='FAILED',error_code='REPORT_EXECUTION_FAILED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate() + " returning to_jsonb(id)",
         args={ "id": runId, "message": report_error_message_for("REPORT_EXECUTION_FAILED") },
-      ))
+      )
+      if updated == @json.null {
+        return {
+          "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
+          "errorCode": "REPORT_EXECUTION_FAILED",
+          "reportRunId": runId,
+        }
+      }
       event("worker", runId, "report.run.failed", details={ "error": "REPORT_EXECUTION_FAILED" })
       return { "status": "FAILED", "errorCode": "REPORT_EXECUTION_FAILED", "reportRunId": runId }
     }
@@ -1301,15 +1474,24 @@ async fn execute_report_run_job(r : Json) -> Json {
   let errorCode = s(result, "errorCode")
   let errorMessage = s(result, "errorMessage")
   if state == "FAILED" {
-    ignore(db(
-      "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',agent_execution_ids=$1::jsonb->'executionIds',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+    let failedCode = if errorCode.is_empty() { "REPORT_SOURCE_UNAVAILABLE" } else { errorCode }
+    let updated = db(
+      "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',agent_execution_ids=$1::jsonb->'executionIds',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+      report_run_active_sql_predicate() + " returning to_jsonb(id)",
       args={
         "id": runId,
-        "code": if errorCode.is_empty() { "REPORT_SOURCE_UNAVAILABLE" } else { errorCode },
+        "code": failedCode,
         "message": if errorMessage.is_empty() { report_error_message_for(errorCode) } else { errorMessage },
         "executionIds": get(result, "executionIds"),
       },
-    ))
+    )
+    if updated == @json.null {
+      return {
+        "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
+        "errorCode": failedCode,
+        "reportRunId": runId,
+      }
+    }
     event("worker", runId, "report.run.failed", details={ "error": errorCode })
     return { "status": "FAILED", "errorCode": errorCode, "reportRunId": runId }
   }
@@ -1369,33 +1551,62 @@ async fn execute_report_run_job(r : Json) -> Json {
     "select to_jsonb(now()+make_interval(secs=>($1::jsonb->>'ttl')::int))",
     args={ "ttl": ttl },
   ))
-  ignore(db(
-    "insert into bridge.report_datasets(id,run_id,schema,rows,total_rows,unit_metadata,source_executions,data_as_of,cache_key,expires_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->'schema',$1::jsonb->'rows',($1::jsonb->>'totalRows')::int,$1::jsonb->'unitMetadata',$1::jsonb->'sourceExecutions',($1::jsonb->>'dataAsOf')::timestamptz,$1::jsonb->>'cacheKey',($1::jsonb->>'expiresAt')::timestamptz)",
-    args={
-      "id": datasetId,
-      "run": runId,
-      "schema": get(result, "schema"),
-      "rows": get(result, "rows"),
-      "totalRows": n(result, "totalRows"),
-      "unitMetadata": unitMeta,
-      "sourceExecutions": get(result, "sourceExecutions"),
-      "dataAsOf": s(result, "dataAsOf"),
-      "cacheKey": s(run_, "cache_key"),
-      "expiresAt": expiresAt,
-    },
-  ))
-  ignore(db(
-    "update bridge.report_runs set state=$1::jsonb->>'state',dataset_id=($1::jsonb->>'dataset')::uuid,agent_execution_ids=$1::jsonb->'executionIds',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now(),expires_at=($1::jsonb->>'expiresAt')::timestamptz where id=($1::jsonb->>'id')::uuid",
-    args={
-      "id": runId,
-      "state": state,
-      "dataset": datasetId,
-      "executionIds": get(result, "executionIds"),
-      "code": errorCode,
-      "message": errorMessage,
-      "expiresAt": expiresAt,
-    },
-  ))
+  // Completion races with explicit cancellation: lock the run row, verify it
+  // is still active, and only then persist the dataset and final state in the
+  // same transaction so a cancelled run is never resurrected or left with an
+  // orphaned dataset.
+  let committed = transaction(() => {
+    let locked = db(
+      "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid for update",
+      args={ "id": runId },
+    )
+    if locked == @json.null {
+      return { "state": "FAILED", "committed": false, "datasetId": "" }
+    }
+    let currentState = s(locked, "state")
+    if !report_run_active_state(currentState) {
+      return { "state": currentState, "committed": false, "datasetId": "" }
+    }
+    ignore(db(
+      "insert into bridge.report_datasets(id,run_id,schema,rows,total_rows,unit_metadata,source_executions,data_as_of,cache_key,expires_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->'schema',$1::jsonb->'rows',($1::jsonb->>'totalRows')::int,$1::jsonb->'unitMetadata',$1::jsonb->'sourceExecutions',($1::jsonb->>'dataAsOf')::timestamptz,$1::jsonb->>'cacheKey',($1::jsonb->>'expiresAt')::timestamptz)",
+      args={
+        "id": datasetId,
+        "run": runId,
+        "schema": get(result, "schema"),
+        "rows": get(result, "rows"),
+        "totalRows": n(result, "totalRows"),
+        "unitMetadata": unitMeta,
+        "sourceExecutions": get(result, "sourceExecutions"),
+        "dataAsOf": s(result, "dataAsOf"),
+        "cacheKey": s(locked, "cache_key"),
+        "expiresAt": expiresAt,
+      },
+    ))
+    ignore(db(
+      "update bridge.report_runs set state=$1::jsonb->>'state',dataset_id=($1::jsonb->>'dataset')::uuid,agent_execution_ids=$1::jsonb->'executionIds',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now(),expires_at=($1::jsonb->>'expiresAt')::timestamptz where id=($1::jsonb->>'id')::uuid and " +
+      report_run_active_sql_predicate(),
+      args={
+        "id": runId,
+        "state": state,
+        "dataset": datasetId,
+        "executionIds": get(result, "executionIds"),
+        "code": errorCode,
+        "message": errorMessage,
+        "expiresAt": expiresAt,
+      },
+    ))
+    { "state": state, "committed": true, "datasetId": datasetId }
+  })
+  if !flag(committed, "committed") {
+    event("worker", runId, "report.run.complete_skipped", details={
+      "state": s(committed, "state"),
+      "resultState": state,
+    })
+    return {
+      "status": s(committed, "state"),
+      "reportRunId": runId,
+    }
+  }
   event("worker", runId, "report.run.complete", details={
     "state": state,
     "datasetId": datasetId,
@@ -1414,4 +1625,34 @@ async fn execute_report_run_job(r : Json) -> Json {
   } else {
     { "status": state, "reportRunId": runId, "datasetId": datasetId }
   }
+}
+///|
+/// Client supplied saved-report ids must resolve to a report owned by the
+/// current actor. Preview, run and future callers share this check so another
+/// user's report cannot be associated with new runs or have its last run
+/// reference overwritten.
+fn report_saved_report_row(a : Json, reportId : String) -> Json raise {
+  check(valid_uuid(reportId), 404, "REPORT_NOT_FOUND")
+  let saved = db(
+    "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
+    args={
+      "id": reportId,
+      "owner": s(a, "subject"),
+      "department": s(a, "department"),
+    },
+  )
+  check(saved != @json.null, 404, "REPORT_NOT_FOUND")
+  saved
+}
+
+///|
+/// Saved-report updates require the caller's `If-Match` revision header and
+/// must match the stored row. Absent headers fail closed (428) instead of
+/// skipping the optimistic lock check, and the update statement re-checks the
+/// expected revision so a concurrent writer from another process cannot cause
+/// a silent lost update.
+fn report_my_save_expected_rev(etag : String, existingRev : Int32) -> Int32 raise {
+  check(etag != "", 428, "IF_MATCH_REQUIRED")
+  check(etag == "\"" + existingRev.to_string() + "\"", 412, "REVISION_CHANGED")
+  existingRev
 }
