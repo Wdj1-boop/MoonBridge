@@ -481,6 +481,7 @@ const titles: Record<string, string> = {
   REPORT_TEMPLATE_INACTIVE: "该模板未启用，无法用于生成报表",
   REPORT_TEMPLATE_INVALID: "模板内容或类型无效，请检查后重试",
   REPORT_TEMPLATE_STATE_CONFLICT: "模板当前状态不支持该操作，请刷新后重试",
+  REPORT_TEMPLATE_IN_USE: "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档",
   REPORT_TEMPLATE_REVIEW_REQUIRED: "个人模板需提交部门发布申请并由负责人审核后才能发布",
   REPORT_TEMPLATE_SELF_REVIEW: "不能审核自己提交的模板发布申请",
   REPORT_AGENT_CAPABILITY_INVALID: "Agent 报表能力配置格式不正确，请检查指标、维度和权限字段",

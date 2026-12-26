@@ -765,7 +765,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   });
 
   const deleteTemplate = (template: ReportTemplateSummary) => {
-    if (!window.confirm(`确定删除模板“${template.name}”吗？历史报表不受影响，但模板不可恢复。`)) return;
+    if (!window.confirm(`确定删除模板“${template.name}”吗？历史报表不受影响；被保存报表或定时任务引用的模板需先解除引用。删除后不可恢复。`)) return;
     void runAction(async () => {
       await api("report-templates/delete", { id: template.id, templateId: template.id });
       if (selectedTemplateId === template.id) setSelectedTemplateId("");

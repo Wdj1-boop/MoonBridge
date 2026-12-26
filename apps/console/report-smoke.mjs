@@ -39,8 +39,8 @@ async function expectOk(token, department, method, path, body, extraHeaders = {}
   return result;
 }
 
-async function expectError(token, department, method, path, body, status, code) {
-  const result = await request(token, department, method, path, body);
+async function expectError(token, department, method, path, body, status, code, extraHeaders = {}) {
+  const result = await request(token, department, method, path, body, extraHeaders);
   assert.equal(result.status, status, `${method} ${path}: expected ${status}, got ${result.status} ${JSON.stringify(result.data)}`);
   if (code) assert.equal(result.data?.code, code, `${method} ${path}: expected code ${code}, got ${JSON.stringify(result.data)}`);
   return result;
@@ -313,6 +313,13 @@ const submitted = (await expectOk(sales.token, sales.department, "POST", "report
   id: personal.id, templateId: personal.id, action: "submit", note: "申请部门发布",
 })).data;
 assert.equal(submitted.status, "PENDING_REVIEW");
+const pendingView = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}`)).data;
+assert.equal(pendingView.canEdit, false, "pending review templates must not advertise edit capability");
+assert.equal((pendingView.actions || []).includes("EDIT"), false);
+await expectError(sales.token, sales.department, "POST", "report-templates/save", {
+  id: personal.id, templateId: personal.id, name: "待审核模板被修改", description: "待审核期间不得变更",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "待审核期间修改应拒绝",
+}, 409, "REPORT_TEMPLATE_STATE_CONFLICT", { "If-Match": `"${submitted.rev}"` });
 await expectError(sales.token, sales.department, "POST", "report-templates/publish", {
   id: personal.id, templateId: personal.id, action: "enable", note: "待审核不可直接启用",
 }, 409, "REPORT_TEMPLATE_STATE_CONFLICT");
@@ -592,8 +599,26 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
 }
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id });
+// A template referenced by a schedule or saved report cannot be deleted,
+// because nulling its binding would bypass the template ACTIVE/USE gate.
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
+  id: adminPersonal.id, templateId: adminPersonal.id,
+}, 409, "REPORT_TEMPLATE_IN_USE");
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: restrictedSchedule.id, scheduleId: restrictedSchedule.id });
 await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: adminPersonal.id, templateId: adminPersonal.id });
+const refTemplate = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
+  id: "", templateId: "", name: "引用保护回归模板", description: "保存报表引用时不得删除",
+  ownerType: "PERSONAL", spec: novSpec, changeNote: "引用保护回归",
+})).data;
+const refSaved = (await expectOk(admin.token, admin.department, "POST", "reports/save", {
+  id: "", reportId: "", name: "引用保护保存报表", description: "模板引用保护回归",
+  businessType: "销售月度分析", templateId: refTemplate.id, templateVersion: 0, spec: novSpec, filters: {},
+})).data;
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
+  id: refTemplate.id, templateId: refTemplate.id,
+}, 409, "REPORT_TEMPLATE_IN_USE");
+await expectOk(admin.token, admin.department, "POST", "reports/delete", { id: refSaved.id, reportId: refSaved.id });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: refTemplate.id, templateId: refTemplate.id });
 results.schedules = { created: schedule.id, second: secondSchedule.id };
 
 // 12. Database pagination beyond 500 rows and physical retention cleanup.

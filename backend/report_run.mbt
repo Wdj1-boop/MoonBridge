@@ -375,6 +375,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_SCHEDULE_DENIED" => "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力。"
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
     "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
+    "REPORT_TEMPLATE_IN_USE" => "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档。"
     "REPORT_TEMPLATE_MISMATCH" => "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。"
     "REPORT_SCOPE_CHANGED" => "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
@@ -653,6 +654,7 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
 
 ///|
 fn report_run_view(a : Json, id : String) -> Json raise {
+  console_only(a)
   let run_ = report_run_view_row(id)
   if !report_run_visible(a, run_) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
@@ -849,6 +851,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
 
 ///|
 fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise {
+  console_only(a)
   let run_ = report_run_view_row(id)
   if !report_run_visible(a, run_) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
@@ -1303,6 +1306,7 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
 
 ///|
 fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
+  console_only(a)
   let current = report_run_view_row(id)
   if !report_run_visible(a, current) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")

@@ -1003,4 +1003,97 @@ test "report data scope narrowing fails closed for historical datasets" {
     report_error_message_for("REPORT_SCOPE_CHANGED"),
     "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。",
   )
+}///|
+test "report pending review and archived templates freeze content edits" {
+  assert_true(report_template_content_locked("PENDING_REVIEW"))
+  assert_true(report_template_content_locked("ARCHIVED"))
+  assert_false(report_template_content_locked("ACTIVE"))
+  assert_false(report_template_content_locked("DISABLED"))
+  assert_false(report_template_content_locked("DRAFT"))
+  assert_eq(
+    report_test_error_code(() => report_template_delete_guard(1, 0)),
+    "REPORT_TEMPLATE_IN_USE",
+  )
+  assert_eq(
+    report_test_error_code(() => report_template_delete_guard(0, 1)),
+    "REPORT_TEMPLATE_IN_USE",
+  )
+  report_template_delete_guard(0, 0)
+  assert_eq(
+    report_error_message_for("REPORT_TEMPLATE_IN_USE"),
+    "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档。",
+  )
+}
+
+///|
+test "report system template management requires admin even with explicit grants" {
+  let operator : Json = {
+    "client": "console",
+    "subject": "operator",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  let system : Json = {
+    "owner_type": "SYSTEM",
+    "owner_id": "system",
+    "created_by": "admin",
+    "department": "",
+    "status": "ACTIVE",
+  }
+  // Explicit EDIT/PUBLISH grants cannot grant non-admin management of a
+  // system-wide template, while VIEW/USE grants still work.
+  assert_false(report_template_decision(system, operator, "EDIT", ["EDIT", "PUBLISH"]))
+  assert_false(report_template_decision(system, operator, "PUBLISH", ["EDIT", "PUBLISH"]))
+  assert_true(report_template_decision(system, operator, "VIEW", ["VIEW"]))
+  assert_true(report_template_decision(system, operator, "USE", ["USE"]))
+  // Administrators retain management without grants.
+  assert_true(report_template_decision(system, admin, "EDIT", []))
+  assert_true(report_template_decision(system, admin, "PUBLISH", []))
+}
+
+///|
+test "report read endpoints require an interactive console client" {
+  let agent : Json = {
+    "client": "mcp",
+    "subject": "sales",
+    "department": "sales-east",
+  }
+  assert_eq(
+    report_test_error_code(() => ignore(report_catalog(agent))),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => ignore(report_run_view(agent, "not-a-uuid"))),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_run_dataset_page(agent, "not-a-uuid", ""))
+    }),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_run_compare(agent, "not-a-uuid", ""))
+    }),
+    "INTERACTIVE_ONLY",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_versions_view(agent, {}))
+    }),
+    "INTERACTIVE_ONLY",
+  )
 }

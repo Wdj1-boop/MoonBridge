@@ -173,6 +173,7 @@ fn report_accessible_template_summaries(a : Json) -> Json raise {
 
 ///|
 fn report_catalog(a : Json) -> Json raise {
+  console_only(a)
   let agents = report_visible_agents(a)
   let metrics : Array[Json] = []
   let dimensions : Array[Json] = []

@@ -177,7 +177,7 @@ export function ReportTemplateList({
               <div className="report-template-actions">
                 {canUse && <button type="button" className="primary" disabled={busy} onClick={() => onSelect(template)}><Play />使用</button>}
                 {canCopy && <button type="button" disabled={busy} onClick={() => onCopy(template)}><Copy />复制</button>}
-                {canEdit && <button type="button" disabled={busy} onClick={() => onEdit(template)}><Pencil />编辑</button>}
+                {canEdit && !["PENDING_REVIEW", "ARCHIVED"].includes(template.status) && <button type="button" disabled={busy} onClick={() => onEdit(template)}><Pencil />编辑</button>}
                 {onLoadVersions && <button type="button" disabled={busy} onClick={() => void loadVersions(template)}><FileClock />版本</button>}
                 {template.ownerType === "PERSONAL" && template.status === "ACTIVE" && canEdit && (
                   <button type="button" disabled={busy} onClick={() => onPublish(template, "submit")}><Send />提交部门发布</button>
