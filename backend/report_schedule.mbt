@@ -176,6 +176,53 @@ fn report_schedule_active_recipient_subjects(
 }
 
 ///|
+/// Treat an absent or empty anomaly column as "no rule". Stored schedules use
+/// `{}` when no rule is configured while validated requests use `null`.
+fn report_schedule_anomaly_absent(anomaly : Json) -> Bool {
+  match anomaly {
+    Object(map) => map.is_empty()
+    _ => anomaly == @json.null
+  }
+}
+
+///|
+/// Compare two normalized anomaly rules, treating a missing severity as the
+/// default `warning` so legacy rows do not trigger spurious baseline resets.
+fn report_schedule_same_anomaly(existing : Json, next : Json) -> Bool {
+  let existingAbsent = report_schedule_anomaly_absent(existing)
+  let nextAbsent = report_schedule_anomaly_absent(next)
+  if existingAbsent || nextAbsent {
+    return existingAbsent && nextAbsent
+  }
+  let existingSeverity = s(existing, "severity")
+  let nextSeverity = s(next, "severity")
+  s(existing, "metric") == s(next, "metric") &&
+  s(existing, "comparator") == s(next, "comparator") &&
+  report_json_double(get(existing, "threshold")) ==
+  report_json_double(get(next, "threshold")) &&
+  (if existingSeverity.is_empty() { "warning" } else { existingSeverity }) ==
+    (if nextSeverity.is_empty() { "warning" } else { nextSeverity })
+}
+
+///|
+/// Per-recipient anomaly baselines stay valid across metadata-only schedule
+/// edits (rename, recipients, cadence, enable/disable). Only a change to the
+/// schedule kind, frozen template/spec or anomaly rule invalidates stored
+/// previous values and makes the next run establish a fresh baseline.
+fn report_schedule_baseline_reset(
+  existing : Json,
+  kind : String,
+  templateId : String,
+  spec : Json,
+  anomaly : Json,
+) -> Bool {
+  s(existing, "kind") != kind ||
+  s(existing, "template_id") != templateId ||
+  get(existing, "spec") != spec ||
+  !report_schedule_same_anomaly(get(existing, "anomaly"), anomaly)
+}
+
+///|
 /// An anomaly rule must reference a metric declared by the schedule spec;
 /// otherwise the rule would silently never evaluate after the run completes.
 fn report_anomaly_metric_in_spec(anomaly : Json, spec : Json) -> Bool {
@@ -624,10 +671,12 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     },
   )
   check(updated != @json.null, 412, "REVISION_CHANGED")
-  ignore(db(
-    "delete from bridge.report_schedule_states where schedule_id=($1::jsonb->>'id')::uuid",
-    args={ "id": rawId },
-  ))
+  if report_schedule_baseline_reset(existing, kind, templateId, spec, anomaly) {
+    ignore(db(
+      "delete from bridge.report_schedule_states where schedule_id=($1::jsonb->>'id')::uuid",
+      args={ "id": rawId },
+    ))
+  }
   event(s(a, "subject"), rawId, "report.schedule.update", details={ "kind": kind })
   report_schedule_public(updated)
 }

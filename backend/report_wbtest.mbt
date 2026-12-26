@@ -2209,3 +2209,95 @@ test "report schedule partial update inherits omitted fields" {
     explicitSpec,
   )
 }
+
+///|
+test "report schedule baseline resets only when execution rule changes" {
+  let spec : Json = {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "异常检查",
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+  }
+  let anomaly : Json = {
+    "metric": "order_count",
+    "comparator": "CHANGE_PCT_ABOVE",
+    "threshold": 10,
+    "severity": "warning",
+  }
+  let existing : Json = {
+    "kind": "ANOMALY",
+    "template_id": "tpl-a",
+    "spec": spec,
+    "anomaly": anomaly,
+  }
+  // Metadata-only edits keep the per-recipient baselines.
+  assert_false(
+    report_schedule_baseline_reset(existing, "ANOMALY", "tpl-a", spec, anomaly),
+  )
+  // Kind, template binding, execution spec or anomaly rule changes reset them.
+  assert_true(
+    report_schedule_baseline_reset(existing, "SCHEDULE", "tpl-a", spec, anomaly),
+  )
+  assert_true(
+    report_schedule_baseline_reset(existing, "ANOMALY", "tpl-b", spec, anomaly),
+  )
+  let changedSpec : Json = {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "异常检查",
+    "metrics": [{ "code": "order_amount", "aggregation": "SUM" }],
+  }
+  assert_true(
+    report_schedule_baseline_reset(existing, "ANOMALY", "tpl-a", changedSpec, anomaly),
+  )
+  assert_true(
+    report_schedule_baseline_reset(
+      existing,
+      "ANOMALY",
+      "tpl-a",
+      spec,
+      join(anomaly, { "threshold": 20 }),
+    ),
+  )
+  assert_true(
+    report_schedule_baseline_reset(
+      existing,
+      "ANOMALY",
+      "tpl-a",
+      spec,
+      join(anomaly, { "comparator": "CHANGE_PCT_BELOW" }),
+    ),
+  )
+  assert_true(
+    report_schedule_baseline_reset(
+      existing,
+      "ANOMALY",
+      "tpl-a",
+      spec,
+      join(anomaly, { "severity": "critical" }),
+    ),
+  )
+  // Stored `{}` and request `null` both mean no anomaly rule.
+  let plain : Json = {
+    "kind": "SCHEDULE",
+    "template_id": "",
+    "spec": spec,
+    "anomaly": {},
+  }
+  assert_false(report_schedule_baseline_reset(plain, "SCHEDULE", "", spec, @json.null))
+  assert_true(
+    report_schedule_baseline_reset(plain, "SCHEDULE", "", spec, anomaly),
+  )
+  // A legacy rule missing severity defaults to warning and stays comparable.
+  let legacy : Json = {
+    "kind": "ANOMALY",
+    "template_id": "tpl-a",
+    "spec": spec,
+    "anomaly": {
+      "metric": "order_count",
+      "comparator": "CHANGE_PCT_ABOVE",
+      "threshold": 10,
+    },
+  }
+  assert_false(
+    report_schedule_baseline_reset(legacy, "ANOMALY", "tpl-a", spec, anomaly),
+  )
+}

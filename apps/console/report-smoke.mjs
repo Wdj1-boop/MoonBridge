@@ -628,6 +628,7 @@ assert.equal(inheritedDisabled.rev, disabledSchedule.rev + 1);
 const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
 assert.ok(schedules.items.some(item => item.id === schedule.id));
 assert.ok(schedules.items.some(item => item.id === secondSchedule.id));
+let scheduleDeleteRev = schedule.rev;
 if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !== "1") {
   const { default: pg } = await import("pg");
   const db = new pg.Client({
@@ -712,6 +713,22 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     const adminScheduleView = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data.items.find(item => item.id === schedule.id);
     const adminState = states.find(row => row.recipient === "admin");
     assert.equal(adminScheduleView.lastState, adminState.last_state, "schedule view must expose only the viewer's own anomaly baseline");
+    // Metadata-only updates keep per-recipient baselines; changing the anomaly
+    // rule resets them so the next run observes again.
+    const renamedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+      id: schedule.id, scheduleId: schedule.id, name: "销售月度异常检查（改名）", enabled: true,
+    }, { "If-Match": `"${adminScheduleView.rev}"` })).data;
+    assert.equal(renamedSchedule.rev, adminScheduleView.rev + 1);
+    const keptStates = (await db.query("select count(*)::int as count from bridge.report_schedule_states where schedule_id=$1", [schedule.id])).rows[0].count;
+    assert.equal(keptStates, 2, "metadata-only schedule edits must keep anomaly baselines");
+    const ruleChangedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+      id: schedule.id, scheduleId: schedule.id, name: "销售月度异常检查（改名）",
+      anomaly: { metric: "order_count", comparator: "ABOVE", threshold: 999, severity: "info" },
+    }, { "If-Match": `"${renamedSchedule.rev}"` })).data;
+    assert.equal(ruleChangedSchedule.rev, renamedSchedule.rev + 1);
+    const clearedStates = (await db.query("select count(*)::int as count from bridge.report_schedule_states where schedule_id=$1", [schedule.id])).rows[0].count;
+    assert.equal(clearedStates, 0, "changing the anomaly rule must clear old recipient baselines");
+    scheduleDeleteRev = ruleChangedSchedule.rev;
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: true });
     results.scheduleRun = { runId: scheduledRun.runId, secondRunId: secondScheduledRun.runId, requestedBy: scheduledRun.requestedBy, anomalySeverity: anomaly.severity, notificationId: anomalyNotification.id, adminFollowupRunId: adminFollowup.id };
   } finally {
@@ -720,8 +737,8 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
 }
 const scheduleDeleteBody = { id: schedule.id, scheduleId: schedule.id };
 await expectError(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, 428, "IF_MATCH_REQUIRED");
-await expectError(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${schedule.rev + 1}"` });
-await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, { "If-Match": `"${schedule.rev}"` });
+await expectError(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${scheduleDeleteRev + 1}"` });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, { "If-Match": `"${scheduleDeleteRev}"` });
 await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id }, { "If-Match": `"${secondSchedule.rev}"` });
 // A template referenced by a schedule or saved report cannot be deleted,
 // because nulling its binding would bypass the template ACTIVE/USE gate.
