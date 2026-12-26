@@ -498,16 +498,19 @@ fn report_metric_group_values(
     if !dimMaps.contains(key) {
       dimMaps[key] = dims
     }
-    if aggregation == "COUNT" && field.is_empty() {
+    if aggregation == "COUNT" {
+      if !field.is_empty() && !report_metric_field_values_present(row, metric) {
+        continue
+      }
       counts[key] = counts.get(key).unwrap_or(0) + 1
       continue
     }
-    if aggregation == "DISTINCT_COUNT" || (aggregation == "COUNT" && !field.is_empty()) {
+    if aggregation == "DISTINCT_COUNT" {
       if !report_metric_field_values_present(row, metric) {
         continue
       }
       let valueText = if field.is_empty() {
-        report_group_key(dims) + "|" + rows.length().to_string()
+        row.stringify()
       } else {
         report_value_text(get(row, field))
       }
@@ -545,9 +548,9 @@ fn report_metric_group_values(
   }
   let values : Map[String, Json] = Map([])
   for key in keys {
-    let value = if aggregation == "COUNT" && field.is_empty() {
+    let value = if aggregation == "COUNT" {
       counts.get(key).unwrap_or(0).to_double()
-    } else if aggregation == "COUNT" || aggregation == "DISTINCT_COUNT" {
+    } else if aggregation == "DISTINCT_COUNT" {
       match distincts.get(key) {
         Some(map) => map.length().to_double()
         None => 0.0
@@ -589,15 +592,22 @@ fn report_aggregate_all_rows(rows : Array[Json], metricCtx : Json, context : Jso
     if !report_metric_row_filter_ok(row, metric) {
       continue
     }
-    if aggregation == "COUNT" && field.is_empty() {
+    if aggregation == "COUNT" {
+      if !field.is_empty() && !report_metric_field_values_present(row, metric) {
+        continue
+      }
       count += 1
       continue
     }
-    if aggregation == "COUNT" || aggregation == "DISTINCT_COUNT" {
+    if aggregation == "DISTINCT_COUNT" {
       if !report_metric_field_values_present(row, metric) {
         continue
       }
-      let valueText = report_value_text(get(row, field))
+      let valueText = if field.is_empty() {
+        row.stringify()
+      } else {
+        report_value_text(get(row, field))
+      }
       if !seen.contains(valueText) {
         seen[valueText] = true
         count += 1
@@ -709,7 +719,8 @@ fn report_project_detail_rows(
         projected[column] = @json.to_json(value)
       } else if metricMap.contains(column) {
         let metric = metricMap[column]
-        let value = if report_metric_field_values_present(row, metric) {
+        let value = if report_metric_row_filter_ok(row, metric) &&
+          report_metric_field_values_present(row, metric) {
           report_metric_value(row, metric)
         } else {
           0.0

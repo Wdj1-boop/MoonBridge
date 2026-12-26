@@ -1399,3 +1399,86 @@ test "report export download preserves scope-changed error contract" {
     "OK",
   )
 }
+///|
+test "report count and distinct count aggregations preserve row cardinality" {
+  let rows : Array[Json] = [
+    { "orderId": "O1", "customerId": "C-102", "state": "CONFIRMED" },
+    { "orderId": "O2", "customerId": "C-102", "state": "SHIPPED" },
+    { "orderId": "O3", "customerId": "C-102", "state": "CANCELLED" },
+    { "orderId": "O4", "customerId": "C-202", "state": "CONFIRMED" },
+  ]
+  let rowFilter : Json = {
+    "field": "state",
+    "operator": "IN",
+    "value": ["CONFIRMED", "SHIPPED"],
+  }
+  let countMetric : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "field": "customerId",
+    "rowFilter": rowFilter,
+  }
+  let distinctMetric : Json = {
+    "code": "customer_count",
+    "aggregation": "DISTINCT_COUNT",
+    "field": "customerId",
+    "rowFilter": rowFilter,
+  }
+  let countCtx : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": countMetric,
+    "entity": Json::empty_object(),
+    "interfaceId": "",
+  }
+  let distinctCtx : Json = {
+    "code": "customer_count",
+    "aggregation": "DISTINCT_COUNT",
+    "metric": distinctMetric,
+    "entity": Json::empty_object(),
+    "interfaceId": "",
+  }
+  assert_eq(report_aggregate_all_rows(rows, countCtx, Json::empty_object()), 3.0)
+  assert_eq(report_aggregate_all_rows(rows, distinctCtx, Json::empty_object()), 2.0)
+  let grouped = report_metric_group_values(rows, countCtx, { "dimensions": [] })
+  let groupedValues = obj(get(grouped, "values"))
+  let groupKeys = groupedValues.keys().collect()
+  assert_eq(groupKeys.length(), 1)
+  assert_eq(report_json_double(groupedValues[groupKeys[0]]), 3.0)
+  let spec : Json = {
+    "visualizations": [
+      { "type": "TABLE", "columns": ["orderId", "order_count", "customer_count"] },
+    ],
+    "dimensions": [],
+  }
+  let context : Json = {
+    "dimensions": [],
+    "metrics": [
+      { "code": "order_count", "metric": countMetric, "entity": Json::empty_object(), "interfaceId": "" },
+      { "code": "customer_count", "metric": distinctMetric, "entity": Json::empty_object(), "interfaceId": "" },
+    ],
+    "allowedFields": ["orderId", "customerId", "state"],
+  }
+  let projected = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    countCtx,
+    ["orderId", "customerId", "state"],
+  )
+  let mut validCount = -1.0
+  let mut validCustomer = -1.0
+  let mut cancelledCount = -1.0
+  for row_ in projected {
+    if s(row_, "orderId") == "O1" {
+      validCount = report_json_double(get(row_, "order_count"))
+      validCustomer = report_json_double(get(row_, "customer_count"))
+    }
+    if s(row_, "orderId") == "O3" {
+      cancelledCount = report_json_double(get(row_, "order_count"))
+    }
+  }
+  assert_eq(validCount, 1.0)
+  assert_eq(validCustomer, 1.0)
+  assert_eq(cancelledCount, 0.0)
+}
