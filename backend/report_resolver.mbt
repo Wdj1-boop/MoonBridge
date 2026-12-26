@@ -462,3 +462,127 @@ fn report_context_has_drilldown(context : Json) -> Bool {
   }
   false
 }
+///|
+/// Keys a stored report dataset row may expose under the current resolved
+/// context: currently allowed capability fields plus selected metric and
+/// dimension codes. It is deliberately rebuilt from the live context so a
+/// capability field removal immediately hides historical extra columns.
+fn report_visible_dataset_keys(context : Json) -> Array[String] {
+  let keys : Array[String] = []
+  if !(context is Object(_)) {
+    return keys
+  }
+  for field in strings(get(context, "allowedFields")) {
+    if !field.is_empty() && !keys.contains(field) {
+      keys.push(field)
+    }
+  }
+  for item in arr(get(context, "metrics")) {
+    let code = s(item, "code")
+    if !code.is_empty() && !keys.contains(code) {
+      keys.push(code)
+    }
+  }
+  for item in arr(get(context, "dimensions")) {
+    let code = s(item, "code")
+    if !code.is_empty() && !keys.contains(code) {
+      keys.push(code)
+    }
+  }
+  keys
+}
+
+///|
+fn report_dataset_row_visible(row_ : Json, keys : Array[String]) -> Json {
+  let projected : Map[String, Json] = Map([])
+  if row_ is Object(_) {
+    for key, value in obj(row_) {
+      if keys.contains(key) {
+        projected[key] = value
+      }
+    }
+  }
+  Json::object(projected)
+}
+
+///|
+fn report_dataset_rows_visible(rows : Array[Json], context : Json) -> Array[Json] {
+  let keys = report_visible_dataset_keys(context)
+  let output : Array[Json] = []
+  for row_ in rows {
+    output.push(report_dataset_row_visible(row_, keys))
+  }
+  output
+}
+
+///|
+fn report_dataset_schema_visible(schema : Json, context : Json) -> Json {
+  let keys = report_visible_dataset_keys(context)
+  let columns : Array[Json] = []
+  if schema is Array(items) {
+    for item in items {
+      if keys.contains(s(item, "key")) {
+        columns.push(item)
+      }
+    }
+  }
+  Json::array(columns)
+}
+
+///|
+fn report_dataset_rows_within_context(rows : Array[Json], context : Json) -> Bool {
+  let keys = report_visible_dataset_keys(context)
+  if keys.is_empty() {
+    return rows.is_empty()
+  }
+  for row_ in rows {
+    if row_ is Object(_) {
+      for key, _ in obj(row_) {
+        if !keys.contains(key) {
+          return false
+        }
+      }
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn report_dataset_schema_within_context(schema : Json, context : Json) -> Bool {
+  let keys = report_visible_dataset_keys(context)
+  if schema is Array(items) {
+    for item in items {
+      let key = s(item, "key")
+      if key.is_empty() || !keys.contains(key) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+fn report_dataset_visible_unit_metadata(unitMeta : Json, context : Json) -> Json {
+  if unitMeta is Object(_) {
+    let allowed : Json = if get(context, "allowedFields") is Array(_) {
+      get(context, "allowedFields")
+    } else {
+      Json::array([])
+    }
+    join(unitMeta, { "allowedFields": allowed })
+  } else {
+    unitMeta
+  }
+}
+///|
+fn report_columns_within_context(columns : Array[String], context : Json) -> Bool {
+  let keys = report_visible_dataset_keys(context)
+  for column in columns {
+    if !keys.contains(column) {
+      return false
+    }
+  }
+  true
+}

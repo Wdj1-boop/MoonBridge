@@ -115,12 +115,12 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
     ))
     raise Reject(409, "REPORT_EXPIRED")
   }
-  let rows = arr(get(dataset, "rows"))
+  let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
   if rows.length() > REPORT_EXPORT_MAX_ROWS {
     raise Reject(413, "REPORT_EXPORT_LIMIT")
   }
   let spec = get(run_, "resolved_spec")
-  let unitMeta = get(dataset, "unit_metadata")
+  let unitMeta = report_dataset_visible_unit_metadata(get(dataset, "unit_metadata"), context)
   let name = if !s(spec, "name").is_empty() {
     s(spec, "name")
   } else if !s(run_, "template_name").is_empty() {
@@ -160,7 +160,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   csvBuf.write_string(report_csv_line(["部分成功说明", partialText, "导出说明", note]))
   exportRows.push([Json::string("部分成功说明"), Json::string(partialText), Json::string("导出说明"), Json::string(note)])
   csvBuf.write_string("\r\n")
-  let schema = arr(get(dataset, "schema"))
+  let schema = arr(report_dataset_schema_visible(get(dataset, "schema"), context))
   let columns : Array[String] = []
   let header : Array[String] = []
   for column in schema {
@@ -205,7 +205,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   let exportId = uuid()
   let policy = report_policy_snapshot(a)
   let row_ = db(
-    "insert into bridge.report_exports(id,run_id,requested_by,binding,department,policy_snapshot,file_type,file_status,file_ref,filename,content,row_count,expires_at,completed_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'requestedBy',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->'policy',$1::jsonb->>'fileType','READY',$1::jsonb->>'fileRef',$1::jsonb->>'filename',$1::jsonb->>'content',($1::jsonb->>'rowCount')::int,now()+interval '24 hours',now()) returning to_jsonb(report_exports)",
+    "insert into bridge.report_exports(id,run_id,requested_by,binding,department,policy_snapshot,file_type,file_status,file_ref,filename,content,column_keys,row_count,expires_at,completed_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'requestedBy',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->'policy',$1::jsonb->>'fileType','READY',$1::jsonb->>'fileRef',$1::jsonb->>'filename',$1::jsonb->>'content',$1::jsonb->'columns',($1::jsonb->>'rowCount')::int,now()+interval '24 hours',now()) returning to_jsonb(report_exports)",
     args={
       "id": exportId,
       "run": runId,
@@ -217,6 +217,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
       "fileRef": "/api/v1/report-exports/" + exportId + "/download",
       "filename": "report-" + runId[:8].to_owned() + "." + report_export_extension(fileType),
       "content": content,
+      "columns": Json::array(columns.map(x => Json::string(x))),
       "rowCount": rows.length(),
     },
   )
@@ -312,6 +313,27 @@ fn report_export_download(a : Json, id : String) -> Json raise {
   }
   if allowedNow && !report_context_export_allowed(currentContext) {
     allowedNow = false
+  }
+  if allowedNow {
+    let exportedColumns = strings(get(row_, "column_keys"))
+    if !exportedColumns.is_empty() {
+      // New exports record the exact columns written into the file. They stay
+      // downloadable only while every exported column remains authorized.
+      if !report_columns_within_context(exportedColumns, currentContext) {
+        allowedNow = false
+      }
+    } else {
+      // Exports created before column snapshots existed: fail closed when the
+      // source dataset now carries columns outside the current permissions.
+      let dataset = report_dataset_row(s(row_, "run_id"))
+      if dataset != @json.null {
+        let rows = arr(get(dataset, "rows"))
+        if !report_dataset_rows_within_context(rows, currentContext) ||
+          !report_dataset_schema_within_context(get(dataset, "schema"), currentContext) {
+          allowedNow = false
+        }
+      }
+    }
   }
   if !allowedNow {
     raise Reject(403, "REPORT_EXPORT_DENIED")

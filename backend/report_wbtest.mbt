@@ -525,3 +525,98 @@ test "report schedule template gate stops inactive and missing templates" {
     "该报表模板已停用或归档，无法继续生成。",
   )
 }
+///|
+test "report schedule snapshots template metadata and fails closed on inactive templates" {
+  let template : Json = {
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v2",
+    "version": 2,
+    "spec": {
+      "name": "v2-spec",
+      "metrics": [{ "code": "order_amount", "aggregation": "SUM" }],
+    },
+  }
+  assert_eq(report_schedule_template_skip_reason(template), "")
+  assert_eq(
+    report_schedule_template_skip_reason({ "status": "DISABLED" }),
+    "TEMPLATE_INACTIVE",
+  )
+  assert_eq(report_schedule_template_skip_reason(@json.null), "TEMPLATE_MISSING")
+  // A saved snapshot keeps its own version/name even after the template moves on.
+  let (version, name) = report_schedule_run_template_meta(
+    1,
+    "monthly-analysis-v1",
+    template,
+  )
+  assert_eq(version, 1)
+  assert_eq(name, "monthly-analysis-v1")
+  // Schedules created before snapshot columns fall back to current metadata.
+  let (legacyVersion, legacyName) = report_schedule_run_template_meta(
+    0,
+    "",
+    template,
+  )
+  assert_eq(legacyVersion, 2)
+  assert_eq(legacyName, "monthly-analysis-v2")
+  // No template means no metadata override.
+  let (noneVersion, noneName) = report_schedule_run_template_meta(0, "", @json.null)
+  assert_eq(noneVersion, 0)
+  assert_eq(noneName, "")
+  assert_eq(n(template, "version"), 2)
+}
+
+///|
+test "report dataset rows and schema drop fields removed from current permissions" {
+  let context : Json = {
+    "allowedFields": ["orderId", "amount"],
+    "metrics": [{ "code": "order_count" }],
+    "dimensions": [{ "code": "order_month" }],
+  }
+  let rows : Array[Json] = [
+    {
+      "orderId": "O1",
+      "amount": 10,
+      "order_count": 1,
+      "order_month": "2026-11",
+      "removedField": "confidential",
+      "ownerId": "sales",
+    },
+  ]
+  let visible = report_dataset_rows_visible(rows, context)
+  assert_eq(visible.length(), 1)
+  assert_eq(s(visible[0], "orderId"), "O1")
+  assert_eq(n(visible[0], "amount"), 10)
+  assert_eq(s(visible[0], "order_month"), "2026-11")
+  assert_true(get(visible[0], "removedField") == @json.null)
+  assert_true(get(visible[0], "ownerId") == @json.null)
+  assert_false(report_dataset_rows_within_context(rows, context))
+  assert_true(report_dataset_rows_within_context(visible, context))
+  let schema : Json = [
+    { "key": "orderId", "label": "订单" },
+    { "key": "removedField", "label": "已撤权字段" },
+  ]
+  let visibleSchema = report_dataset_schema_visible(schema, context)
+  assert_eq(arr(visibleSchema).length(), 1)
+  assert_eq(s(arr(visibleSchema)[0], "key"), "orderId")
+  assert_false(report_dataset_schema_within_context(schema, context))
+  assert_true(report_dataset_schema_within_context(visibleSchema, context))
+  let meta : Json = {
+    "allowedFields": ["orderId", "removedField"],
+    "kpi": { "order_count": { "value": 1 } },
+  }
+  let visibleMeta = report_dataset_visible_unit_metadata(meta, context)
+  let allowedMeta = strings(get(visibleMeta, "allowedFields"))
+  assert_true(allowedMeta.contains("orderId"))
+  assert_true(allowedMeta.contains("amount"))
+  assert_false(allowedMeta.contains("removedField"))
+  // A missing context fails closed: rows expose no keys and are rejected by
+  // the download/export consistency guard.
+  let empty = report_dataset_rows_visible(rows, @json.null)
+  assert_eq(empty.length(), 1)
+  assert_true(obj(empty[0]).is_empty())
+  assert_false(report_dataset_rows_within_context(rows, @json.null))
+  assert_false(report_dataset_schema_within_context(schema, @json.null))
+  assert_true(report_columns_within_context(["orderId", "order_count"], context))
+  assert_false(report_columns_within_context(["orderId", "removedField"], context))
+  assert_false(report_columns_within_context(["orderId"], @json.null))
+}

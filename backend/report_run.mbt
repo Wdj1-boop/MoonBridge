@@ -698,19 +698,20 @@ fn report_run_view(a : Json, id : String) -> Json raise {
   let mut datasetView : Json = @json.null
   let mut resultView : Json = @json.null
   if dataset != @json.null && !expired && !accessDenied && !dataRestricted && owner {
-    let rows = arr(get(dataset, "rows"))
+    let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
     let preview : Array[Json] = []
     let max = if rows.length() > REPORT_PREVIEW_ROW_LIMIT { REPORT_PREVIEW_ROW_LIMIT } else { rows.length() }
     for i in 0..<max {
       preview.push(rows[i])
     }
-    let unitMeta = get(dataset, "unit_metadata")
+    let unitMeta = report_dataset_visible_unit_metadata(get(dataset, "unit_metadata"), context)
+    let visibleSchema = report_dataset_schema_visible(get(dataset, "schema"), context)
     datasetView = {
       "id": s(dataset, "id"),
       "datasetId": s(dataset, "id"),
       "runId": id,
-      "schema": get(dataset, "schema"),
-      "columns": get(dataset, "schema"),
+      "schema": visibleSchema,
+      "columns": visibleSchema,
       "rows": Json::array(preview),
       "rowCount": n(dataset, "total_rows"),
       "totalRows": n(dataset, "total_rows"),
@@ -824,8 +825,8 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
     ))
     raise Reject(409, "REPORT_EXPIRED")
   }
-  ignore(report_check_run_access(a, run_))
-  let rows = arr(get(dataset, "rows"))
+  let context = report_check_run_access(a, run_)
+  let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
   let total = rows.length()
   let pageRows = report_page_items(rows, page, pageSize)
   let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
@@ -838,9 +839,9 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
     "totalPages": pageCount,
     "pageCount": pageCount,
     "rows": Json::array(pageRows),
-    "schema": get(dataset, "schema"),
-    "columns": get(dataset, "schema"),
-    "unitMetadata": get(dataset, "unit_metadata"),
+    "schema": report_dataset_schema_visible(get(dataset, "schema"), context),
+    "columns": report_dataset_schema_visible(get(dataset, "schema"), context),
+    "unitMetadata": report_dataset_visible_unit_metadata(get(dataset, "unit_metadata"), context),
     "sourceExecutions": get(dataset, "source_executions"),
     "dataAsOf": s(dataset, "data_as_of"),
     "expiresAt": s(dataset, "expires_at"),
@@ -898,8 +899,9 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
     }
     filtered.push(row_)
   }
-  let pageRows = report_page_items(filtered, if page < 1 { 1 } else { page }, pageSize)
-  let total = filtered.length()
+  let visibleRows = report_dataset_rows_visible(filtered, context)
+  let pageRows = report_page_items(visibleRows, if page < 1 { 1 } else { page }, pageSize)
+  let total = visibleRows.length()
   let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
   {
     "runId": id,
@@ -911,7 +913,7 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
     "totalRows": total,
     "totalPages": pageCount,
     "rows": Json::array(pageRows),
-    "schema": get(dataset, "schema"),
+    "schema": report_dataset_schema_visible(get(dataset, "schema"), context),
     "dataAsOf": s(dataset, "data_as_of"),
     "partial": state == "PARTIAL",
   }

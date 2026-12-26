@@ -21,6 +21,8 @@ fn report_schedule_public(row_ : Json) -> Json {
     "name": s(row_, "name"),
     "kind": s(row_, "kind"),
     "templateId": s(row_, "template_id"),
+    "templateVersion": n(row_, "template_version"),
+    "templateName": s(row_, "template_name"),
     "reportId": s(row_, "report_id"),
     "spec": get(row_, "spec"),
     "owner": s(row_, "owner"),
@@ -58,6 +60,24 @@ fn report_schedule_template_skip_reason(template : Json) -> String {
     "TEMPLATE_INACTIVE"
   } else {
     ""
+  }
+}
+
+///|
+/// A schedule freezes the template version/name it was saved against together
+/// with its spec snapshot. Runs reuse that stored metadata even after the
+/// template changes, so a historical run never pairs an old spec snapshot with
+/// a newer template version. Schedules created before the snapshot columns
+/// (version 0) fall back to the current active template metadata.
+fn report_schedule_run_template_meta(
+  storedVersion : Int32,
+  storedName : String,
+  template : Json,
+) -> (Int32, String) {
+  if template == @json.null || storedVersion > 0 {
+    (storedVersion, storedName)
+  } else {
+    (n(template, "version"), s(template, "name"))
   }
 }
 
@@ -140,9 +160,13 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
   let templateId = s(b, "templateId")
   let reportId = s(b, "reportId")
   let mut spec = get(b, "spec")
+  let mut templateVersion : Int32 = 0
+  let mut templateName = ""
   if !templateId.is_empty() {
     let template = report_template_view_row(templateId)
     report_template_require_usable(template, a)
+    templateVersion = n(template, "version")
+    templateName = s(template, "name")
     if !(spec is Object(_)) {
       spec = get(template, "spec")
     }
@@ -175,11 +199,13 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
   }
   if rawId.is_empty() {
     let created = db(
-      "insert into bridge.report_schedules(name,kind,template_id,report_id,spec,owner,department,recipients,cadence,hour,day_of_week,day_of_month,enabled,next_run_at,anomaly,created_by) select $1::jsonb->>'name',$1::jsonb->>'kind',nullif($1::jsonb->>'templateId','')::uuid,nullif($1::jsonb->>'reportId','')::uuid,$1::jsonb->'spec',$1::jsonb->>'owner',$1::jsonb->>'department',$1::jsonb->'recipients',$1::jsonb->>'cadence',($1::jsonb->>'hour')::int,($1::jsonb->>'dayOfWeek')::int,($1::jsonb->>'dayOfMonth')::int,($1::jsonb->>'enabled')::boolean,now()+($1::jsonb->>'interval')::interval,coalesce($1::jsonb->'anomaly','{}'::jsonb),$1::jsonb->>'createdBy' returning to_jsonb(report_schedules)",
+      "insert into bridge.report_schedules(name,kind,template_id,template_version,template_name,report_id,spec,owner,department,recipients,cadence,hour,day_of_week,day_of_month,enabled,next_run_at,anomaly,created_by) select $1::jsonb->>'name',$1::jsonb->>'kind',nullif($1::jsonb->>'templateId','')::uuid,($1::jsonb->>'templateVersion')::int,$1::jsonb->>'templateName',nullif($1::jsonb->>'reportId','')::uuid,$1::jsonb->'spec',$1::jsonb->>'owner',$1::jsonb->>'department',$1::jsonb->'recipients',$1::jsonb->>'cadence',($1::jsonb->>'hour')::int,($1::jsonb->>'dayOfWeek')::int,($1::jsonb->>'dayOfMonth')::int,($1::jsonb->>'enabled')::boolean,now()+($1::jsonb->>'interval')::interval,coalesce($1::jsonb->'anomaly','{}'::jsonb),$1::jsonb->>'createdBy' returning to_jsonb(report_schedules)",
       args={
         "name": name,
         "kind": kind,
         "templateId": templateId,
+        "templateVersion": templateVersion,
+        "templateName": templateName,
         "reportId": reportId,
         "spec": spec,
         "owner": s(a, "subject"),
@@ -210,12 +236,14 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
     "REPORT_SCHEDULE_FORBIDDEN",
   )
   let updated = db(
-    "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then now()+($1::jsonb->>'interval')::interval else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_schedules)",
+    "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then now()+($1::jsonb->>'interval')::interval else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_schedules)",
     args={
       "id": rawId,
       "name": name,
       "kind": kind,
       "templateId": templateId,
+      "templateVersion": templateVersion,
+      "templateName": templateName,
       "reportId": reportId,
       "spec": spec,
       "recipients": Json::array(recipients.map(x => Json::string(x))),
@@ -268,8 +296,8 @@ fn report_scheduler_tick() -> Unit raise {
       recipients.push(s(schedule, "owner"))
     }
     let templateId = s(schedule, "template_id")
-    let mut templateName = ""
-    let mut templateVersion = 0
+    let mut templateName = s(schedule, "template_name")
+    let mut templateVersion = n(schedule, "template_version")
     let mut templateSkip = ""
     if !templateId.is_empty() {
       let template = db(
@@ -278,8 +306,13 @@ fn report_scheduler_tick() -> Unit raise {
       )
       templateSkip = report_schedule_template_skip_reason(template)
       if templateSkip.is_empty() {
-        templateName = s(template, "name")
-        templateVersion = n(template, "version")
+        let (version, name_) = report_schedule_run_template_meta(
+          templateVersion,
+          templateName,
+          template,
+        )
+        templateVersion = version
+        templateName = name_
       }
     }
     if !templateSkip.is_empty() {
