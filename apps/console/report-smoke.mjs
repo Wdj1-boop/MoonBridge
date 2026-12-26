@@ -474,6 +474,14 @@ const unavailableRun = await waitRun(sales, unavailable.data.runId);
 assert.equal(unavailableRun.state, "PERMISSION_DENIED");
 assert.ok(unavailableRun.errorMessage.includes("Agent") || unavailableRun.errorMessage.includes("报表"));
 results.history = { runs: runList.total, exports: exportList.total, unavailableState: unavailableRun.state };
+// Non-owner audit views of runs without a dataset (failed/denied/queued) must
+// also withhold historical field keys from spec/resolvedSpec, while the owner
+// still receives the full spec.
+assert.ok(Array.isArray(unavailableRun.resolvedSpec?.filters), "owner run detail keeps full resolvedSpec");
+const adminUnavailable = (await expectOk(admin.token, admin.department, "GET", `reports/runs/${unavailable.data.runId}`)).data;
+assert.equal(adminUnavailable.resolvedSpec?.filters, undefined, "non-owner run detail hides filter fields even without dataset");
+assert.equal(adminUnavailable.resolvedSpec?.dimensions, undefined, "non-owner run detail hides dimension fields even without dataset");
+assert.equal(adminUnavailable.resolvedSpec?.visualizations, undefined, "non-owner run detail hides visualization columns even without dataset");
 
 // 11. Admin scheduled / anomaly task API lifecycle, batching and notifications.
 // A personal template owned by admin is not usable by another department member.

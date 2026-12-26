@@ -1877,3 +1877,47 @@ test "report schedule keeps existing saved report reference for managers" {
     "sales",
   )
 }
+
+///|
+test "report run spec view restricts non-owner runs in every state" {
+  let spec : Json = {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "月度订单",
+    "description": "受限访问",
+    "dataScope": { "type": "CURRENT_USER" },
+    "agentBindings": [
+      { "agentId": "agent-executor", "capability": "order", "version": 1 },
+    ],
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["2026-01-01", "2026-12-31"],
+      },
+    ],
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+    "dimensions": ["customer", "order_month"],
+    "visualizations": [
+      {
+        "type": "TABLE",
+        "columns": ["orderId", "customer", "orderedAt", "order_count"],
+      },
+    ],
+  }
+  // The owner keeps the full resolved spec, regardless of run state.
+  assert_eq(report_run_spec_view(spec, true).stringify(), spec.stringify())
+  // Any non-owner viewer (restricted/auditor, including failed, queued or
+  // expired runs without a dataset) only gets safe metadata.
+  let restricted = report_run_spec_view(spec, false)
+  assert_eq(s(restricted, "schemaVersion"), "moonbridge.report/v1")
+  assert_eq(s(restricted, "name"), "月度订单")
+  assert_eq(get(restricted, "filters"), @json.null)
+  assert_eq(get(restricted, "dimensions"), @json.null)
+  assert_eq(get(restricted, "metrics"), @json.null)
+  assert_eq(get(restricted, "visualizations"), @json.null)
+  assert_eq(get(restricted, "agentBindings"), @json.null)
+  let rendered = restricted.stringify()
+  assert_false(rendered.contains("orderId"))
+  assert_false(rendered.contains("orderedAt"))
+  assert_eq(report_run_spec_view(@json.null, false).stringify(), "{}")
+}

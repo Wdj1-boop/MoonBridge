@@ -880,11 +880,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     "errorCode": s(run_, "error_code"),
     "errorMessage": s(run_, "error_message"),
   }
-  let specView = if dataRestricted {
-    report_restricted_spec_view(get(run_, "resolved_spec"))
-  } else {
-    get(run_, "resolved_spec")
-  }
+  let specView = report_run_spec_view(get(run_, "resolved_spec"), owner)
   let base = report_run_summary(run_)
   join(base, {
     "state": stateView,
@@ -1728,5 +1724,16 @@ fn report_restricted_spec_view(spec : Json) -> Json {
     "name": s(spec, "name"),
     "description": s(spec, "description"),
     "dataScope": scope,
+  }
+}
+///|
+/// Run detail spec projection: only the run owner sees the full resolved spec;
+/// every non-owner (restricted/auditor) viewer receives safe metadata without
+/// historical field keys in any run state or dataset state.
+fn report_run_spec_view(spec : Json, owner : Bool) -> Json {
+  if owner {
+    spec
+  } else {
+    report_restricted_spec_view(spec)
   }
 }
