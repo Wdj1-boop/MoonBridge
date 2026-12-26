@@ -190,6 +190,10 @@ assert.ok(csvText.includes("C-102"));
 assert.ok(csvText.includes("部分成功说明"));
 assert.equal(exported.rowCount, novRun.dataset.totalRows);
 await expectError(admin.token, admin.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "CSV", note: "" }, 403, "REPORT_RUN_FORBIDDEN");
+const restrictedRun = (await expectOk(admin.token, admin.department, "GET", `reports/runs/${novRun.runId}`)).data;
+assert.equal(restrictedRun.dataRestricted, true);
+assert.equal((restrictedRun.dataset?.schema || []).length, 0, "restricted run views must not expose historical dataset schema");
+assert.equal(restrictedRun.dataset?.rows, undefined);
 const xlsxExport = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "XLSX", note: "" })).data;
 const xlsxDownload = await downloadBinary(sales, xlsxExport.downloadUrl);
 assert.equal(xlsxDownload.bytes.subarray(0, 4).toString("ascii"), "PK\u0003\u0004");
@@ -341,6 +345,16 @@ const refreshedRun = await waitRun(sales, refreshed.data.runId);
 assert.equal(refreshedRun.state, "COMPLETED");
 const compare = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${refreshedRun.runId}/compare?baseRunId=${novRun.runId}`)).data;
 assert.ok(compare.metrics.some(metric => metric.code === "order_count"));
+// A client supplied reportId must resolve to a saved report owned by the caller,
+// even when a complete spec is provided; cross-user or unknown ids fail closed.
+for (const endpoint of ["reports/preview", "reports/runs"]) {
+  await expectError(admin.token, admin.department, "POST", endpoint, {
+    templateId: "", reportId: saved.id, spec: novSpec, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+  }, 404, "REPORT_NOT_FOUND");
+}
+await expectError(sales.token, sales.department, "POST", "reports/runs", {
+  templateId: "", reportId: randomUUID(), spec: novSpec, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 404, "REPORT_NOT_FOUND");
 results.saved = { id: saved.id, refreshedRunId: refreshedRun.runId, compareMetrics: compare.metrics.length };
 
 // 10. Run history, export list, and permission-limited refusal states.

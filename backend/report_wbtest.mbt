@@ -620,3 +620,43 @@ test "report dataset rows and schema drop fields removed from current permission
   assert_false(report_columns_within_context(["orderId", "removedField"], context))
   assert_false(report_columns_within_context(["orderId"], @json.null))
 }
+///|
+test "report allowed fields drop sensitive names from capability references" {
+  let allowed : Array[String] = []
+  report_add_allowed_field(allowed, "orderId")
+  report_add_allowed_field(allowed, "orderId")
+  report_add_allowed_field(allowed, "password")
+  report_add_allowed_field(allowed, "api_key")
+  report_add_allowed_field(allowed, "secretToken")
+  report_add_allowed_field(allowed, "bad field")
+  report_add_allowed_field(allowed, "")
+  assert_eq(allowed, ["orderId"])
+  let context : Json = {
+    "allowedFields": ["orderId", "password", "api_key", "amount"],
+    "metrics": [{ "code": "order_count" }],
+    "dimensions": [],
+  }
+  let keys = report_visible_dataset_keys(context)
+  assert_true(keys.contains("orderId"))
+  assert_true(keys.contains("amount"))
+  assert_true(keys.contains("order_count"))
+  assert_false(keys.contains("password"))
+  assert_false(keys.contains("api_key"))
+  let rows : Array[Json] = [
+    { "orderId": "O1", "password": "leaked", "amount": 3 },
+  ]
+  let visible = report_dataset_rows_visible(rows, context)
+  assert_eq(visible.length(), 1)
+  assert_eq(s(visible[0], "orderId"), "O1")
+  assert_true(get(visible[0], "password") == @json.null)
+  assert_false(report_columns_within_context(["orderId", "password"], context))
+  assert_true(report_columns_within_context(["orderId", "order_count"], context))
+  let schema : Json = [
+    { "key": "orderId", "label": "订单" },
+    { "key": "password", "label": "口令" },
+  ]
+  let visibleSchema = report_dataset_schema_visible(schema, context)
+  assert_eq(arr(visibleSchema).length(), 1)
+  assert_eq(s(arr(visibleSchema)[0], "key"), "orderId")
+  assert_eq(arr(report_dataset_schema_visible(schema, @json.null)).length(), 0)
+}

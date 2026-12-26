@@ -246,7 +246,7 @@ fn report_queue_run(
     report_require_active_template(report_template_view_row(template_id))
   }
   if !report_id.is_empty() {
-    check(valid_uuid(report_id), 404, "REPORT_NOT_FOUND")
+    ignore(report_saved_report_row(a, report_id))
   }
   if !schedule_id.is_empty() {
     check(valid_uuid(schedule_id), 404, "REPORT_SCHEDULE_NOT_FOUND")
@@ -486,14 +486,14 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
     report_template_require_usable(template, a)
   }
   let mut spec = get(b, "spec")
+  let savedReport = if !reportId.is_empty() {
+    report_saved_report_row(a, reportId)
+  } else {
+    @json.null
+  }
   if !(spec is Object(_)) {
-    if !reportId.is_empty() {
-      let saved = db(
-        "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
-        args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
-      )
-      check(saved != @json.null, 404, "REPORT_NOT_FOUND")
-      spec = get(saved, "spec")
+    if savedReport != @json.null {
+      spec = get(savedReport, "spec")
     } else if template != @json.null {
       spec = get(template, "spec")
     } else if !s(b, "question").is_empty() {
@@ -572,14 +572,14 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
     report_template_require_usable(template, a)
   }
   let mut spec = get(b, "spec")
+  let savedReport = if !reportId.is_empty() {
+    report_saved_report_row(a, reportId)
+  } else {
+    @json.null
+  }
   if !(spec is Object(_)) {
-    if !reportId.is_empty() {
-      let saved = db(
-        "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
-        args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
-      )
-      check(saved != @json.null, 404, "REPORT_NOT_FOUND")
-      spec = get(saved, "spec")
+    if savedReport != @json.null {
+      spec = get(savedReport, "spec")
     } else if template != @json.null {
       spec = get(template, "spec")
     } else {
@@ -747,7 +747,10 @@ fn report_run_view(a : Json, id : String) -> Json raise {
       "id": s(dataset, "id"),
       "datasetId": s(dataset, "id"),
       "runId": id,
-      "schema": get(dataset, "schema"),
+      // Restricted viewers get only run metadata and evidence; historical
+      // schema keys are withheld because their current field permissions are
+      // not established for these runs.
+      "schema": Json::array([]),
       "rowCount": n(dataset, "total_rows"),
       "totalRows": n(dataset, "total_rows"),
       "dataAsOf": s(dataset, "data_as_of"),
@@ -1414,4 +1417,22 @@ async fn execute_report_run_job(r : Json) -> Json {
   } else {
     { "status": state, "reportRunId": runId, "datasetId": datasetId }
   }
+}
+///|
+/// Client supplied saved-report ids must resolve to a report owned by the
+/// current actor. Preview, run and future callers share this check so another
+/// user's report cannot be associated with new runs or have its last run
+/// reference overwritten.
+fn report_saved_report_row(a : Json, reportId : String) -> Json raise {
+  check(valid_uuid(reportId), 404, "REPORT_NOT_FOUND")
+  let saved = db(
+    "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
+    args={
+      "id": reportId,
+      "owner": s(a, "subject"),
+      "department": s(a, "department"),
+    },
+  )
+  check(saved != @json.null, 404, "REPORT_NOT_FOUND")
+  saved
 }

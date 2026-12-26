@@ -103,6 +103,18 @@ fn report_field_allowed(allowedFields : Array[String], name : String) -> Bool {
 }
 
 ///|
+/// Add a capability-derived field to the resolved field whitelist only when it
+/// is a safe identifier and not sensitive. Field references from entities,
+/// metrics, dimensions and filters go through the same predicate as explicit
+/// `fields` so a sensitive source name never becomes an allowed column.
+fn report_add_allowed_field(allowedFields : Array[String], field : String) -> Unit {
+  if !field.is_empty() && report_safe_id(field) &&
+    !report_sensitive_field(field) && !allowedFields.contains(field) {
+    allowedFields.push(field)
+  }
+}
+
+///|
 fn report_policy_snapshot(a : Json) -> Json raise {
   let cfg = settings()
   {
@@ -164,22 +176,14 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
     let agentScopes = strings(get(record, "scopes"))
     let capability = get(record, "reportCapability")
     for field in strings(get(capability, "fields")) {
-      if report_safe_id(field) && !report_sensitive_field(field) &&
-        !allowedFields.contains(field) {
-        allowedFields.push(field)
-      }
+      report_add_allowed_field(allowedFields, field)
     }
     for entity in arr(get(capability, "entities")) {
       for field in strings(get(entity, "fields")) {
-        if report_safe_id(field) && !report_sensitive_field(field) &&
-          !allowedFields.contains(field) {
-          allowedFields.push(field)
-        }
+        report_add_allowed_field(allowedFields, field)
       }
       for key in [s(entity, "ownerField"), s(entity, "departmentField")] {
-        if !key.is_empty() && !allowedFields.contains(key) {
-          allowedFields.push(key)
-        }
+        report_add_allowed_field(allowedFields, key)
       }
     }
     for metric in arr(get(capability, "metrics")) {
@@ -193,17 +197,12 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
         })
       }
       for field in [s(metric, "field"), s(metric, "timeField")] {
-        if !field.is_empty() && !allowedFields.contains(field) {
-          allowedFields.push(field)
-        }
+        report_add_allowed_field(allowedFields, field)
       }
       match get(metric, "expression") {
         Object(_) => {
           for key in ["left", "right"] {
-            let field = s(get(metric, "expression"), key)
-            if !field.is_empty() && !allowedFields.contains(field) {
-              allowedFields.push(field)
-            }
+            report_add_allowed_field(allowedFields, s(get(metric, "expression"), key))
           }
         }
         _ => ()
@@ -216,17 +215,11 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
           "reportCapability": capability,
         }))
       }
-      let field = s(dimension, "sourceField")
-      if !field.is_empty() && !allowedFields.contains(field) {
-        allowedFields.push(field)
-      }
+      report_add_allowed_field(allowedFields, s(dimension, "sourceField"))
       match get(dimension, "sourceFields") {
         Object(fields) => {
           for _, value in fields {
-            let field = str(value)
-            if !field.is_empty() && !allowedFields.contains(field) {
-              allowedFields.push(field)
-            }
+            report_add_allowed_field(allowedFields, str(value))
           }
         }
         _ => ()
@@ -241,17 +234,12 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
         })
       }
       for key in [s(filter, "sourceField"), s(filter, "field")] {
-        if !key.is_empty() && !allowedFields.contains(key) {
-          allowedFields.push(key)
-        }
+        report_add_allowed_field(allowedFields, key)
       }
       match get(filter, "sourceFields") {
         Object(fields) => {
           for _, value in fields {
-            let field = str(value)
-            if !field.is_empty() && !allowedFields.contains(field) {
-              allowedFields.push(field)
-            }
+            report_add_allowed_field(allowedFields, str(value))
           }
         }
         _ => ()
@@ -473,7 +461,8 @@ fn report_visible_dataset_keys(context : Json) -> Array[String] {
     return keys
   }
   for field in strings(get(context, "allowedFields")) {
-    if !field.is_empty() && !keys.contains(field) {
+    if report_safe_id(field) && !report_sensitive_field(field) &&
+      !keys.contains(field) {
       keys.push(field)
     }
   }
