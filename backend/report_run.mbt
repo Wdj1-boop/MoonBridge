@@ -350,10 +350,7 @@ fn report_assistant_generate(a : Json, b : Json) -> Json raise {
   }
   if !templateId.is_empty() {
     let template = report_template_view_row(templateId)
-    if !report_template_can(template, a, "USE") {
-      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
-    }
-    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+    report_template_require_usable(template, a)
     return try {
       report_queue_run(
         a,
@@ -476,10 +473,7 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
-    if !report_template_can(template, a, "USE") {
-      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
-    }
-    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+    report_template_require_usable(template, a)
   }
   let mut spec = get(b, "spec")
   if !(spec is Object(_)) {
@@ -565,10 +559,7 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
-    if !report_template_can(template, a, "USE") {
-      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
-    }
-    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+    report_template_require_usable(template, a)
   }
   let mut spec = get(b, "spec")
   if !(spec is Object(_)) {
@@ -862,24 +853,23 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
     raise Reject(409, "REPORT_EXPIRED")
   }
   let dimension = s(b, "dimension")
-  if !dimension.is_empty() {
-    check(report_safe_id(dimension), 422, "REPORT_SPEC_INVALID")
-    let spec = get(run_, "resolved_spec")
-    let exists = arr(get(spec, "dimensions")).iter().any(item => str(item) == dimension)
-    check(exists, 422, "REPORT_FIELD_DENIED")
-    let mut dimensionDef : Json = @json.null
-    for item in arr(get(context, "dimensions")) {
-      if s(item, "code") == dimension {
-        dimensionDef = get(item, "dimension")
-      }
+  check(!dimension.is_empty(), 422, "REPORT_FIELD_DENIED")
+  check(report_safe_id(dimension), 422, "REPORT_SPEC_INVALID")
+  let spec = get(run_, "resolved_spec")
+  let exists = arr(get(spec, "dimensions")).iter().any(item => str(item) == dimension)
+  check(exists, 422, "REPORT_FIELD_DENIED")
+  let mut dimensionDef : Json = @json.null
+  for item in arr(get(context, "dimensions")) {
+    if s(item, "code") == dimension {
+      dimensionDef = get(item, "dimension")
     }
-    check(dimensionDef != @json.null, 422, "REPORT_FIELD_DENIED")
-    check(
-      get(dimensionDef, "drilldownAllowed") != Json::boolean(false),
-      403,
-      "REPORT_DIMENSION_DENIED",
-    )
   }
+  check(dimensionDef != @json.null, 422, "REPORT_FIELD_DENIED")
+  check(
+    get(dimensionDef, "drilldownAllowed") != Json::boolean(false),
+    403,
+    "REPORT_DIMENSION_DENIED",
+  )
   let value = s(b, "value")
   let page = if get(b, "page") != @json.null { n(b, "page") } else { 1 }
   let requestedSize = if get(b, "pageSize") != @json.null { n(b, "pageSize") } else { 100 }
@@ -893,7 +883,7 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
   let rows = arr(get(dataset, "rows"))
   let filtered : Array[Json] = []
   for row_ in rows {
-    if !dimension.is_empty() && report_value_text(get(row_, dimension)) != value {
+    if report_value_text(get(row_, dimension)) != value {
       continue
     }
     filtered.push(row_)
@@ -1057,9 +1047,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
-    if !report_template_can(template, a, "USE") {
-      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
-    }
+    report_template_require_usable(template, a)
   }
   let mut spec = get(b, "spec")
   if !(spec is Object(_)) {
@@ -1163,10 +1151,7 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
     report_template_view_row(templateId)
   }
   if template != @json.null {
-    if !report_template_can(template, a, "USE") {
-      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
-    }
-    check(s(template, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
+    report_template_require_usable(template, a)
   }
   let result = report_queue_run(
     a,

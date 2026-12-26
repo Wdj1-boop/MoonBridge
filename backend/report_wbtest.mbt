@@ -366,6 +366,63 @@ test "report context capability flags fail closed for export, schedule and drill
 }
 
 ///|
+test "report template lifecycle gates explicit grants and admin use" {
+  let operator : Json = {
+    "client": "console",
+    "subject": "operator",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let personal = fn(status : String) -> Json {
+    {
+      "owner_type": "PERSONAL",
+      "owner_id": "sales",
+      "created_by": "sales",
+      "department": "sales-east",
+      "status": status,
+    }
+  }
+  assert_true(report_template_decision(personal("ACTIVE"), operator, "USE", ["USE"]))
+  assert_true(report_template_decision(personal("ACTIVE"), operator, "COPY", ["COPY"]))
+  assert_false(report_template_decision(personal("ACTIVE"), operator, "USE", []))
+  for status in ["PENDING_REVIEW", "DISABLED", "ARCHIVED"] {
+    assert_false(report_template_decision(personal(status), operator, "USE", ["USE"]))
+    assert_false(report_template_decision(personal(status), operator, "COPY", ["COPY"]))
+    assert_false(report_template_decision(personal(status), admin, "USE", []))
+  }
+  assert_true(report_template_decision(personal("DISABLED"), operator, "VIEW", ["VIEW"]))
+  let system : Json = {
+    "owner_type": "SYSTEM",
+    "owner_id": "system",
+    "created_by": "admin",
+    "department": "",
+    "status": "ACTIVE",
+  }
+  assert_false(report_template_decision(system, operator, "USE", []))
+  assert_true(report_template_decision(system, admin, "USE", []))
+  let systemDisabled : Json = {
+    "owner_type": "SYSTEM",
+    "owner_id": "system",
+    "created_by": "admin",
+    "department": "",
+    "status": "DISABLED",
+  }
+  assert_false(report_template_decision(systemDisabled, admin, "USE", []))
+}
+
+///|
 test "report field whitelist fails closed when no fields are declared" {
   assert_true(report_field_allowed(["amount", "orderId"], "amount"))
   assert_false(report_field_allowed([], "amount"))

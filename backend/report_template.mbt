@@ -141,7 +141,12 @@ fn report_template_actions(row_ : Json, a : Json) -> Array[String] raise {
 }
 
 ///|
-fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
+fn report_template_decision(
+  row_ : Json,
+  a : Json,
+  action : String,
+  grants : Array[String],
+) -> Bool {
   let ownerType = s(row_, "owner_type")
   let status = s(row_, "status")
   let sameDept = s(row_, "department") == s(a, "department")
@@ -149,7 +154,12 @@ fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
   let isManager = allowed(a, "org.manage") || isAdmin
   let isOwner = s(row_, "created_by") == s(a, "subject") ||
     (ownerType == "PERSONAL" && s(row_, "owner_id") == s(a, "subject"))
-  let grants = report_template_grants_actions(s(row_, "id"), a)
+  let active = status == "ACTIVE"
+  // Only an ACTIVE template may be used or copied. Explicit grants and admin
+  // status never revive a pending, disabled or archived template.
+  if (action == "USE" || action == "COPY") && !active {
+    return false
+  }
   if grants.contains(action) {
     return true
   }
@@ -169,12 +179,6 @@ fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
     return false
   }
   // VIEW / USE / COPY
-  let active = status == "ACTIVE"
-  if action == "USE" || action == "COPY" {
-    if !active {
-      return false
-    }
-  }
   if ownerType == "SYSTEM" {
     // System templates are visible only through an explicit grant unless the
     // caller is a system administrator. Agent/data permissions are checked
@@ -198,6 +202,27 @@ fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
     return status == "PENDING_REVIEW" && sameDept && isManager
   }
   false
+}
+
+///|
+fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
+  report_template_decision(
+    row_,
+    a,
+    action,
+    report_template_grants_actions(s(row_, "id"), a),
+  )
+}
+
+///|
+fn report_template_require_usable(row_ : Json, a : Json) -> Unit raise {
+  if s(row_, "status") != "ACTIVE" && report_template_can(row_, a, "VIEW") {
+    raise Reject(409, "REPORT_TEMPLATE_INACTIVE")
+  }
+  if !report_template_can(row_, a, "USE") {
+    raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
+  }
+  check(s(row_, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
 }
 
 ///|

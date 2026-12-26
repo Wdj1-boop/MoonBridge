@@ -128,9 +128,7 @@ fn report_schedule_save(a : Json, b : Json) -> Json raise {
   let mut spec = get(b, "spec")
   if !templateId.is_empty() {
     let template = report_template_view_row(templateId)
-    if !report_template_can(template, a, "USE") {
-      raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
-    }
+    report_template_require_usable(template, a)
     if !(spec is Object(_)) {
       spec = get(template, "spec")
     }

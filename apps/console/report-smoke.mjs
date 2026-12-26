@@ -164,6 +164,9 @@ await expectError(sales.token, sales.department, "POST", "reports/preview", {
 const page = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${novRun.runId}/dataset?page=1&pageSize=1`)).data;
 assert.equal(page.rows.length, 1);
 assert.ok(page.totalRows >= 1);
+await expectError(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/drilldown`, {
+  dimension: "", value: "", metric: "", page: 1, pageSize: 100, filters: {},
+}, 422, "REPORT_FIELD_DENIED");
 const drill = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/drilldown`, {
   dimension: "customer", value: "C-102", metric: "", page: 1, pageSize: 100, filters: {},
 })).data;
@@ -278,6 +281,28 @@ const templateRun = await waitRun(sales, templateRunQueued.data.runId);
 assert.equal(templateRun.state, "COMPLETED", JSON.stringify(templateRun));
 assert.equal(Number(templateRun.result.kpi.order_count.value), 2);
 assertOwnerRows(templateRun, "sales");
+
+// Disabled templates must not be usable through explicit grants or administrator
+// status, and an inactive template must fail closed on every generation path.
+await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", {
+  templateId: personal.id, subjectType: "USER", subjectId: "admin", department: sales.department, actions: ["VIEW", "USE"],
+});
+await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: personal.id, templateId: personal.id, action: "disable", note: "临时停用验证",
+});
+const disabledTemplate = (await expectOk(admin.token, admin.department, "GET", `report-templates/${personal.id}`)).data;
+assert.equal(disabledTemplate.status, "DISABLED");
+assert.equal(disabledTemplate.canUse, false);
+assert.equal((disabledTemplate.actions || []).includes("USE"), false);
+await expectError(admin.token, admin.department, "POST", "reports/preview", {
+  templateId: personal.id, reportId: "", spec: null, question: "", filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null, name: "",
+}, 409, "REPORT_TEMPLATE_INACTIVE");
+await expectError(admin.token, admin.department, "POST", "reports/save", {
+  id: "", reportId: "", name: "停用模板保存", description: "", businessType: "销售月度分析", templateId: personal.id, templateVersion: disabledTemplate.version, spec: novSpec, filters: {},
+}, 409, "REPORT_TEMPLATE_INACTIVE");
+await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
+  id: personal.id, templateId: personal.id, action: "enable", note: "恢复启用",
+});
 
 // Submit personal template for department publication, then review.
 const submitted = (await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
