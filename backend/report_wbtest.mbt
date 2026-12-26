@@ -1921,3 +1921,26 @@ test "report run spec view restricts non-owner runs in every state" {
   assert_false(rendered.contains("orderedAt"))
   assert_eq(report_run_spec_view(@json.null, false).stringify(), "{}")
 }
+
+///|
+test "report saved report last run summary stays scoped to its owner" {
+  let predicate = report_my_last_run_predicate()
+  assert_true(predicate.contains("r.id=($1::jsonb->>'id')::uuid"))
+  assert_true(predicate.contains("r.requested_by=$1::jsonb->>'owner'"))
+  assert_true(predicate.contains("r.department=$1::jsonb->>'department'"))
+}
+
+///|
+test "report schedule edit keeps existing saved report reference when omitted" {
+  assert_eq(report_schedule_effective_report_id("", ""), "")
+  assert_eq(report_schedule_effective_report_id("rep-new", ""), "rep-new")
+  assert_eq(report_schedule_effective_report_id("", "rep-old"), "rep-old")
+  assert_eq(
+    report_schedule_effective_report_id("rep-new", "rep-old"),
+    "rep-new",
+  )
+  // An inherited saved report keeps contributing its template binding to edits.
+  let inherited = report_schedule_effective_report_id("", "rep-old")
+  assert_eq(inherited, "rep-old")
+  assert_eq(report_schedule_template_binding("", "tpl-a", "tpl-a"), "tpl-a")
+}

@@ -1169,6 +1169,14 @@ fn report_my_report_public(row_ : Json) -> Json {
 }
 
 ///|
+/// A saved report's last-run summary is only visible to the same identity that
+/// owns the saved report row. The ownership predicate is re-checked in SQL so a
+/// stale or tampered `last_run_id` cannot surface another user's run summary.
+fn report_my_last_run_predicate() -> String {
+  "r.id=($1::jsonb->>'id')::uuid and r.requested_by=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'"
+}
+
+///|
 fn report_my_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_map(query)
@@ -1192,7 +1200,15 @@ fn report_my_list(a : Json, query : String) -> Json raise {
   for row_ in rows {
     let item = report_my_report_public(row_)
     let lastRun = if s(row_, "last_run_id").is_empty() { @json.null } else {
-      db("select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid", args={ "id": s(row_, "last_run_id") })
+      db(
+        "select to_jsonb(r) from bridge.report_runs r where " +
+        report_my_last_run_predicate(),
+        args={
+          "id": s(row_, "last_run_id"),
+          "owner": s(row_, "owner"),
+          "department": s(row_, "department"),
+        },
+      )
     }
     let lastSummary = if lastRun == @json.null { @json.null } else { report_run_summary(lastRun) }
     items.push(join(item, { "lastRun": lastSummary }))

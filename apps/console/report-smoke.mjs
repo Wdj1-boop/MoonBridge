@@ -566,6 +566,7 @@ assert.equal(updatedSchedule.rev, inheritedSchedule.rev + 1);
 assert.equal(updatedSchedule.templateId, systemTemplate.id);
 assert.equal(updatedSchedule.templateVersion, systemTemplate.version);
 assert.equal(updatedSchedule.templateName, systemTemplate.name);
+assert.equal(updatedSchedule.reportId, adminSaved.id, "editing a schedule without reportId keeps its saved report reference");
 await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
   ...scheduleUpdateBody,
   templateId: adminPersonal.id,
@@ -703,6 +704,16 @@ if (fs.existsSync(localDbPassword)) {
     assert.equal(pageTwo.items.length, 50);
     assert.ok(pageTwo.total >= 505);
     await db.query("delete from bridge.report_runs where id=any($1::uuid[])", [inserted.rows.map(row => row.id)]);
+    const originalLastRun = (await db.query("select last_run_id from bridge.reports where id=$1", [adminSaved.id])).rows[0]?.last_run_id ?? null;
+    await db.query("update bridge.reports set last_run_id=$1 where id=$2", [run.runId, adminSaved.id]);
+    try {
+      const mine = (await expectOk(admin.token, admin.department, "GET", "reports?page=1&pageSize=50")).data;
+      const savedRow = mine.items.find(item => item.id === adminSaved.id);
+      assert.ok(savedRow, "admin saved report must remain listed");
+      assert.equal(savedRow.lastRun, null, "lastRun must not expose a run belonging to another identity");
+    } finally {
+      await db.query("update bridge.reports set last_run_id=$1 where id=$2", [originalLastRun, adminSaved.id]);
+    }
     await db.query("update bridge.report_datasets set expires_at=now()-interval '1 hour' where run_id=$1", [novRun.runId]);
     await db.query("update bridge.report_exports set expires_at=now()-interval '1 hour' where id=$1", [exported.id]);
     let cleaned = false;

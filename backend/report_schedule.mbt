@@ -210,6 +210,22 @@ fn report_schedule_saved_report_owner(
 }
 
 ///|
+/// Editing an existing schedule keeps its saved-report reference when the
+/// request omits `reportId`, matching the template binding inheritance rule so
+/// a partial edit cannot silently unlink the saved report (and its template
+/// gate). A new schedule has no existing reference and uses the request value.
+fn report_schedule_effective_report_id(
+  requestedReportId : String,
+  existingReportId : String,
+) -> String {
+  if requestedReportId.is_empty() {
+    existingReportId
+  } else {
+    requestedReportId
+  }
+}
+
+///|
 fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, [
@@ -253,7 +269,10 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     existingReportId = s(existing, "report_id")
     existingOwner = s(existing, "owner")
   }
-  let reportId = s(b, "reportId")
+  let reportId = report_schedule_effective_report_id(
+    s(b, "reportId"),
+    existingReportId,
+  )
   let mut spec = get(b, "spec")
   let mut saved : Json = @json.null
   if !reportId.is_empty() {
