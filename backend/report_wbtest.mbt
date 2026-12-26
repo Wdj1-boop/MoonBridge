@@ -1578,3 +1578,53 @@ test "legacy export download fails closed when source dataset is missing" {
   assert_false(report_export_legacy_columns_within_context(leakedRows, context))
   assert_false(report_export_legacy_columns_within_context(dataset, @json.null))
 }
+
+///|
+test "report template writes guard concurrent state and revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_save_expected_rev("", 4))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_save_expected_rev("\"3\"", 4))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_save_expected_rev("\"4\"", 4))
+    }),
+    "OK",
+  )
+  let contentPredicate = report_template_content_write_predicate()
+  assert_true(contentPredicate.contains("rev=($1::jsonb->>'expectedRev')::int"))
+  assert_true(
+    contentPredicate.contains("status not in ('PENDING_REVIEW','ARCHIVED')"),
+  )
+  let transitionPredicate = report_template_transition_predicate()
+  assert_true(transitionPredicate.contains("id=($1::jsonb->>'id')::uuid"))
+  assert_true(
+    transitionPredicate.contains("status=($1::jsonb->>'expectedStatus')"),
+  )
+  let reviewPredicate = report_template_review_predicate()
+  assert_true(reviewPredicate.contains("status='PENDING_REVIEW'"))
+  assert_eq(
+    report_template_write_conflict_code("PENDING_REVIEW", true),
+    "REPORT_TEMPLATE_STATE_CONFLICT",
+  )
+  assert_eq(
+    report_template_write_conflict_code("ARCHIVED", true),
+    "REPORT_TEMPLATE_STATE_CONFLICT",
+  )
+  assert_eq(
+    report_template_write_conflict_code("ACTIVE", true),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_template_write_conflict_code("ACTIVE", false),
+    "REPORT_TEMPLATE_STATE_CONFLICT",
+  )
+}
