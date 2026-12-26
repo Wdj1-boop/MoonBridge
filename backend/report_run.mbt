@@ -29,6 +29,27 @@ fn report_run_view_row(id : String) -> Json raise {
 }
 
 ///|
+/// A report run may only transition while it is still active. Cancellation or
+/// another terminal state must never be overwritten by a late Worker result.
+fn report_run_active_state(state : String) -> Bool {
+  state == "QUEUED" || state == "RUNNING"
+}
+
+///|
+fn report_run_active_sql_predicate() -> String {
+  "state in ('QUEUED','RUNNING')"
+}
+
+///|
+fn report_run_current_state(runId : String) -> String raise {
+  let row_ = db(
+    "select jsonb_build_object('state',state) from bridge.report_runs where id=($1::jsonb->>'id')::uuid",
+    args={ "id": runId },
+  )
+  s(row_, "state")
+}
+
+///|
 fn report_dataset_row(runId : String) -> Json raise {
   db(
     "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
@@ -1377,25 +1398,36 @@ async fn execute_report_run_job(r : Json) -> Json {
   if ["CANCELLED", "COMPLETED", "PARTIAL", "FAILED", "PERMISSION_DENIED", "EXPIRED"].contains(s(run_, "state")) {
     return { "status": s(run_, "state"), "reportRunId": runId }
   }
-  ignore(db(
-    "update bridge.report_runs set state='RUNNING',updated_at=now() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')",
+  let started = db(
+    "update bridge.report_runs set state='RUNNING',updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+    report_run_active_sql_predicate() + " returning id",
     args={ "id": runId },
-  ))
+  )
+  if started == @json.null {
+    return {
+      "status": report_run_current_state(runId) catch { _ => "FAILED" },
+      "reportRunId": runId,
+    }
+  }
   let context = try {
     report_run_template_usable(a, run_)
     report_check_run_access(a, run_)
   } catch {
     Reject(_, code) => {
-      ignore(db(
-        "update bridge.report_runs set state='PERMISSION_DENIED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      let updated = db(
+        "update bridge.report_runs set state='PERMISSION_DENIED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate() + " returning id",
         args={ "id": runId, "code": code, "message": report_error_message_for(code) },
-      ))
-      event("worker", runId, "report.run.permission_denied", details={ "error": code })
+      )
+      if updated != @json.null {
+        event("worker", runId, "report.run.permission_denied", details={ "error": code })
+      }
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
       ignore(db(
-        "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+        "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate(),
         args={ "id": runId, "message": report_error_message_for("REPORT_PERMISSION_DENIED") },
       ))
       return { "status": "FAILED", "errorCode": "REPORT_PERMISSION_DENIED", "reportRunId": runId }
@@ -1406,18 +1438,34 @@ async fn execute_report_run_job(r : Json) -> Json {
     report_execute_context(a, context, spec)
   } catch {
     Reject(_, code) => {
-      ignore(db(
-        "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      let updated = db(
+        "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate() + " returning id",
         args={ "id": runId, "code": code, "message": report_error_message_for(code) },
-      ))
+      )
+      if updated == @json.null {
+        return {
+          "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
+          "errorCode": code,
+          "reportRunId": runId,
+        }
+      }
       event("worker", runId, "report.run.failed", details={ "error": code })
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
-      ignore(db(
-        "update bridge.report_runs set state='FAILED',error_code='REPORT_EXECUTION_FAILED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+      let updated = db(
+        "update bridge.report_runs set state='FAILED',error_code='REPORT_EXECUTION_FAILED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+        report_run_active_sql_predicate() + " returning id",
         args={ "id": runId, "message": report_error_message_for("REPORT_EXECUTION_FAILED") },
-      ))
+      )
+      if updated == @json.null {
+        return {
+          "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
+          "errorCode": "REPORT_EXECUTION_FAILED",
+          "reportRunId": runId,
+        }
+      }
       event("worker", runId, "report.run.failed", details={ "error": "REPORT_EXECUTION_FAILED" })
       return { "status": "FAILED", "errorCode": "REPORT_EXECUTION_FAILED", "reportRunId": runId }
     }
@@ -1426,15 +1474,24 @@ async fn execute_report_run_job(r : Json) -> Json {
   let errorCode = s(result, "errorCode")
   let errorMessage = s(result, "errorMessage")
   if state == "FAILED" {
-    ignore(db(
-      "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',agent_execution_ids=$1::jsonb->'executionIds',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
+    let failedCode = if errorCode.is_empty() { "REPORT_SOURCE_UNAVAILABLE" } else { errorCode }
+    let updated = db(
+      "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',agent_execution_ids=$1::jsonb->'executionIds',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+      report_run_active_sql_predicate() + " returning id",
       args={
         "id": runId,
-        "code": if errorCode.is_empty() { "REPORT_SOURCE_UNAVAILABLE" } else { errorCode },
+        "code": failedCode,
         "message": if errorMessage.is_empty() { report_error_message_for(errorCode) } else { errorMessage },
         "executionIds": get(result, "executionIds"),
       },
-    ))
+    )
+    if updated == @json.null {
+      return {
+        "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
+        "errorCode": failedCode,
+        "reportRunId": runId,
+      }
+    }
     event("worker", runId, "report.run.failed", details={ "error": errorCode })
     return { "status": "FAILED", "errorCode": errorCode, "reportRunId": runId }
   }
@@ -1494,33 +1551,62 @@ async fn execute_report_run_job(r : Json) -> Json {
     "select to_jsonb(now()+make_interval(secs=>($1::jsonb->>'ttl')::int))",
     args={ "ttl": ttl },
   ))
-  ignore(db(
-    "insert into bridge.report_datasets(id,run_id,schema,rows,total_rows,unit_metadata,source_executions,data_as_of,cache_key,expires_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->'schema',$1::jsonb->'rows',($1::jsonb->>'totalRows')::int,$1::jsonb->'unitMetadata',$1::jsonb->'sourceExecutions',($1::jsonb->>'dataAsOf')::timestamptz,$1::jsonb->>'cacheKey',($1::jsonb->>'expiresAt')::timestamptz)",
-    args={
-      "id": datasetId,
-      "run": runId,
-      "schema": get(result, "schema"),
-      "rows": get(result, "rows"),
-      "totalRows": n(result, "totalRows"),
-      "unitMetadata": unitMeta,
-      "sourceExecutions": get(result, "sourceExecutions"),
-      "dataAsOf": s(result, "dataAsOf"),
-      "cacheKey": s(run_, "cache_key"),
-      "expiresAt": expiresAt,
-    },
-  ))
-  ignore(db(
-    "update bridge.report_runs set state=$1::jsonb->>'state',dataset_id=($1::jsonb->>'dataset')::uuid,agent_execution_ids=$1::jsonb->'executionIds',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now(),expires_at=($1::jsonb->>'expiresAt')::timestamptz where id=($1::jsonb->>'id')::uuid",
-    args={
-      "id": runId,
-      "state": state,
-      "dataset": datasetId,
-      "executionIds": get(result, "executionIds"),
-      "code": errorCode,
-      "message": errorMessage,
-      "expiresAt": expiresAt,
-    },
-  ))
+  // Completion races with explicit cancellation: lock the run row, verify it
+  // is still active, and only then persist the dataset and final state in the
+  // same transaction so a cancelled run is never resurrected or left with an
+  // orphaned dataset.
+  let committed = transaction(() => {
+    let locked = db(
+      "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid for update",
+      args={ "id": runId },
+    )
+    if locked == @json.null {
+      return { "state": "FAILED", "committed": false, "datasetId": "" }
+    }
+    let currentState = s(locked, "state")
+    if !report_run_active_state(currentState) {
+      return { "state": currentState, "committed": false, "datasetId": "" }
+    }
+    ignore(db(
+      "insert into bridge.report_datasets(id,run_id,schema,rows,total_rows,unit_metadata,source_executions,data_as_of,cache_key,expires_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->'schema',$1::jsonb->'rows',($1::jsonb->>'totalRows')::int,$1::jsonb->'unitMetadata',$1::jsonb->'sourceExecutions',($1::jsonb->>'dataAsOf')::timestamptz,$1::jsonb->>'cacheKey',($1::jsonb->>'expiresAt')::timestamptz)",
+      args={
+        "id": datasetId,
+        "run": runId,
+        "schema": get(result, "schema"),
+        "rows": get(result, "rows"),
+        "totalRows": n(result, "totalRows"),
+        "unitMetadata": unitMeta,
+        "sourceExecutions": get(result, "sourceExecutions"),
+        "dataAsOf": s(result, "dataAsOf"),
+        "cacheKey": s(locked, "cache_key"),
+        "expiresAt": expiresAt,
+      },
+    ))
+    ignore(db(
+      "update bridge.report_runs set state=$1::jsonb->>'state',dataset_id=($1::jsonb->>'dataset')::uuid,agent_execution_ids=$1::jsonb->'executionIds',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now(),expires_at=($1::jsonb->>'expiresAt')::timestamptz where id=($1::jsonb->>'id')::uuid and " +
+      report_run_active_sql_predicate(),
+      args={
+        "id": runId,
+        "state": state,
+        "dataset": datasetId,
+        "executionIds": get(result, "executionIds"),
+        "code": errorCode,
+        "message": errorMessage,
+        "expiresAt": expiresAt,
+      },
+    ))
+    { "state": state, "committed": true, "datasetId": datasetId }
+  })
+  if !flag(committed, "committed") {
+    event("worker", runId, "report.run.complete_skipped", details={
+      "state": s(committed, "state"),
+      "resultState": state,
+    })
+    return {
+      "status": s(committed, "state"),
+      "reportRunId": runId,
+    }
+  }
   event("worker", runId, "report.run.complete", details={
     "state": state,
     "datasetId": datasetId,

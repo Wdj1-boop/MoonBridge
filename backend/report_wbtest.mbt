@@ -1310,3 +1310,21 @@ test "report export list filters effective status before pagination" {
   assert_true(predicate.contains("($1::jsonb->>'status'='' or ("))
   assert_true(predicate.contains(")=$1::jsonb->>'status')"))
 }
+
+///|
+test "report run completion cannot overwrite cancelled or terminal states" {
+  assert_true(report_run_active_state("QUEUED"))
+  assert_true(report_run_active_state("RUNNING"))
+  for state in [
+    "COMPLETED", "PARTIAL", "CANCELLED", "FAILED", "PERMISSION_DENIED",
+    "EXPIRED", "NEEDS_INPUT",
+  ] {
+    assert_false(report_run_active_state(state))
+  }
+  let predicate = report_run_active_sql_predicate()
+  assert_true(predicate.contains("state in"))
+  assert_true(predicate.contains("'QUEUED'"))
+  assert_true(predicate.contains("'RUNNING'"))
+  assert_false(predicate.contains("CANCELLED"))
+  assert_false(predicate.contains("COMPLETED"))
+}
