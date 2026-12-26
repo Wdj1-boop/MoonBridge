@@ -99,8 +99,23 @@ COMMIT;
 | MB_WRITE_CONTRACT | 默认 manual。仅当 ERP 通过 [契约测试](ERP.md) 后设 verified。数据库 writes 初始为 false，需运维人员再显式开启 |
 | MB_MODEL_ENABLED、MB_MODEL_URL、MB_MODEL_NAME、MB_MODEL_TOKEN、MB_MODEL_CONFIG_KEY | 模型默认关闭。管理员可在「模型配置」维护多个 OpenAI 兼容远程 API 或回环 Ollama，执行启停、连接测试、默认切换和非默认项删除，密钥分别加密存入 PostgreSQL且不回显；生产必须配置至少 32 字符的随机 MB_MODEL_CONFIG_KEY。环境变量仅作为无页面配置时的回退，远程地址必须 HTTPS。模型只接收近期会话、脱敏问题、权限内能力及知识，服务端重新校验计划，写操作仍只能预检 |
 | MB_EVENTS_URL、MB_EVENTS_TOKEN | 可选 HTTPS 事件接收端，需 JSON 回传同一 eventId。关闭时事件仍落库，需监控存储增长。令牌最少 24 字符 |
+| MB_TOOL_PROMOTE_CALLS | 临时工具进入独立人工审核所需的成功调用次数，默认 20。沙箱未通过、已驳回或已停用工具不能调用 |
 | MB_WORKER_ID | 可选 Worker 稳定实例标识，用于心跳监控。副本之间必须不同，未配置时自动生成 |
 | MB_EXPECT_DATABASE、MB_AUDIT_ARCHIVE_DIR | 审计归档防误连校验和绝对归档目录。目录位于加密受控存储，执行 node deploy/audit-archive.mjs 后生成本地 JSONL、SHA-256 和数据库清单 |
+
+### 委派调用与自研工具边界
+
+Worker 在每次 ERP、注册接口、动态工具或报表数据调用前，按当前 Binding 签发最长 60 秒、限定 audience 和 scope 的随机委派令牌。下游必须验证 `X-MoonBridge-Delegation`，不能仅信任请求体中的 actor。参与方使用自己的服务 ID 和目录凭证调用 `POST /api/v1/delegation/introspect`，请求头为 `X-MoonBridge-Service-Id`、`X-MoonBridge-Service-Secret`，JSON 为 `{ "token": "...", "audience": "服务ID" }`。内省同时校验有效期、撤权、Binding epoch 和当前 scope。`POST /api/v1/delegation/revoke` 可撤销当前身份签发的令牌。旧系统的 Authorization 服务凭证保持兼容，不能替代最终用户委派校验。原始令牌不得写日志。下游参考拦截器位于 `examples/moonbridge-service-sdk/index.mjs`，T100 示例适配器已默认启用。
+
+`/api/v1/token/exchange` 兼容自定义 JSON 和 RFC 8693 风格的 JSON/表单请求。标准调用使用 `grant_type`、`subject_token`、`subject_token_type`、`requested_token_type`、`audience`、`scope`；`subject_token` 必须与当前 Authorization 一致。响应包含 `access_token`、`issued_token_type`、`token_type`、`expires_in` 和 `scope`。
+
+AI 自研工具仅支持 `moonbridge-tool/v1` 数据型 DSL 的 `interface`、`project`、`limit` 指令。接口必须已发布且为只读，全部接口在首次网络调用前预检，运行中再次鉴权。沙箱最多 8 步、3 个接口、16 KiB 输入、64 KiB 输出和 100 行限制，Worker 另有超时；没有依赖安装或任意代码执行入口。
+
+已归档工具可由创建人或拥有 publish 权限的管理员通过 `/api/v1/tools/suspend` 停用；固定模板通过 `/api/v1/reports/templates/status` 启停。停用后的新调用会失败，历史证据仍按当前权限重新裁剪。
+
+工具记录依赖接口的 definition 版本契约哈希。接口升级后旧工具不能继续调用，必须通过 `/api/v1/tools/revalidate` 重新验证；已归档工具还需再次独立审核，防止把旧沙箱结论套用到新契约。
+
+Genero SOAP 发布前必须在响应映射中确认 `operation`、`namespace`、`itemTag`、`departmentField` 和 `endpointVerified:true`。适配器支持平面或有界嵌套条目，嵌套最多 16 层，重复字段形成数组；`departmentField` 可使用 `party.department` 等点路径。SOAP 和普通 JSON 均在返回前逐行复核部门，任何嵌套越权行都会使整次调用失败。`multipart/related` MTOM 按原始字节解析，最多 16 个 part、总响应 1 MiB、单附件 256 KiB，返回 CID、类型、大小和真实内容 SHA-256；默认不返回附件内容，`includeAttachments:true` 仅允许不超过 64 KiB 的 Base64。厂商私有压缩、加密、签名或流式大附件仍需专用适配器。
 
 ## 四、启动
 

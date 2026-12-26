@@ -57,6 +57,11 @@ async function verifySurface(db) {
     "bridge.remote_source_configs",
     "bridge.remote_scan_jobs",
     "bridge.remote_service_results",
+    "bridge.delegation_tokens",
+    "bridge.dynamic_tools",
+    "bridge.dynamic_tool_events",
+    "bridge.report_templates",
+    "bridge.report_runs",
   ];
   const result = await db.query(
     "select $1::text[] as required, array(select item from unnest($1::text[]) item where to_regclass(item) is null) as missing",
@@ -84,6 +89,7 @@ export async function applyMigrations(
     throw Error("MIGRATION_ROLE_INVALID");
   const files = migrationFiles(directory);
   await db.query("select pg_advisory_lock(hashtext('moonbridge_schema_migrations'))");
+  let failure;
   try {
     await db.query(`create table if not exists public.moonbridge_migrations (
       version integer primary key,
@@ -123,7 +129,14 @@ export async function applyMigrations(
     await verifySurface(db);
     await backfillLegacyKnowledge(db);
     return { applied: completed, total: files.length, legacyLocal };
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await db.query("select pg_advisory_unlock(hashtext('moonbridge_schema_migrations'))");
+    // A failed migration may leave its explicit transaction aborted. Roll back
+    // before unlocking, and never replace the original SQL error with a
+    // secondary "current transaction is aborted" error from the unlock query.
+    if (failure) await db.query("rollback").catch(() => {});
+    await db.query("select pg_advisory_unlock(hashtext('moonbridge_schema_migrations'))").catch(() => {});
   }
 }

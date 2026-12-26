@@ -11,6 +11,7 @@ import { applyMigrations, backfillLegacyKnowledge } from "./migrations.mjs";
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
 const { env } = process;
 const win = process.platform === "win32";
+const exe = win ? ".exe" : "";
 const isolated = env.MB_LOCAL_ISOLATED === "1";
 const skipBuild = isolated && env.MB_LOCAL_SKIP_BUILD === "1";
 const root = isolated && env.MB_LOCAL_ROOT ? path.resolve(env.MB_LOCAL_ROOT) : path.join(win ? env.LOCALAPPDATA : env.HOME, "MoonBridge-dev");
@@ -313,9 +314,13 @@ async function main() {
     if (process.argv.includes("--smoke")) {
       const { smoke, modelSmoke } = await import("./local-smoke.mjs");
       const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
-      await smoke(origin);
-      await modelSmoke(origin);
-      await enterpriseSmoke(origin);
+      if (env.ADVANCED_ONLY !== "1") {
+        await smoke(origin);
+        await modelSmoke(origin);
+        await enterpriseSmoke(origin);
+      }
+      const { advancedSmoke } = await import("./advanced-smoke.mjs");
+      await advancedSmoke(origin);
     }
     console.log("MoonBridge Native already running at " + origin);
     return;
@@ -402,6 +407,9 @@ async function main() {
     T100_ADAPTER_PORT: String(t100Port),
     T100_PUBLIC_URL: t100Origin,
     T100_ADAPTER_TOKEN: "demo-t100-adapter-token-123456",
+    T100_REQUIRE_DELEGATION: "1",
+    T100_SERVICE_SECRET: "demo-t100-adapter-token-123456",
+    MOONBRIDGE_INTROSPECT_URL: origin + "/api/v1/delegation/introspect",
   };
   const launch = (name, extra = {}) => {
     const child = spawn(
@@ -446,9 +454,13 @@ async function main() {
       if (process.argv.includes("--smoke")) {
         const { smoke, modelSmoke } = await import("./local-smoke.mjs");
         const { enterpriseSmoke } = await import("./enterprise-smoke.mjs");
-        await smoke(origin);
-        await modelSmoke(origin);
-        await enterpriseSmoke(origin);
+        if (env.ADVANCED_ONLY !== "1") {
+          await smoke(origin);
+          await modelSmoke(origin);
+          await enterpriseSmoke(origin);
+        }
+        const { advancedSmoke } = await import("./advanced-smoke.mjs");
+        await advancedSmoke(origin);
         stop();
       }
       return;

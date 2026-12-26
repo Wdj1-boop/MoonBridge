@@ -280,3 +280,46 @@ test "local page paths preserve frontend routes and ignore query strings" {
   assert_eq(local_request_path("/index.html?tab=services"), "/index.html")
   assert_eq(local_request_path("/assets/index.js?v=1"), "/assets/index.js")
 }
+
+///|
+test "dynamic tool DSL is data-only and bounded" {
+  let code : Json = {
+    "language": "moonbridge-tool/v1", "name": "客户订单摘要", "description": "只读摘要",
+    "requestSchema": { "type": "object", "properties": { "customerId": { "type": "string" } }, "required": ["customerId"] },
+    "steps": [
+      { "op": "interface", "interfaceId": "demo.sales.orders", "input": { "customerId": "$input.customerId" }, "as": "orders" },
+      { "op": "project", "fields": ["orderId"] },
+      { "op": "limit", "count": 2 },
+    ],
+  }
+  validate_tool_code(code)
+  assert_eq(tool_resolve({ "customerId": "$input.customerId" }, { "customerId": "C-102" }).stringify(), "{\"customerId\":\"C-102\"}")
+  assert_eq(limited_items({ "items": [{ "id": 1 }, { "id": 2 }, { "id": 3 }] }, 2).stringify(), "{\"items\":[{\"id\":1},{\"id\":2}],\"total\":2}")
+  let denied = try {
+    validate_tool_code(join(code, { "steps": [{ "op": "shell", "command": "whoami" }] }))
+    false
+  } catch { _ => true }
+  assert_true(denied)
+}
+
+///|
+test "SOAP adapter parses reviewed flat rows and escapes input" {
+  let xml = "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><queryResponse><item><orderId>A&amp;1</orderId><department>sales-east</department></item><item><orderId>A2</orderId><department>sales-east</department></item></queryResponse></soap:Body></soap:Envelope>"
+  let rows = parse_soap_rows(xml, "item")
+  assert_eq(rows.length(), 2)
+  assert_eq(s(rows[0], "orderId"), "A&1")
+  assert_eq(s(rows[1], "department"), "sales-east")
+  let nestedXml = "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><queryResponse><item><orderId>N1</orderId><party><department>sales-east</department><contacts><phone>10086</phone><phone>10010</phone></contacts></party></item></queryResponse></soap:Body></soap:Envelope>"
+  let nested = parse_soap_rows(nestedXml, "item")
+  assert_eq(str(json_path(nested[0], "party.department")), "sales-east")
+  assert_eq(arr(get(json_path(nested[0], "party.contacts"), "phone")).length(), 2)
+  let envelope = soap_envelope("query", "http://tempuri.org/", { "customerId": "A&B<" })
+  assert_true(envelope.contains("A&amp;B&lt;"))
+  assert_true(valid_xml_name("queryCustomerOrders"))
+  assert_false(valid_xml_name("query;delete"))
+  let denied = try {
+    ignore(parse_soap_rows("<item><id>1</item>", "item"))
+    false
+  } catch { _ => true }
+  assert_true(denied)
+}

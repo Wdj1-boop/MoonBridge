@@ -304,10 +304,14 @@ async fn integration_document_import(req : @http.RequestHeader, input : Json) ->
   })
   let fileName = required(input, "fileName", limit=160)
   let document = required(input, "content", limit=60000)
+  let key = header(req, "Idempotency-Key")
+  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  if !flag(ticket, "accepted") { return get(ticket, "response") }
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key)))
   let analyzed = analyze_import_document(a, document)
   let importId = s(analyzed, "importId")
   let draft = get(analyzed, "draft")
-  ignore(transaction(() => {
+  let created = transaction(() => {
     let current = authenticate(req)
     enterprise_admin(current)
     check(s(current, "id") == s(a, "id"), 409, "IDENTITY_CHANGED")
@@ -316,9 +320,9 @@ async fn integration_document_import(req : @http.RequestHeader, input : Json) ->
       args={ "id": importId, "binding": s(a, "id"), "department": s(a, "department"), "fileName": fileName, "document": document, "draft": draft },
     ))
     event(s(a, "subject"), importId, "integration.document.parsed", details={ "fileName": fileName, "interfaces": arr(get(draft, "interfaces")).length() })
-    { "parsed": true }
-  }))
-  { "importId": importId, "status": "parsed", "draft": draft }
+    { "importId": importId, "status": "parsed", "draft": draft }
+  })
+  transaction(() => idempotency_finish(a, req.path, key, input, created))
 }
 
 ///|

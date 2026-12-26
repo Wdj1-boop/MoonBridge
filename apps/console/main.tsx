@@ -63,6 +63,7 @@ import {
 } from "./model";
 import { Brand } from "./Brand";
 import { EnterprisePage } from "./enterprise";
+import { InnovationPage } from "./InnovationPage";
 import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
 import "./ui.css";
 import "./refinements.css";
@@ -72,7 +73,7 @@ let localDemo = false;
 const sessionKey = "moonbridge.native.local";
 const conversationKey = (owner: string, department: string) =>
   `moonbridge.native.conversation.${owner}.${department}`;
-const pageNames = ["AI 助手", "知识库", "业务办理", "任务编排", "审批与异常", "接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务", "授权诊断", "运行监控"];
+const pageNames = ["AI 助手", "知识库", "业务办理", "任务编排", "动态工具", "智能报表", "审批与异常", "接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务", "授权诊断", "运行监控"];
 const tabFromLocation = () => {
   const requested = new URL(location.href).searchParams.get("tab") || "AI 助手";
   return pageNames.includes(requested) ? requested : "AI 助手";
@@ -99,7 +100,7 @@ async function request<T>(
     method: body ? "POST" : "GET",
     headers,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(path === "integration/document-import" ? 75000 : path === "model-config/test" ? 15000 : 12000),
+      signal: AbortSignal.timeout(["integration/document-import", "tools/generate", "reports/generate"].includes(path) ? 75000 : path === "model-config/test" ? 15000 : 12000),
   });
   if (!r.headers.get("content-type")?.includes("application/json"))
     throw Error("请通过企业身份入口重新登录");
@@ -935,6 +936,8 @@ function App() {
     "知识库",
     "业务办理",
     "任务编排",
+    "动态工具",
+    "智能报表",
     "审批与异常",
     ...(right("catalog") ? ["接入向导", "服务与接口", "组织与授权", "基础组件", "能力契约", "模型服务"] : []),
     "授权诊断",
@@ -1150,6 +1153,7 @@ function App() {
           </div>
         )}
         {["接入向导", "服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} navigate={target => void task(() => load(target, true))} />}
+        {["动态工具", "智能报表"].includes(tab) && me && <InnovationPage tab={tab} api={request} me={me} />}
         {tab === "业务办理" && <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="业务办理工作区"><button role="tab" tabIndex={businessSection === "launch" ? 0 : -1} aria-selected={businessSection === "launch"} className={businessSection === "launch" ? "active" : ""} onClick={() => { setBusinessSection("launch"); open(); }}>发起业务</button><button role="tab" tabIndex={businessSection === "records" ? 0 : -1} aria-selected={businessSection === "records"} className={businessSection === "records" ? "active" : ""} onClick={() => setBusinessSection("records")}>最近任务 <span>{records.length}</span></button></div>}
         {tab === "业务办理" && businessSection === "launch" && (
           <div className="columns">

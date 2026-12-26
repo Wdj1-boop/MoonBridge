@@ -110,6 +110,10 @@ fn complete(job : Json, answer : Json) -> Json raise {
     e => raise e
   }
   if s(answer, "error") != "" {
+    if s(r, "capability") == "report.run" {
+      let reportId = s(get(get(r, "data"), "input"), "reportId")
+      ignore(db("update bridge.report_runs set status='FAILED',error=$1::jsonb->>'error',finished=now() where id=($1::jsonb->>'id')::uuid and status<>'COMPLETED'", args={ "id": reportId, "error": s(answer, "error") }))
+    }
     fail_orchestration(r, s(answer, "error"))
     return change(r, "FAILED", answer, "worker")
   }
@@ -182,7 +186,7 @@ async fn tick() -> Unit {
   }
   let id = s(job, "id")
   log_event(s(job, "state"), id)
-  let timeout = if s(job, "capability") == "remote.scan" { 240000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan"].contains(s(job, "capability")) { 60000 } else { 30000 }
+  let timeout = if s(job, "capability") == "remote.scan" { 240000 } else if ["knowledge.index", "orchestration.run", "assistant.plan", "orchestration.plan", "dynamic.tool", "report.run"].contains(s(job, "capability")) { 60000 } else { 30000 }
   let answer : Json = @async.with_timeout(timeout, () => {
     match s(job, "kind") {
       "runs" => execute_query(job)
@@ -191,7 +195,10 @@ async fn tick() -> Unit {
     }
   }) catch {
     Reject(_, code) => { "error": code }
-    _ => { "error": "TRANSPORT_FAILURE" }
+    e => {
+      log_event("worker.exception." + e.to_string(), id)
+      { "error": "TRANSPORT_FAILURE" }
+    }
   }
   let result = transaction(() => complete(job, answer))
   log_event(s(result, "state"), id)
@@ -199,6 +206,7 @@ async fn tick() -> Unit {
 
 ///|
 fn notify_overdue() -> Unit raise {
+  ignore(db("delete from bridge.delegation_tokens where expires<now()-interval '1 day'"))
   ignore(
     db(
       (

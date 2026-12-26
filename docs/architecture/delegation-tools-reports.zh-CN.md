@@ -1,0 +1,91 @@
+# 委派令牌、动态工具与双模报表
+
+本文描述 Native 主实现，不适用于 `apps/web` 存档原型。
+
+## 1. 调用身份与 MoonBit 拦截器
+
+`backend/delegation.mbt` 负责签发和内省，`backend/service_client.mbt` 是所有业务 HTTP 调用的统一入口。每次调用执行以下顺序：
+
+1. 根据当前 Binding、部门、audience 和 scope 生成随机 `mbd_` 令牌，数据库仅保存 SHA-256。
+2. 有效期最长 60 秒，且不得超过 Binding 自身的有效期。
+3. 自动注入 `X-MoonBridge-Delegation` 与 `X-MoonBridge-Delegation-Jti`。
+4. 下游使用服务 ID 和目录凭证调用 `/api/v1/delegation/introspect`。
+5. 内省重新检查 token hash、audience、有效期、撤销标记、Binding active/epoch 和当前有效 scope。
+6. 响应行仍按部门和字段映射复核；委派令牌不能扩大权限。
+
+旧系统继续使用目录中的 Authorization 服务凭证。MoonBridge-aware 下游必须同时验证委派头，不得把服务账号当成最终用户。`/api/v1/token/exchange` 供已认证客户端显式获取委派令牌；业务 Worker 不需要保存原始用户 Token。
+
+交换端点同时兼容项目原有 `{audience, scopes}` JSON 和 RFC 8693 风格请求。标准字段为 `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`、`subject_token`、`subject_token_type`、`requested_token_type`、`audience`、`scope`，可使用 JSON 或 `application/x-www-form-urlencoded`。`subject_token` 必须与当前 Authorization Bearer 完全一致，且先通过现有认证和 Binding 校验；响应包含 `access_token`、`issued_token_type`、`token_type`、`expires_in` 和空格分隔的 `scope`。重复表单字段直接拒绝，原始 subject token 不写日志。
+
+`examples/moonbridge-service-sdk/index.mjs` 提供下游参考拦截器。它在读取业务数据前调用内省，检查 audience、scope、subject 和部门；不缓存令牌，因此 `/api/v1/delegation/revoke` 和 Binding epoch 变化会在下一请求生效。`examples/t100-adapter` 已使用该拦截器，并以 claims.department 过滤返回行。
+
+Genero SOAP 的 `departmentField` 支持点路径，嵌套条目最多 16 层，重复字段输出数组。MoonBit 在返回普通 JSON 或 SOAP 结果前都会逐行复核该路径与当前部门是否一致，不能通过把越权部门藏入嵌套对象绕过行级校验。
+
+`backend/mtom.mbt` 处理有界 `multipart/related`：MIME 头最多 8 KiB、最多 16 个 part、总响应 1 MiB、单附件 256 KiB，支持 binary 和 Base64 transfer encoding。附件返回 CID、Content-Type、实际字节数和真实内容 SHA-256；默认仅返回元数据，只有响应映射显式设置 `includeAttachments:true` 时才返回不超过 64 KiB 的 Base64 内容。私有压缩、加密、签名和流式大附件不在通用适配器范围内。
+
+## 2. 动态工具生命周期
+
+```text
+现有能力不足
+  → 模型生成 moonbridge-tool/v1
+  → 全接口静态权限与只读预检
+  → Worker 沙箱真实调用
+  → TEMPORARY_ACTIVE（仅创建 Binding）
+  → 成功调用达到阈值
+  → PENDING_APPROVAL
+  → 非创建者且拥有 publish 权限的审核人复核
+  → PROJECT_ACTIVE（部门通用工具池）
+  → SUSPENDED（负责人或授权管理员停用，后续调用拒绝）
+```
+
+每个工具还保存依赖接口的版本契约哈希和工具版本号。接口 definition 升级后，调用入队、Worker 执行和人工审核都会拒绝旧契约。`/api/v1/tools/revalidate` 会递增工具版本并重新执行真实沙箱；原 `PROJECT_ACTIVE` 或 `PENDING_APPROVAL` 工具即使重新验证通过，也只能回到 `PENDING_APPROVAL`，必须再次独立审核才能恢复通用调用。沙箱执行期间发生契约漂移同样失败。
+
+DSL 示例：
+
+```json
+{
+  "language": "moonbridge-tool/v1",
+  "name": "客户订单摘要",
+  "description": "最多返回两条订单",
+  "requestSchema": {
+    "type": "object",
+    "properties": { "customerId": { "type": "string" }, "month": { "type": "string" } },
+    "required": ["customerId", "month"]
+  },
+  "steps": [
+    { "op": "interface", "interfaceId": "demo.sales.orders", "input": { "customerId": "$input.customerId", "month": "$input.month" }, "as": "orders" },
+    { "op": "project", "fields": ["orderId", "department"] },
+    { "op": "limit", "count": 2 }
+  ]
+}
+```
+
+`interface` 只能引用 active 服务和 active 只读接口；`project` 只能投影返回字段；`limit` 只接受 1～100。沙箱失败不会进入临时可用状态。调用失败、拒绝和成功均写入 `bridge.dynamic_tool_events`。
+
+## 3. 双模报表
+
+`backend/reports.mbt` 同时处理 FIXED 和 AI 模板。模板仅包含 `metrics` 与 `table` 区块：
+
+- `metrics` 只能引用已发布 `query` capability、允许的指标和有效月份。
+- `table` 只能引用 active 只读接口，输入满足 JSON Schema，返回最多 200 行、20 列。
+- `$input.字段` 从本次报表输入解析，缺失字段直接失败。
+- AI 模板按创建 Binding 隔离；固定模板可由部门复用，但执行时仍按当前用户重新鉴权。
+- 固定模板可停用和重新启用；停用只阻止新任务，历史报表仍按当前权限裁剪。
+- 指标区块保留子任务 ID，明细区块保留来源接口 ID。模型没有 SQL、URL、Shell 或任意代码通道。
+
+主要 API：
+
+| API | 用途 |
+|---|---|
+| `POST /api/v1/tools/generate` | 模型生成工具并进入沙箱 |
+| `POST /api/v1/tools/invoke` | 调用已验证工具 |
+| `POST /api/v1/tools/review` | 独立审核归档或驳回 |
+| `GET /api/v1/tools` | 工具、沙箱报告与用量 |
+| `POST /api/v1/reports/templates/save` | 管理员保存固定模板 |
+| `POST /api/v1/reports/generate` | AI 生成结构并执行 |
+| `POST /api/v1/reports/runs` | 执行固定模板 |
+| `GET /api/v1/reports/runs/{id}` | 查询执行状态与结果 |
+
+`npm run test:advanced` 在隔离数据库中覆盖委派内省、真实下游头、错误 audience/服务凭证、20 次调用触发审核、独立归档、固定/AI 报表、SOAP 正反例和浏览器入口。`npm run test:local` 同时执行旧回归和上述专项验收。
+
+异步 AI 生成使用“预留—完成—失败释放”幂等状态机，覆盖动态工具、动态报表和文档扫描导入。预留发生在模型调用之前，相同 Binding、路由和 Idempotency-Key 的重试返回同一任务或 `importId`；同键不同输入返回 `KEY_CONFLICT`。进行中请求返回 `IN_PROGRESS`，超过 5 分钟的遗留预留允许安全恢复，普通失败会释放预留。`033_async_idempotency.sql` 仅为 `bridge.requests` 增加完成更新与失败释放权限。
