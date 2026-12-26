@@ -380,3 +380,53 @@ test "report error state maps forbidden codes to permission denied" {
   assert_eq(report_safe_error_state(422, "REPORT_SPEC_INVALID"), "FAILED")
   assert_eq(report_safe_error_state(422, "REPORT_INPUT_MISSING"), "NEEDS_INPUT")
 }
+///|
+fn report_test_error_code(f : () -> Unit raise) -> String {
+  try {
+    f()
+    "OK"
+  } catch {
+    Reject(_, code) => code
+    _ => "OTHER"
+  }
+}
+
+///|
+test "report dataset ttl defaults, accepts bounds, and fails closed" {
+  let key = "MB_REPORT_DATASET_TTL_SECONDS"
+  let saved = @env.get_env_var(key)
+  defer {
+    match saved {
+      Some(value) => @env.set_env_var(key, value)
+      None => @env.unset_env_var(key)
+    }
+  }
+  @env.unset_env_var(key)
+  assert_eq(REPORT_DATASET_TTL_DEFAULT_SECONDS, 3600)
+  assert_eq(report_dataset_ttl_seconds(), REPORT_DATASET_TTL_DEFAULT_SECONDS)
+  @env.set_env_var(key, "60")
+  assert_eq(report_dataset_ttl_seconds(), 60)
+  @env.set_env_var(key, " 900 ")
+  assert_eq(report_dataset_ttl_seconds(), 900)
+  @env.set_env_var(key, "86400")
+  assert_eq(report_dataset_ttl_seconds(), 86400)
+  for invalid in [
+    "", "   ", "abc", "59", "0", "-1", "86401", "1.5", "3600s", "999999999999",
+  ] {
+    @env.set_env_var(key, invalid)
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_dataset_ttl_seconds())
+      }),
+      "REPORT_DATASET_TTL_INVALID",
+    )
+  }
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_dataset_ttl_checked(59))
+    }),
+    "REPORT_DATASET_TTL_INVALID",
+  )
+  assert_eq(report_dataset_ttl_checked(60), 60)
+  assert_eq(report_dataset_ttl_checked(86400), 86400)
+}

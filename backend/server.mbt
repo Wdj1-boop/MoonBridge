@@ -221,6 +221,7 @@ pub async fn serve() -> Unit {
   // per-request failure after the API already reports ready.
   ignore(alert_thresholds())
   ignore(worker_heartbeat_ttl_seconds())
+  ignore(report_dataset_ttl_seconds())
   ignore(write_contract())
   let httpLog = http_log_enabled()
   check(

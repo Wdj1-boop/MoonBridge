@@ -494,6 +494,14 @@ const titles: Record<string, string> = {
   REPORT_FORBIDDEN: "当前账号无权查看报表运行指标",
   REPORT_SCHEDULE_FORBIDDEN: "仅部门负责人或管理员可维护定时与异常任务",
   REPORT_SCHEDULE_DENIED: "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力",
+  REPORT_FIELD_DENIED: "报表明细包含未授权的字段，已停止展示",
+  REPORT_FILTER_INVALID: "报表筛选条件不受支持，请调整字段或时间范围后重试",
+  REPORT_DIMENSION_NOT_GROUPABLE: "所选维度不支持分组统计，请更换维度或指标后重试",
+  REPORT_SOURCE_INVALID: "来源接口返回的数据格式不符合报表约定，请联系管理员检查接口字段映射",
+  REPORT_INTERFACE_SCHEMA_INVALID: "来源接口的参数结构不符合报表约定，请联系管理员检查接口契约",
+  REPORT_MODEL_INVALID: "报表规划模型返回内容无效，已拒绝生成，请调整需求后重试",
+  REPORT_NOTIFICATION_NOT_FOUND: "报表通知不存在或不属于当前账号",
+  REPORT_DATASET_TTL_INVALID: "报表临时数据保留窗口配置无效，请检查 MB_REPORT_DATASET_TTL_SECONDS（60–86400 秒）后重启",
 };
 export const label = (k: string) => titles[k] || k;
 export const errorLabel = (k: string) => {

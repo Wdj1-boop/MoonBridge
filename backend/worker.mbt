@@ -232,6 +232,7 @@ pub async fn worker() -> Unit {
   let guardConfig = outbound_guard_config()
   let heartbeatTtl = worker_heartbeat_ttl_seconds()
   ignore(alert_thresholds())
+  ignore(report_dataset_ttl_seconds())
   ignore(write_contract())
   alert_webhook_record_status() catch {
     _ => ()

@@ -37,13 +37,46 @@ fn report_dataset_row(runId : String) -> Json raise {
 }
 
 ///|
-fn report_dataset_ttl_seconds() -> Int32 {
+/// Default retention window for generated report datasets (one hour).
+const REPORT_DATASET_TTL_DEFAULT_SECONDS : Int32 = 3600
+
+///|
+/// Smallest allowed report dataset retention window.
+const REPORT_DATASET_TTL_MIN_SECONDS : Int32 = 60
+
+///|
+/// Largest allowed report dataset retention window (24 hours).
+const REPORT_DATASET_TTL_MAX_SECONDS : Int32 = 86400
+
+///|
+/// Validates a dataset retention window so a malformed or out-of-range value
+/// never reaches the SQL interval or silently extends dataset retention.
+fn report_dataset_ttl_checked(ttlSeconds : Int32) -> Int32 raise {
+  check(
+    ttlSeconds >= REPORT_DATASET_TTL_MIN_SECONDS &&
+    ttlSeconds <= REPORT_DATASET_TTL_MAX_SECONDS,
+    503,
+    "REPORT_DATASET_TTL_INVALID",
+  )
+  ttlSeconds
+}
+
+///|
+/// Dataset retention window in seconds. The optional
+/// `MB_REPORT_DATASET_TTL_SECONDS` must be an integer within 60..86400;
+/// malformed or out-of-range values fail closed at API/Worker startup and at
+/// report completion instead of silently reverting to the default window.
+fn report_dataset_ttl_seconds() -> Int32 raise {
   match @env.get_env_var("MB_REPORT_DATASET_TTL_SECONDS") {
-    Some(text) => {
-      let value = @string.parse_int(text) catch { _ => return 3600 }
-      if value >= 60 && value <= 86400 { value } else { 3600 }
+    None => REPORT_DATASET_TTL_DEFAULT_SECONDS
+    Some(raw) => {
+      let text = raw.trim().to_owned()
+      check(!text.is_empty(), 503, "REPORT_DATASET_TTL_INVALID")
+      let value : Int32 = @string.from_str(text) catch {
+        _ => raise Reject(503, "REPORT_DATASET_TTL_INVALID")
+      }
+      report_dataset_ttl_checked(value)
     }
-    None => 3600
   }
 }
 

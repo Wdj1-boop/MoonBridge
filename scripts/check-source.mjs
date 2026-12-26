@@ -114,5 +114,21 @@ for (const key of secretFileCompanions) {
   }
 }
 
+const modelSource = fs.readFileSync('apps/console/model.ts', 'utf8');
+const reportErrorCodes = new Set();
+for (const name of fs.readdirSync('backend').filter(entry => entry.endsWith('.mbt'))) {
+  const source = fs.readFileSync(path.join('backend', name), 'utf8');
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.includes('Reject(') && !line.includes('check(')) continue;
+    for (const match of line.matchAll(/"(REPORT_[A-Z0-9_]+)"/g)) reportErrorCodes.add(match[1]);
+  }
+}
+for (const code of reportErrorCodes) {
+  if (!new RegExp('(?:^|[^A-Z0-9_])' + code + '\\s*:').test(modelSource)) {
+    console.error('REPORT_ERROR_CODE_UNMAPPED: ' + code);
+    process.exit(1);
+  }
+}
 console.log('All JavaScript modules passed syntax and relative-import checks (' + sources.length + ' files).');
+console.log('Console maps ' + reportErrorCodes.size + ' report error codes.');
 console.log('Compose passes through documented runtime environment keys (' + exampleKeys.length + ' checked).');
