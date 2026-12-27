@@ -823,6 +823,73 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
       }
       await db.query("delete from bridge.report_schedules where id=$1", [atomicFixture]).catch(() => {});
     }
+    // Completion side effects for anomaly schedules (detected/alert/notification
+    // events, in-app notification and the recipient baseline) must commit
+    // atomically. Inject a failure while upserting the baseline and verify the
+    // earlier notification and events roll back with it.
+    const afterFixture = (await db.query(
+      "insert into bridge.report_schedules(name,kind,template_id,template_version,template_name,report_id,spec,owner,department,recipients,cadence,hour,day_of_week,day_of_month,enabled,next_run_at,anomaly,created_by) " +
+      "select '异常回调事务原子性回归', 'ANOMALY', template_id, template_version, template_name, null, spec, owner, department, '[\"sales\"]'::jsonb, cadence, hour, day_of_week, day_of_month, false, now(), " +
+      "'{\"metric\":\"order_count\",\"comparator\":\"BELOW\",\"threshold\":5,\"severity\":\"warning\"}'::jsonb, owner " +
+      "from bridge.report_schedules where id=$1 returning id",
+      [secondSchedule.id],
+    )).rows[0]?.id;
+    assert.ok(afterFixture, "after-run atomicity fixture must be inserted");
+    try {
+      await db.query("drop trigger if exists report_schedule_after_fault_trigger on bridge.report_schedule_states");
+      await db.query("drop function if exists bridge.report_schedule_after_fault()");
+      await db.query("drop sequence if exists bridge.report_schedule_after_fault_seq");
+      await db.query("create sequence bridge.report_schedule_after_fault_seq");
+      await db.query("grant usage, select, update on sequence bridge.report_schedule_after_fault_seq to public");
+      await db.query(
+        "create or replace function bridge.report_schedule_after_fault() returns trigger language plpgsql as $$ " +
+        "begin if NEW.schedule_id = '" + afterFixture + "'::uuid then " +
+        "perform nextval('bridge.report_schedule_after_fault_seq'); " +
+        "raise exception 'injected anomaly baseline failure'; end if; return NEW; end $$",
+      );
+      await db.query("create trigger report_schedule_after_fault_trigger before insert or update on bridge.report_schedule_states for each row execute function bridge.report_schedule_after_fault()");
+      await db.query("update bridge.report_schedules set enabled=true, next_run_at=now() where id=$1", [afterFixture]);
+      let afterFaultFired = false;
+      const afterFaultDeadline = Date.now() + 20000;
+      while (Date.now() < afterFaultDeadline && !afterFaultFired) {
+        const probe = (await db.query("select last_value, is_called from bridge.report_schedule_after_fault_seq")).rows[0];
+        afterFaultFired = Boolean(probe?.is_called);
+        if (!afterFaultFired) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.ok(afterFaultFired, "worker anomaly after-run must attempt the baseline upsert and hit the injected failure");
+      let afterRunId;
+      const afterRunDeadline = Date.now() + 15000;
+      while (Date.now() < afterRunDeadline && !afterRunId) {
+        afterRunId = (await db.query("select id from bridge.report_runs where schedule_id=$1 order by created_at desc limit 1", [afterFixture])).rows[0]?.id;
+        if (!afterRunId) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.ok(afterRunId, "fault fixture must produce an anomaly run");
+      const afterRunState = (await db.query("select state from bridge.report_runs where id=$1", [afterRunId])).rows[0]?.state;
+      assert.equal(afterRunState, "COMPLETED", "the run itself stays completed when after-run side effects roll back");
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const anomalyNotices = (await db.query("select count(*)::int as count from bridge.report_notifications where run_id=$1 and kind='ANOMALY'", [afterRunId])).rows[0].count;
+      assert.equal(anomalyNotices, 0, "failed baseline upsert must roll back the anomaly notification");
+      const afterEvents = (await db.query("select count(*)::int as count from bridge.events where ref = any($1::text[]) and action in ('report.anomaly.detected','report.anomaly.alert','report.notification.created')", [[afterRunId, afterFixture]])).rows[0].count;
+      assert.equal(afterEvents, 0, "failed baseline upsert must roll back anomaly and notification events");
+      const afterBaselines = (await db.query("select count(*)::int as count from bridge.report_schedule_states where schedule_id=$1", [afterFixture])).rows[0].count;
+      assert.equal(afterBaselines, 0, "failed baseline upsert must not leave a baseline row");
+      await db.query("update bridge.report_schedules set enabled=false where id=$1", [afterFixture]);
+      results.scheduleAfterAtomic = { faultFired: afterFaultFired, runId: afterRunId };
+    } finally {
+      await db.query("drop trigger if exists report_schedule_after_fault_trigger on bridge.report_schedule_states").catch(() => {});
+      await db.query("drop function if exists bridge.report_schedule_after_fault()").catch(() => {});
+      await db.query("drop sequence if exists bridge.report_schedule_after_fault_seq").catch(() => {});
+      const fixtureRuns = (await db.query("select id from bridge.report_runs where schedule_id=$1", [afterFixture]).catch(() => ({ rows: [] }))).rows;
+      const fixtureRunIds = fixtureRuns.map(row => row.id);
+      await db.query("delete from bridge.report_notifications where schedule_id=$1", [afterFixture]).catch(() => {});
+      await db.query("delete from bridge.report_schedule_states where schedule_id=$1", [afterFixture]).catch(() => {});
+      await db.query("delete from bridge.events where ref = any($1::text[])", [[afterFixture, ...fixtureRunIds]]).catch(() => {});
+      if (fixtureRunIds.length > 0) {
+        await db.query("delete from bridge.resources where kind='jobs' and target = any($1::text[])", [fixtureRunIds]).catch(() => {});
+        await db.query("delete from bridge.report_runs where id = any($1::uuid[])", [fixtureRunIds]).catch(() => {});
+      }
+      await db.query("delete from bridge.report_schedules where id=$1", [afterFixture]).catch(() => {});
+    }
   } finally {
     await db.end();
   }
