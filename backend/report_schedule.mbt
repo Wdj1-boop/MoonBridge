@@ -983,68 +983,89 @@ fn report_anomaly_triggered(comparator : String, value : Double, threshold : Dou
 }
 
 ///|
+/// Anomaly side effects (detected/alert/notification events, in-app
+/// notification and the recipient baseline) commit atomically in one
+/// transaction. Locking the schedule row serializes run completions for the
+/// same schedule, and a mid-way write failure rolls back every earlier write
+/// instead of persisting an alert with a stale baseline or a baseline update
+/// without its alert.
 fn report_schedule_after_run(runId : String, scheduleId : String, result : Json) -> Unit raise {
-  let schedule = db(
-    "select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid",
-    args={ "id": scheduleId },
-  )
-  if schedule == @json.null { return }
-  if s(schedule, "kind") == "SCHEDULE" {
-    report_notification_create(scheduleId, runId, "SCHEDULE", "定时报表已生成", s(schedule, "name") + " 已按您的当前权限生成，可打开报表中心查看。", { "scheduleId": scheduleId, "runId": runId })
-    return
-  }
-  if s(schedule, "kind") != "ANOMALY" { return }
-  let anomaly = get(schedule, "anomaly")
-  if !(anomaly is Object(_)) { return }
-  let metric = s(anomaly, "metric")
-  let kpi = get(get(result, "kpi"), metric)
-  if kpi == @json.null { return }
-  let run_ = db(
-    "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'run')::uuid and r.schedule_id=($1::jsonb->>'schedule')::uuid and r.department=($1::jsonb->>'department')",
-    args={
-      "run": runId,
-      "schedule": scheduleId,
-      "department": s(schedule, "department"),
-    },
-  )
-  if run_ == @json.null { return }
-  let binding = s(run_, "binding")
-  if !valid_uuid(binding) { return }
-  let recipient = s(run_, "requested_by")
-  let previousRaw = str(db(
-    "select to_jsonb(coalesce((select last_state from bridge.report_schedule_states where schedule_id=($1::jsonb->>'schedule')::uuid and binding=($1::jsonb->>'binding')::uuid),''))",
-    args={ "schedule": scheduleId, "binding": binding },
-  ))
-  let value = report_json_double(get(kpi, "value"))
-  let threshold = report_json_double(get(anomaly, "threshold"))
-  let comparator = s(anomaly, "comparator")
-  let previous = report_parse_double(previousRaw)
-  let triggered = report_anomaly_triggered(comparator, value, threshold, previous)
-  let severity = if s(anomaly, "severity").is_empty() { "warning" } else { s(anomaly, "severity") }
-  if triggered {
-    let message = s(schedule, "name") + " 检测到异常：" + s(kpi, "label") +
-      " 当前值 " + report_format_number(value, if s(kpi, "currency").is_empty() { 0 } else { 2 }) +
-      s(kpi, "unit") + "，触发规则 " + comparator
-    let details : Json = {
-      "scheduleId": scheduleId, "runId": runId, "metric": metric,
-      "recipient": recipient, "value": @json.to_json(value),
-      "threshold": get(anomaly, "threshold"),
-      "comparator": comparator, "severity": severity, "message": message,
+  ignore(transaction(() => {
+    let schedule = db(
+      "select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid for update",
+      args={ "id": scheduleId },
+    )
+    if schedule == @json.null {
+      return @json.null
     }
-    event("worker", runId, "report.anomaly.detected", details=details)
-    event("worker", scheduleId, "report.anomaly.alert", details=details)
-    report_notification_create(scheduleId, runId, "ANOMALY", "发现报表异常", message, details)
-  }
-  ignore(db(
-    "insert into bridge.report_schedule_states(schedule_id,binding,recipient,department,last_state,updated_at) values(($1::jsonb->>'schedule')::uuid,($1::jsonb->>'binding')::uuid,$1::jsonb->>'recipient',$1::jsonb->>'department',$1::jsonb->>'value',now()) on conflict(schedule_id,binding) do update set recipient=excluded.recipient,department=excluded.department,last_state=excluded.last_state,updated_at=now()",
-    args={
-      "schedule": scheduleId,
-      "binding": binding,
-      "recipient": recipient,
-      "department": s(run_, "department"),
-      "value": report_format_number(value, 6),
-    },
-  ))
+    if s(schedule, "kind") == "SCHEDULE" {
+      report_notification_create(scheduleId, runId, "SCHEDULE", "定时报表已生成", s(schedule, "name") + " 已按您的当前权限生成，可打开报表中心查看。", { "scheduleId": scheduleId, "runId": runId })
+      return @json.null
+    }
+    if s(schedule, "kind") != "ANOMALY" {
+      return @json.null
+    }
+    let anomaly = get(schedule, "anomaly")
+    if !(anomaly is Object(_)) {
+      return @json.null
+    }
+    let metric = s(anomaly, "metric")
+    let kpi = get(get(result, "kpi"), metric)
+    if kpi == @json.null {
+      return @json.null
+    }
+    let run_ = db(
+      "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'run')::uuid and r.schedule_id=($1::jsonb->>'schedule')::uuid and r.department=($1::jsonb->>'department')",
+      args={
+        "run": runId,
+        "schedule": scheduleId,
+        "department": s(schedule, "department"),
+      },
+    )
+    if run_ == @json.null {
+      return @json.null
+    }
+    let binding = s(run_, "binding")
+    if !valid_uuid(binding) {
+      return @json.null
+    }
+    let recipient = s(run_, "requested_by")
+    let previousRaw = str(db(
+      "select to_jsonb(coalesce((select last_state from bridge.report_schedule_states where schedule_id=($1::jsonb->>'schedule')::uuid and binding=($1::jsonb->>'binding')::uuid),''))",
+      args={ "schedule": scheduleId, "binding": binding },
+    ))
+    let value = report_json_double(get(kpi, "value"))
+    let threshold = report_json_double(get(anomaly, "threshold"))
+    let comparator = s(anomaly, "comparator")
+    let previous = report_parse_double(previousRaw)
+    let triggered = report_anomaly_triggered(comparator, value, threshold, previous)
+    let severity = if s(anomaly, "severity").is_empty() { "warning" } else { s(anomaly, "severity") }
+    if triggered {
+      let message = s(schedule, "name") + " 检测到异常：" + s(kpi, "label") +
+        " 当前值 " + report_format_number(value, if s(kpi, "currency").is_empty() { 0 } else { 2 }) +
+        s(kpi, "unit") + "，触发规则 " + comparator
+      let details : Json = {
+        "scheduleId": scheduleId, "runId": runId, "metric": metric,
+        "recipient": recipient, "value": @json.to_json(value),
+        "threshold": get(anomaly, "threshold"),
+        "comparator": comparator, "severity": severity, "message": message,
+      }
+      event("worker", runId, "report.anomaly.detected", details=details)
+      event("worker", scheduleId, "report.anomaly.alert", details=details)
+      report_notification_create(scheduleId, runId, "ANOMALY", "发现报表异常", message, details)
+    }
+    ignore(db(
+      "insert into bridge.report_schedule_states(schedule_id,binding,recipient,department,last_state,updated_at) values(($1::jsonb->>'schedule')::uuid,($1::jsonb->>'binding')::uuid,$1::jsonb->>'recipient',$1::jsonb->>'department',$1::jsonb->>'value',now()) on conflict(schedule_id,binding) do update set recipient=excluded.recipient,department=excluded.department,last_state=excluded.last_state,updated_at=now()",
+      args={
+        "schedule": scheduleId,
+        "binding": binding,
+        "recipient": recipient,
+        "department": s(run_, "department"),
+        "value": report_format_number(value, 6),
+      },
+    ))
+    @json.null
+  }))
 }
 
 ///|

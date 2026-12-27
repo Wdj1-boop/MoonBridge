@@ -985,6 +985,7 @@ DRAFT
 - 导出记录按有效状态（含到期转换）筛选与分页时，列表条目数与 `total` 使用同一状态定义，不因先分页后过滤产生偏移。
 - 管理员运行质量指标（`GET /api/v1/reports/metrics`）按有效运行状态聚合：最新数据集已过期的 `COMPLETED`/`PARTIAL` 运行计入 `expiredRuns`，不再计入 `completedRuns`/`partialRuns`，成功率与运行列表、详情、导出列表口径一致，维护清理前后数值稳定；关联任务已终态但运行仍停留在 `QUEUED`/`RUNNING` 时，列表筛选与计数、详情、`lastRun` 摘要与指标同样按任务终态对应的有效状态统计，不因审计员只读访问而滞后。
 - 已取消或已进入其他终态的报表运行不会被后完成的 Worker 结果覆盖，也不会写入孤儿数据集或发送定时通知。
+- 定时或异常任务运行完成后的通知与异常检测副作用在同一事务内提交并锁定任务行：`report_schedule_after_run` 把“定时报表已生成/发现报表异常”站内通知、`report.notification.created` 与 `report.anomaly.detected`/`report.anomaly.alert` 事件以及按运行绑定更新的异常历史基线一起提交，任一步写入失败时整体回滚，任务行锁串行化同一任务的并发完成回调；运行本身仍保持已提交的 `COMPLETED`/`PARTIAL` 终态，后续失败只记录日志，不会再出现“告警通知已生成但基线未更新”导致后续重复告警或“基线超前但通知缺失”。`apps/console/report-smoke.mjs` 注入基线 upsert 失败并断言运行保持 `COMPLETED` 而通知、异常/通知事件与基线行全部回滚且不残留半成品。
 - 定时与异常任务触发或执行失败（排队前拒绝、权限拒绝、模板失效、来源执行失败或汇总失败）时，为对应接收人生成一条“未完成”站内通知，正文包含中文失败原因，`payload` 保留 `scheduleId`/`runId`/`status=FAILED`/`errorCode`/`errorMessage`，同一运行按 `(run_id, recipient, kind)` 去重；通知写入失败不影响运行失败状态落库。
 - 排队前失败而落库的终态运行保留真实触发来源（`TEMPLATE`/`ASSISTANT`/`PREVIEW`/`SCHEDULE`）与定时任务 `scheduleId`，定时任务失败运行可在该任务的历史运行中追溯，不再误记为手动 `USER` 运行。
 - 规则规划器生成的排行图 `x` 轴必须属于 `ReportSpec.dimensions`：问题明确匹配的非月份维度（如业务员、供应商、客户）优先于默认客户维度；问题未给出可排行维度（例如只给出趋势维度或未指定维度）时，回退到 Agent 的客户/业务员/供应商维度并补入声明维度列表，不得生成无法通过 `report_validate_spec_shape` 或按错误维度排行的 ReportSpec。
