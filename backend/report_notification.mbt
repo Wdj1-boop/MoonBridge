@@ -58,16 +58,21 @@ fn report_notification_list(a : Json, query : String) -> Json raise {
 }
 
 ///|
+fn report_notification_read_sql() -> String {
+  "update bridge.report_notifications set status='READ',read_at=coalesce(read_at,now()) where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' returning to_jsonb(id)"
+}
+
+///|
 fn report_notification_read(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "notificationId"])
   let id = if s(b, "id").is_empty() { s(b, "notificationId") } else { s(b, "id") }
   check(valid_uuid(id), 404, "REPORT_NOTIFICATION_NOT_FOUND")
-  ignore(db(
-    "update bridge.report_notifications set status='READ',read_at=coalesce(read_at,now()) where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department'",
+  let updated = db(
+    report_notification_read_sql(),
     args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") },
-  ))
-  check(db("select to_jsonb(exists(select 1 from bridge.report_notifications where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department'))", args={ "id": id, "binding": s(a, "id"), "department": s(a, "department") }) == Json::boolean(true), 404, "REPORT_NOTIFICATION_NOT_FOUND")
+  )
+  check(updated != @json.null, 404, "REPORT_NOTIFICATION_NOT_FOUND")
   { "read": true, "notificationId": id }
 }
 

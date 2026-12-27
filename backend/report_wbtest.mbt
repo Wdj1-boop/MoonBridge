@@ -3506,6 +3506,15 @@ test "report notification read all stays scoped to the current recipient" {
   assert_true(sql.contains("status='UNREAD'"))
   assert_true(sql.contains("read_at=coalesce(read_at,now())"))
 }
+
+///|
+test "report notification single read returns its scoped update in one statement" {
+  let sql = report_notification_read_sql()
+  assert_true(sql.contains("returning to_jsonb(id)"))
+  assert_true(sql.contains("binding=($1::jsonb->>'binding')::uuid"))
+  assert_true(sql.contains("department=$1::jsonb->>'department'"))
+  assert_false(sql.contains("select to_jsonb(exists"))
+}
 ///|
 test "report schedule metadata edits keep working after template becomes unusable" {
   let spec : Json = { "metrics": [] }
