@@ -2982,3 +2982,189 @@ test "report pagination offsets and page counts stay bounded for extreme values"
   assert_eq(n(envelope, "pageCount"), 1)
   assert_eq(arr(get(envelope, "items")).length(), 0)
 }
+///|
+test "report filters compare dates, decimal strings, numbers and text by value domain" {
+  let descriptor : Json = { "field": "placedAt" }
+  let row : Json = { "placedAt": "2026-11-14T18:30:00+08:00" }
+  let early : Json = { "placedAt": "2025-01-01T00:00:00+08:00" }
+  assert_true(report_filter_matches(
+    row,
+    { "field": "placedAt", "operator": "GTE", "value": "2026-11-01" },
+    descriptor, {}, "",
+  ))
+  assert_false(report_filter_matches(
+    early,
+    { "field": "placedAt", "operator": "GTE", "value": "2026-11-01" },
+    descriptor, {}, "",
+  ))
+  let november : Json = {
+    "field": "placedAt",
+    "operator": "BETWEEN",
+    "value": ["2026-11-01", "2026-12-01"],
+  }
+  assert_true(report_filter_matches(row, november, descriptor, {}, ""))
+  assert_false(report_filter_matches(early, november, descriptor, {}, ""))
+  let boundary : Json = { "placedAt": "2026-12-01T00:00:00+08:00" }
+  assert_false(report_filter_matches(boundary, november, descriptor, {}, ""))
+  let lastSecond : Json = { "placedAt": "2026-11-30T23:59:59+08:00" }
+  assert_true(report_filter_matches(lastSecond, november, descriptor, {}, ""))
+  // The same instant expressed in UTC matches the +08:00 business boundary.
+  let utcInstant : Json = { "placedAt": "2026-10-31T16:00:00Z" }
+  assert_true(report_filter_matches(
+    utcInstant,
+    { "field": "placedAt", "operator": "EQ", "value": "2026-11-01T00:00:00+08:00" },
+    descriptor, {}, "",
+  ))
+  let amount : Json = { "amount": "900.00" }
+  let amountDescriptor : Json = { "field": "amount" }
+  assert_false(report_filter_matches(
+    amount,
+    { "field": "amount", "operator": "GT", "value": 1000 },
+    amountDescriptor, {}, "",
+  ))
+  assert_true(report_filter_matches(
+    amount,
+    { "field": "amount", "operator": "LT", "value": 1000 },
+    amountDescriptor, {}, "",
+  ))
+  assert_true(report_filter_matches(
+    amount,
+    { "field": "amount", "operator": "GT", "value": "800" },
+    amountDescriptor, {}, "",
+  ))
+  assert_true(report_filter_matches(
+    { "amount": "1000.00" },
+    { "field": "amount", "operator": "EQ", "value": 1000 },
+    amountDescriptor, {}, "",
+  ))
+  assert_true(report_filter_matches(
+    amount,
+    { "field": "amount", "operator": "BETWEEN", "value": ["100", "1000"] },
+    amountDescriptor, {}, "",
+  ))
+  assert_false(report_filter_matches(
+    { "amount": "2000.00" },
+    { "field": "amount", "operator": "BETWEEN", "value": ["100", "1000"] },
+    amountDescriptor, {}, "",
+  ))
+  let codeDescriptor : Json = { "field": "code" }
+  assert_true(report_filter_matches(
+    { "code": "b" },
+    { "field": "code", "operator": "GT", "value": "aa" },
+    codeDescriptor, {}, "",
+  ))
+  assert_false(report_filter_matches(
+    { "code": "aa" },
+    { "field": "code", "operator": "GT", "value": "b" },
+    codeDescriptor, {}, "",
+  ))
+}
+
+///|
+test "report time variables resolve padded tokens consistently with validation" {
+  let a : Json = { "subject": "sales", "department": "sales-east" }
+  let ctx : Json = {
+    "currentYear": "2026",
+    "currentYearStart": "2026-01-01T00:00:00+08:00",
+    "currentYearEnd": "2027-01-01T00:00:00+08:00",
+    "currentMonth": "2026-11",
+    "currentMonthStart": "2026-11-01T00:00:00+08:00",
+    "currentMonthEnd": "2026-12-01T00:00:00+08:00",
+    "nextMonthStart": "2026-12-01T00:00:00+08:00",
+    "currentDate": "2026-11-14",
+    "previousMonthStart": "2026-10-01T00:00:00+08:00",
+    "previousYearStart": "2025-01-01T00:00:00+08:00",
+    "previousYearEnd": "2026-01-01T00:00:00+08:00",
+  }
+  assert_true(report_variables_ok("{{ currentMonthStart }}"))
+  assert_eq(
+    report_resolve_variables("{{ currentMonthStart }}", a, ctx, []),
+    "2026-11-01T00:00:00+08:00",
+  )
+  assert_eq(
+    report_resolve_variables("区间 {{ currentYear }}/{{ currentMonth }}", a, ctx, []),
+    "区间 2026/2026-11",
+  )
+  assert_eq(
+    report_resolve_variables("{{ currentDepartment }}:{{ currentUser }}", a, ctx, []),
+    "sales-east:sales",
+  )
+  assert_eq(
+    report_resolve_variables("{{ unknown }}", a, ctx, []),
+    "{{ unknown }}",
+  )
+  let resolved = report_resolve_filter_value(
+    Json::string("{{ currentMonthStart }}"), "GTE", a, ctx, [],
+  )
+  assert_eq(str(resolved), "2026-11-01T00:00:00+08:00")
+  let subjects = report_resolve_filter_value(
+    Json::string("{{ authorizedSubordinates }}"), "IN", a, ctx, ["a", "b"],
+  )
+  assert_eq(strings(subjects), ["a", "b"])
+  let single = report_resolve_filter_value(
+    Json::string("{{ authorizedSubordinates }}"), "EQ", a, ctx, ["a", "b"],
+  )
+  assert_eq(str(single), "sales")
+}
+
+///|
+test "report capability rejects sensitive source fields and runtime guards never project them" {
+  let badDimension : Json = {
+    "code": "note",
+    "label": "备注",
+    "dataType": "string",
+    "sourceField": "password_hash",
+    "transform": "NONE",
+    "permissionScope": "sales.customer_month",
+  }
+  let badMetric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "aggregation": "COUNT",
+    "sourceAgentCapability": "order",
+    "permissionScope": "sales.customer_month",
+    "field": "api_key",
+  }
+  let badFilter : Json = {
+    "field": "orderedAt",
+    "label": "业务时间",
+    "dataType": "date",
+    "operators": ["BETWEEN"],
+    "permissionScope": "sales.customer_month",
+    "sourceFields": { "order": "connection_string" },
+  }
+  let variants : Array[Json] = [
+    join(report_test_capability(), { "dimensions": [badDimension] }),
+    join(report_test_capability(), { "metrics": [badMetric] }),
+    join(report_test_capability(), { "filters": [badFilter] }),
+  ]
+  for variant in variants {
+    let rejected = try {
+      ignore(report_validate_agent_capability(variant))
+      false
+    } catch {
+      Reject(_, code) => code == "REPORT_AGENT_CAPABILITY_INVALID"
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  let dimension : Json = { "code": "note", "sourceField": "password_hash" }
+  assert_eq(
+    report_dimension_value({ "password_hash": "$2b$12$hash" }, dimension, {}, ""),
+    "",
+  )
+  let metric : Json = { "code": "total", "aggregation": "SUM", "field": "api_key" }
+  assert_eq(report_metric_value({ "api_key": 42 }, metric), 0.0)
+  assert_eq(
+    report_metric_value(
+      { "netRevenue": "100", "secretCost": "10" },
+      { "code": "margin", "aggregation": "SUM", "expression": { "op": "SUBTRACT", "left": "netRevenue", "right": "secretCost" } },
+    ),
+    0.0,
+  )
+  assert_false(report_filter_matches(
+    { "api_key": "abc" },
+    { "field": "api_key", "operator": "EQ", "value": "abc" },
+    { "field": "api_key" }, {}, "",
+  ))
+}

@@ -148,28 +148,75 @@ fn report_time_context() -> Json raise {
 }
 
 ///|
+fn report_variable_value(
+  name : String,
+  a : Json,
+  ctx : Json,
+  subjects : Array[String],
+) -> String? {
+  match name {
+    "currentUser" => Some(s(a, "subject"))
+    "currentDepartment" => Some(s(a, "department"))
+    "authorizedSubordinates" => Some(subjects.join(","))
+    "currentYear" => Some(s(ctx, "currentYear"))
+    "currentYearStart" => Some(s(ctx, "currentYearStart"))
+    "currentYearEnd" => Some(s(ctx, "currentYearEnd"))
+    "currentMonth" => Some(s(ctx, "currentMonth"))
+    "currentMonthStart" => Some(s(ctx, "currentMonthStart"))
+    "currentMonthEnd" => Some(s(ctx, "currentMonthEnd"))
+    "previousMonthStart" => Some(s(ctx, "previousMonthStart"))
+    "nextMonthStart" => Some(s(ctx, "nextMonthStart"))
+    "currentDate" => Some(s(ctx, "currentDate"))
+    "previousYearStart" => Some(s(ctx, "previousYearStart"))
+    "previousYearEnd" => Some(s(ctx, "previousYearEnd"))
+    _ => None
+  }
+}
+
+///|
+/// Resolves every validated `{{ variable }}` token, tolerating whitespace just
+/// inside the braces exactly as `report_variables_ok` accepts it. Unknown or
+/// malformed tokens are preserved verbatim instead of silently disappearing.
 fn report_resolve_variables(
   value : String,
   a : Json,
   ctx : Json,
   subjects : Array[String],
 ) -> String {
-  let mut out = value
-  out = out.replace(old="{{currentUser}}", new=s(a, "subject"))
-  out = out.replace(old="{{currentDepartment}}", new=s(a, "department"))
-  out = out.replace(old="{{authorizedSubordinates}}", new=subjects.join(","))
-  out = out.replace(old="{{currentYear}}", new=s(ctx, "currentYear"))
-  out = out.replace(old="{{currentYearStart}}", new=s(ctx, "currentYearStart"))
-  out = out.replace(old="{{currentYearEnd}}", new=s(ctx, "currentYearEnd"))
-  out = out.replace(old="{{currentMonth}}", new=s(ctx, "currentMonth"))
-  out = out.replace(old="{{currentMonthStart}}", new=s(ctx, "currentMonthStart"))
-  out = out.replace(old="{{currentMonthEnd}}", new=s(ctx, "currentMonthEnd"))
-  out = out.replace(old="{{previousMonthStart}}", new=s(ctx, "previousMonthStart"))
-  out = out.replace(old="{{nextMonthStart}}", new=s(ctx, "nextMonthStart"))
-  out = out.replace(old="{{currentDate}}", new=s(ctx, "currentDate"))
-  out = out.replace(old="{{previousYearStart}}", new=s(ctx, "previousYearStart"))
-  out = out.replace(old="{{previousYearEnd}}", new=s(ctx, "previousYearEnd"))
-  out
+  if !value.contains("{{") || !value.contains("}}") {
+    return value
+  }
+  let parts = value.split("{{").to_array()
+  if parts.is_empty() {
+    return value
+  }
+  let out = StringBuilder()
+  out.write_string(parts[0].to_owned())
+  for i in 1..<parts.length() {
+    let part = parts[i].to_owned()
+    let closed = part.split("}}").to_array()
+    if closed.length() < 2 {
+      out.write_string("{{")
+      out.write_string(part)
+      continue
+    }
+    let rawName = closed[0].to_owned()
+    match report_variable_value(rawName.trim().to_owned(), a, ctx, subjects) {
+      Some(resolved) => out.write_string(resolved)
+      None => {
+        out.write_string("{{")
+        out.write_string(rawName)
+        out.write_string("}}")
+      }
+    }
+    for j in 1..<closed.length() {
+      if j > 1 {
+        out.write_string("}}")
+      }
+      out.write_string(closed[j].to_owned())
+    }
+  }
+  out.to_string()
 }
 
 ///|
@@ -273,8 +320,13 @@ fn report_metric_value(row : Json, metric : Json) -> Double {
   }
   let expression = get(metric, "expression")
   if expression is Object(_) {
-    let left = report_json_double(get(row, s(expression, "left")))
-    let right = report_json_double(get(row, s(expression, "right")))
+    let leftField = s(expression, "left")
+    let rightField = s(expression, "right")
+    if report_sensitive_field(leftField) || report_sensitive_field(rightField) {
+      return 0.0
+    }
+    let left = report_json_double(get(row, leftField))
+    let right = report_json_double(get(row, rightField))
     if s(expression, "op") == "ADD" {
       return left + right
     }
@@ -283,6 +335,9 @@ fn report_metric_value(row : Json, metric : Json) -> Double {
   let field = s(metric, "field")
   if field.is_empty() {
     return if s(metric, "aggregation") == "COUNT" { 1.0 } else { 0.0 }
+  }
+  if report_sensitive_field(field) {
+    return 0.0
   }
   report_json_double(get(row, field))
 }
@@ -330,14 +385,19 @@ fn report_validate_string_list(
 }
 
 ///|
+fn report_validate_capability_source_field(name : String) -> Unit raise {
+  check(report_safe_id(name), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+  check(!report_sensitive_field(name), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+}
+
+///|
 fn report_validate_source_fields(input : Json) -> Unit raise {
   match get(input, "sourceFields") {
     Json::Null => ()
     Object(fields) => {
       for _, value in fields {
         match value {
-          String(text) =>
-            check(report_safe_id(text), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+          String(text) => report_validate_capability_source_field(text)
           _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
         }
       }
@@ -508,7 +568,11 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
     for key in ["timeField", "entityCode", "field", "formulaVersion"] {
       let value = s(item, key)
       if !value.is_empty() {
-        check(report_safe_id(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        if key == "timeField" || key == "field" {
+          report_validate_capability_source_field(value)
+        } else {
+          check(report_safe_id(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        }
       }
     }
     let exportable = get(item, "exportable")
@@ -524,7 +588,8 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
         let expression = get(item, "expression")
         report_capability_exact(expression, ["op", "left", "right"])
         check(["ADD", "SUBTRACT"].contains(s(expression, "op")), 422, "REPORT_AGENT_CAPABILITY_INVALID")
-        check(report_safe_id(s(expression, "left")) && report_safe_id(s(expression, "right")), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        report_validate_capability_source_field(s(expression, "left"))
+        report_validate_capability_source_field(s(expression, "right"))
       }
       _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
     }
@@ -533,7 +598,7 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       Object(_) => {
         let rowFilter = get(item, "rowFilter")
         report_capability_exact(rowFilter, ["field", "operator", "value"])
-        check(report_safe_id(s(rowFilter, "field")), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        report_validate_capability_source_field(s(rowFilter, "field"))
         check(report_filter_operators_list.contains(s(rowFilter, "operator")), 422, "REPORT_AGENT_CAPABILITY_INVALID")
         validate_report_value_literal(get(rowFilter, "value")) catch {
           _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
@@ -567,7 +632,11 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
     for key in ["sourceField", "entityCode"] {
       let value = s(item, key)
       if !value.is_empty() {
-        check(report_safe_id(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        if key == "sourceField" {
+          report_validate_capability_source_field(value)
+        } else {
+          check(report_safe_id(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        }
       }
     }
     report_validate_source_fields(item)
@@ -616,7 +685,7 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
     report_validate_scope(scope)
     let sourceField = s(item, "sourceField")
     if !sourceField.is_empty() {
-      check(report_safe_id(sourceField), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+      report_validate_capability_source_field(sourceField)
     }
     report_validate_source_fields(item)
     let operatorsJson = match get(item, "operators") {
@@ -946,6 +1015,20 @@ fn report_filter_operators(filter : Json) -> Array[String] {
 }
 
 ///|
+fn report_variable_only_name(text : String) -> String {
+  let trimmed = text.trim()
+  let length = trimmed.length()
+  if length < 4 || !trimmed.has_prefix("{{") || !trimmed.has_suffix("}}") {
+    return ""
+  }
+  let inner = trimmed[2:length - 2].to_owned()
+  if inner.contains("{{") || inner.contains("}}") {
+    return ""
+  }
+  inner.trim().to_owned()
+}
+
+///|
 fn report_resolve_filter_value(
   value : Json,
   operator_ : String,
@@ -955,7 +1038,7 @@ fn report_resolve_filter_value(
 ) -> Json raise {
   match value {
     String(text) => {
-      if text.trim() == "{{authorizedSubordinates}}" {
+      if report_variable_only_name(text) == "authorizedSubordinates" {
         check(operator_ == "IN" || operator_ == "EQ", 422, "REPORT_SPEC_INVALID")
         if operator_ == "EQ" {
           return @json.to_json(s(a, "subject"))
@@ -967,7 +1050,8 @@ fn report_resolve_filter_value(
     Array(items) => {
       let out : Array[Json] = []
       for item in items {
-        if item is String(text) && text.trim() == "{{authorizedSubordinates}}" {
+        if item is String(text) &&
+          report_variable_only_name(text) == "authorizedSubordinates" {
           if operator_ == "IN" {
             for subject in subjects {
               out.push(Json::string(subject))

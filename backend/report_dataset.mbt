@@ -20,21 +20,319 @@ fn report_value_text(value : Json) -> String {
 }
 
 ///|
+fn report_compare_doubles(left : Double, right : Double) -> Int32 {
+  if left < right {
+    -1
+  } else if left > right {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+fn report_compare_ints(left : Int64, right : Int64) -> Int32 {
+  if left < right {
+    -1
+  } else if left > right {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// Plain code-point lexicographic order. `String.compare` is shortlex (length
+/// first), which would order `"b"` before `"aa"` and break text range filters.
+fn report_compare_text(left : String, right : String) -> Int32 {
+  let a = left.to_array()
+  let b = right.to_array()
+  let short = if a.length() < b.length() { a.length() } else { b.length() }
+  for i in 0..<short {
+    let x = a[i].to_int()
+    let y = b[i].to_int()
+    if x < y {
+      return -1
+    }
+    if x > y {
+      return 1
+    }
+  }
+  if a.length() < b.length() {
+    -1
+  } else if a.length() > b.length() {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// Strict decimal number parser used only for filter comparison. Unlike
+/// `report_parse_double`, invalid text is rejected instead of becoming 0.0.
+fn report_try_parse_number(text : String) -> Double? {
+  let trimmed = text.trim()
+  if trimmed.is_empty() {
+    return None
+  }
+  let chars = trimmed.to_array()
+  let len = chars.length()
+  let mut index = 0
+  let mut negative = false
+  if chars[index] == '-' || chars[index] == '+' {
+    negative = chars[index] == '-'
+    index += 1
+  }
+  let mut whole = 0.0
+  let mut digits = 0
+  while index < len && chars[index] >= '0' && chars[index] <= '9' {
+    whole = whole * 10.0 + (chars[index].to_int() - 48).to_double()
+    index += 1
+    digits += 1
+  }
+  let mut fraction = 0.0
+  let mut scale = 1.0
+  if index < len && chars[index] == '.' {
+    index += 1
+    while index < len && chars[index] >= '0' && chars[index] <= '9' {
+      scale *= 10.0
+      fraction = fraction * 10.0 + (chars[index].to_int() - 48).to_double()
+      index += 1
+      digits += 1
+    }
+  }
+  if digits == 0 {
+    return None
+  }
+  let mut exponent = 0
+  if index < len && (chars[index] == 'e' || chars[index] == 'E') {
+    index += 1
+    let mut expNegative = false
+    if index < len && (chars[index] == '-' || chars[index] == '+') {
+      expNegative = chars[index] == '-'
+      index += 1
+    }
+    let mut expDigits = 0
+    while index < len && chars[index] >= '0' && chars[index] <= '9' {
+      if exponent < 1000 {
+        exponent = exponent * 10 + (chars[index].to_int() - 48)
+      }
+      index += 1
+      expDigits += 1
+    }
+    if expDigits == 0 {
+      return None
+    }
+    if expNegative {
+      exponent = -exponent
+    }
+  }
+  if index != len {
+    return None
+  }
+  let safeExponent = if exponent > 308 {
+    308
+  } else if exponent < -308 {
+    -308
+  } else {
+    exponent
+  }
+  let mut value = whole + fraction / scale
+  if safeExponent > 0 {
+    for _ in 0..<safeExponent {
+      value = value * 10.0
+    }
+  } else if safeExponent < 0 {
+    for _ in 0..<(-safeExponent) {
+      value = value / 10.0
+    }
+  }
+  Some(if negative { -value } else { value })
+}
+
+///|
+fn report_digits_at(chars : Array[Char], start : Int32, count : Int32) -> Int32? {
+  if start < 0 || count <= 0 || start + count > chars.length() {
+    return None
+  }
+  let mut value = 0
+  for offset in 0..<count {
+    let c = chars[start + offset]
+    if c < '0' || c > '9' {
+      return None
+    }
+    value = value * 10 + (c.to_int() - 48)
+  }
+  Some(value)
+}
+
+///|
+/// Parses ISO-style business date/time text into UTC epoch milliseconds so
+/// date-only bounds and timestamps with offsets compare chronologically
+/// instead of by string length. Date/time without an explicit offset uses the
+/// platform business timezone (Asia/Shanghai, UTC+8).
+fn report_parse_timestamp_millis(text : String) -> Int64? {
+  let chars = text.trim().to_array()
+  let len = chars.length()
+  if len < 7 || chars[4] != '-' {
+    return None
+  }
+  let year = match report_digits_at(chars, 0, 4) {
+    Some(value) => value
+    None => return None
+  }
+  let month = match report_digits_at(chars, 5, 2) {
+    Some(value) => value
+    None => return None
+  }
+  if month < 1 || month > 12 {
+    return None
+  }
+  let mut day = 1
+  let mut position = 7
+  let mut hasDay = false
+  if position < len && chars[position] == '-' {
+    match report_digits_at(chars, position + 1, 2) {
+      Some(value) => day = value
+      None => return None
+    }
+    if day < 1 || day > 31 {
+      return None
+    }
+    position += 3
+    hasDay = true
+  } else if position < len {
+    return None
+  }
+  let days = report_schedule_days_from_civil(year.to_int64(), month, day)
+  let (backYear, backMonth, backDay) = report_schedule_civil_from_days(days)
+  if backYear != year.to_int64() || backMonth != month || backDay != day {
+    return None
+  }
+  let mut hour = 0
+  let mut minute = 0
+  let mut second = 0
+  let mut millis = 0
+  let mut offsetSeconds = 28800
+  if position < len {
+    if !hasDay || (chars[position] != 'T' && chars[position] != ' ') {
+      return None
+    }
+    position += 1
+    hour = match report_digits_at(chars, position, 2) {
+      Some(value) => value
+      None => return None
+    }
+    if position + 2 >= len || chars[position + 2] != ':' {
+      return None
+    }
+    minute = match report_digits_at(chars, position + 3, 2) {
+      Some(value) => value
+      None => return None
+    }
+    position += 5
+    if hour > 23 || minute > 59 {
+      return None
+    }
+    if position < len && chars[position] == ':' {
+      second = match report_digits_at(chars, position + 1, 2) {
+        Some(value) => value
+        None => return None
+      }
+      position += 3
+      if second > 59 {
+        return None
+      }
+      if position < len && chars[position] == '.' {
+        position += 1
+        let mut fractionDigits = 0
+        let mut factor = 100
+        while position < len && chars[position] >= '0' && chars[position] <= '9' {
+          if fractionDigits < 3 {
+            millis += (chars[position].to_int() - 48) * factor
+            factor = factor / 10
+            fractionDigits += 1
+          }
+          position += 1
+        }
+        if position > 0 && chars[position - 1] == '.' {
+          return None
+        }
+      }
+    }
+    if position < len {
+      if chars[position] == 'Z' || chars[position] == 'z' {
+        offsetSeconds = 0
+        position += 1
+      } else if chars[position] == '+' || chars[position] == '-' {
+        let sign = if chars[position] == '-' { -1 } else { 1 }
+        position += 1
+        let offsetHour = match report_digits_at(chars, position, 2) {
+          Some(value) => value
+          None => return None
+        }
+        position += 2
+        let mut offsetMinute = 0
+        if position < len && chars[position] == ':' {
+          position += 1
+        }
+        if position < len {
+          offsetMinute = match report_digits_at(chars, position, 2) {
+            Some(value) => value
+            None => return None
+          }
+          position += 2
+        }
+        if offsetHour > 14 || offsetMinute > 59 {
+          return None
+        }
+        offsetSeconds = sign * (offsetHour * 3600 + offsetMinute * 60)
+      } else {
+        return None
+      }
+    }
+    if position != len {
+      return None
+    }
+  }
+  let localSeconds = days * 86400L +
+    (hour * 3600 + minute * 60 + second).to_int64()
+  Some((localSeconds - offsetSeconds.to_int64()) * 1000L + millis.to_int64())
+}
+
+///|
+fn report_date_millis(value : Json) -> Int64? {
+  match value {
+    String(text) => report_parse_timestamp_millis(text)
+    _ => None
+  }
+}
+
+///|
+fn report_numeric_value(value : Json) -> Double? {
+  match value {
+    Number(x, ..) => Some(x)
+    String(text) => report_try_parse_number(text)
+    _ => None
+  }
+}
+
+///|
+/// Filters compare according to the value domain: dates chronologically,
+/// numeric strings/numbers numerically, and other text lexicographically.
 fn report_compare_values(left : Json, right : Json) -> Int32 {
   match (left, right) {
-    (Number(x, ..), Number(y, ..)) =>
-      if x < y {
-        -1
-      } else if x > y {
-        1
-      } else {
-        0
+    (Number(x, ..), Number(y, ..)) => report_compare_doubles(x, y)
+    _ =>
+      match (report_date_millis(left), report_date_millis(right)) {
+        (Some(a), Some(b)) => report_compare_ints(a, b)
+        _ =>
+          match (report_numeric_value(left), report_numeric_value(right)) {
+            (Some(a), Some(b)) => report_compare_doubles(a, b)
+            _ =>
+              report_compare_text(report_value_text(left), report_value_text(right))
+          }
       }
-    _ => {
-      let a = report_value_text(left)
-      let b = report_value_text(right)
-      a.compare(b)
-    }
   }
 }
 
@@ -65,6 +363,9 @@ fn report_desc_source_field(descriptor : Json, entity : Json, interfaceId : Stri
 ///|
 fn report_dimension_value(row : Json, dimension : Json, entity : Json, interfaceId : String) -> String {
   let field = report_desc_source_field(dimension, entity, interfaceId)
+  if report_sensitive_field(field) {
+    return ""
+  }
   let raw = report_value_text(get(row, field))
   let transform = s(dimension, "transform")
   if raw.is_empty() {
@@ -104,6 +405,9 @@ fn report_metric_field_values_present(row : Json, metric : Json) -> Bool {
   if field.is_empty() {
     return true
   }
+  if report_sensitive_field(field) {
+    return false
+  }
   let value = get(row, field)
   value != @json.null && (!(value is String(_)) || !str(value).is_empty())
 }
@@ -142,6 +446,9 @@ fn report_filter_matches(row : Json, filter : Json, descriptor : Json, entity : 
   let field = report_desc_source_field(descriptor, entity, interfaceId)
   if field.is_empty() {
     return true
+  }
+  if report_sensitive_field(field) {
+    return false
   }
   let value = get(row, field)
   if value == @json.null {
