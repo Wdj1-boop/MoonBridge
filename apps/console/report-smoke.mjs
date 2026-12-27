@@ -235,7 +235,9 @@ const adminExportRow = adminExportList.items.find(item => item.id === exported.i
 assert.ok(adminExportRow, "same-department auditor export list keeps restricted metadata");
 assert.equal(adminExportRow.downloadUrl || "", "", "auditor export list must not expose a download address");
 assert.equal(adminExportRow.canDownload, false, "auditor export list must report canDownload false");
-await expectError(finance.token, finance.department, "GET", `report-exports/${exported.id}`, undefined, 403, "REPORT_EXPORT_FORBIDDEN");
+// Local login always reports sales-east; use the admin's existing finance-only
+// identity to exercise the forbidden branch rather than another auditor view.
+await expectError(admin.token, "finance-only", "GET", `report-exports/${exported.id}`, undefined, 403, "REPORT_EXPORT_FORBIDDEN");
 const restrictedRun = (await expectOk(admin.token, admin.department, "GET", `reports/runs/${novRun.runId}`)).data;
 assert.equal(restrictedRun.dataRestricted, true);
 assert.equal((restrictedRun.dataset?.schema || []).length, 0, "restricted run views must not expose historical dataset schema");
