@@ -2520,3 +2520,427 @@ test "report planner ranking uses explicit dimension and keeps axes declared" {
     "order_month",
   )
 }
+
+///|
+test "report previous month variable validates and resolves with every whitelisted name" {
+  assert_true(report_variables.contains("previousMonthStart"))
+  let spec = join(report_test_valid_spec(), {
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["{{previousMonthStart}}", "{{currentMonthStart}}"],
+      },
+    ],
+  })
+  report_validate_spec_shape(spec)
+  let actor : Json = { "subject": "sales", "department": "sales-east" }
+  let ctx : Json = {
+    "currentDate": "2026-12-27",
+    "currentYear": "2026",
+    "currentMonth": "2026-12",
+    "currentYearStart": "2026-01-01T00:00:00+08:00",
+    "currentYearEnd": "2027-01-01T00:00:00+08:00",
+    "currentMonthStart": "2026-12-01T00:00:00+08:00",
+    "currentMonthEnd": "2027-01-01T00:00:00+08:00",
+    "nextMonthStart": "2027-01-01T00:00:00+08:00",
+    "previousMonthStart": "2026-11-01T00:00:00+08:00",
+    "previousYearStart": "2025-01-01T00:00:00+08:00",
+    "previousYearEnd": "2026-01-01T00:00:00+08:00",
+  }
+  assert_eq(
+    report_resolve_variables(
+      "{{previousMonthStart}}/{{currentMonthStart}}",
+      actor,
+      ctx,
+      [],
+    ),
+    "2026-11-01T00:00:00+08:00/2026-12-01T00:00:00+08:00",
+  )
+  // Every whitelisted variable must have a matching server-side resolver and
+  // must be advertised to the model planner.
+  let hint = report_planner_variable_hint()
+  for name in report_variables {
+    let rendered = report_resolve_variables("{{" + name + "}}", actor, ctx, ["sub-1"])
+    assert_false(rendered.contains("{{"))
+    assert_true(!rendered.is_empty())
+    assert_true(hint.contains("{{" + name + "}}"))
+  }
+}
+
+///|
+test "report planner never selects non-groupable dimensions" {
+  let nonGroupable : Json = {
+    "code": "customer_note",
+    "label": "客户",
+    "transform": "",
+    "permissionScope": "sales.customer_month",
+    "groupable": false,
+  }
+  let groupable : Json = {
+    "code": "customer",
+    "label": "客户",
+    "transform": "",
+    "permissionScope": "sales.customer_month",
+  }
+  assert_false(report_dimension_groupable(nonGroupable))
+  assert_true(report_dimension_groupable(groupable))
+  // Absent `groupable` keeps the historical default (groupable).
+  assert_true(report_dimension_groupable({ "code": "month", "transform": "MONTH" }))
+  // A non-groupable dimension never matches a question, even by exact label,
+  // so it cannot score an Agent or enter `ReportSpec.dimensions`.
+  assert_false(report_dimension_matches_question(nonGroupable, "按客户查看"))
+  assert_true(report_dimension_matches_question(groupable, "按客户查看"))
+  // Trend and ranking helpers skip them and fall back to a groupable one.
+  let month : Json = { "code": "order_month", "transform": "MONTH" }
+  let nonGroupableMonth : Json = {
+    "code": "placed_month",
+    "transform": "MONTH",
+    "groupable": false,
+  }
+  assert_eq(report_dimension_code_by([nonGroupable, groupable], "customer"), "customer")
+  assert_eq(report_dimension_code_by([nonGroupable], "customer"), "")
+  assert_eq(
+    report_dimension_code_by([nonGroupableMonth, month], "month"),
+    "order_month",
+  )
+  assert_eq(report_dimension_code_by([nonGroupableMonth], "month"), "")
+  let usable = report_planner_groupable_dimensions([nonGroupable, groupable])
+  assert_eq(usable.length(), 1)
+  assert_eq(s(usable[0], "code"), "customer")
+  // The model hint lists only dimensions the resolver can accept.
+  let agent : Json = {
+    "agentId": "sales-agent",
+    "name": "销售分析",
+    "entities": [],
+    "metrics": [
+      { "code": "order_count", "label": "订单量", "aggregation": "COUNT" },
+    ],
+    "dimensions": [nonGroupable, groupable],
+    "filters": [],
+    "defaultDataScope": "CURRENT_USER",
+    "allowedDataScopes": ["CURRENT_USER"],
+  }
+  let hinted = arr(get(report_model_agent_hint(agent), "dimensions"))
+  assert_eq(hinted.length(), 1)
+  assert_eq(s(hinted[0], "code"), "customer")
+  assert_true(get(hinted[0], "groupable") == @json.null)
+}
+
+///|
+test "report planner only emits filters within declared operator whitelists" {
+  let anyOperator : Json = { "field": "orderedAt", "dataType": "date" }
+  let betweenAndGte : Json = {
+    "field": "orderedAt",
+    "dataType": "date",
+    "operators": ["BETWEEN", "GTE"],
+  }
+  let equalityOnly : Json = {
+    "field": "orderedAt",
+    "dataType": "date",
+    "operators": ["EQ"],
+  }
+  let singleOperator : Json = {
+    "field": "placedAt",
+    "dataType": "date",
+    "operator": "BETWEEN",
+  }
+  assert_true(report_filter_allows_operator(anyOperator, "BETWEEN"))
+  assert_true(report_filter_allows_operator(betweenAndGte, "BETWEEN"))
+  assert_false(report_filter_allows_operator(betweenAndGte, "IN"))
+  assert_true(report_filter_allows_operator(equalityOnly, "EQ"))
+  assert_false(report_filter_allows_operator(equalityOnly, "BETWEEN"))
+  assert_true(report_filter_allows_operator(singleOperator, "BETWEEN"))
+  assert_false(report_filter_allows_operator(singleOperator, "IN"))
+  let metric : Json = { "code": "order_count", "timeField": "placedAt" }
+  // A time filter that cannot express BETWEEN is never picked for the
+  // planner's range filter; the next compatible time filter is used and no
+  // filter is emitted when none supports BETWEEN.
+  let picked = report_pick_time_filter([equalityOnly, betweenAndGte], metric)
+  assert_eq(s(picked, "field"), "orderedAt")
+  assert_eq(report_filter_operators(picked), ["BETWEEN", "GTE"])
+  assert_eq(report_pick_time_filter([equalityOnly], metric), @json.null)
+  // Source-field preference still applies among BETWEEN-capable filters.
+  let preferred : Json = {
+    "field": "placedAt",
+    "dataType": "date",
+    "operators": ["BETWEEN"],
+    "sourceFields": { "order": "placedAt" },
+  }
+  assert_eq(
+    s(report_pick_time_filter([betweenAndGte, preferred], metric), "field"),
+    "placedAt",
+  )
+  // EQ/IN clauses only attach a capability filter that declares the operator.
+  let capabilityFilters : Array[Json] = [
+    { "field": "state", "operators": ["EQ"] },
+    { "field": "customerId", "operators": ["EQ", "IN"] },
+  ]
+  assert_eq(report_planner_filter_for(capabilityFilters, "state", "IN"), @json.null)
+  assert_eq(
+    s(report_planner_filter_for(capabilityFilters, "customerId", "EQ"), "field"),
+    "customerId",
+  )
+  assert_eq(report_planner_filter_for(capabilityFilters, "supplierId", "EQ"), @json.null)
+}
+
+///|
+test "report multi-source detail projection stays scoped to primary metric source" {
+  let orderMetric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let amountMetric : Json = {
+    "code": "amount_total",
+    "label": "订单金额",
+    "aggregation": "SUM",
+    "field": "amount",
+  }
+  let costMetric : Json = {
+    "code": "cost_total",
+    "label": "成本合计",
+    "aggregation": "SUM",
+    "field": "cost",
+  }
+  let orderCapability : Json = {
+    "enabled": true,
+    "fields": ["orderId", "amount"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId", "amount", "ownerId", "department"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [],
+  }
+  let costCapability : Json = {
+    "enabled": true,
+    "fields": ["cost", "internalCost"],
+    "entities": [
+      {
+        "code": "cost",
+        "interfaceId": "demo.costs",
+        "fields": ["cost", "internalCost"],
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [],
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": orderMetric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": orderCapability,
+  }
+  let sameSource : Json = {
+    "code": "amount_total",
+    "aggregation": "SUM",
+    "metric": amountMetric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": orderCapability,
+  }
+  let otherSource : Json = {
+    "code": "cost_total",
+    "aggregation": "SUM",
+    "metric": costMetric,
+    "agentId": "agent-costs",
+    "interfaceId": "demo.costs",
+    "entity": { "code": "cost", "interfaceId": "demo.costs" },
+    "reportCapability": costCapability,
+  }
+  assert_true(
+    report_metric_source_key(primary) == report_metric_source_key(sameSource),
+  )
+  assert_true(
+    report_metric_source_key(primary) != report_metric_source_key(otherSource),
+  )
+  let unionFields = ["orderId", "amount", "cost", "internalCost"]
+  let context : Json = {
+    "dimensions": [],
+    "metrics": [primary, sameSource, otherSource],
+    "allowedFields": unionFields,
+  }
+  let spec : Json = {
+    "dimensions": [],
+    "visualizations": [
+      {
+        "type": "TABLE",
+        "columns": [
+          "orderId", "amount", "cost", "internalCost", "order_count",
+          "amount_total", "cost_total",
+        ],
+      },
+    ],
+  }
+  let rows : Array[Json] = [
+    {
+      "orderId": "O1",
+      "amount": 120,
+      "ownerId": "sales",
+      "department": "sales-east",
+      "cost": 999,
+      "internalCost": "confidential",
+    },
+  ]
+  let projected = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    primary,
+    unionFields,
+  )
+  assert_eq(projected.length(), 1)
+  assert_eq(s(projected[0], "orderId"), "O1")
+  assert_eq(n(projected[0], "amount"), 120)
+  assert_eq(report_json_double(get(projected[0], "order_count")), 1.0)
+  assert_eq(report_json_double(get(projected[0], "amount_total")), 120.0)
+  // A metric declared by another Agent is never evaluated against the primary
+  // source's rows, even when the row happens to contain a field of that name.
+  assert_true(get(projected[0], "cost_total") == @json.null)
+  // Raw fields declared only by another Agent are not projected either.
+  assert_true(get(projected[0], "cost") == @json.null)
+  assert_true(get(projected[0], "internalCost") == @json.null)
+  let schema = arr(report_dataset_schema(projected, context))
+  let keys : Array[String] = schema.map(item => s(item, "key"))
+  assert_true(keys.contains("orderId"))
+  assert_true(keys.contains("amount"))
+  assert_true(keys.contains("order_count"))
+  assert_true(keys.contains("amount_total"))
+  assert_false(keys.contains("cost"))
+  assert_false(keys.contains("internalCost"))
+  assert_false(keys.contains("cost_total"))
+}
+
+///|
+test "report same-agent sibling entity fields stay out of primary detail projection" {
+  let capability : Json = {
+    "enabled": true,
+    "fields": ["orderId"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId", "amount", "ownerId", "department"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+      {
+        "code": "customer",
+        "interfaceId": "demo.customers",
+        "fields": ["customerSecret", "customerName"],
+        "ownerField": "customerOwner",
+        "departmentField": "customerDepartment",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [
+      { "field": "orderedAt", "sourceFields": { "customer": "customerSecret" } },
+      { "field": "orderStatus", "sourceFields": { "order": "state" } },
+    ],
+  }
+  let metric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": metric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": capability,
+  }
+  let context : Json = {
+    "dimensions": [
+      {
+        "code": "order_month",
+        "dimension": {
+          "code": "order_month",
+          "label": "月份",
+          "sourceField": "placedAt",
+          "transform": "MONTH",
+          "agentId": "agent-orders",
+          "entityCode": "order",
+        },
+      },
+      {
+        "code": "customer_segment",
+        "dimension": {
+          "code": "customer_segment",
+          "label": "客户分层",
+          "sourceField": "customerSecret",
+          "agentId": "agent-orders",
+          "entityCode": "customer",
+        },
+      },
+    ],
+    "metrics": [primary],
+    "allowedFields": [
+      "orderId", "amount", "state", "customerSecret", "customerName",
+      "customerOwner", "customerDepartment",
+    ],
+  }
+  let spec : Json = {
+    "dimensions": ["order_month", "customer_segment"],
+    "visualizations": [
+      {
+        "type": "TABLE",
+        "columns": [
+          "orderId", "amount", "state", "placedAt", "customerSecret",
+          "customerName", "customerOwner", "customerDepartment",
+          "order_count",
+        ],
+      },
+    ],
+  }
+  let rows : Array[Json] = [
+    {
+      "orderId": "O1",
+      "amount": 120,
+      "state": "CONFIRMED",
+      "placedAt": "2026-11-03T10:00:00+08:00",
+      "ownerId": "sales",
+      "department": "sales-east",
+      "customerSecret": "confidential",
+      "customerName": "ACME",
+      "customerOwner": "other-owner",
+      "customerDepartment": "other-dept",
+    },
+  ]
+  let projected = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    primary,
+    strings(get(context, "allowedFields")),
+  )
+  assert_eq(projected.length(), 1)
+  assert_eq(s(projected[0], "orderId"), "O1")
+  assert_eq(n(projected[0], "amount"), 120)
+  assert_eq(s(projected[0], "state"), "CONFIRMED")
+  assert_eq(s(projected[0], "placedAt"), "2026-11-03T10:00:00+08:00")
+  assert_eq(s(projected[0], "order_month"), "2026-11")
+  assert_eq(report_json_double(get(projected[0], "order_count")), 1.0)
+  assert_true(get(projected[0], "customerSecret") == @json.null)
+  assert_true(get(projected[0], "customerName") == @json.null)
+  assert_true(get(projected[0], "customerOwner") == @json.null)
+  assert_true(get(projected[0], "customerDepartment") == @json.null)
+  assert_true(get(projected[0], "customer_segment") == @json.null)
+}

@@ -322,6 +322,8 @@ AI 生成报表定义，Agent 返回权限内数据
 - `groupable`
 - `drilldownAllowed`
 
+`groupable: false` 的维度不能作为分组轴：ReportSpec 解析会以 `422 REPORT_DIMENSION_NOT_GROUPABLE` 拒绝，规则与模型规划器也不会把它选入 `dimensions` 或趋势、排行图轴；它仍可作为明细表字段使用。能力筛选声明的 `operators` 同时约束规则规划器生成的时间范围（`BETWEEN`）、客户/供应商（`EQ`）与状态（`IN`）筛选，未声明对应运算符时规划器不生成该筛选。
+
 ---
 
 ## 7. 自然语言生成报表流程
@@ -613,13 +615,17 @@ Agent 和数据权限继续复用现有 Binding、OrgAssignment、Agent scopes�
 | `{{authorizedSubordinates}}` | 当前负责人获授权的下级集合 |
 | `{{currentYear}}` | 当前年度 |
 | `{{currentYearStart}}` | 当前年度开始时间 |
-| `{{currentYearEnd}}` | 当前年度结束时间 |
-| `{{currentMonth}}` | 当前月份 |
+| `{{currentYearEnd}}` | 当前年度结束时间（下一年度起始，供 `BETWEEN` 上界使用） |
+| `{{currentMonth}}` | 当前月份（`YYYY-MM`） |
+| `{{currentDate}}` | 当前日期（`YYYY-MM-DD`） |
 | `{{currentMonthStart}}` / `{{currentMonthEnd}}` | 当前自然月起始与结束边界（结束边界为下月起始，供 `BETWEEN` 上界使用） |
+| `{{nextMonthStart}}` | 下月起始时间 |
+| `{{previousMonthStart}}` | 上月起始时间（与 `{{currentMonthStart}}` 组成上月 `BETWEEN` 范围） |
+| `{{previousYearStart}}` / `{{previousYearEnd}}` | 上一年度起止边界（结束边界为今年起始） |
 
 规则：
 
-- 变量只能由服务端解析。
+- 变量只能由服务端解析；白名单校验、模型规划器提示词与变量解析器使用同一变量清单，未列入白名单的变量在校验阶段拒绝。
 - 客户端不能直接提交解析后的人员集合来改变权限。
 - 数据集缓存键必须包含用户、部门、权限版本和变量解析结果。
 - 部门或下级关系变化后，旧缓存立即失效。
@@ -966,6 +972,7 @@ DRAFT
 ### 18.3 数据正确性验收
 
 - 报表数值与来源 Agent 返回结果一致。
+- 多 Agent 报表的明细行只投影主指标所属 Agent、接口与实体来源的指标和字段：其他来源的指标不得在主来源行上计算，其他 Agent 声明的字段不得解锁主来源未声明的行字段；同来源的多个指标仍可一起投影。同一 Agent 下多个实体或接口来源的实体字段、负责人/部门字段与筛选 `sourceFields` 同样只取主指标来源实体，其他实体的字段和映射不得解锁主来源行字段；来自其他 Agent 或实体的维度也不得在主来源明细行上读取或投影未由该来源声明的字段。
 - 报表运行对比（`GET /api/v1/reports/runs/{id}/compare`）中，基准运行缺失指标、当前运行缺失指标或任一侧指标值非数值时，该指标必须标记为不可用（`available:false` 与 `BASE_METRIC_MISSING`/`BASE_METRIC_INVALID`/`CURRENT_METRIC_MISSING`），基准值、变化值与变化率按空值返回，不得以 0 代替缺失基准参与计算。
 - 指标显示单位、币种和统计口径。
 - 同一模板在不同权限用户下返回各自权限内结果。
