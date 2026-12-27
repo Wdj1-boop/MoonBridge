@@ -155,3 +155,28 @@ test "public intent contains decision summary but no hidden reasoning" {
   assert_false(text.contains("reasons"))
   assert_false(text.contains("思维"))
 }
+
+///|
+test "clarification confirmation is single-use and owner scoped" {
+  let actor : Json = { "id": "11111111-1111-1111-1111-111111111111", "department": "sales-east" }
+  let turn : Json = {
+    "binding": "11111111-1111-1111-1111-111111111111",
+    "department": "sales-east",
+    "status": "CLARIFICATION_REQUIRED",
+    "conversation": "22222222-2222-2222-2222-222222222222",
+    "question": "查一下",
+  }
+  assert_true(assistant_turn_confirmable(actor, turn))
+  // A confirmed, unsupported or foreign turn cannot be claimed again, so a
+  // replayed or concurrent confirmation never runs chat a second time.
+  assert_false(assistant_turn_confirmable(actor, join(turn, { "status": "CONFIRMED" })))
+  assert_false(assistant_turn_confirmable(actor, join(turn, { "status": "ANSWERED" })))
+  assert_false(assistant_turn_confirmable(actor, join(turn, { "binding": "33333333-3333-3333-3333-333333333333" })))
+  assert_false(assistant_turn_confirmable(actor, join(turn, { "department": "finance-only" })))
+  let sql = assistant_turn_confirm_sql()
+  assert_true(sql.contains("set status='CONFIRMED'"))
+  assert_true(sql.contains("binding=($1::jsonb->>'binding')::uuid"))
+  assert_true(sql.contains("department=$1::jsonb->>'department'"))
+  assert_true(sql.contains("status='CLARIFICATION_REQUIRED'"))
+  assert_true(sql.contains("returning jsonb_build_object('turnId',id,'conversation',conversation,'question',question)"))
+}
