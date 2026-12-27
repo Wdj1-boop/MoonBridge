@@ -121,6 +121,119 @@ fn report_schedule_run_template_meta(
 }
 
 ///|
+/// Reject duplicate recipients so one schedule cannot create duplicate runs
+/// and duplicate notifications for the same identity in a single tick.
+fn report_schedule_recipients_unique(recipients : Array[String]) -> Bool {
+  let seen : Map[String, Bool] = Map([])
+  for recipient in recipients {
+    if seen.contains(recipient) {
+      return false
+    }
+    seen[recipient] = true
+  }
+  true
+}
+
+///|
+/// Returns the recipients that have no active console binding in the schedule
+/// department, preserving request order. Save-time validation rejects typos or
+/// users outside the department instead of silently skipping them at tick time.
+fn report_schedule_missing_recipients(
+  recipients : Array[String],
+  bound : Array[String],
+) -> Array[String] {
+  let known : Map[String, Bool] = Map([])
+  for subject in bound {
+    known[subject] = true
+  }
+  let missing : Array[String] = []
+  for recipient in recipients {
+    if !known.contains(recipient) {
+      missing.push(recipient)
+    }
+  }
+  missing
+}
+
+///|
+/// Active console bindings in the schedule department for the requested
+/// recipient subjects. Mirrors the resolution used by the scheduler tick.
+fn report_schedule_active_recipient_subjects(
+  department : String,
+  recipients : Array[String],
+) -> Array[String] raise {
+  if recipients.is_empty() {
+    return []
+  }
+  let row = db(
+    "select jsonb_build_object('subjects', coalesce(jsonb_agg(distinct b.subject),'[]'::jsonb)) from bridge.bindings b where b.department=$1::jsonb->>'department' and b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() and b.subject in (select jsonb_array_elements_text($1::jsonb->'recipients'))",
+    args={
+      "department": department,
+      "recipients": Json::array(recipients.map(x => Json::string(x))),
+    },
+  )
+  strings(get(row, "subjects"))
+}
+
+///|
+/// Treat an absent or empty anomaly column as "no rule". Stored schedules use
+/// `{}` when no rule is configured while validated requests use `null`.
+fn report_schedule_anomaly_absent(anomaly : Json) -> Bool {
+  match anomaly {
+    Object(map) => map.is_empty()
+    _ => anomaly == @json.null
+  }
+}
+
+///|
+/// Compare two normalized anomaly rules, treating a missing severity as the
+/// default `warning` so legacy rows do not trigger spurious baseline resets.
+fn report_schedule_same_anomaly(existing : Json, next : Json) -> Bool {
+  let existingAbsent = report_schedule_anomaly_absent(existing)
+  let nextAbsent = report_schedule_anomaly_absent(next)
+  if existingAbsent || nextAbsent {
+    return existingAbsent && nextAbsent
+  }
+  let existingSeverity = s(existing, "severity")
+  let nextSeverity = s(next, "severity")
+  s(existing, "metric") == s(next, "metric") &&
+  s(existing, "comparator") == s(next, "comparator") &&
+  report_json_double(get(existing, "threshold")) ==
+  report_json_double(get(next, "threshold")) &&
+  (if existingSeverity.is_empty() { "warning" } else { existingSeverity }) ==
+    (if nextSeverity.is_empty() { "warning" } else { nextSeverity })
+}
+
+///|
+/// Per-recipient anomaly baselines stay valid across metadata-only schedule
+/// edits (rename, recipients, cadence, enable/disable). Only a change to the
+/// schedule kind, frozen template/spec or anomaly rule invalidates stored
+/// previous values and makes the next run establish a fresh baseline.
+fn report_schedule_baseline_reset(
+  existing : Json,
+  kind : String,
+  templateId : String,
+  spec : Json,
+  anomaly : Json,
+) -> Bool {
+  s(existing, "kind") != kind ||
+  s(existing, "template_id") != templateId ||
+  get(existing, "spec") != spec ||
+  !report_schedule_same_anomaly(get(existing, "anomaly"), anomaly)
+}
+
+///|
+/// An anomaly rule must reference a metric declared by the schedule spec;
+/// otherwise the rule would silently never evaluate after the run completes.
+fn report_anomaly_metric_in_spec(anomaly : Json, spec : Json) -> Bool {
+  if anomaly == @json.null {
+    return true
+  }
+  let metric = s(anomaly, "metric")
+  arr(get(spec, "metrics")).iter().any(item => s(item, "code") == metric)
+}
+
+///|
 fn report_validate_anomaly(input : Json) -> Json raise {
   if input == @json.null || !(input is Object(_)) || obj(input).is_empty() {
     return @json.null
@@ -170,6 +283,160 @@ fn report_schedule_list(a : Json, query : String) -> Json raise {
 }
 
 ///|
+/// Resolves the template a schedule write binds to. A schedule edit keeps its
+/// frozen template binding, and a schedule linked to a saved report also
+/// inherits that report's binding. An omitted `templateId` inherits; a
+/// conflicting explicit template or a saved report whose binding conflicts with
+/// the existing schedule fails closed so neither path can silently drop the
+/// template ACTIVE/USE gate on re-save.
+fn report_schedule_template_binding(
+  explicitTemplateId : String,
+  existingTemplateId : String,
+  savedReportTemplateId : String,
+) -> String raise {
+  let inherited = if savedReportTemplateId.is_empty() {
+    existingTemplateId
+  } else {
+    report_saved_template_binding(savedReportTemplateId, existingTemplateId)
+  }
+  report_saved_template_binding(explicitTemplateId, inherited)
+}
+
+///|
+/// Resolves which owner's saved report an existing schedule reference may use.
+/// Keeping a schedule's frozen `reportId` resolves that reference under the
+/// schedule owner so a department manager can edit or toggle someone else's
+/// schedule without owning its saved report; linking a new or different report
+/// still requires the caller to own it.
+fn report_schedule_saved_report_owner(
+  reportId : String,
+  existingReportId : String,
+  existingOwner : String,
+  actorSubject : String,
+) -> String {
+  if !reportId.is_empty() && reportId == existingReportId &&
+    !existingOwner.is_empty() {
+    existingOwner
+  } else {
+    actorSubject
+  }
+}
+
+///|
+/// Editing an existing schedule keeps its saved-report reference when the
+/// request omits `reportId`, matching the template binding inheritance rule so
+/// a partial edit cannot silently unlink the saved report (and its template
+/// gate). A new schedule has no existing reference and uses the request value.
+fn report_schedule_effective_report_id(
+  requestedReportId : String,
+  existingReportId : String,
+) -> String {
+  if requestedReportId.is_empty() {
+    existingReportId
+  } else {
+    requestedReportId
+  }
+}
+
+///|
+/// True when a save request explicitly carries `key`. Partial schedule updates
+/// rely on presence rather than value, so `0` (midnight / Sunday), `false`,
+/// `[]` and `null` are treated as explicit values while omitted keys inherit.
+fn report_schedule_request_has(b : Json, key : String) -> Bool {
+  obj(b).contains(key)
+}
+
+///|
+/// Omitted or blank option text inherits the stored value on update; creation
+/// keeps the fallback default so new schedules behave exactly as before.
+fn report_schedule_effective_text(
+  updating : Bool,
+  requested : String,
+  existing : String,
+  fallback : String,
+) -> String {
+  if !requested.is_empty() {
+    requested
+  } else if updating && !existing.is_empty() {
+    existing
+  } else {
+    fallback
+  }
+}
+
+///|
+fn report_schedule_effective_int(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Int32,
+  existing : Int32,
+  fallback : Int32,
+) -> Int32 {
+  if updating && !requested_present {
+    existing
+  } else if requested_present {
+    requested
+  } else {
+    fallback
+  }
+}
+
+///|
+fn report_schedule_effective_bool(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Bool,
+  existing : Bool,
+) -> Bool {
+  if updating && !requested_present {
+    existing
+  } else {
+    requested
+  }
+}
+
+///|
+fn report_schedule_effective_recipients(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Array[String],
+  existing : Array[String],
+) -> Array[String] {
+  if updating && !requested_present {
+    existing
+  } else {
+    requested
+  }
+}
+
+///|
+fn report_schedule_effective_anomaly(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Json,
+  existing : Json,
+) -> Json {
+  if updating && !requested_present {
+    existing
+  } else {
+    requested
+  }
+}
+
+///|
+fn report_schedule_effective_spec(
+  updating : Bool,
+  requested : Json,
+  existing : Json,
+) -> Json {
+  if updating && !(requested is Object(_)) && existing != @json.null {
+    get(existing, "spec")
+  } else {
+    requested
+  }
+}
+
+///|
 fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, [
@@ -179,30 +446,107 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   ])
   check(report_schedule_can_manage(a), 403, "REPORT_SCHEDULE_FORBIDDEN")
   let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "scheduleId") }
+  let updating = !rawId.is_empty()
   let name = required(b, "name", limit=120)
   report_validate_text(name, 120)
-  let kind = if s(b, "kind").is_empty() { "SCHEDULE" } else { s(b, "kind") }
+  let mut existing : Json = @json.null
+  let mut existingTemplateId = ""
+  let mut existingReportId = ""
+  let mut existingOwner = ""
+  if updating {
+    check(valid_uuid(rawId), 404, "REPORT_SCHEDULE_NOT_FOUND")
+    existing = report_schedule_row(rawId)
+    check(
+      s(existing, "department") == s(a, "department") &&
+      (s(existing, "owner") == s(a, "subject") || report_schedule_can_manage(a)),
+      403,
+      "REPORT_SCHEDULE_FORBIDDEN",
+    )
+    existingTemplateId = s(existing, "template_id")
+    existingReportId = s(existing, "report_id")
+    existingOwner = s(existing, "owner")
+  }
+  let kind = report_schedule_effective_text(
+    updating,
+    s(b, "kind"),
+    if updating { s(existing, "kind") } else { "" },
+    "SCHEDULE",
+  )
   check(["SCHEDULE", "ANOMALY"].contains(kind), 422, "REPORT_SPEC_INVALID")
-  let cadence = if s(b, "cadence").is_empty() { "DAILY" } else { s(b, "cadence") }
+  let cadence = report_schedule_effective_text(
+    updating,
+    s(b, "cadence"),
+    if updating { s(existing, "cadence") } else { "" },
+    "DAILY",
+  )
   check(["DAILY", "WEEKLY", "MONTHLY"].contains(cadence), 422, "REPORT_SPEC_INVALID")
-  let hour = n(b, "hour")
-  let dayOfWeek = n(b, "dayOfWeek")
-  let dayOfMonth = if n(b, "dayOfMonth") == 0 { 1 } else { n(b, "dayOfMonth") }
+  let hour = report_schedule_effective_int(
+    updating,
+    report_schedule_request_has(b, "hour"),
+    n(b, "hour"),
+    if updating { n(existing, "hour") } else { 0 },
+    0,
+  )
+  let dayOfWeek = report_schedule_effective_int(
+    updating,
+    report_schedule_request_has(b, "dayOfWeek"),
+    n(b, "dayOfWeek"),
+    if updating { n(existing, "day_of_week") } else { 0 },
+    0,
+  )
+  let requestedDayOfMonth = report_schedule_effective_int(
+    updating,
+    report_schedule_request_has(b, "dayOfMonth"),
+    n(b, "dayOfMonth"),
+    if updating { n(existing, "day_of_month") } else { 1 },
+    1,
+  )
+  let dayOfMonth = if requestedDayOfMonth == 0 { 1 } else { requestedDayOfMonth }
   check(hour >= 0 && hour <= 23 && dayOfWeek >= 0 && dayOfWeek <= 6 &&
     dayOfMonth >= 1 && dayOfMonth <= 28, 422, "REPORT_SPEC_INVALID")
-  let recipients = strings(get(b, "recipients"))
+  let recipients = report_schedule_effective_recipients(
+    updating,
+    report_schedule_request_has(b, "recipients"),
+    strings(get(b, "recipients")),
+    if updating { strings(get(existing, "recipients")) } else { [] },
+  )
   check(recipients.length() <= 50, 422, "REPORT_SPEC_INVALID")
+  check(report_schedule_recipients_unique(recipients), 422, "REPORT_SPEC_INVALID")
   for recipient in recipients {
     check(!recipient.is_empty() && recipient.length() <= 120 &&
       control_free(recipient), 422, "REPORT_SPEC_INVALID")
   }
-  let reportId = s(b, "reportId")
+  // Explicitly supplied recipients must resolve to active console bindings in
+  // this department now; partial updates that omit recipients keep the stored
+  // list so a departed recipient never blocks renaming or disabling a schedule.
+  if report_schedule_request_has(b, "recipients") && !recipients.is_empty() {
+    let bound = report_schedule_active_recipient_subjects(
+      s(a, "department"),
+      recipients,
+    )
+    check(
+      report_schedule_missing_recipients(recipients, bound).is_empty(),
+      422,
+      "REPORT_SCHEDULE_RECIPIENT_INVALID",
+    )
+  }
+  let reportId = report_schedule_effective_report_id(
+    s(b, "reportId"),
+    existingReportId,
+  )
   let mut spec = get(b, "spec")
   let mut saved : Json = @json.null
   if !reportId.is_empty() {
+    check(valid_uuid(reportId), 404, "REPORT_NOT_FOUND")
+    let savedOwner = report_schedule_saved_report_owner(
+      reportId,
+      existingReportId,
+      existingOwner,
+      s(a, "subject"),
+    )
     saved = db(
       "select to_jsonb(r) from bridge.reports r where r.id=($1::jsonb->>'id')::uuid and r.owner=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
-      args={ "id": reportId, "owner": s(a, "subject"), "department": s(a, "department") },
+      args={ "id": reportId, "owner": savedOwner, "department": s(a, "department") },
     )
     check(saved != @json.null, 404, "REPORT_NOT_FOUND")
   }
@@ -212,9 +556,14 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     s(saved, "template_id")
   }
   // A schedule created from a saved report inherits that report's template
-  // binding; naming a different template is rejected so the schedule cannot
-  // attribute its frozen spec to an unrelated template.
-  let templateId = report_saved_template_binding(s(b, "templateId"), savedTemplateId)
+  // binding; edits keep the schedule's frozen binding, and naming a different
+  // template is rejected so a schedule can never silently unbind or attribute
+  // its frozen spec to an unrelated template.
+  let templateId = report_schedule_template_binding(
+    s(b, "templateId"),
+    existingTemplateId,
+    savedTemplateId,
+  )
   let mut templateVersion : Int32 = 0
   let mut templateName = ""
   if !templateId.is_empty() {
@@ -231,14 +580,32 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
       spec = get(saved, "spec")
     }
   }
+  if templateId.is_empty() && saved == @json.null {
+    spec = report_schedule_effective_spec(updating, spec, existing)
+  }
   check(spec is Object(_), 422, "REPORT_SPEC_INVALID")
   report_validate_spec_shape(spec)
   let context = report_resolve_spec(a, spec)
-  let anomaly = report_validate_anomaly(get(b, "anomaly"))
+  let anomaly = report_schedule_effective_anomaly(
+    updating,
+    report_schedule_request_has(b, "anomaly"),
+    report_validate_anomaly(get(b, "anomaly")),
+    if updating { report_validate_anomaly(get(existing, "anomaly")) } else {
+      @json.null
+    },
+  )
   if kind == "ANOMALY" {
     check(anomaly != @json.null, 422, "REPORT_SPEC_INVALID")
   }
-  let enabled = get(b, "enabled") != Json::boolean(false)
+  if anomaly != @json.null {
+    check(report_anomaly_metric_in_spec(anomaly, spec), 422, "REPORT_SPEC_INVALID")
+  }
+  let enabled = report_schedule_effective_bool(
+    updating,
+    report_schedule_request_has(b, "enabled"),
+    get(b, "enabled") != Json::boolean(false),
+    if updating { flag(existing, "enabled") } else { true },
+  )
   if enabled {
     check(report_context_schedule_allowed(context), 403, "REPORT_SCHEDULE_DENIED")
   }
@@ -280,13 +647,6 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     })
     return report_schedule_public(created)
   }
-  let existing = report_schedule_row(rawId)
-  check(
-    s(existing, "department") == s(a, "department") &&
-    (s(existing, "owner") == s(a, "subject") || report_schedule_can_manage(a)),
-    403,
-    "REPORT_SCHEDULE_FORBIDDEN",
-  )
   let expectedRev = report_schedule_save_expected_rev(etag, n(existing, "rev"))
   let updated = db(
     "update bridge.report_schedules set name=$1::jsonb->>'name',kind=$1::jsonb->>'kind',template_id=nullif($1::jsonb->>'templateId','')::uuid,template_version=($1::jsonb->>'templateVersion')::int,template_name=$1::jsonb->>'templateName',report_id=nullif($1::jsonb->>'reportId','')::uuid,spec=$1::jsonb->'spec',recipients=$1::jsonb->'recipients',cadence=$1::jsonb->>'cadence',hour=($1::jsonb->>'hour')::int,day_of_week=($1::jsonb->>'dayOfWeek')::int,day_of_month=($1::jsonb->>'dayOfMonth')::int,enabled=($1::jsonb->>'enabled')::boolean,next_run_at=case when ($1::jsonb->>'enabled')::boolean then to_timestamp(($1::jsonb->>'nextRunAt')::double precision) else next_run_at end,anomaly=coalesce($1::jsonb->'anomaly','{}'::jsonb),rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and rev=($1::jsonb->>'expectedRev')::int returning to_jsonb(report_schedules)",
@@ -311,10 +671,12 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     },
   )
   check(updated != @json.null, 412, "REVISION_CHANGED")
-  ignore(db(
-    "delete from bridge.report_schedule_states where schedule_id=($1::jsonb->>'id')::uuid",
-    args={ "id": rawId },
-  ))
+  if report_schedule_baseline_reset(existing, kind, templateId, spec, anomaly) {
+    ignore(db(
+      "delete from bridge.report_schedule_states where schedule_id=($1::jsonb->>'id')::uuid",
+      args={ "id": rawId },
+    ))
+  }
   event(s(a, "subject"), rawId, "report.schedule.update", details={ "kind": kind })
   report_schedule_public(updated)
 }
@@ -332,7 +694,10 @@ fn report_schedule_save_expected_rev(etag : String, existingRev : Int32) -> Int3
 }
 
 ///|
-fn report_schedule_delete(a : Json, b : Json) -> Json raise {
+/// Deleting a schedule is a destructive write on the same revision as updates:
+/// it requires the caller's `If-Match` revision header and only deletes the row
+/// while it still carries that revision and the ownership check still holds.
+fn report_schedule_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "scheduleId"])
   let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "scheduleId") }
@@ -344,8 +709,19 @@ fn report_schedule_delete(a : Json, b : Json) -> Json raise {
     403,
     "REPORT_SCHEDULE_FORBIDDEN",
   )
-  ignore(db("delete from bridge.report_schedules where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
-  event(s(a, "subject"), id, "report.schedule.delete", details={ "name": s(existing, "name") })
+  let expectedRev = report_write_expected_rev(etag, n(existing, "rev"))
+  let deleted = db(
+    "delete from bridge.report_schedules where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": id, "expectedRev": expectedRev },
+  )
+  if deleted == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
+  event(s(a, "subject"), id, "report.schedule.delete", details={
+    "name": s(existing, "name"),
+  })
   { "deleted": true, "id": id, "scheduleId": id }
 }
 
@@ -477,12 +853,15 @@ fn report_scheduler_tick() -> Unit raise {
             templateId=templateId,
             templateVersion=templateVersion,
             templateName=templateName,
+            trigger="SCHEDULE",
+            schedule_id=scheduleId,
           )
           event("worker", scheduleId, "report.schedule.denied", details={
             "recipient": recipient,
             "runId": s(terminal, "runId"),
             "error": code,
           })
+          report_schedule_notify_failure(s(terminal, "runId"), scheduleId, code)
         }
         _ => {
           event("worker", scheduleId, "report.schedule.failed", details={

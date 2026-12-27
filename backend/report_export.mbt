@@ -134,14 +134,20 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   if !note.is_empty() {
     report_validate_text(note, 500)
   }
-  let run_ = report_run_view_row(runId)
+  let initial = report_run_view_row(runId)
   check(
-    s(run_, "requested_by") == s(a, "subject") &&
-    s(run_, "department") == s(a, "department"),
+    s(initial, "requested_by") == s(a, "subject") &&
+    s(initial, "department") == s(a, "department"),
     403,
     "REPORT_RUN_FORBIDDEN",
   )
-  check(["COMPLETED", "PARTIAL"].contains(s(run_, "state")), 409, "REPORT_RUN_NOT_READY")
+  let run_ = report_run_sync_job_state(runId, initial)
+  let state = s(run_, "state")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(state),
+    409,
+    report_run_not_ready_code(state),
+  )
   let context = report_check_run_access(a, run_)
   check(report_context_export_allowed(context), 403, "REPORT_EXPORT_DENIED")
   let dataset = report_dataset_row(runId)
@@ -331,6 +337,19 @@ fn report_export_download_scope_error(code : String) -> Unit raise {
 }
 
 ///|
+/// Exports created before column snapshots existed can only be released after
+/// checking the source dataset still carries only currently allowed columns.
+/// A missing/purged dataset cannot prove that, so it fails closed instead of
+/// skipping the field boundary check.
+fn report_export_legacy_columns_within_context(dataset : Json, context : Json) -> Bool {
+  if dataset == @json.null {
+    return false
+  }
+  report_dataset_rows_within_context(arr(get(dataset, "rows")), context) &&
+  report_dataset_schema_within_context(get(dataset, "schema"), context)
+}
+
+///|
 fn report_export_download(a : Json, id : String) -> Json raise {
   console_only(a)
   let row_ = report_export_row(id)
@@ -380,14 +399,11 @@ fn report_export_download(a : Json, id : String) -> Json raise {
       }
     } else {
       // Exports created before column snapshots existed: fail closed when the
-      // source dataset now carries columns outside the current permissions.
+      // source dataset is gone or now carries columns outside the current
+      // permissions.
       let dataset = report_dataset_row(s(row_, "run_id"))
-      if dataset != @json.null {
-        let rows = arr(get(dataset, "rows"))
-        if !report_dataset_rows_within_context(rows, currentContext) ||
-          !report_dataset_schema_within_context(get(dataset, "schema"), currentContext) {
-          allowedNow = false
-        }
+      if !report_export_legacy_columns_within_context(dataset, currentContext) {
+        allowedNow = false
       }
     }
   }

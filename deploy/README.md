@@ -289,5 +289,5 @@ moon run --target native apps/backup-drill -- --root .
 - `MB_REPORT_DATASET_TTL_SECONDS` 控制临时数据集保留时间，默认 3600 秒，允许 60–86400 秒；非法或越界值使 API/Worker 启动失败 `REPORT_DATASET_TTL_INVALID`，不再静默回退默认值。
 - 过期数据集由 Worker 物理删除；导出 CSV、XLSX、PDF 内容同步清空，审计元数据保留。
 - 定时与异常任务按接收人的当前 Binding 执行。`report_notifications` 保存站内通知，`report_subscription_overrides` 保存接收人退订状态，`report_schedule_states` 按 `(schedule_id,binding)` 保存每个接收人自己的异常比较基线；报表列表只返回当前查看者绑定的 `lastState`。
-- 上线验收必须同时执行 `npm run test:report:ci`，覆盖 API、二进制导出、浏览器、权限和调度。
+- 上线验收必须同时执行 `npm run test:report:ci`，覆盖 API、二进制导出、浏览器、权限和调度。该命令默认在一次性临时目录、动态端口和独立 PostgreSQL 实例中启动隔离服务，结束后停止临时数据库并清理文件，不接触日常 `3210`/`55439` 实例；设置 `MB_REPORT_BASE` 时改为针对已有实例执行，并可用 `MB_LOCAL_ROOT`/`MB_LOCAL_PG_PORT` 指定该实例的数据库清理目标。
 - `deploy/openapi.yaml` 包含报表、模板、导出、调度和通知接口契约。

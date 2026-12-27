@@ -14,3 +14,21 @@
 @media(max-width:1050px){.intent-threshold-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.intent-policy-foot{align-items:flex-start;flex-direction:column}}
 @media(max-width:640px){.assistant-intent-overview{flex-wrap:wrap}.assistant-confidence{margin-left:0}.assistant-route{margin-left:auto}.assistant-feedback{flex-wrap:wrap;justify-content:flex-start}.intent-threshold-grid{grid-template-columns:1fr}.intent-policy-head{flex-wrap:wrap}.intent-policy-foot .actions{width:100%;flex-direction:column}.intent-policy-foot button{width:100%;justify-content:center}.intent-evaluation-summary{flex-wrap:wrap}.assistant-subtask-list>div{grid-template-columns:22px minmax(0,1fr)}.assistant-subtask-list>div>small{grid-column:2}}
 .assistant-slots{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}.assistant-slots em{padding:2px 5px;color:var(--text-soft);font-size:8px;font-style:normal;background:var(--bg-deep);border:1px solid var(--border);border-radius:5px}
+/* P2-08 minimum legible type scale */
+.assistant-intent-overview small,
+.assistant-confidence,
+.assistant-route,
+.assistant-subtask-list > div > span,
+.assistant-subtask-list small,
+.assistant-feedback > span,
+.assistant-feedback button,
+.assistant-slots em { font-size: 11px; }
+.assistant-subtasks summary,
+.assistant-evidence-gaps summary,
+.assistant-subtask-list strong,
+.assistant-subtask-list p,
+.assistant-clarification,
+.assistant-evidence-gaps ul,
+.intent-threshold-grid label > small,
+.intent-evaluation-summary > span,
+.intent-evaluation-summary > small { font-size: 12px; }

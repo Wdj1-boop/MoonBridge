@@ -497,6 +497,7 @@ const titles: Record<string, string> = {
   REPORT_FORBIDDEN: "当前账号无权查看报表运行指标",
   REPORT_SCHEDULE_FORBIDDEN: "仅部门负责人或管理员可维护定时与异常任务",
   REPORT_SCHEDULE_DENIED: "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力",
+  REPORT_SCHEDULE_RECIPIENT_INVALID: "定时任务接收人不存在、未启用或不在当前部门，请检查用户名后重试",
   REPORT_FIELD_DENIED: "报表明细包含未授权的字段，已停止展示",
   REPORT_FILTER_INVALID: "报表筛选条件不受支持，请调整字段或时间范围后重试",
   REPORT_DIMENSION_NOT_GROUPABLE: "所选维度不支持分组统计，请更换维度或指标后重试",

@@ -271,6 +271,34 @@ const apiFailure = (code: string, traceId = "", status = 0, message?: string) =>
 };
 const statusFailure = (status: number) =>
   apiFailure(`HTTP_${status}`, "", status, statusFailureMessage(status));
+type IdempotencyEntry = { key: string; inFlight: number; succeeded: boolean };
+const idempotencyEntries = new Map<string, IdempotencyEntry>();
+const idempotencyScope = (path: string, body: unknown, rev: number | undefined) => {
+  const department = sessionStorage.getItem("moonbridge.native.department") || "";
+  return [bearer, department, path, rev ?? "", JSON.stringify(body) ?? ""].join("\n");
+};
+const acquireIdempotencyEntry = (scope: string) => {
+  let entry = idempotencyEntries.get(scope);
+  if (!entry) {
+    entry = { key: crypto.randomUUID(), inFlight: 0, succeeded: false };
+    idempotencyEntries.set(scope, entry);
+    if (idempotencyEntries.size > 64) {
+      for (const [oldScope, oldEntry] of idempotencyEntries) {
+        if (oldEntry.inFlight === 0) {
+          idempotencyEntries.delete(oldScope);
+          break;
+        }
+      }
+    }
+  }
+  entry.inFlight += 1;
+  return entry;
+};
+const settleIdempotencyEntry = (scope: string, entry: IdempotencyEntry, succeeded: boolean) => {
+  if (succeeded) entry.succeeded = true;
+  entry.inFlight = Math.max(0, entry.inFlight - 1);
+  if (entry.succeeded && entry.inFlight === 0) idempotencyEntries.delete(scope);
+};
 async function request<T>(
   path: string,
   body?: unknown,
@@ -284,27 +312,39 @@ async function request<T>(
   const department = sessionStorage.getItem("moonbridge.native.department");
   if (department) headers["X-MoonBridge-Department"] = department;
   if (rev) headers["If-Match"] = '"' + rev + '"';
-  if (body) headers["Idempotency-Key"] = crypto.randomUUID();
-  const timeout = AbortSignal.timeout(["integration/document-import", "tools/generate"].includes(path) ? 75000 : path === "model-config/test" ? 15000 : path.startsWith("alerts/deliveries/export") || path.startsWith("audit/events/export") || path.startsWith("reports/") ? 30000 : 12000);
-  const r = await fetch("/api/v1/" + path, {
-    method: body ? "POST" : "GET",
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-  });
-  const contentType = r.headers.get("content-type") || "";
-  if (!contentType.includes("application/json")) throw statusFailure(r.status);
-  let x: any;
+  let scope = "";
+  let idempotency: IdempotencyEntry | undefined;
+  if (body) {
+    scope = idempotencyScope(path, body, rev);
+    idempotency = acquireIdempotencyEntry(scope);
+    headers["Idempotency-Key"] = idempotency.key;
+  }
+  let succeeded = false;
   try {
-    x = await r.json();
-  } catch {
-    throw statusFailure(r.status);
+    const timeout = AbortSignal.timeout(["integration/document-import", "tools/generate"].includes(path) ? 75000 : path === "model-config/test" ? 15000 : path.startsWith("alerts/deliveries/export") || path.startsWith("audit/events/export") || path.startsWith("reports/") ? 30000 : 12000);
+    const r = await fetch("/api/v1/" + path, {
+      method: body ? "POST" : "GET",
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    });
+    const contentType = r.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) throw statusFailure(r.status);
+    let x: any;
+    try {
+      x = await r.json();
+    } catch {
+      throw statusFailure(r.status);
+    }
+    if (!r.ok) {
+      console.warn("MoonBridge request error", x.code, x.traceId);
+      throw apiFailure(x.code || "REQUEST_FAILED", x.traceId || "", r.status);
+    }
+    succeeded = true;
+    return x;
+  } finally {
+    if (idempotency) settleIdempotencyEntry(scope, idempotency, succeeded);
   }
-  if (!r.ok) {
-    console.warn("MoonBridge request error", x.code, x.traceId);
-    throw apiFailure(x.code || "REQUEST_FAILED", x.traceId || "", r.status);
-  }
-  return x;
 }
 
 async function downloadReportExport(url: string): Promise<{ csv: string | Blob; filename: string }> {
@@ -424,6 +464,12 @@ const downloadCsvFile = (text: string, filename: string) => {
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
+type TaskRecordTimeoutError = Error & { taskRecords?: boolean };
+const taskRecordTimeout = (message: string) => {
+  const error = new Error(message) as TaskRecordTimeoutError;
+  error.taskRecords = true;
+  return error;
+};
 async function waitForRun(id: string, timeoutMs = 65000): Promise<any> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -431,7 +477,7 @@ async function waitForRun(id: string, timeoutMs = 65000): Promise<any> {
     if (["COMPLETED", "PARTIAL", "FAILED", "INVALIDATED"].includes(current.state)) return current;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  throw Error("规划任务仍在执行，请稍后从任务记录中查看");
+  throw taskRecordTimeout("规划任务仍在执行，请稍后从任务记录中查看");
 }
 
 async function waitForOrchestration(id: string, conversationId: string): Promise<AssistantMessage[]> {
@@ -443,7 +489,7 @@ async function waitForOrchestration(id: string, conversationId: string): Promise
       return request<AssistantMessage[]>(`conversations/${conversationId}/messages`);
     await new Promise(resolve => setTimeout(resolve, 300));
   }
-  throw Error("编排任务仍在执行，请稍后从任务记录中查看");
+  throw taskRecordTimeout("编排任务仍在执行，请稍后从任务记录中查看");
 }
 
 const theme = (k: string) =>
@@ -743,7 +789,7 @@ function App() {
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatPhase, setChatPhase] = useState("");
-  const [chatFailure, setChatFailure] = useState<{ text: string; detail: string }>();
+  const [chatFailure, setChatFailure] = useState<{ text: string; detail: string; taskRecords?: boolean }>();
   const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment>();
   const [conversationFilter, setConversationFilter] = useState("");
@@ -985,7 +1031,7 @@ function App() {
       setChatInput(current => (current.trim() ? current : message));
       setChatAttachments(current => (current.length ? current : optimisticAttachments));
       const detail = errorDetail(error);
-      setChatFailure({ text: errorMessage(error), detail });
+      setChatFailure({ text: errorMessage(error), detail, taskRecords: !!(error as TaskRecordTimeoutError).taskRecords });
       return;
     } finally {
       if (succeeded) {
@@ -2181,6 +2227,7 @@ function App() {
                     {chatFailure.detail && <small>{chatFailure.detail}</small>}
                   </div>
                   <div className="actions">
+                    {chatFailure.taskRecords && <button type="button" onClick={() => { setChatFailure(undefined); setBusinessSection("records"); void task(() => load("业务办理", true)); }}>查看任务记录</button>}
                     <button type="button" onClick={() => { setChatFailure(undefined); void task(sendChat, "chat"); }}>重试发送</button>
                     <button type="button" onClick={() => void copyDiagnostic(chatFailure.detail || chatFailure.text)}>复制错误详情</button>
                   </div>

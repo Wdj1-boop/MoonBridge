@@ -50,6 +50,136 @@ fn report_run_current_state(runId : String) -> String raise {
 }
 
 ///|
+/// States an explicit user/admin cancellation may transition. `DRAFT` and
+/// `VALIDATING` are included for older queued runs; terminal states must never
+/// be rewritten by a late cancel request.
+fn report_run_cancelable_state(state : String) -> Bool {
+  state == "QUEUED" || state == "RUNNING" || state == "DRAFT" || state == "VALIDATING"
+}
+
+///|
+fn report_run_cancelable_sql_predicate() -> String {
+  "state in ('QUEUED','RUNNING','DRAFT','VALIDATING')"
+}
+
+///|
+/// Conditional cancel statement. The active-state predicate is the
+/// cross-process guard (the row lookup is not held in a transaction);
+/// `returning to_jsonb(id)` lets the caller distinguish a matched run from a
+/// run that reached a terminal state concurrently.
+fn report_run_cancel_sql() -> String {
+  "update bridge.report_runs set state='CANCELLED',error_code='REPORT_CANCELLED',error_message='报表生成已取消',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+  report_run_cancelable_sql_predicate() + " returning to_jsonb(id)"
+}
+
+///|
+/// Job-state sync on the run detail read path. A terminal run must not be
+/// downgraded to CANCELLED/FAILED by a stale job row observed after another
+/// process already completed it.
+fn report_run_job_sync_sql() -> String {
+  "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=coalesce(nullif(error_message,''),$1::jsonb->>'message'),completed_at=coalesce(completed_at,now()),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+  report_run_active_sql_predicate() + " returning to_jsonb(id)"
+}
+
+///|
+/// Maps a terminal job state to the report run state and stable error code
+/// written by the read-path sync. Non-terminal job states return `None`.
+fn report_run_job_sync_transition(
+  jobState : String,
+) -> (String, String)? {
+  match jobState {
+    "INVALIDATED" | "EXPIRED" =>
+      Some(("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED"))
+    "CANCELLED" => Some(("CANCELLED", "REPORT_CANCELLED"))
+    "FAILED" => Some(("FAILED", "REPORT_EXECUTION_FAILED"))
+    _ => None
+  }
+}
+
+///|
+/// Whether a loaded run row should consult its linked job row for a terminal
+/// state. Only active runs with a job binding are eligible; terminal runs must
+/// never be rewritten by a stale job row.
+fn report_run_sync_required(state : String, jobId : String) -> Bool {
+  report_run_active_state(state) && !jobId.is_empty()
+}
+
+///|
+/// Stable 409 error code returned by read/export paths when a run is not
+/// ready. Terminal failure states surface their persisted cause instead of the
+/// generic "still generating" message.
+fn report_run_not_ready_code(state : String) -> String {
+  match state {
+    "EXPIRED" => "REPORT_EXPIRED"
+    "FAILED" => "REPORT_EXECUTION_FAILED"
+    "CANCELLED" => "REPORT_CANCELLED"
+    "PERMISSION_DENIED" => "REPORT_PERMISSION_CHANGED"
+    _ => "REPORT_RUN_NOT_READY"
+  }
+}
+
+///|
+/// Synchronizes a terminal job state into an active report run and returns
+/// the persisted row. Shared by detail, dataset pagination, drilldown,
+/// comparison and export creation so a run whose job already
+/// failed/cancelled/invalidated does not stay "not ready" on one endpoint
+/// while the detail endpoint reports a terminal state. Callers must verify
+/// visibility/ownership before calling so reads cannot trigger cross-user
+/// mutations.
+fn report_run_sync_job_state(id : String, run_ : Json) -> Json raise {
+  if !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
+    return run_
+  }
+  let job = db(
+    "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": s(run_, "job_id") },
+  )
+  if job == @json.null {
+    return run_
+  }
+  match report_run_job_sync_transition(s(job, "state")) {
+    Some((nextState, errorCode)) => {
+      ignore(db(report_run_job_sync_sql(), args={
+        "id": id,
+        "state": nextState,
+        "code": errorCode,
+        "message": report_error_message_for(errorCode),
+      }))
+      // Reload even when the conditional update lost a race so response
+      // metadata always reflects the persisted terminal row.
+      let fresh = report_run_view_row(id) catch { _ => @json.null }
+      if fresh != @json.null {
+        fresh
+      } else {
+        run_
+      }
+    }
+    None => run_
+  }
+}
+
+///|
+/// Batch job-state sync for list/summary endpoints. Updates every active run
+/// whose linked job already reached a terminal state in one statement, using
+/// the same state/code mapping and active-state guard as the single-run read
+/// path. Callers append a visibility predicate qualified with `r.` and pass
+/// `report_run_batch_sync_messages()` merged into the query args.
+fn report_run_batch_sync_sql() -> String {
+  "update bridge.report_runs r set state=case j.state when 'INVALIDATED' then 'PERMISSION_DENIED' when 'EXPIRED' then 'PERMISSION_DENIED' when 'CANCELLED' then 'CANCELLED' when 'FAILED' then 'FAILED' else r.state end,error_code=case j.state when 'INVALIDATED' then 'REPORT_PERMISSION_CHANGED' when 'EXPIRED' then 'REPORT_PERMISSION_CHANGED' when 'CANCELLED' then 'REPORT_CANCELLED' when 'FAILED' then 'REPORT_EXECUTION_FAILED' else r.error_code end,error_message=coalesce(nullif(r.error_message,''),case j.state when 'INVALIDATED' then $1::jsonb->>'syncPermissionDeniedMessage' when 'EXPIRED' then $1::jsonb->>'syncPermissionDeniedMessage' when 'CANCELLED' then $1::jsonb->>'syncCancelledMessage' when 'FAILED' then $1::jsonb->>'syncFailedMessage' else r.error_message end),completed_at=coalesce(r.completed_at,now()),updated_at=now() from bridge.resources j where r.job_id=j.id and r.state in ('QUEUED','RUNNING') and j.state in ('INVALIDATED','EXPIRED','CANCELLED','FAILED')"
+}
+
+///|
+fn report_run_batch_sync_messages() -> Json {
+  {
+    "syncPermissionDeniedMessage": report_error_message_for(
+      "REPORT_PERMISSION_CHANGED",
+    ),
+    "syncCancelledMessage": report_error_message_for("REPORT_CANCELLED"),
+    "syncFailedMessage": report_error_message_for("REPORT_EXECUTION_FAILED"),
+  }
+}
+
+///|
 fn report_dataset_row(runId : String) -> Json raise {
   db(
     "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
@@ -229,6 +359,22 @@ fn report_insert_run(a : Json, fields : Json) -> Json raise {
 }
 
 ///|
+/// Terminal failure runs still need to carry why they were created: the
+/// trigger source and, for scheduled failures, the originating schedule so the
+/// run stays traceable in schedule history instead of looking like a manual run.
+fn report_terminal_run_links(
+  trigger : String,
+  scheduleId : String,
+  reportId : String,
+) -> Json {
+  {
+    "trigger": if trigger.is_empty() { "USER" } else { trigger },
+    "scheduleId": scheduleId,
+    "reportId": reportId,
+  }
+}
+
+///|
 fn report_terminal_run(
   a : Json,
   state : String,
@@ -239,6 +385,9 @@ fn report_terminal_run(
   templateId~ : String = "",
   templateVersion~ : Int32 = 0,
   templateName~ : String = "",
+  report_id~ : String = "",
+  schedule_id~ : String = "",
+  trigger~ : String = "USER",
 ) -> Json raise {
   let safeSpec = if spec is Object(_) {
     spec
@@ -255,7 +404,7 @@ fn report_terminal_run(
       "visualizations": [],
     }
   }
-  let row_ = report_insert_run(a, {
+  let row_ = report_insert_run(a, join(report_terminal_run_links(trigger, schedule_id, report_id), {
     "templateId": templateId,
     "templateVersion": templateVersion,
     "templateName": templateName,
@@ -268,7 +417,7 @@ fn report_terminal_run(
     "errorMessage": message,
     "message": message,
     "completedAt": str(db("select to_jsonb(now())")),
-  })
+  }))
   event(s(a, "subject"), s(row_, "id"), "report.run." + state, details={
     "errorCode": errorCode,
   })
@@ -394,6 +543,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_SCOPE_MISMATCH" => "来源数据未通过部门隔离校验，已停止展示。"
     "REPORT_SOURCE_UNAVAILABLE" => "来源 Agent 暂时无法返回数据，请稍后重试。"
     "REPORT_SCHEDULE_DENIED" => "该 Agent 未开放定时报表能力，请联系部门负责人调整 Agent 报表能力。"
+    "REPORT_SCHEDULE_RECIPIENT_INVALID" => "定时任务接收人不存在、未启用或不在当前部门，请检查用户名后重试。"
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
     "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
     "REPORT_TEMPLATE_IN_USE" => "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档。"
@@ -452,6 +602,7 @@ fn report_assistant_generate(a : Json, b : Json) -> Json raise {
           templateId=templateId,
           templateVersion=n(template, "version"),
           templateName=s(template, "name"),
+          trigger="TEMPLATE",
         )
       }
       _ => {
@@ -465,6 +616,7 @@ fn report_assistant_generate(a : Json, b : Json) -> Json raise {
           templateId=templateId,
           templateVersion=n(template, "version"),
           templateName=s(template, "name"),
+          trigger="TEMPLATE",
         )
       }
     }
@@ -488,6 +640,7 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
       s(plan, "errorCode"),
       s(plan, "message"),
       question~,
+      trigger="ASSISTANT",
     )
   }
   let spec = get(plan, "spec")
@@ -508,6 +661,7 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
         report_error_message_for(code),
         question~,
         spec~,
+        trigger="ASSISTANT",
       )
     }
     _ => {
@@ -518,9 +672,20 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
         report_error_message_for("REPORT_EXECUTION_FAILED"),
         question~,
         spec~,
+        trigger="ASSISTANT",
       )
     }
   }
+}
+
+///|
+/// The assistant planning request keeps one identity and authorization epoch
+/// across the external model call. A permission, binding or department change
+/// while planning must not queue a run under the stale pre-call actor.
+fn report_assistant_identity_matches(before : Json, after : Json) -> Bool {
+  s(before, "id") == s(after, "id") &&
+  n(before, "epoch") == n(after, "epoch") &&
+  s(before, "department") == s(after, "department")
 }
 
 ///|
@@ -535,8 +700,27 @@ async fn report_assistant_generate_api(req : @http.RequestHeader, input : Json) 
     return transaction(() => once(a, req.path, header(req, "Idempotency-Key"), input, () => report_assistant_generate(a, input)))
   }
   let question = required(input, "question", limit=3000)
+  let key = header(req, "Idempotency-Key")
+  // Reserve the idempotency key before the model call so concurrent retries
+  // share one model invocation and one queued run. Failed calls release the
+  // reservation so the caller can retry with the same key.
+  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  if !flag(ticket, "accepted") {
+    return get(ticket, "response")
+  }
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key)))
   let plan = report_plan_with_model(a, question)
-  transaction(() => once(a, req.path, header(req, "Idempotency-Key"), input, () => report_assistant_generate_plan(a, input, plan)))
+  let created = transaction(() => {
+    let current = authenticate(req)
+    console_only(current)
+    check(
+      report_assistant_identity_matches(a, current),
+      409,
+      "IDENTITY_CHANGED",
+    )
+    report_assistant_generate_plan(current, input, plan)
+  })
+  transaction(() => idempotency_finish(a, req.path, key, input, created))
 }
 
 ///|
@@ -573,6 +757,7 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
           s(plan, "errorCode"),
           s(plan, "message"),
           question=s(b, "question"),
+          trigger="PREVIEW",
         )
       }
       spec = get(plan, "spec")
@@ -676,46 +861,15 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
 ///|
 fn report_run_view(a : Json, id : String) -> Json raise {
   console_only(a)
-  let run_ = report_run_view_row(id)
-  if !report_run_visible(a, run_) {
+  let original = report_run_view_row(id)
+  if !report_run_visible(a, original) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
+  // Sync after visibility so a non-owner read cannot mutate another user's
+  // run; the helper reloads the row after any terminal job-state sync so
+  // summary and evidence never expose the pre-sync QUEUED/RUNNING snapshot.
+  let run_ = report_run_sync_job_state(id, original)
   let mut state = s(run_, "state")
-  if (state == "QUEUED" || state == "RUNNING") && !s(run_, "job_id").is_empty() {
-    let job = db(
-      "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
-      args={ "id": s(run_, "job_id") },
-    )
-    if job != @json.null {
-      let jobState = s(job, "state")
-      if ["INVALIDATED", "EXPIRED", "CANCELLED", "FAILED"].contains(jobState) {
-        let nextState = if jobState == "INVALIDATED" || jobState == "EXPIRED" {
-          "PERMISSION_DENIED"
-        } else if jobState == "CANCELLED" {
-          "CANCELLED"
-        } else {
-          "FAILED"
-        }
-        let errorCode = if nextState == "PERMISSION_DENIED" {
-          "REPORT_PERMISSION_CHANGED"
-        } else if nextState == "CANCELLED" {
-          "REPORT_CANCELLED"
-        } else {
-          "REPORT_EXECUTION_FAILED"
-        }
-        ignore(db(
-          "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=coalesce(nullif(error_message,''),$1::jsonb->>'message'),completed_at=coalesce(completed_at,now()),updated_at=now() where id=($1::jsonb->>'id')::uuid",
-          args={
-            "id": id,
-            "state": nextState,
-            "code": errorCode,
-            "message": report_error_message_for(errorCode),
-          },
-        ))
-        state = nextState
-      }
-    }
-  }
   let owner = s(run_, "requested_by") == s(a, "subject") &&
     s(run_, "department") == s(a, "department")
   let dataset = report_dataset_row(id)
@@ -844,11 +998,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     "errorCode": s(run_, "error_code"),
     "errorMessage": s(run_, "error_message"),
   }
-  let specView = if dataRestricted {
-    report_restricted_spec_view(get(run_, "resolved_spec"))
-  } else {
-    get(run_, "resolved_spec")
-  }
+  let specView = report_run_spec_view(get(run_, "resolved_spec"), owner)
   let base = report_run_summary(run_)
   join(base, {
     "state": stateView,
@@ -878,22 +1028,27 @@ fn report_run_view(a : Json, id : String) -> Json raise {
 ///|
 fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise {
   console_only(a)
-  let run_ = report_run_view_row(id)
-  if !report_run_visible(a, run_) {
+  let initial = report_run_view_row(id)
+  if !report_run_visible(a, initial) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
   check(
-    s(run_, "requested_by") == s(a, "subject") &&
-    s(run_, "department") == s(a, "department"),
+    s(initial, "requested_by") == s(a, "subject") &&
+    s(initial, "department") == s(a, "department"),
     403,
     "REPORT_RUN_FORBIDDEN",
   )
+  let run_ = report_run_sync_job_state(id, initial)
   let params = report_query_map(query)
   let page = report_query_int(params, "page", 1)
   let requestedSize = report_query_int(params, "pageSize", 100)
   let pageSize = if requestedSize > 100 { 100 } else { requestedSize }
   let state = s(run_, "state")
-  check(["COMPLETED", "PARTIAL"].contains(state), 409, "REPORT_RUN_NOT_READY")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(state),
+    409,
+    report_run_not_ready_code(state),
+  )
   let dataset = report_dataset_row(id)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
@@ -932,10 +1087,21 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
 fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["dimension", "value", "metric", "page", "pageSize", "filters"])
-  let run_ = report_run_view_row(id)
-  let context = report_check_run_access(a, run_)
+  let initial = report_run_view_row(id)
+  check(
+    s(initial, "requested_by") == s(a, "subject") &&
+    s(initial, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  let run_ = report_run_sync_job_state(id, initial)
   let state = s(run_, "state")
-  check(["COMPLETED", "PARTIAL"].contains(state), 409, "REPORT_RUN_NOT_READY")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(state),
+    409,
+    report_run_not_ready_code(state),
+  )
+  let context = report_check_run_access(a, run_)
   let dataset = report_dataset_row(id)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
@@ -1011,14 +1177,14 @@ fn report_run_cancel(a : Json, b : Json, routeId~ : String = "") -> Json raise {
     "REPORT_RUN_FORBIDDEN",
   )
   check(
-    ["QUEUED", "RUNNING", "DRAFT", "VALIDATING"].contains(s(run_, "state")),
+    report_run_cancelable_state(s(run_, "state")),
     409,
     "REPORT_RUN_STATE_CONFLICT",
   )
-  ignore(db(
-    "update bridge.report_runs set state='CANCELLED',error_code='REPORT_CANCELLED',error_message='报表生成已取消',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
-    args={ "id": id },
-  ))
+  let cancelled = db(report_run_cancel_sql(), args={ "id": id })
+  if cancelled == @json.null {
+    raise Reject(409, "REPORT_RUN_STATE_CONFLICT")
+  }
   if !s(run_, "job_id").is_empty() {
     ignore(db(
       "update bridge.resources set state='CANCELLED',rev=rev+1,updated=clock_timestamp() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')",
@@ -1044,6 +1210,11 @@ fn report_run_list(a : Json, query : String) -> Json raise {
     "pageSize": pageSize, "offset": (page - 1) * pageSize,
   }
   let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'state'='' or state=$1::jsonb->>'state') and ($1::jsonb->>'keyword'='%%' or lower(question) like $1::jsonb->>'keyword' or lower(template_name) like $1::jsonb->>'keyword' or lower(id::text) like $1::jsonb->>'keyword')"
+  ignore(db(
+    report_run_batch_sync_sql() +
+    " and r.department=$1::jsonb->>'department' and (r.requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean)",
+    args=join(args, report_run_batch_sync_messages()),
+  ))
   let rows = arr(db(
     "select coalesce(jsonb_agg(to_jsonb(r) order by created_at desc),'[]') from (select * from bridge.report_runs where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
     args=args,
@@ -1137,6 +1308,14 @@ fn report_my_report_public(row_ : Json) -> Json {
 }
 
 ///|
+/// A saved report's last-run summary is only visible to the same identity that
+/// owns the saved report row. The ownership predicate is re-checked in SQL so a
+/// stale or tampered `last_run_id` cannot surface another user's run summary.
+fn report_my_last_run_predicate() -> String {
+  "r.id=($1::jsonb->>'id')::uuid and r.requested_by=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'"
+}
+
+///|
 fn report_my_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_map(query)
@@ -1151,6 +1330,11 @@ fn report_my_list(a : Json, query : String) -> Json raise {
     "pageSize": pageSize, "offset": (page - 1) * pageSize,
   }
   let predicate = "owner=$1::jsonb->>'owner' and department=$1::jsonb->>'department' and ($1::jsonb->>'businessType'='' or business_type=$1::jsonb->>'businessType') and ($1::jsonb->>'status'='' or status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(name) like $1::jsonb->>'keyword' or lower(description) like $1::jsonb->>'keyword')"
+  ignore(db(
+    report_run_batch_sync_sql() +
+    " and r.requested_by=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
+    args=join(args, report_run_batch_sync_messages()),
+  ))
   let rows = arr(db(
     "select coalesce(jsonb_agg(to_jsonb(r) order by updated_at desc),'[]') from (select * from bridge.reports where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
     args=args,
@@ -1160,7 +1344,15 @@ fn report_my_list(a : Json, query : String) -> Json raise {
   for row_ in rows {
     let item = report_my_report_public(row_)
     let lastRun = if s(row_, "last_run_id").is_empty() { @json.null } else {
-      db("select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid", args={ "id": s(row_, "last_run_id") })
+      db(
+        "select to_jsonb(r) from bridge.report_runs r where " +
+        report_my_last_run_predicate(),
+        args={
+          "id": s(row_, "last_run_id"),
+          "owner": s(row_, "owner"),
+          "department": s(row_, "department"),
+        },
+      )
     }
     let lastSummary = if lastRun == @json.null { @json.null } else { report_run_summary(lastRun) }
     items.push(join(item, { "lastRun": lastSummary }))
@@ -1269,7 +1461,10 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
 }
 
 ///|
-fn report_my_delete(a : Json, b : Json) -> Json raise {
+/// Saved-report deletion uses the same `If-Match` revision guard as updates so
+/// a stale editor cannot delete a report that was concurrently renamed or
+/// rebound to a new template snapshot.
+fn report_my_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "reportId"])
   let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
@@ -1281,7 +1476,16 @@ fn report_my_delete(a : Json, b : Json) -> Json raise {
     403,
     "REPORT_NOT_FOUND",
   )
-  ignore(db("delete from bridge.reports where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
+  let expectedRev = report_write_expected_rev(etag, n(existing, "rev"))
+  let deleted = db(
+    "delete from bridge.reports where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": id, "expectedRev": expectedRev },
+  )
+  if deleted == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
   event(s(a, "subject"), id, "report.delete", details={ "name": s(existing, "name") })
   { "deleted": true, "id": id, "reportId": id }
 }
@@ -1331,6 +1535,121 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
 }
 
 ///|
+/// Extracts a numeric KPI value from a metric entry. Missing entries, null
+/// values and non-numeric values return None so a comparison never treats a
+/// failed or absent metric as a real zero.
+fn report_compare_metric_value(item : Json) -> Double? {
+  if item is Object(_) {
+    match get(item, "value") {
+      Number(x, ..) => Some(x)
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
+///|
+/// Builds the metric comparison table from the current and base KPI maps.
+/// Metrics present in only one run, or whose value is not numeric, are marked
+/// unavailable with a stable reason instead of silently defaulting to zero.
+fn report_compare_metrics(currentKpi : Json, baseKpi : Json) -> Array[Json] {
+  let metrics : Array[Json] = []
+  let currentMap : Map[String, Json] = if currentKpi is Object(_) {
+    obj(currentKpi)
+  } else {
+    Map([])
+  }
+  let baseMap : Map[String, Json] = if baseKpi is Object(_) {
+    obj(baseKpi)
+  } else {
+    Map([])
+  }
+  let seen : Map[String, Bool] = Map([])
+  for code, currentItem in currentMap {
+    seen[code] = true
+    let baseItem = match baseMap.get(code) {
+      Some(item) => item
+      None => @json.null
+    }
+    let cvOpt = report_compare_metric_value(currentItem)
+    let bvOpt = report_compare_metric_value(baseItem)
+    let available = match (cvOpt, bvOpt) {
+      (Some(_), Some(_)) => true
+      _ => false
+    }
+    let reason = if available {
+      ""
+    } else {
+      match cvOpt {
+        None => "CURRENT_METRIC_MISSING"
+        Some(_) =>
+          if baseItem is Object(_) {
+            "BASE_METRIC_INVALID"
+          } else {
+            "BASE_METRIC_MISSING"
+          }
+      }
+    }
+    let baseJson = match bvOpt {
+      Some(value) => @json.to_json(value)
+      None => @json.null
+    }
+    let currentJson = match cvOpt {
+      Some(value) => @json.to_json(value)
+      None => @json.null
+    }
+    let deltaJson : Json = match (cvOpt, bvOpt) {
+      (Some(cv), Some(bv)) => @json.to_json(cv - bv)
+      _ => @json.null
+    }
+    let pct = match (cvOpt, bvOpt) {
+      (Some(cv), Some(bv)) =>
+        if bv == 0.0 {
+          ""
+        } else {
+          report_format_number((cv - bv) / bv * 100.0, 2) + "%"
+        }
+      _ => ""
+    }
+    metrics.push({
+      "code": code,
+      "label": s(currentItem, "label"),
+      "unit": s(currentItem, "unit"),
+      "currency": s(currentItem, "currency"),
+      "available": Json::boolean(available),
+      "reason": reason,
+      "base": baseJson,
+      "current": currentJson,
+      "delta": deltaJson,
+      "deltaPercent": pct,
+    })
+  }
+  for code, baseItem in baseMap {
+    if !seen.contains(code) {
+      let bvOpt = report_compare_metric_value(baseItem)
+      let baseJson = match bvOpt {
+        Some(value) => @json.to_json(value)
+        None => @json.null
+      }
+      metrics.push({
+        "code": code,
+        "label": s(baseItem, "label"),
+        "unit": s(baseItem, "unit"),
+        "currency": s(baseItem, "currency"),
+        "available": Json::boolean(false),
+        "reason": "CURRENT_METRIC_MISSING",
+        "base": baseJson,
+        "current": @json.null,
+        "delta": @json.null,
+        "deltaPercent": "",
+      })
+    }
+  }
+  metrics
+}
+
+///|
 fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   console_only(a)
   let current = report_run_view_row(id)
@@ -1344,8 +1663,36 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   if !report_run_visible(a, base) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
-  ignore(report_check_run_access(a, current))
-  ignore(report_check_run_access(a, base))
+  // Comparison requires ownership of both runs; verify before syncing so a
+  // non-owner cannot mutate job states through compare.
+  check(
+    s(current, "requested_by") == s(a, "subject") &&
+    s(current, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  check(
+    s(base, "requested_by") == s(a, "subject") &&
+    s(base, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  let currentRun = report_run_sync_job_state(id, current)
+  let baseRun = report_run_sync_job_state(baseId, base)
+  let currentState = s(currentRun, "state")
+  let baseState = s(baseRun, "state")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(currentState),
+    409,
+    report_run_not_ready_code(currentState),
+  )
+  check(
+    ["COMPLETED", "PARTIAL"].contains(baseState),
+    409,
+    report_run_not_ready_code(baseState),
+  )
+  ignore(report_check_run_access(a, currentRun))
+  ignore(report_check_run_access(a, baseRun))
   let currentDataset = report_dataset_row(id)
   let baseDataset = report_dataset_row(baseId)
   check(currentDataset != @json.null && baseDataset != @json.null, 409, "REPORT_RUN_NOT_READY")
@@ -1354,32 +1701,11 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   }
   let currentKpi = get(get(currentDataset, "unit_metadata"), "kpi")
   let baseKpi = get(get(baseDataset, "unit_metadata"), "kpi")
-  let metrics : Array[Json] = []
-  for code, currentItem in obj(currentKpi) {
-    let baseItem = get(baseKpi, code)
-    let cv = report_json_double(get(currentItem, "value"))
-    let bv = report_json_double(get(baseItem, "value"))
-    let delta = cv - bv
-    let pct = if bv == 0.0 {
-      ""
-    } else {
-      report_format_number(delta / bv * 100.0, 2) + "%"
-    }
-    metrics.push({
-      "code": code,
-      "label": s(currentItem, "label"),
-      "unit": s(currentItem, "unit"),
-      "currency": s(currentItem, "currency"),
-      "base": @json.to_json(bv),
-      "current": @json.to_json(cv),
-      "delta": @json.to_json(delta),
-      "deltaPercent": pct,
-    })
-  }
+  let metrics = report_compare_metrics(currentKpi, baseKpi)
   {
     "baseRunId": baseId,
     "currentRunId": id,
-    "specChanged": get(current, "resolved_spec") != get(base, "resolved_spec"),
+    "specChanged": get(currentRun, "resolved_spec") != get(baseRun, "resolved_spec"),
     "metrics": Json::array(metrics),
   }
 }
@@ -1426,15 +1752,20 @@ async fn execute_report_run_job(r : Json) -> Json {
       )
       if updated != @json.null {
         event("worker", runId, "report.run.permission_denied", details={ "error": code })
+        report_schedule_notify_failure(runId, s(run_, "schedule_id"), code)
       }
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
-      ignore(db(
+      let updated = db(
         "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-        report_run_active_sql_predicate(),
+        report_run_active_sql_predicate() + " returning to_jsonb(id)",
         args={ "id": runId, "message": report_error_message_for("REPORT_PERMISSION_DENIED") },
-      ))
+      )
+      if updated != @json.null {
+        event("worker", runId, "report.run.permission_denied", details={ "error": "REPORT_PERMISSION_DENIED" })
+        report_schedule_notify_failure(runId, s(run_, "schedule_id"), "REPORT_PERMISSION_DENIED")
+      }
       return { "status": "FAILED", "errorCode": "REPORT_PERMISSION_DENIED", "reportRunId": runId }
     }
   }
@@ -1456,6 +1787,7 @@ async fn execute_report_run_job(r : Json) -> Json {
         }
       }
       event("worker", runId, "report.run.failed", details={ "error": code })
+      report_schedule_notify_failure(runId, s(run_, "schedule_id"), code)
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
@@ -1472,6 +1804,7 @@ async fn execute_report_run_job(r : Json) -> Json {
         }
       }
       event("worker", runId, "report.run.failed", details={ "error": "REPORT_EXECUTION_FAILED" })
+      report_schedule_notify_failure(runId, s(run_, "schedule_id"), "REPORT_EXECUTION_FAILED")
       return { "status": "FAILED", "errorCode": "REPORT_EXECUTION_FAILED", "reportRunId": runId }
     }
   }
@@ -1498,6 +1831,7 @@ async fn execute_report_run_job(r : Json) -> Json {
       }
     }
     event("worker", runId, "report.run.failed", details={ "error": errorCode })
+    report_schedule_notify_failure(runId, s(run_, "schedule_id"), failedCode)
     return { "status": "FAILED", "errorCode": errorCode, "reportRunId": runId }
   }
   let dimensionsMeta : Array[Json] = []
@@ -1680,5 +2014,16 @@ fn report_restricted_spec_view(spec : Json) -> Json {
     "name": s(spec, "name"),
     "description": s(spec, "description"),
     "dataScope": scope,
+  }
+}
+///|
+/// Run detail spec projection: only the run owner sees the full resolved spec;
+/// every non-owner (restricted/auditor) viewer receives safe metadata without
+/// historical field keys in any run state or dataset state.
+fn report_run_spec_view(spec : Json, owner : Bool) -> Json {
+  if owner {
+    spec
+  } else {
+    report_restricted_spec_view(spec)
   }
 }

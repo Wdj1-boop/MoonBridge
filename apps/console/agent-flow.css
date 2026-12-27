@@ -149,3 +149,12 @@ dialog .agent-flow-detail-grid strong { white-space: normal; overflow-wrap: anyw
 @media (max-width: 680px) {
   .agent-flow-popover { right: 8px; left: 8px !important; width: auto; max-width: calc(100vw - 32px); }
 }
+/* P2-08 minimum legible type scale */
+.agent-flow-edge text,
+.agent-flow-node-role,
+.agent-flow-node-meta,
+.agent-flow-node-state,
+.agent-flow-node-percent { font-size: 11px; }
+.agent-flow-detail-grid span,
+.agent-flow-task-link span,
+.agent-flow-active-summary > div > span { font-size: 12px; }

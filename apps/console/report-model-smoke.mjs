@@ -4,7 +4,10 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 
-const origin = "http://127.0.0.1:3210";
+const base = (process.env.MB_REPORT_BASE || "http://127.0.0.1:3210").replace(/\/$/, "");
+const origin = process.env.MB_REPORT_ORIGIN || base;
+const localRoot = process.env.MB_LOCAL_ROOT || path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev");
+const pgPort = Number(process.env.MB_LOCAL_PG_PORT || 55439);
 const demoAgent = "agent-executor";
 const reportSpec = {
   schemaVersion: "moonbridge.report/v1",
@@ -22,6 +25,7 @@ const reportSpec = {
     { type: "TABLE", columns: ["order_month", "customer", "order_count"] },
   ],
 };
+let modelCalls = 0;
 const mock = createServer(async (req, res) => {
   if (req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -33,15 +37,19 @@ const mock = createServer(async (req, res) => {
   const payload = JSON.parse(body || "{}");
   const input = JSON.parse(payload.messages?.at(-1)?.content || "{}");
   assert.ok(Array.isArray(input.agents), "report planner should receive authorized Agent hints");
+  assert.ok(input.currentTime?.currentMonthStart, "report planner time context must expose current month start");
+  assert.ok(input.currentTime?.currentMonthEnd, "report planner time context must expose current month end");
+  modelCalls += 1;
+  await new Promise(resolve => setTimeout(resolve, 250));
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify({ state: "READY", spec: reportSpec }) } }] }));
 });
 await new Promise(resolve => mock.listen(0, "127.0.0.1", resolve));
 const baseUrl = `http://127.0.0.1:${mock.address().port}/v1`;
-const request = async (token, department, method, route, body) => {
-  const response = await fetch(origin + "/api/v1/" + route, {
+const request = async (token, department, method, route, body, extraHeaders = {}) => {
+  const response = await fetch(base + "/api/v1/" + route, {
     method,
-    headers: { "Content-Type": "application/json", Origin: origin, Authorization: "Bearer " + token, "X-MoonBridge-Department": department, ...(method === "POST" ? { "Idempotency-Key": randomUUID() } : {}) },
+    headers: { "Content-Type": "application/json", Origin: origin, Authorization: "Bearer " + token, "X-MoonBridge-Department": department, ...(method === "POST" ? { "Idempotency-Key": randomUUID() } : {}), ...extraHeaders },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json();
@@ -65,8 +73,18 @@ try {
   });
   createdId = saved.data.savedProviderId;
   assert.ok(createdId);
-  const queued = await request(sales.token, sales.department, "POST", "reports/assistant:generate", { question: "分析我的年度订单趋势", templateId: "", conversationId: "" });
+  const generationKey = randomUUID();
+  const generationBody = { question: "分析我的年度订单趋势", templateId: "", conversationId: "" };
+  const firstRequest = request(sales.token, sales.department, "POST", "reports/assistant:generate", generationBody, { "Idempotency-Key": generationKey });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const duplicateRequest = request(sales.token, sales.department, "POST", "reports/assistant:generate", generationBody, { "Idempotency-Key": generationKey });
+  const [queued, duplicate] = await Promise.all([firstRequest, duplicateRequest]);
   assert.equal(queued.status, 202);
+  assert.ok(queued.data.runId);
+  assert.equal(duplicate.status, 202);
+  if (duplicate.data.runId) assert.equal(duplicate.data.runId, queued.data.runId);
+  else assert.equal(duplicate.data.state, "IN_PROGRESS");
+  assert.equal(modelCalls, 1, "same idempotency key must reserve before calling the model");
   assert.equal(queued.data.plannerMode, "model", "report assistant should use the configured default model");
   let completed;
   for (let i = 0; i < 60; i++) {
@@ -76,17 +94,21 @@ try {
   }
   assert.equal(completed?.state, "COMPLETED", JSON.stringify(completed));
   assert.equal(completed.result.kpi.order_count.value, 3);
+  const replayed = await request(sales.token, sales.department, "POST", "reports/assistant:generate", generationBody, { "Idempotency-Key": generationKey });
+  assert.equal(replayed.status, 202);
+  assert.equal(replayed.data.runId, queued.data.runId);
+  assert.equal(modelCalls, 1, "completed replay must not call the model again");
   console.log(JSON.stringify({ ok: true, plannerMode: queued.data.plannerMode, runId: queued.data.runId }, null, 2));
 } finally {
   mock.close();
-  const dbpass = path.join(process.env.MB_LOCAL_ROOT || path.join(process.env.LOCALAPPDATA || process.env.HOME || "", "MoonBridge-dev"), "dbpass");
+  const dbpass = path.join(localRoot, "dbpass");
   if (createdId && fs.existsSync(dbpass)) {
     if (originalDefault) {
       if (originalDefault.enabled) await request(login.token, login.department, "POST", "model-config/default", { id: originalDefault.id });
       else await request(login.token, login.department, "POST", "model-config", { ...originalDefault, enabled: false, isDefault: true, apiKey: "", clearApiKey: false });
     }
     const { default: pg } = await import("pg");
-    const db = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
+    const db = new pg.Client({ host: "127.0.0.1", port: pgPort, database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
     await db.connect();
     try { await db.query("delete from bridge.model_providers where id=$1", [createdId]); } finally { await db.end(); }
   }

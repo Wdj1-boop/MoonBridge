@@ -243,6 +243,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const [drilldown, setDrilldown] = useState<{ dimension: string; value: string; result: any }>();
   const [versionDetail, setVersionDetail] = useState<Record<string, any[]>>({});
   const pollToken = useRef(0);
+  const actionCount = useRef(0);
   const mounted = useRef(true);
   const canManage = me.rights.includes("catalog") || me.rights.includes("org.manage");
   const canReview = me.rights.includes("catalog") || me.rights.includes("approve");
@@ -348,6 +349,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   }, [tab]);
 
   const runAction = async (work: () => Promise<void>, success?: string) => {
+    actionCount.current += 1;
     setBusy(true);
     setError("");
     try {
@@ -357,7 +359,8 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
       const info = errorInfo(reason);
       setError(info.detail ? `${info.message}（${info.detail}）` : info.message);
     } finally {
-      if (mounted.current) setBusy(false);
+      actionCount.current = Math.max(0, actionCount.current - 1);
+      if (mounted.current && actionCount.current === 0) setBusy(false);
     }
   };
 
@@ -399,7 +402,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     } catch (reason) {
       if (mounted.current) setError(errorInfo(reason).message);
     } finally {
-      if (mounted.current) setGenerating(false);
+      if (mounted.current && pollToken.current === token) setGenerating(false);
     }
   };
 
@@ -407,6 +410,10 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     if (!question.trim() && !selectedTemplate) throw Error("请输入报表需求，或先选择模板");
     const payload: any = { question: question.trim() || selectedTemplate?.name || "生成报表", templateId: selectedTemplateId, conversationId: "" };
     const response = await api<ReportRun>("reports/assistant:generate", payload);
+    if (!response.runId) {
+      setNotice("同一报表仍在生成中，稍后可在“生成与导出记录”中查看结果。");
+      return;
+    }
     setCurrentRun(response);
     setNotice("");
     await followRun(response.runId);
@@ -768,7 +775,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const deleteTemplate = (template: ReportTemplateSummary) => {
     if (!window.confirm(`确定删除模板“${template.name}”吗？历史报表不受影响；被保存报表或定时任务引用的模板需先解除引用。删除后不可恢复。`)) return;
     void runAction(async () => {
-      await api("report-templates/delete", { id: template.id, templateId: template.id });
+      await api("report-templates/delete", { id: template.id, templateId: template.id }, template.rev);
       if (selectedTemplateId === template.id) setSelectedTemplateId("");
       await loadTemplates();
       await loadCatalog();
@@ -837,7 +844,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const deleteMyReport = (report: ReportSaved) => {
     if (!window.confirm(`确定删除我的报表“${report.name}”吗？`)) return;
     void runAction(async () => {
-      await api("reports/delete", { id: report.id, reportId: report.id });
+      await api("reports/delete", { id: report.id, reportId: report.id }, report.rev);
       await loadMyReports(myPage);
       if (editingReportId === report.id) {
         setEditingReportId("");
@@ -1028,7 +1035,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const deleteSchedule = (schedule: ReportSchedule) => {
     if (!window.confirm(`确定删除任务“${schedule.name}”吗？`)) return;
     void runAction(async () => {
-      await api("report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
+      await api("report-schedules/delete", { id: schedule.id, scheduleId: schedule.id }, schedule.rev);
       await loadHistory(runPage);
       setNotice("任务已删除");
     });
@@ -1381,11 +1388,11 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
                 <tbody>
                   {(compareResult.metrics || []).map((metric: any) => (
                     <tr key={metric.code}>
-                      <td>{metric.label || metric.code}</td>
+                      <td>{metric.label || metric.code}{metric.available === false ? "（无法对比）" : ""}</td>
                       <td>{formatReportValue(metric.base, metric.unit, metric.currency)}</td>
                       <td>{formatReportValue(metric.current, metric.unit, metric.currency)}</td>
                       <td>{formatReportValue(metric.delta, metric.unit, metric.currency)}</td>
-                      <td>{metric.deltaPercent || "—"}</td>
+                      <td>{metric.available === false ? "不可用" : metric.deltaPercent || "—"}</td>
                     </tr>
                   ))}
                 </tbody>

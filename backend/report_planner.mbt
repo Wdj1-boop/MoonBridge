@@ -437,6 +437,52 @@ fn report_dimension_code_by(dimensions : Array[Json], kind : String) -> String {
 }
 
 ///|
+/// Ranking visualizations must reference a dimension declared in the final
+/// `dimensions` list. Prefer the dimension the question explicitly matched
+/// (except the month axis used for a trend), then fall back to the Agent's
+/// customer/owner/supplier dimension and finally the first resolved dimension.
+fn report_planner_rank_dimension(
+  selectedDimensions : Array[Json],
+  dimensions : Array[String],
+  customerDim : String,
+  ownerDim : String,
+  supplierDim : String,
+) -> String {
+  for dimension in selectedDimensions {
+    let code = s(dimension, "code")
+    let lower = code.to_lower()
+    if !code.is_empty() && s(dimension, "transform") != "MONTH" &&
+      !lower.contains("month") {
+      return code
+    }
+  }
+  if !customerDim.is_empty() {
+    customerDim
+  } else if !ownerDim.is_empty() {
+    ownerDim
+  } else if !supplierDim.is_empty() {
+    supplierDim
+  } else if dimensions.length() > 0 {
+    dimensions[0]
+  } else {
+    ""
+  }
+}
+
+///|
+/// Add a non-empty dimension code to the resolved dimension list once. Any
+/// visualization axis must be present here so ReportSpec validation accepts
+/// the generated definition and aggregation groups by that dimension.
+fn report_planner_include_dimension(
+  dimensions : Array[String],
+  code : String,
+) -> Unit {
+  if !code.is_empty() && !dimensions.contains(code) {
+    dimensions.push(code)
+  }
+}
+
+///|
 fn report_agent_entity_score(agent : Json, text : String) -> Int32 {
   let count = arr(get(agent, "entities")).filter(entity => {
     let label = s(entity, "label")
@@ -617,18 +663,15 @@ fn report_plan_from_question(a : Json, question : String) -> Json raise {
     })
   }
   if wantsRanking {
-    let rankDim = if !customerDim.is_empty() {
-      customerDim
-    } else if !ownerDim.is_empty() {
-      ownerDim
-    } else if !supplierDim.is_empty() {
-      supplierDim
-    } else if dimensions.length() > 0 {
-      dimensions[0]
-    } else {
-      ""
-    }
+    let rankDim = report_planner_rank_dimension(
+      selectedDimensions,
+      dimensions,
+      customerDim,
+      ownerDim,
+      supplierDim,
+    )
     if !rankDim.is_empty() {
+      report_planner_include_dimension(dimensions, rankDim)
       visualizations.push({
         "type": "BAR",
         "x": rankDim,

@@ -2,14 +2,19 @@
 // Usage: node apps/console/report-browser-smoke.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { chromium } from "playwright";
 
 const base = (process.env.MB_REPORT_BASE || "http://127.0.0.1:3210").replace(/\/$/, "");
 const password = process.env.MB_LOCAL_PASSWORD || "Demo@12345";
-const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
-const screenshotDir = process.env.MB_REPORT_SCREENSHOT_DIR || "ui-review-evidence-report-center";
+const chrome = process.env.CHROME_PATH || (process.platform === "win32" ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "");
+const screenshotDir = process.env.MB_REPORT_SCREENSHOT_DIR || "";
+if (screenshotDir) fs.mkdirSync(screenshotDir, { recursive: true });
+const shot = async (target, name, options = {}) => {
+  if (screenshotDir) await target.screenshot({ path: path.join(screenshotDir, name), ...options });
+};
 
-const browser = await chromium.launch({ executablePath: chrome, headless: true });
+const browser = await chromium.launch({ executablePath: chrome && fs.existsSync(chrome) ? chrome : undefined, headless: true });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
 const page = await context.newPage();
 const pageErrors = [];
@@ -29,8 +34,71 @@ try {
   await page.getByRole("tab", { name: /报表工作台/ }).waitFor();
   await page.locator(".report-kpi-card").first().waitFor({ timeout: 45000 });
 
+  const withTimeout = (promise, message, timeoutMs = 10000) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(Error(message)), timeoutMs)),
+  ]);
+  const reportRunsTotal = () => page.evaluate(async () => {
+    const token = sessionStorage.getItem("moonbridge.native.local") || "";
+    const department = sessionStorage.getItem("moonbridge.native.department") || "";
+    const response = await fetch("/api/v1/reports/runs?page=1&pageSize=1", {
+      headers: { Authorization: "Bearer " + token, "X-MoonBridge-Department": department },
+    });
+    if (!response.ok) throw Error("failed to read report runs: " + response.status);
+    const data = await response.json();
+    return Number(data.total ?? (data.items || []).length);
+  });
+  const runsBefore = await reportRunsTotal();
+  const seenKeys = [];
+  const seenRunIds = [];
+  const completions = [];
+  let generationCalls = 0;
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  let firstSeenResolve;
+  const firstSeen = new Promise(resolve => { firstSeenResolve = resolve; });
+  let secondSeenResolve;
+  const secondSeen = new Promise(resolve => { secondSeenResolve = resolve; });
+  const generationRoute = async route => {
+    generationCalls += 1;
+    const call = generationCalls;
+    seenKeys.push(route.request().headers()["idempotency-key"] || "");
+    let complete;
+    completions.push(new Promise(resolve => { complete = resolve; }));
+    try {
+      if (call === 1) firstSeenResolve();
+      if (call === 2) {
+        secondSeenResolve();
+        releaseFirst();
+      }
+      const response = await route.fetch();
+      const payload = await response.json();
+      if (payload.runId) seenRunIds.push(payload.runId);
+      if (call === 1) await firstGate;
+      await route.fulfill({ response, json: payload });
+    } finally {
+      complete();
+    }
+  };
+  await page.route("**/api/v1/reports/assistant:generate", generationRoute);
   await page.locator("#report-question").fill("统计我今年每月开了多少单，按客户排名，展示趋势图和明细表");
   await page.getByRole("button", { name: "生成报表", exact: true }).click();
+  await withTimeout(firstSeen, "first report generation request was not issued");
+  await page.evaluate(() => {
+    const button = document.querySelector(".report-generate-button");
+    if (!(button instanceof HTMLButtonElement)) throw Error("generate button not found");
+    button.removeAttribute("disabled");
+    button.click();
+  });
+  await withTimeout(secondSeen, "duplicate report generation request was not issued");
+  await withTimeout(Promise.all(completions), "report generation requests did not complete", 45000);
+  await page.unroute("**/api/v1/reports/assistant:generate", generationRoute);
+  assert.equal(generationCalls, 2, "duplicate clicks must issue two concurrent requests for this regression");
+  assert.ok(seenKeys[0], "report generation request must carry an Idempotency-Key");
+  assert.equal(new Set(seenKeys).size, 1, "duplicate submissions in one logical action must reuse the same Idempotency-Key: " + seenKeys.join(","));
+  assert.equal(new Set(seenRunIds).size, 1, "duplicate submissions must resolve to one report run: " + seenRunIds.join(","));
+  const runsAfter = await reportRunsTotal();
+  assert.equal(runsAfter - runsBefore, 1, "duplicate submissions must create exactly one report run");
   await page.locator('.report-viewer[aria-busy="false"] .report-evidence').waitFor({ timeout: 45000 });
   const kpiText = await page.locator(".report-kpi-grid").innerText();
   assert.ok(kpiText.includes("订单量"), "KPI should include order_count label: " + kpiText);
@@ -151,7 +219,7 @@ try {
   assert.ok(mobileScroll.contentScroll <= mobileScroll.contentHeight + 1, "mobile modal content should fit the fixed dialog");
   assert.equal(mobileScroll.gridOverflow, "auto", "mobile editor should use one unified content scroll area");
   assert.equal(mobileScroll.configOverflow, "visible", "mobile config must not create another scrollbar");
-  await page.screenshot({ path: screenshotDir + "/report-template-editor-mobile.png", fullPage: false });
+  await shot(page, "report-template-editor-mobile.png", { fullPage: false });
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: "配置报表", exact: true }).click();
   await page.locator(".report-config").waitFor({ state: "visible" });
@@ -159,12 +227,11 @@ try {
   await page.getByRole("button", { name: "收起模板库", exact: true }).click();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 1, "mobile Report Center must not overflow horizontally: " + overflow);
-  fs.mkdirSync(screenshotDir, { recursive: true });
-  await page.screenshot({ path: screenshotDir + "/report-center-mobile.png", fullPage: true });
+  await shot(page, "report-center-mobile.png", { fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("tab", { name: /报表工作台/ }).click();
   await page.waitForTimeout(300);
-  await page.screenshot({ path: screenshotDir + "/report-center-workbench.png", fullPage: false });
+  await shot(page, "report-center-workbench.png", { fullPage: false });
 
   // Conversational template draft: generate, regenerate, stop, recover, edit and apply.
   await page.getByRole("tab", { name: /模板管理/ }).click();
@@ -203,7 +270,7 @@ try {
   assert.ok(!detailChat.includes("缺少物料基础信息能力"), "the recovered draft must not retain the previous capability error");
   const detailHeaders = await page.locator(".template-draft-panel .report-detail thead").innerText();
   assert.ok(detailHeaders.includes("订单编号") && detailHeaders.includes("客户编号") && detailHeaders.includes("开单时间"), "AI detail completion should populate readable authorized columns");
-  await page.screenshot({ path: screenshotDir + "/report-template-detail-fields.png", fullPage: false });
+  await shot(page, "report-template-detail-fields.png", { fullPage: false });
   await page.unroute("**/api/v1/reports/assistant:generate");
 
   const controlledRegeneration = async (instruction, revision) => {
@@ -226,7 +293,7 @@ try {
   await controlledRegeneration("增加一个按业务员统计订单量的柱状图", 6);
   controlledText = await page.locator(".template-draft-panel").innerText();
   assert.ok(controlledText.includes("订单量") && controlledText.includes("排名柱状图") && controlledText.includes("业务员"), "AI should add a metric chart with an authorized dimension");
-  await page.screenshot({ path: screenshotDir + "/report-template-ai-full-control.png", fullPage: false });
+  await shot(page, "report-template-ai-full-control.png", { fullPage: false });
   await controlledRegeneration("增加订单金额的面积趋势图、出货单量的占比饼图和订单量同比、环比", 7);
   controlledText = await page.locator(".template-draft-panel").innerText();
   assert.ok(controlledText.includes("面积趋势图") && controlledText.includes("占比饼图"), "AI should append additional views instead of only editing existing ones");
@@ -235,7 +302,7 @@ try {
   const pieCard = await page.locator(".template-draft-panel .report-chart-card").filter({ hasText: "占比饼图" }).innerText();
   assert.ok(areaCard.includes("订单金额"), "the additional area view must use order_amount");
   assert.ok(pieCard.includes("出货单量"), "the additional pie view must use shipment_count");
-  await page.screenshot({ path: screenshotDir + "/report-template-ai-multi-view.png", fullPage: false });
+  await shot(page, "report-template-ai-multi-view.png", { fullPage: false });
 
   await page.route("**/api/v1/reports/assistant:generate", async route => {
     await new Promise(resolve => setTimeout(resolve, 1200));
@@ -285,7 +352,7 @@ try {
   await page.locator(".template-draft-ready").waitFor({ timeout: 45000 });
   await page.unroute("**/api/v1/reports/assistant:generate");
   assert.equal(await page.getByRole("tab", { name: /模板预览/ }).getAttribute("aria-selected"), "true");
-  await page.screenshot({ path: screenshotDir + "/report-template-conversation-mobile.png", fullPage: false });
+  await shot(page, "report-template-conversation-mobile.png", { fullPage: false });
   await page.getByRole("button", { name: "取消/返回", exact: true }).click();
   await page.getByRole("button", { name: "放弃修改", exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -306,7 +373,7 @@ try {
     assert.ok((await adminPage.locator(".report-chart-card").count()) >= 3, "empty admin preview must keep chart and table cards");
     assert.ok((await adminPage.locator(".report-table").count()) >= 1, "empty admin preview must keep detail headers");
     assert.ok((await adminPage.locator(".report-kpi-grid").innerText()).includes("0"), "empty KPI values must be real zeroes");
-    await adminPage.screenshot({ path: screenshotDir + "/report-empty-preview-admin.png", fullPage: false });
+    await shot(adminPage, "report-empty-preview-admin.png", { fullPage: false });
   } finally {
     await adminContext.close();
   }

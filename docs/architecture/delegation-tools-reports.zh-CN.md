@@ -74,7 +74,7 @@ DSL 示例：
 - `tools/call` 要求参数与 `requestSchema.required` 完全一致，再通过既有的 `dynamic.tool` 执行链路入队，复用同一 Worker 沙箱、用量统计、审计事件与 `tool.mcp.invoke.queued` 审计标记；不存在绕过控制台的第二条执行路径。
 - 生成、审核、停用和重新验证仍仅限控制台治理接口，MCP 不能触达。
 
-内置目录保持为不依赖存储的纯函数；运行时目录仅在进程配置了 `PGHOST` 与 `PGDATABASE` 时才合并查询（无存储的单元测试因此不会触达存储），无存储时目录只返回内置能力。
+内置目录保持为不依赖存储的纯函数；运行时目录仅在 API/Worker 完成启动校验并被标记为存储可用后才查询，无存储的单元测试因此不会触达存储，目录只返回内置能力。
 
 ## 3. 与双模报表中心的关系
 
@@ -98,4 +98,4 @@ DSL 示例：
 
 `npm run test:advanced` 在隔离数据库中覆盖委派内省、真实下游头、错误 audience/服务凭证、20 次调用触发审核、独立归档、契约漂移、SOAP/MTOM 正反例和浏览器入口。`npm run test:local` 同时执行旧回归和上述专项验收；主分支报表中心继续由 `npm run test:report`、`npm run test:report:model`、`npm run test:report:browser` 和 `npm run test:report:ci` 验证。
 
-异步 AI 生成使用“预留—完成—失败释放”幂等状态机，覆盖动态工具和文档扫描导入；报表中心沿用其自身已验证的异步任务与幂等机制。预留发生在模型调用之前，相同 Binding、路由和 Idempotency-Key 的重试返回同一任务或 `importId`；同键不同输入返回 `KEY_CONFLICT`。进行中请求返回 `IN_PROGRESS`，超过 5 分钟的遗留预留允许安全恢复，普通失败会释放预留。`055_async_idempotency.sql` 仅为 `bridge.requests` 增加完成更新与失败释放权限。
+异步 AI 生成使用“预留—完成—失败释放”幂等状态机，覆盖动态工具、文档扫描导入与报表助手 AI 生成；报表运行仍沿用其自身已验证的异步任务与幂等机制。预留发生在模型调用之前，相同 Binding、路由和 Idempotency-Key 的重试返回同一任务、`importId` 或报表运行；同键不同输入返回 `KEY_CONFLICT`。进行中请求返回 `IN_PROGRESS`，超过 5 分钟的遗留预留允许安全恢复，普通失败会释放预留。`055_async_idempotency.sql` 仅为 `bridge.requests` 增加完成更新与失败释放权限。

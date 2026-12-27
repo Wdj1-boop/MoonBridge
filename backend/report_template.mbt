@@ -515,19 +515,29 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
     409,
     "REPORT_TEMPLATE_STATE_CONFLICT",
   )
-  check(etag != "", 428, "IF_MATCH_REQUIRED")
-  check(etag == "\"" + n(existing, "rev").to_string() + "\"", 412, "REVISION_CHANGED")
+  let expectedRev = report_template_save_expected_rev(etag, n(existing, "rev"))
   let version = n(existing, "version") + 1
   let updated = db(
-    "update bridge.report_templates set name=$1::jsonb->>'name',description=$1::jsonb->>'description',spec=$1::jsonb->'spec',version=($1::jsonb->>'version')::int,rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_templates)",
+    "update bridge.report_templates set name=$1::jsonb->>'name',description=$1::jsonb->>'description',spec=$1::jsonb->'spec',version=($1::jsonb->>'version')::int,rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+    report_template_content_write_predicate() +
+    " returning to_jsonb(report_templates)",
     args={
       "id": rawId,
+      "expectedRev": expectedRev,
       "name": name,
       "description": description,
       "spec": spec,
       "version": version,
     },
   )
+  if updated == @json.null {
+    let latest = report_template_view_row(rawId) catch { _ => existing }
+    let code = report_template_write_conflict_code(s(latest, "status"), true)
+    if code == "REVISION_CHANGED" {
+      raise Reject(412, code)
+    }
+    raise Reject(409, code)
+  }
   ignore(db(
     "insert into bridge.report_template_versions(template_id,version,name,description,spec,status,change_note,created_by) select ($1::jsonb->>'id')::uuid,($1::jsonb->>'version')::int,$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'spec',$1::jsonb->>'status',$1::jsonb->>'changeNote',$1::jsonb->>'createdBy'",
     args=join(updated, { "changeNote": changeNote, "createdBy": s(a, "subject") }),
@@ -587,7 +597,10 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
 }
 
 ///|
-fn report_template_delete(a : Json, b : Json) -> Json raise {
+/// Template deletion requires the caller's `If-Match` revision header and runs
+/// under a row lock so a concurrent edit, grant change or new reference cannot
+/// slip between the permission/reference checks and the delete.
+fn report_template_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId"])
   let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
@@ -599,6 +612,7 @@ fn report_template_delete(a : Json, b : Json) -> Json raise {
   if s(existing, "owner_type") == "SYSTEM" {
     check(system_admin(a) || allowed(a, "catalog"), 403, "REPORT_TEMPLATE_FORBIDDEN")
   }
+  let expectedRev = report_write_expected_rev(etag, n(existing, "rev"))
   // A template referenced by saved reports or schedules must not be deleted:
   // their template binding would be nulled out and the template gate bypassed.
   let refs = db(
@@ -606,7 +620,15 @@ fn report_template_delete(a : Json, b : Json) -> Json raise {
     args={ "id": id },
   )
   report_template_delete_guard(n(refs, "schedules"), n(refs, "reports"))
-  ignore(db("delete from bridge.report_templates where id=($1::jsonb->>'id')::uuid", args={ "id": id }))
+  let deleted = db(
+    "delete from bridge.report_templates where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": id, "expectedRev": expectedRev },
+  )
+  if deleted == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
   event(s(a, "subject"), id, "report.template.delete", details={
     "name": s(existing, "name"),
     "ownerType": s(existing, "owner_type"),
@@ -641,10 +663,14 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
     check(isOwner || report_template_can(existing, a, "EDIT"), 403, "REPORT_TEMPLATE_FORBIDDEN")
     check(report_template_transition_allowed(status, action), 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     check(ownerType == "PERSONAL", 409, "REPORT_TEMPLATE_STATE_CONFLICT")
-    ignore(db(
-      "update bridge.report_templates set status='PENDING_REVIEW',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
-      args={ "id": id, "note": note },
-    ))
+    let submitted = db(
+      "update bridge.report_templates set status='PENDING_REVIEW',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where " +
+      report_template_transition_predicate(),
+      args={ "id": id, "note": note, "expectedStatus": status },
+    )
+    if submitted == @json.null {
+      raise Reject(409, "REPORT_TEMPLATE_STATE_CONFLICT")
+    }
     event(who, id, "report.template.submit", details={ "note": note })
     return report_template_view(a, id)
   }
@@ -656,10 +682,14 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
       "disable" => "DISABLED"
       _ => "ARCHIVED"
     }
-    ignore(db(
-      "update bridge.report_templates set status=$1::jsonb->>'status',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
-      args={ "id": id, "status": next, "note": note },
-    ))
+    let transitioned = db(
+      "update bridge.report_templates set status=$1::jsonb->>'status',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where " +
+      report_template_transition_predicate(),
+      args={ "id": id, "status": next, "note": note, "expectedStatus": status },
+    )
+    if transitioned == @json.null {
+      raise Reject(409, "REPORT_TEMPLATE_STATE_CONFLICT")
+    }
     event(who, id, "report.template." + action, details={ "status": next })
     return report_template_view(a, id)
   }
@@ -674,10 +704,14 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   } else if ownerType == "SYSTEM" {
     check(isAdmin, 403, "REPORT_TEMPLATE_FORBIDDEN")
   }
-  ignore(db(
-    "update bridge.report_templates set status='ACTIVE',reviewed_by=$1::jsonb->>'who',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid",
-    args={ "id": id, "who": who, "note": note },
-  ))
+  let published = db(
+    "update bridge.report_templates set status='ACTIVE',reviewed_by=$1::jsonb->>'who',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where " +
+    report_template_transition_predicate(),
+    args={ "id": id, "who": who, "note": note, "expectedStatus": status },
+  )
+  if published == @json.null {
+    raise Reject(409, "REPORT_TEMPLATE_STATE_CONFLICT")
+  }
   event(who, id, "report.template.publish", details={ "status": "ACTIVE" })
   report_template_view(a, id)
 }
@@ -713,7 +747,9 @@ fn report_template_review(a : Json, b : Json) -> Json raise {
   let nextStatus = if decision == "approve" { "ACTIVE" } else { "ACTIVE" }
   let version = n(existing, "version") + 1
   let updated = db(
-    "update bridge.report_templates set owner_type=$1::jsonb->>'ownerType',owner_id=$1::jsonb->>'ownerId',status=$1::jsonb->>'status',reviewed_by=$1::jsonb->>'who',review_note=$1::jsonb->>'note',version=($1::jsonb->>'version')::int,rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_templates)",
+    "update bridge.report_templates set owner_type=$1::jsonb->>'ownerType',owner_id=$1::jsonb->>'ownerId',status=$1::jsonb->>'status',reviewed_by=$1::jsonb->>'who',review_note=$1::jsonb->>'note',version=($1::jsonb->>'version')::int,rev=rev+1,updated_at=now() where " +
+    report_template_review_predicate() +
+    " returning to_jsonb(report_templates)",
     args={
       "id": id,
       "ownerType": nextOwnerType,
@@ -724,6 +760,9 @@ fn report_template_review(a : Json, b : Json) -> Json raise {
       "version": version,
     },
   )
+  if updated == @json.null {
+    raise Reject(409, "REPORT_TEMPLATE_STATE_CONFLICT")
+  }
   ignore(db(
     "insert into bridge.report_template_versions(template_id,version,name,description,spec,status,change_note,created_by) select ($1::jsonb->>'id')::uuid,($1::jsonb->>'version')::int,$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'spec',$1::jsonb->>'status',$1::jsonb->>'changeNote',$1::jsonb->>'who'",
     args=join(updated, {
@@ -740,17 +779,27 @@ fn report_template_review(a : Json, b : Json) -> Json raise {
 }
 
 ///|
-fn report_template_grant_save(a : Json, b : Json) -> Json raise {
+/// Grant changes participate in the template's optimistic concurrency: the
+/// caller must present the template's current `If-Match` revision, the grant
+/// write and revision bump commit atomically under the template row lock, and
+/// a stale revision fails closed instead of silently replacing another
+/// administrator's grant decision.
+fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "subjectType", "subjectId", "department", "actions"])
   let templateId = required(b, "templateId")
+  let subjectType = s(b, "subjectType")
+  check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
+  let subjectId = required(b, "subjectId", limit=120)
+  let actions = strings(get(b, "actions"))
+  check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
+  for action in actions {
+    check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
+  }
   let row_ = report_template_row(templateId)
   if !report_template_can(row_, a, "PUBLISH") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
-  let subjectType = s(b, "subjectType")
-  check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
-  let subjectId = required(b, "subjectId", limit=120)
   let department = if s(b, "department").is_empty() {
     s(row_, "department")
   } else {
@@ -766,11 +815,7 @@ fn report_template_grant_save(a : Json, b : Json) -> Json raise {
       check(db("select to_jsonb(exists(select 1 from bridge.bindings where department=$1::jsonb->>'department' and subject=$1::jsonb->>'subject' and active))", args={ "department": department, "subject": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
     }
   }
-  let actions = strings(get(b, "actions"))
-  check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
-  for action in actions {
-    check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
-  }
+  let expectedRev = report_write_expected_rev(etag, n(row_, "rev"))
   ignore(db(
     "insert into bridge.report_template_grants(template_id,subject_type,subject_id,department,actions,granted_by) values(($1::jsonb->>'templateId')::uuid,$1::jsonb->>'subjectType',$1::jsonb->>'subjectId',$1::jsonb->>'department',array(select jsonb_array_elements_text($1::jsonb->'actions')),$1::jsonb->>'grantedBy') on conflict(template_id,subject_type,subject_id,department) do update set actions=excluded.actions,granted_by=excluded.granted_by",
     args={
@@ -782,6 +827,15 @@ fn report_template_grant_save(a : Json, b : Json) -> Json raise {
       "grantedBy": s(a, "subject"),
     },
   ))
+  let bumped = db(
+    "update bridge.report_templates set rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": templateId, "expectedRev": expectedRev },
+  )
+  if bumped == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
   event(s(a, "subject"), templateId, "report.template.grant", details={
     "subjectType": subjectType,
     "subjectId": subjectId,
@@ -791,7 +845,7 @@ fn report_template_grant_save(a : Json, b : Json) -> Json raise {
 }
 
 ///|
-fn report_template_grant_delete(a : Json, b : Json) -> Json raise {
+fn report_template_grant_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "grantId"])
   let templateId = required(b, "templateId")
@@ -801,13 +855,29 @@ fn report_template_grant_delete(a : Json, b : Json) -> Json raise {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
   check(valid_uuid(grantId), 404, "REPORT_TEMPLATE_NOT_FOUND")
-  ignore(db(
-    "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid",
+  let expectedRev = report_write_expected_rev(etag, n(row_, "rev"))
+  let removed = db(
+    "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid returning id",
     args={ "id": grantId, "templateId": templateId },
-  ))
-  event(s(a, "subject"), templateId, "report.template.grant.delete", details={ "grantId": grantId })
+  )
+  if removed == @json.null {
+    raise Reject(404, "REPORT_TEMPLATE_NOT_FOUND")
+  }
+  let bumped = db(
+    "update bridge.report_templates set rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
+    report_revision_guard_predicate() +
+    " returning id",
+    args={ "id": templateId, "expectedRev": expectedRev },
+  )
+  if bumped == @json.null {
+    raise Reject(412, "REVISION_CHANGED")
+  }
+  event(s(a, "subject"), templateId, "report.template.grant.delete", details={
+    "grantId": grantId,
+  })
   report_template_view(a, templateId)
 }
+
 ///|
 /// Content of a template under review or in the terminal archived state is
 /// frozen so a reviewer always approves exactly the submitted version and an
@@ -825,4 +895,73 @@ fn report_template_delete_guard(
   reportRefs : Int32,
 ) -> Unit raise {
   check(scheduleRefs == 0 && reportRefs == 0, 409, "REPORT_TEMPLATE_IN_USE")
+}
+
+///|
+/// Template content updates require the caller's `If-Match` revision header and
+/// must match the stored revision. Absent headers fail closed (428) instead of
+/// skipping the optimistic lock check.
+fn report_template_save_expected_rev(
+  etag : String,
+  existingRev : Int32,
+) -> Int32 raise {
+  check(etag != "", 428, "IF_MATCH_REQUIRED")
+  check(etag == "\"" + existingRev.to_string() + "\"", 412, "REVISION_CHANGED")
+  existingRev
+}
+
+///|
+/// Conditional content-write predicate: the update only applies while the row
+/// still carries the caller's observed revision and its content is not frozen
+/// by a concurrent submit/archive. A missed match fails closed instead of
+/// silently overwriting newer content or reviving a locked template.
+fn report_template_content_write_predicate() -> String {
+  "rev=($1::jsonb->>'expectedRev')::int and status not in ('PENDING_REVIEW','ARCHIVED')"
+}
+
+///|
+/// Conditional lifecycle-write predicate: a transition (submit/publish/
+/// enable/disable/archive) only applies while the stored status is still the
+/// one the transition was validated against. This keeps `ARCHIVED` terminal
+/// even when concurrent managers race a disable or publish against an archive.
+fn report_template_transition_predicate() -> String {
+  "id=($1::jsonb->>'id')::uuid and status=($1::jsonb->>'expectedStatus')"
+}
+
+///|
+/// A review decision only applies while the template is still PENDING_REVIEW,
+/// so a concurrent approve/reject cannot overwrite the other reviewer's
+/// decision or write a duplicate version entry.
+fn report_template_review_predicate() -> String {
+  "id=($1::jsonb->>'id')::uuid and status='PENDING_REVIEW'"
+}
+
+///|
+fn report_template_write_conflict_code(
+  latestStatus : String,
+  expectRev : Bool,
+) -> String {
+  if report_template_content_locked(latestStatus) {
+    "REPORT_TEMPLATE_STATE_CONFLICT"
+  } else if expectRev {
+    "REVISION_CHANGED"
+  } else {
+    "REPORT_TEMPLATE_STATE_CONFLICT"
+  }
+}
+///|
+/// Shared optimistic-concurrency guard for destructive report-center
+/// mutations. Missing headers fail closed with 428 and stale revisions with
+/// 412, matching the update endpoints.
+fn report_write_expected_rev(etag : String, existingRev : Int32) -> Int32 raise {
+  check(etag != "", 428, "IF_MATCH_REQUIRED")
+  check(etag == "\"" + existingRev.to_string() + "\"", 412, "REVISION_CHANGED")
+  existingRev
+}
+
+///|
+/// SQL predicate used by delete and grant-revision writes so the database row
+/// must still carry the caller's observed revision at write time.
+fn report_revision_guard_predicate() -> String {
+  "rev=($1::jsonb->>'expectedRev')::int"
 }

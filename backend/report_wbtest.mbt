@@ -1532,3 +1532,991 @@ test "report metrics unread notifications are scoped to the caller binding" {
   assert_true(predicate.contains("department=$1::jsonb->>'department'"))
   assert_true(predicate.contains("status='UNREAD'"))
 }
+
+///|
+test "report run cancel and job sync cannot overwrite terminal states" {
+  for state in ["QUEUED", "RUNNING", "DRAFT", "VALIDATING"] {
+    assert_true(report_run_cancelable_state(state))
+  }
+  for state in [
+    "COMPLETED", "PARTIAL", "CANCELLED", "FAILED", "PERMISSION_DENIED",
+    "EXPIRED", "NEEDS_INPUT",
+  ] {
+    assert_false(report_run_cancelable_state(state))
+  }
+  let cancelSql = report_run_cancel_sql()
+  assert_true(cancelSql.contains(report_run_cancelable_sql_predicate()))
+  assert_true(cancelSql.contains("returning to_jsonb(id)"))
+  let syncSql = report_run_job_sync_sql()
+  assert_true(syncSql.contains(report_run_active_sql_predicate()))
+  assert_true(syncSql.contains("returning to_jsonb(id)"))
+  assert_true(syncSql.contains("error_code=$1::jsonb->>'code'"))
+  assert_true(syncSql.contains("completed_at=coalesce(completed_at,now())"))
+  assert_false(syncSql.contains("state in ('QUEUED','RUNNING','DRAFT','VALIDATING')"))
+}
+
+///|
+test "report run job sync maps terminal job states" {
+  assert_eq(
+    report_run_job_sync_transition("INVALIDATED"),
+    Some(("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED")),
+  )
+  assert_eq(
+    report_run_job_sync_transition("EXPIRED"),
+    Some(("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED")),
+  )
+  assert_eq(
+    report_run_job_sync_transition("CANCELLED"),
+    Some(("CANCELLED", "REPORT_CANCELLED")),
+  )
+  assert_eq(
+    report_run_job_sync_transition("FAILED"),
+    Some(("FAILED", "REPORT_EXECUTION_FAILED")),
+  )
+  for state in ["QUEUED", "RUNNING", "COMPLETED", "SUCCEEDED", ""] {
+    assert_eq(report_run_job_sync_transition(state), None)
+  }
+  for (_, code) in [
+    ("PERMISSION_DENIED", "REPORT_PERMISSION_CHANGED"),
+    ("CANCELLED", "REPORT_CANCELLED"),
+    ("FAILED", "REPORT_EXECUTION_FAILED"),
+  ] {
+    assert_true(!report_error_message_for(code).is_empty())
+  }
+}
+
+///|
+test "legacy export download fails closed when source dataset is missing" {
+  let context : Json = {
+    "allowedFields": ["orderId"],
+    "metrics": [],
+    "dimensions": [],
+  }
+  assert_false(report_export_legacy_columns_within_context(@json.null, context))
+  let dataset : Json = {
+    "schema": [{ "key": "orderId" }],
+    "rows": [{ "orderId": "O1" }],
+  }
+  assert_true(report_export_legacy_columns_within_context(dataset, context))
+  let leaked : Json = {
+    "schema": [{ "key": "orderId" }, { "key": "customerPhone" }],
+    "rows": [{ "orderId": "O1" }],
+  }
+  assert_false(report_export_legacy_columns_within_context(leaked, context))
+  let leakedRows : Json = {
+    "schema": [{ "key": "orderId" }],
+    "rows": [{ "orderId": "O1", "customerPhone": "x" }],
+  }
+  assert_false(report_export_legacy_columns_within_context(leakedRows, context))
+  assert_false(report_export_legacy_columns_within_context(dataset, @json.null))
+}
+
+///|
+test "report template writes guard concurrent state and revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_save_expected_rev("", 4))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_save_expected_rev("\"3\"", 4))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_template_save_expected_rev("\"4\"", 4))
+    }),
+    "OK",
+  )
+  let contentPredicate = report_template_content_write_predicate()
+  assert_true(contentPredicate.contains("rev=($1::jsonb->>'expectedRev')::int"))
+  assert_true(
+    contentPredicate.contains("status not in ('PENDING_REVIEW','ARCHIVED')"),
+  )
+  let transitionPredicate = report_template_transition_predicate()
+  assert_true(transitionPredicate.contains("id=($1::jsonb->>'id')::uuid"))
+  assert_true(
+    transitionPredicate.contains("status=($1::jsonb->>'expectedStatus')"),
+  )
+  let reviewPredicate = report_template_review_predicate()
+  assert_true(reviewPredicate.contains("status='PENDING_REVIEW'"))
+  assert_eq(
+    report_template_write_conflict_code("PENDING_REVIEW", true),
+    "REPORT_TEMPLATE_STATE_CONFLICT",
+  )
+  assert_eq(
+    report_template_write_conflict_code("ARCHIVED", true),
+    "REPORT_TEMPLATE_STATE_CONFLICT",
+  )
+  assert_eq(
+    report_template_write_conflict_code("ACTIVE", true),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_template_write_conflict_code("ACTIVE", false),
+    "REPORT_TEMPLATE_STATE_CONFLICT",
+  )
+}
+
+///|
+test "report center deletes and grants require matching If-Match revision" {
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_write_expected_rev("", 3))
+    }),
+    "IF_MATCH_REQUIRED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_write_expected_rev("\"2\"", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_write_expected_rev("3", 3))
+    }),
+    "REVISION_CHANGED",
+  )
+  assert_eq(report_write_expected_rev("\"3\"", 3), 3)
+  let predicate = report_revision_guard_predicate()
+  assert_true(predicate.contains("rev=($1::jsonb->>'expectedRev')::int"))
+}
+
+///|
+fn report_test_comparison_context(granularity : String, aggregation : String) -> Json {
+  let dimensions : Array[Json] = if granularity == "YEAR" {
+    [
+      { "code": "order_year", "dimension": { "code": "order_year", "transform": "YEAR" } },
+      { "code": "customer", "dimension": { "code": "customer" } },
+    ]
+  } else {
+    [
+      { "code": "order_month", "dimension": { "code": "order_month", "transform": "MONTH" } },
+      { "code": "customer", "dimension": { "code": "customer" } },
+    ]
+  }
+  {
+    "dimensions": Json::array(dimensions),
+    "metrics": [{ "code": "order_count", "aggregation": aggregation }],
+  }
+}
+
+///|
+fn report_test_comparison_item(items : Array[Json], kind : String) -> Json {
+  for item in items {
+    if s(item, "type") == kind {
+      return item
+    }
+  }
+  @json.null
+}
+
+///|
+test "report comparisons require exact calendar base period and nearest prior year" {
+  let spec : Json = {
+    "comparisons": [
+      { "metric": "order_count", "type": "YOY" },
+      { "metric": "order_count", "type": "MOM" },
+    ],
+  }
+  let rows : Array[Json] = [
+    { "order_month": "2024-11", "customer": "C1", "order_count": 10 },
+    { "order_month": "2025-11", "customer": "C1", "order_count": 20 },
+    { "order_month": "2026-10", "customer": "C1", "order_count": 15 },
+    { "order_month": "2026-11", "customer": "C1", "order_count": 30 },
+  ]
+  let context = report_test_comparison_context("MONTH", "SUM")
+  let result = report_compute_comparisons(spec, context, rows)
+  assert_eq(result.length(), 2)
+  let yoy = report_test_comparison_item(result, "YOY")
+  assert_true(flag(yoy, "available"))
+  assert_eq(s(yoy, "currentPeriod"), "2026-11")
+  assert_eq(s(yoy, "basePeriod"), "2025-11")
+  assert_eq(report_json_double(get(yoy, "current")), 30.0)
+  assert_eq(report_json_double(get(yoy, "base")), 20.0)
+  assert_eq(report_json_double(get(yoy, "delta")), 10.0)
+  assert_eq(s(yoy, "deltaPercent"), "50.00%")
+  let mom = report_test_comparison_item(result, "MOM")
+  assert_true(flag(mom, "available"))
+  assert_eq(s(mom, "currentPeriod"), "2026-11")
+  assert_eq(s(mom, "basePeriod"), "2026-10")
+  assert_eq(report_json_double(get(mom, "current")), 30.0)
+  assert_eq(report_json_double(get(mom, "base")), 15.0)
+  assert_eq(s(mom, "deltaPercent"), "100.00%")
+  // January MOM wraps to December of the previous year.
+  let janSpec : Json = {
+    "comparisons": [{ "metric": "order_count", "type": "MOM" }],
+  }
+  let janRows : Array[Json] = [
+    { "order_month": "2025-12", "customer": "C1", "order_count": 8 },
+    { "order_month": "2026-01", "customer": "C1", "order_count": 12 },
+  ]
+  let jan = report_test_comparison_item(
+    report_compute_comparisons(janSpec, context, janRows),
+    "MOM",
+  )
+  assert_true(flag(jan, "available"))
+  assert_eq(s(jan, "currentPeriod"), "2026-01")
+  assert_eq(s(jan, "basePeriod"), "2025-12")
+  assert_eq(report_json_double(get(jan, "base")), 8.0)
+  // A missing calendar month is unavailable and never guessed from an older row.
+  let gapRows : Array[Json] = [
+    { "order_month": "2026-09", "customer": "C1", "order_count": 5 },
+    { "order_month": "2026-11", "customer": "C1", "order_count": 15 },
+  ]
+  let gap = report_test_comparison_item(
+    report_compute_comparisons(janSpec, context, gapRows),
+    "MOM",
+  )
+  assert_false(flag(gap, "available"))
+  assert_true(s(gap, "reason").contains("上一周期"))
+  // Malformed labels fail closed instead of throwing.
+  let badRows : Array[Json] = [
+    { "order_month": "unknown", "customer": "C1", "order_count": 5 },
+  ]
+  let badItem = report_test_comparison_item(
+    report_compute_comparisons(spec, context, badRows),
+    "YOY",
+  )
+  assert_false(flag(badItem, "available"))
+}
+
+///|
+test "report comparisons aggregate extra dimension groups and refuse unsafe averages" {
+  let spec : Json = {
+    "comparisons": [{ "metric": "order_count", "type": "YOY" }],
+  }
+  let rows : Array[Json] = [
+    { "order_month": "2025-11", "customer": "C1", "order_count": 4 },
+    { "order_month": "2025-11", "customer": "C2", "order_count": 7 },
+    { "order_month": "2026-11", "customer": "C1", "order_count": 12 },
+    { "order_month": "2026-11", "customer": "C2", "order_count": 18 },
+  ]
+  let summed = report_test_comparison_item(
+    report_compute_comparisons(spec, report_test_comparison_context("MONTH", "SUM"), rows),
+    "YOY",
+  )
+  assert_true(flag(summed, "available"))
+  assert_eq(report_json_double(get(summed, "current")), 30.0)
+  assert_eq(report_json_double(get(summed, "base")), 11.0)
+  assert_eq(report_json_double(get(summed, "delta")), 19.0)
+  let maxed = report_test_comparison_item(
+    report_compute_comparisons(spec, report_test_comparison_context("MONTH", "MAX"), rows),
+    "YOY",
+  )
+  assert_true(flag(maxed, "available"))
+  assert_eq(report_json_double(get(maxed, "current")), 18.0)
+  assert_eq(report_json_double(get(maxed, "base")), 7.0)
+  // AVG/DISTINCT_COUNT cannot be reconstructed from grouped averages, so the
+  // comparison must fail closed when more than one group exists per period.
+  for aggregation in ["AVG", "DISTINCT_COUNT"] {
+    let unsafeItem = report_test_comparison_item(
+      report_compute_comparisons(
+        spec,
+        report_test_comparison_context("MONTH", aggregation),
+        rows,
+      ),
+      "YOY",
+    )
+    assert_false(flag(unsafeItem, "available"))
+    assert_true(s(unsafeItem, "reason").contains("无法可靠计算"))
+  }
+}
+
+///|
+test "report comparisons on year dimensions only support year over year" {
+  let spec : Json = {
+    "comparisons": [
+      { "metric": "order_count", "type": "YOY" },
+      { "metric": "order_count", "type": "MOM" },
+    ],
+  }
+  let rows : Array[Json] = [
+    { "order_year": "2024", "customer": "C1", "order_count": 10 },
+    { "order_year": "2025", "customer": "C1", "order_count": 20 },
+    { "order_year": "2026", "customer": "C1", "order_count": 30 },
+  ]
+  let result = report_compute_comparisons(
+    spec,
+    report_test_comparison_context("YEAR", "SUM"),
+    rows,
+  )
+  let yoy = report_test_comparison_item(result, "YOY")
+  assert_true(flag(yoy, "available"))
+  assert_eq(s(yoy, "currentPeriod"), "2026")
+  assert_eq(s(yoy, "basePeriod"), "2025")
+  assert_eq(report_json_double(get(yoy, "base")), 20.0)
+  let mom = report_test_comparison_item(result, "MOM")
+  assert_false(flag(mom, "available"))
+  assert_true(s(mom, "reason").contains("月份维度"))
+}
+///|
+test "report schedule template binding preserves existing binding and rejects conflicts" {
+  // New schedules may be unbound or bind an explicit template, and a schedule
+  // created from a saved report inherits the saved report's binding.
+  assert_eq(report_schedule_template_binding("", "", ""), "")
+  assert_eq(report_schedule_template_binding("tpl-a", "", ""), "tpl-a")
+  assert_eq(report_schedule_template_binding("", "", "tpl-a"), "tpl-a")
+  assert_eq(report_schedule_template_binding("tpl-a", "", "tpl-a"), "tpl-a")
+  // Editing a bound schedule without templateId/reportId keeps the binding.
+  assert_eq(report_schedule_template_binding("", "tpl-a", ""), "tpl-a")
+  assert_eq(report_schedule_template_binding("tpl-a", "tpl-a", ""), "tpl-a")
+  // Omitting templateId while keeping the same saved report still inherits.
+  assert_eq(report_schedule_template_binding("", "tpl-a", "tpl-a"), "tpl-a")
+  // A bound schedule cannot be silently unbound or switched to another
+  // template, and a conflicting saved report binding fails closed too.
+  let conflicts = [
+    ("tpl-b", "tpl-a", ""),
+    ("tpl-b", "tpl-a", "tpl-a"),
+    ("", "tpl-a", "tpl-b"),
+    ("tpl-b", "", "tpl-a"),
+  ]
+  for (explicit, existing, savedReport) in conflicts {
+    assert_eq(
+      report_test_error_code(() =>
+        ignore(report_schedule_template_binding(explicit, existing, savedReport))
+      ),
+      "REPORT_TEMPLATE_MISMATCH",
+    )
+  }
+}
+///|
+test "report schedule keeps existing saved report reference for managers" {
+  // New schedules or new report links resolve the saved report under the
+  // caller's identity.
+  assert_eq(report_schedule_saved_report_owner("", "", "", "owner-a"), "owner-a")
+  assert_eq(
+    report_schedule_saved_report_owner("rep-1", "", "", "owner-a"),
+    "owner-a",
+  )
+  assert_eq(
+    report_schedule_saved_report_owner("rep-2", "rep-1", "sales", "manager"),
+    "manager",
+  )
+  // Keeping the schedule's frozen saved-report reference resolves it under
+  // the schedule owner so a department manager can edit or toggle another
+  // user's report-linked schedule without owning that saved report.
+  assert_eq(
+    report_schedule_saved_report_owner("rep-1", "rep-1", "sales", "manager"),
+    "sales",
+  )
+  assert_eq(
+    report_schedule_saved_report_owner("rep-1", "rep-1", "sales", "sales"),
+    "sales",
+  )
+}
+
+///|
+test "report run spec view restricts non-owner runs in every state" {
+  let spec : Json = {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "月度订单",
+    "description": "受限访问",
+    "dataScope": { "type": "CURRENT_USER" },
+    "agentBindings": [
+      { "agentId": "agent-executor", "capability": "order", "version": 1 },
+    ],
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["2026-01-01", "2026-12-31"],
+      },
+    ],
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+    "dimensions": ["customer", "order_month"],
+    "visualizations": [
+      {
+        "type": "TABLE",
+        "columns": ["orderId", "customer", "orderedAt", "order_count"],
+      },
+    ],
+  }
+  // The owner keeps the full resolved spec, regardless of run state.
+  assert_eq(report_run_spec_view(spec, true).stringify(), spec.stringify())
+  // Any non-owner viewer (restricted/auditor, including failed, queued or
+  // expired runs without a dataset) only gets safe metadata.
+  let restricted = report_run_spec_view(spec, false)
+  assert_eq(s(restricted, "schemaVersion"), "moonbridge.report/v1")
+  assert_eq(s(restricted, "name"), "月度订单")
+  assert_eq(get(restricted, "filters"), @json.null)
+  assert_eq(get(restricted, "dimensions"), @json.null)
+  assert_eq(get(restricted, "metrics"), @json.null)
+  assert_eq(get(restricted, "visualizations"), @json.null)
+  assert_eq(get(restricted, "agentBindings"), @json.null)
+  let rendered = restricted.stringify()
+  assert_false(rendered.contains("orderId"))
+  assert_false(rendered.contains("orderedAt"))
+  assert_eq(report_run_spec_view(@json.null, false).stringify(), "{}")
+}
+
+///|
+test "report saved report last run summary stays scoped to its owner" {
+  let predicate = report_my_last_run_predicate()
+  assert_true(predicate.contains("r.id=($1::jsonb->>'id')::uuid"))
+  assert_true(predicate.contains("r.requested_by=$1::jsonb->>'owner'"))
+  assert_true(predicate.contains("r.department=$1::jsonb->>'department'"))
+}
+
+///|
+test "report schedule edit keeps existing saved report reference when omitted" {
+  assert_eq(report_schedule_effective_report_id("", ""), "")
+  assert_eq(report_schedule_effective_report_id("rep-new", ""), "rep-new")
+  assert_eq(report_schedule_effective_report_id("", "rep-old"), "rep-old")
+  assert_eq(
+    report_schedule_effective_report_id("rep-new", "rep-old"),
+    "rep-new",
+  )
+  // An inherited saved report keeps contributing its template binding to edits.
+  let inherited = report_schedule_effective_report_id("", "rep-old")
+  assert_eq(inherited, "rep-old")
+  assert_eq(report_schedule_template_binding("", "tpl-a", "tpl-a"), "tpl-a")
+}
+///|
+test "report time variable contract includes current month end" {
+  assert_true(report_variables.contains("currentMonthEnd"))
+  let spec = join(report_test_valid_spec(), {
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["{{currentMonthStart}}", "{{currentMonthEnd}}"],
+      },
+    ],
+  })
+  report_validate_spec_shape(spec)
+  let actor : Json = { "subject": "sales", "department": "sales-east" }
+  let ctx : Json = {
+    "currentMonthStart": "2026-11-01T00:00:00+08:00",
+    "currentMonthEnd": "2026-12-01T00:00:00+08:00",
+  }
+  let rendered = report_resolve_variables(
+    "{{currentMonthStart}}/{{currentMonthEnd}}",
+    actor,
+    ctx,
+    [],
+  )
+  assert_eq(
+    rendered,
+    "2026-11-01T00:00:00+08:00/2026-12-01T00:00:00+08:00",
+  )
+}
+
+///|
+test "report schedule validates anomaly metric and duplicate recipients" {
+  let spec = report_test_valid_spec()
+  assert_true(report_anomaly_metric_in_spec(@json.null, spec))
+  assert_true(
+    report_anomaly_metric_in_spec(
+      ({ "metric": "order_count" } : Json),
+      spec,
+    ),
+  )
+  assert_false(
+    report_anomaly_metric_in_spec(
+      ({ "metric": "unknown_metric" } : Json),
+      spec,
+    ),
+  )
+  assert_true(report_schedule_recipients_unique(["sales", "admin"]))
+  assert_false(report_schedule_recipients_unique(["sales", "sales"]))
+  assert_true(report_schedule_recipients_unique([]))
+}
+
+///|
+test "report schedule rejects recipients without active bindings" {
+  assert_eq(report_schedule_missing_recipients([], []), [])
+  assert_eq(
+    report_schedule_missing_recipients(["sales", "admin"], ["admin", "sales"]),
+    [],
+  )
+  assert_eq(
+    report_schedule_missing_recipients(
+      ["sales", "ghost", "admin", "phantom"],
+      ["admin", "sales"],
+    ),
+    ["ghost", "phantom"],
+  )
+  assert_eq(report_schedule_missing_recipients(["ghost"], []), ["ghost"])
+}
+
+///|
+test "report interface fetch cache keys are isolated per agent" {
+  let shared = report_interface_cache_key(
+    "demo.sales.orders",
+    "order",
+    "agent-a",
+  )
+  let other = report_interface_cache_key(
+    "demo.sales.orders",
+    "order",
+    "agent-b",
+  )
+  assert_true(shared != other)
+  assert_true(shared.contains("demo.sales.orders"))
+  assert_true(shared.contains("order"))
+  assert_true(shared.contains("agent-a"))
+  assert_eq(
+    shared,
+    report_interface_cache_key("demo.sales.orders", "order", "agent-a"),
+  )
+}
+///|
+test "report assistant rechecks identity and authorization epoch after model planning" {
+  let before : Json = {
+    "id": "binding-1",
+    "epoch": 3,
+    "department": "sales-east",
+    "subject": "sales",
+  }
+  assert_true(report_assistant_identity_matches(before, before))
+  assert_false(
+    report_assistant_identity_matches(
+      before,
+      join(before, { "epoch": 4 }),
+    ),
+  )
+  assert_false(
+    report_assistant_identity_matches(
+      before,
+      join(before, { "id": "binding-2" }),
+    ),
+  )
+  assert_false(
+    report_assistant_identity_matches(
+      before,
+      join(before, { "department": "finance-only" }),
+    ),
+  )
+}
+///|
+fn report_test_compare_metric(items : Array[Json], code : String) -> Json {
+  for item in items {
+    if s(item, "code") == code {
+      return item
+    }
+  }
+  @json.null
+}
+
+///|
+test "report run compare marks missing or invalid metrics unavailable" {
+  let currentKpi : Json = {
+    "order_count": {
+      "label": "订单量", "unit": "笔", "currency": "", "value": 30,
+    },
+    "order_amount": {
+      "label": "订单金额", "unit": "元", "currency": "CNY", "value": 300,
+    },
+    "zero_metric": {
+      "label": "零值", "unit": "笔", "currency": "", "value": 0,
+    },
+    "bad_metric": {
+      "label": "畸形指标", "unit": "笔", "currency": "", "value": 5,
+    },
+  }
+  let baseKpi : Json = {
+    "order_count": {
+      "label": "订单量", "unit": "笔", "currency": "", "value": 20,
+    },
+    "zero_metric": {
+      "label": "零值", "unit": "笔", "currency": "", "value": 0,
+    },
+    "bad_metric": {
+      "label": "畸形指标", "unit": "笔", "currency": "", "value": "oops",
+    },
+    "removed_metric": {
+      "label": "旧指标", "unit": "元", "currency": "CNY", "value": 50,
+    },
+  }
+  let metrics = report_compare_metrics(currentKpi, baseKpi)
+  assert_eq(metrics.length(), 5)
+  let count = report_test_compare_metric(metrics, "order_count")
+  assert_true(flag(count, "available"))
+  assert_eq(s(count, "reason"), "")
+  assert_eq(report_json_double(get(count, "base")), 20.0)
+  assert_eq(report_json_double(get(count, "current")), 30.0)
+  assert_eq(report_json_double(get(count, "delta")), 10.0)
+  assert_eq(s(count, "deltaPercent"), "50.00%")
+  let zero = report_test_compare_metric(metrics, "zero_metric")
+  assert_true(flag(zero, "available"))
+  assert_eq(report_json_double(get(zero, "delta")), 0.0)
+  assert_eq(s(zero, "deltaPercent"), "")
+  let missingBase = report_test_compare_metric(metrics, "order_amount")
+  assert_false(flag(missingBase, "available"))
+  assert_eq(s(missingBase, "reason"), "BASE_METRIC_MISSING")
+  assert_true(get(missingBase, "base") == @json.null)
+  assert_eq(report_json_double(get(missingBase, "current")), 300.0)
+  assert_true(get(missingBase, "delta") == @json.null)
+  assert_eq(s(missingBase, "deltaPercent"), "")
+  let invalidBase = report_test_compare_metric(metrics, "bad_metric")
+  assert_false(flag(invalidBase, "available"))
+  assert_eq(s(invalidBase, "reason"), "BASE_METRIC_INVALID")
+  assert_true(get(invalidBase, "base") == @json.null)
+  assert_true(get(invalidBase, "delta") == @json.null)
+  let removed = report_test_compare_metric(metrics, "removed_metric")
+  assert_false(flag(removed, "available"))
+  assert_eq(s(removed, "reason"), "CURRENT_METRIC_MISSING")
+  assert_eq(report_json_double(get(removed, "base")), 50.0)
+  assert_true(get(removed, "current") == @json.null)
+  assert_true(get(removed, "delta") == @json.null)
+}
+
+///|
+test "report schedule partial update inherits omitted fields" {
+  let body : Json = {
+    "id": "schedule-1",
+    "name": "renamed",
+    "hour": 0,
+    "dayOfWeek": 0,
+    "enabled": false,
+    "recipients": [],
+    "anomaly": null,
+  }
+  assert_true(report_schedule_request_has(body, "hour"))
+  assert_true(report_schedule_request_has(body, "dayOfWeek"))
+  assert_true(report_schedule_request_has(body, "enabled"))
+  assert_true(report_schedule_request_has(body, "recipients"))
+  assert_true(report_schedule_request_has(body, "anomaly"))
+  assert_false(report_schedule_request_has(body, "kind"))
+  assert_false(report_schedule_request_has(body, "cadence"))
+  // Blank option text inherits the stored value on update and keeps creation defaults.
+  assert_eq(report_schedule_effective_text(false, "", "", "SCHEDULE"), "SCHEDULE")
+  assert_eq(report_schedule_effective_text(true, "", "ANOMALY", "SCHEDULE"), "ANOMALY")
+  assert_eq(
+    report_schedule_effective_text(true, "SCHEDULE", "ANOMALY", "SCHEDULE"),
+    "SCHEDULE",
+  )
+  // Presence beats falsy values: explicit 0 / false / [] / null override.
+  assert_eq(report_schedule_effective_int(true, false, 0, 23, 0), 23)
+  assert_eq(report_schedule_effective_int(true, true, 0, 23, 0), 0)
+  assert_eq(report_schedule_effective_int(false, false, 0, 23, 1), 1)
+  assert_eq(report_schedule_effective_int(false, true, 0, 23, 1), 0)
+  assert_false(report_schedule_effective_bool(true, false, true, false))
+  assert_true(report_schedule_effective_bool(true, true, true, false))
+  assert_true(report_schedule_effective_bool(false, false, true, false))
+  assert_eq(
+    report_schedule_effective_recipients(true, false, [], ["sales", "admin"]),
+    ["sales", "admin"],
+  )
+  assert_eq(
+    report_schedule_effective_recipients(true, true, [], ["sales", "admin"]),
+    [],
+  )
+  assert_eq(
+    report_schedule_effective_recipients(false, false, [], ["sales"]),
+    [],
+  )
+  let existingAnomaly : Json = {
+    "metric": "order_count",
+    "comparator": "BELOW",
+    "threshold": 5,
+    "severity": "warning",
+  }
+  assert_eq(
+    report_schedule_effective_anomaly(true, false, @json.null, existingAnomaly),
+    existingAnomaly,
+  )
+  assert_eq(
+    report_schedule_effective_anomaly(true, true, @json.null, existingAnomaly),
+    @json.null,
+  )
+  let existingSpec : Json = { "metrics": [] }
+  let existingRow : Json = { "spec": existingSpec }
+  assert_eq(
+    report_schedule_effective_spec(true, @json.null, existingRow),
+    existingSpec,
+  )
+  assert_eq(
+    report_schedule_effective_spec(false, @json.null, existingRow),
+    @json.null,
+  )
+  let explicitSpec : Json = { "metrics": ["order_count"] }
+  assert_eq(
+    report_schedule_effective_spec(true, explicitSpec, existingRow),
+    explicitSpec,
+  )
+}
+
+///|
+test "report schedule baseline resets only when execution rule changes" {
+  let spec : Json = {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "异常检查",
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+  }
+  let anomaly : Json = {
+    "metric": "order_count",
+    "comparator": "CHANGE_PCT_ABOVE",
+    "threshold": 10,
+    "severity": "warning",
+  }
+  let existing : Json = {
+    "kind": "ANOMALY",
+    "template_id": "tpl-a",
+    "spec": spec,
+    "anomaly": anomaly,
+  }
+  // Metadata-only edits keep the per-recipient baselines.
+  assert_false(
+    report_schedule_baseline_reset(existing, "ANOMALY", "tpl-a", spec, anomaly),
+  )
+  // Kind, template binding, execution spec or anomaly rule changes reset them.
+  assert_true(
+    report_schedule_baseline_reset(existing, "SCHEDULE", "tpl-a", spec, anomaly),
+  )
+  assert_true(
+    report_schedule_baseline_reset(existing, "ANOMALY", "tpl-b", spec, anomaly),
+  )
+  let changedSpec : Json = {
+    "schemaVersion": "moonbridge.report/v1",
+    "name": "异常检查",
+    "metrics": [{ "code": "order_amount", "aggregation": "SUM" }],
+  }
+  assert_true(
+    report_schedule_baseline_reset(existing, "ANOMALY", "tpl-a", changedSpec, anomaly),
+  )
+  assert_true(
+    report_schedule_baseline_reset(
+      existing,
+      "ANOMALY",
+      "tpl-a",
+      spec,
+      join(anomaly, { "threshold": 20 }),
+    ),
+  )
+  assert_true(
+    report_schedule_baseline_reset(
+      existing,
+      "ANOMALY",
+      "tpl-a",
+      spec,
+      join(anomaly, { "comparator": "CHANGE_PCT_BELOW" }),
+    ),
+  )
+  assert_true(
+    report_schedule_baseline_reset(
+      existing,
+      "ANOMALY",
+      "tpl-a",
+      spec,
+      join(anomaly, { "severity": "critical" }),
+    ),
+  )
+  // Stored `{}` and request `null` both mean no anomaly rule.
+  let plain : Json = {
+    "kind": "SCHEDULE",
+    "template_id": "",
+    "spec": spec,
+    "anomaly": {},
+  }
+  assert_false(report_schedule_baseline_reset(plain, "SCHEDULE", "", spec, @json.null))
+  assert_true(
+    report_schedule_baseline_reset(plain, "SCHEDULE", "", spec, anomaly),
+  )
+  // A legacy rule missing severity defaults to warning and stays comparable.
+  let legacy : Json = {
+    "kind": "ANOMALY",
+    "template_id": "tpl-a",
+    "spec": spec,
+    "anomaly": {
+      "metric": "order_count",
+      "comparator": "CHANGE_PCT_ABOVE",
+      "threshold": 10,
+    },
+  }
+  assert_false(
+    report_schedule_baseline_reset(legacy, "ANOMALY", "tpl-a", spec, anomaly),
+  )
+}
+///|
+test "report run read and export paths map terminal job sync states" {
+  assert_true(report_run_sync_required("QUEUED", "job-1"))
+  assert_true(report_run_sync_required("RUNNING", "job-1"))
+  assert_false(report_run_sync_required("QUEUED", ""))
+  assert_false(report_run_sync_required("RUNNING", ""))
+  for state in [
+    "COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "PERMISSION_DENIED",
+    "EXPIRED", "NEEDS_INPUT",
+  ] {
+    assert_false(report_run_sync_required(state, "job-1"))
+  }
+  assert_eq(report_run_not_ready_code("EXPIRED"), "REPORT_EXPIRED")
+  assert_eq(
+    report_run_not_ready_code("FAILED"),
+    "REPORT_EXECUTION_FAILED",
+  )
+  assert_eq(report_run_not_ready_code("CANCELLED"), "REPORT_CANCELLED")
+  assert_eq(
+    report_run_not_ready_code("PERMISSION_DENIED"),
+    "REPORT_PERMISSION_CHANGED",
+  )
+  for state in ["QUEUED", "RUNNING", "NEEDS_INPUT", "DRAFT", ""] {
+    assert_eq(report_run_not_ready_code(state), "REPORT_RUN_NOT_READY")
+  }
+  for code in [
+    "REPORT_EXPIRED", "REPORT_EXECUTION_FAILED", "REPORT_CANCELLED",
+    "REPORT_PERMISSION_CHANGED", "REPORT_RUN_NOT_READY",
+  ] {
+    assert_true(!report_error_message_for(code).is_empty())
+  }
+}
+///|
+test "report run list paths batch sync terminal job states" {
+  let sql = report_run_batch_sync_sql()
+  assert_true(sql.contains("r.state in ('QUEUED','RUNNING')"))
+  assert_true(
+    sql.contains("j.state in ('INVALIDATED','EXPIRED','CANCELLED','FAILED')"),
+  )
+  assert_true(sql.contains("r.job_id=j.id"))
+  assert_true(sql.contains("when 'INVALIDATED' then 'PERMISSION_DENIED'"))
+  assert_true(sql.contains("when 'EXPIRED' then 'PERMISSION_DENIED'"))
+  assert_true(sql.contains("when 'CANCELLED' then 'CANCELLED'"))
+  assert_true(sql.contains("when 'FAILED' then 'FAILED'"))
+  assert_true(sql.contains("'REPORT_PERMISSION_CHANGED'"))
+  assert_true(sql.contains("'REPORT_CANCELLED'"))
+  assert_true(sql.contains("'REPORT_EXECUTION_FAILED'"))
+  assert_true(sql.contains("completed_at=coalesce(r.completed_at,now())"))
+  let messages = report_run_batch_sync_messages()
+  assert_eq(
+    s(messages, "syncPermissionDeniedMessage"),
+    report_error_message_for("REPORT_PERMISSION_CHANGED"),
+  )
+  assert_eq(
+    s(messages, "syncCancelledMessage"),
+    report_error_message_for("REPORT_CANCELLED"),
+  )
+  assert_eq(
+    s(messages, "syncFailedMessage"),
+    report_error_message_for("REPORT_EXECUTION_FAILED"),
+  )
+  assert_true(!s(messages, "syncFailedMessage").is_empty())
+}
+
+///|
+test "report terminal failure runs keep trigger and schedule linkage" {
+  let scheduled = report_terminal_run_links(
+    "SCHEDULE",
+    "11111111-1111-1111-1111-111111111111",
+    "",
+  )
+  assert_eq(s(scheduled, "trigger"), "SCHEDULE")
+  assert_eq(
+    s(scheduled, "scheduleId"),
+    "11111111-1111-1111-1111-111111111111",
+  )
+  assert_eq(s(scheduled, "reportId"), "")
+  assert_eq(s(report_terminal_run_links("TEMPLATE", "", ""), "trigger"), "TEMPLATE")
+  assert_eq(s(report_terminal_run_links("ASSISTANT", "", ""), "trigger"), "ASSISTANT")
+  assert_eq(s(report_terminal_run_links("PREVIEW", "", ""), "trigger"), "PREVIEW")
+  assert_eq(s(report_terminal_run_links("", "", ""), "trigger"), "USER")
+  let linked = report_terminal_run_links(
+    "USER",
+    "",
+    "22222222-2222-2222-2222-222222222222",
+  )
+  assert_eq(s(linked, "reportId"), "22222222-2222-2222-2222-222222222222")
+}
+///|
+test "report schedule failure notifications map task kind and reason" {
+  assert_eq(report_schedule_failure_kind("ANOMALY"), "ANOMALY")
+  assert_eq(report_schedule_failure_kind("SCHEDULE"), "SCHEDULE")
+  assert_eq(report_schedule_failure_kind(""), "SCHEDULE")
+  assert_eq(report_schedule_failure_code(""), "REPORT_EXECUTION_FAILED")
+  assert_eq(
+    report_schedule_failure_code("REPORT_TEMPLATE_FORBIDDEN"),
+    "REPORT_TEMPLATE_FORBIDDEN",
+  )
+  assert_eq(report_schedule_failure_title("ANOMALY"), "异常检查未完成")
+  assert_eq(report_schedule_failure_title("SCHEDULE"), "定时报表未完成")
+  let content = report_schedule_failure_content(
+    "销售月度异常检查",
+    "ANOMALY",
+    "REPORT_SCHEDULE_DENIED",
+  )
+  assert_true(content.contains("销售月度异常检查"))
+  assert_true(content.contains("异常检查"))
+  assert_true(
+    content.contains(report_error_message_for("REPORT_SCHEDULE_DENIED")),
+  )
+  let fallback = report_schedule_failure_content("销售定时月报", "SCHEDULE", "")
+  assert_true(fallback.contains("定时报表"))
+  assert_true(
+    fallback.contains(report_error_message_for("REPORT_EXECUTION_FAILED")),
+  )
+  let payload = report_schedule_failure_payload("sched-1", "run-1", "")
+  assert_eq(s(payload, "scheduleId"), "sched-1")
+  assert_eq(s(payload, "runId"), "run-1")
+  assert_eq(s(payload, "status"), "FAILED")
+  assert_eq(s(payload, "errorCode"), "REPORT_EXECUTION_FAILED")
+  assert_true(!s(payload, "errorMessage").is_empty())
+}
+
+///|
+test "report planner ranking uses explicit dimension and keeps axes declared" {
+  let month : Json = {
+    "code": "order_month",
+    "label": "月份",
+    "transform": "MONTH",
+  }
+  let owner : Json = { "code": "owner", "label": "业务员", "transform": "" }
+  let supplier : Json = { "code": "supplier", "label": "供应商", "transform": "" }
+  let ranked = report_planner_rank_dimension(
+    [month, supplier],
+    ["order_month"],
+    "customer",
+    "owner",
+    "supplier",
+  )
+  assert_eq(ranked, "supplier")
+  let dimensions = ["order_month"]
+  report_planner_include_dimension(dimensions, ranked)
+  assert_eq(dimensions, ["order_month", "supplier"])
+  let ownerRanked = report_planner_rank_dimension(
+    [month, owner],
+    ["order_month"],
+    "customer",
+    "owner",
+    "supplier",
+  )
+  assert_eq(ownerRanked, "owner")
+  // Explicit non-month dimension wins over the implicit customer fallback.
+  assert_eq(
+    report_planner_rank_dimension(
+      [owner],
+      ["owner"],
+      "customer",
+      "owner",
+      "supplier",
+    ),
+    "owner",
+  )
+  // Trend-only requests fall back to the Agent's customer dimension and add it
+  // to the declared dimensions so the BAR axis is valid.
+  let trendOnlyDimensions = ["order_month"]
+  let fallback = report_planner_rank_dimension(
+    [month],
+    trendOnlyDimensions,
+    "customer",
+    "owner",
+    "supplier",
+  )
+  assert_eq(fallback, "customer")
+  report_planner_include_dimension(trendOnlyDimensions, fallback)
+  assert_eq(trendOnlyDimensions, ["order_month", "customer"])
+  // Without any candidate dimension no axis is emitted and inclusion is a no-op.
+  let emptyDimensions : Array[String] = []
+  let none = report_planner_rank_dimension([], emptyDimensions, "", "", "")
+  assert_eq(none, "")
+  report_planner_include_dimension(emptyDimensions, none)
+  assert_eq(emptyDimensions, [])
+  // A month-only Agent still gets a valid axis from the resolved dimensions.
+  assert_eq(
+    report_planner_rank_dimension([month], ["order_month"], "", "", ""),
+    "order_month",
+  )
+}

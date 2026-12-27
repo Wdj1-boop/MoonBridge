@@ -278,7 +278,7 @@ export function ReportHistory({
             <tbody>
               {(notifications || []).map(notification => <tr key={notification.id}>
                 <td><strong>{notification.title}</strong><small className="report-cell-sub">{notification.content}</small></td>
-                <td>{notification.kind === "ANOMALY" ? "异常提醒" : "定时报表"}</td>
+                <td>{notification.kind === "ANOMALY" ? "异常提醒" : "定时报表"}{notification.payload?.errorCode ? " · 未完成" : ""}</td>
                 <td>{notification.createdAt || "—"}</td>
                 <td><span className={"badge " + (notification.status === "UNREAD" ? "amber" : "grey")}>{notification.status === "UNREAD" ? "未读" : "已读"}</span></td>
                 <td><div className="report-row-actions">
@@ -287,7 +287,7 @@ export function ReportHistory({
                   {onToggleNotificationSubscription && <button type="button" onClick={() => onToggleNotificationSubscription(notification)}>{notification.subscribed === false ? <Bell /> : <BellOff />}{notification.subscribed === false ? "恢复订阅" : "取消订阅"}</button>}
                 </div></td>
               </tr>)}
-              {!(notifications || []).length && <tr><td colSpan={5} className="report-table-empty">暂无报表通知。定时报表或异常任务完成后，通知会显示在这里。</td></tr>}
+              {!(notifications || []).length && <tr><td colSpan={5} className="report-table-empty">暂无报表通知。定时报表或异常任务完成或执行未完成时，通知会显示在这里。</td></tr>}
             </tbody>
           </table>
         </div>

@@ -141,6 +141,12 @@ assert.equal(Number(novRun.result.kpi.posted_gross_profit.value), 650);
 assertOwnerRows(novRun, "sales");
 results.preview = { runId: novRun.runId, orderCount: 2, grossProfit: 650 };
 
+// 3.1 Cancelling a completed run must not overwrite its terminal state.
+await expectError(sales.token, sales.department, "POST", "reports/runs/" + novRun.runId + "/cancel", {}, 409, "REPORT_RUN_STATE_CONFLICT");
+const afterCancel = (await expectOk(sales.token, sales.department, "GET", "reports/runs/" + novRun.runId)).data;
+assert.equal(afterCancel.state, "COMPLETED", "terminal report runs must not be overwritten by a late cancel");
+assert.ok((afterCancel.dataset.rows || []).length >= 1);
+
 // 4. Sales cannot widen data scope to the department.
 const widened = JSON.parse(JSON.stringify(novSpec));
 widened.dataScope = { type: "CURRENT_DEPARTMENT" };
@@ -291,9 +297,14 @@ assertOwnerRows(templateRun, "sales");
 
 // Disabled templates must not be usable through explicit grants or administrator
 // status, and an inactive template must fail closed on every generation path.
-await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", {
+const adminGrantBody = {
   templateId: personal.id, subjectType: "USER", subjectId: "admin", department: sales.department, actions: ["VIEW", "USE"],
-});
+};
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, 412, "REVISION_CHANGED", { "If-Match": `"${edited.rev + 1}"` });
+const grantSaved = (await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, { "If-Match": `"${edited.rev}"` })).data;
+assert.equal(grantSaved.rev, edited.rev + 1, "grant save must advance the template revision");
+assert.ok((grantSaved.grants || []).some(grant => grant.subjectId === "admin"), "saved grant must be listed");
 await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
   id: personal.id, templateId: personal.id, action: "disable", note: "临时停用验证",
 });
@@ -310,6 +321,16 @@ await expectError(admin.token, admin.department, "POST", "reports/save", {
 await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
   id: personal.id, templateId: personal.id, action: "enable", note: "恢复启用",
 });
+// Deleting a grant uses the same template revision guard and bumps rev.
+const enabledTemplate = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}`)).data;
+const adminGrant = (enabledTemplate.grants || []).find(grant => grant.subjectId === "admin");
+assert.ok(adminGrant, "template owner must see saved grants");
+const grantDeleteBody = { templateId: personal.id, grantId: adminGrant.id };
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/delete", grantDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "report-templates/grants/delete", grantDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${enabledTemplate.rev + 1}"` });
+const grantDeleted = (await expectOk(sales.token, sales.department, "POST", "report-templates/grants/delete", grantDeleteBody, { "If-Match": `"${enabledTemplate.rev}"` })).data;
+assert.equal(grantDeleted.rev, enabledTemplate.rev + 1, "grant delete must advance the template revision");
+assert.equal((grantDeleted.grants || []).some(grant => grant.id === adminGrant.id), false, "deleted grant must not remain");
 
 // Submit personal template for department publication, then review.
 const submitted = (await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
@@ -453,6 +474,14 @@ const unavailableRun = await waitRun(sales, unavailable.data.runId);
 assert.equal(unavailableRun.state, "PERMISSION_DENIED");
 assert.ok(unavailableRun.errorMessage.includes("Agent") || unavailableRun.errorMessage.includes("报表"));
 results.history = { runs: runList.total, exports: exportList.total, unavailableState: unavailableRun.state };
+// Non-owner audit views of runs without a dataset (failed/denied/queued) must
+// also withhold historical field keys from spec/resolvedSpec, while the owner
+// still receives the full spec.
+assert.ok(Array.isArray(unavailableRun.resolvedSpec?.filters), "owner run detail keeps full resolvedSpec");
+const adminUnavailable = (await expectOk(admin.token, admin.department, "GET", `reports/runs/${unavailable.data.runId}`)).data;
+assert.equal(adminUnavailable.resolvedSpec?.filters, undefined, "non-owner run detail hides filter fields even without dataset");
+assert.equal(adminUnavailable.resolvedSpec?.dimensions, undefined, "non-owner run detail hides dimension fields even without dataset");
+assert.equal(adminUnavailable.resolvedSpec?.visualizations, undefined, "non-owner run detail hides visualization columns even without dataset");
 
 // 11. Admin scheduled / anomaly task API lifecycle, batching and notifications.
 // A personal template owned by admin is not usable by another department member.
@@ -486,6 +515,22 @@ const inheritedSchedule = (await expectOk(admin.token, admin.department, "POST",
 assert.equal(inheritedSchedule.templateId, systemTemplate.id);
 assert.equal(inheritedSchedule.templateVersion, systemTemplate.version);
 assert.equal(inheritedSchedule.templateName, systemTemplate.name);
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "未知异常指标任务", kind: "ANOMALY", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+  anomaly: { metric: "missing_metric", comparator: "BELOW", threshold: 5, severity: "warning" },
+}, 422, "REPORT_SPEC_INVALID");
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "重复接收人任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["sales", "sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+}, 422, "REPORT_SPEC_INVALID");
+// Explicitly supplied recipients must resolve to active console bindings in
+// the schedule department; unknown names fail at save time instead of being
+// silently skipped on every trigger.
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "不存在的接收人任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["missing-recipient"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+}, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID");
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",
@@ -521,7 +566,7 @@ const scheduleUpdateBody = {
   name: "继承保存报表模板绑定的定时任务（已更新）",
   kind: "SCHEDULE",
   templateId: "",
-  reportId: adminSaved.id,
+  reportId: "",
   spec: novSpec,
   recipients: ["admin"],
   cadence: "DAILY",
@@ -534,9 +579,56 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
 await expectError(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, 412, "REVISION_CHANGED", { "If-Match": `"${inheritedSchedule.rev + 1}"` });
 const updatedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", scheduleUpdateBody, { "If-Match": `"${inheritedSchedule.rev}"` })).data;
 assert.equal(updatedSchedule.rev, inheritedSchedule.rev + 1);
+assert.equal(updatedSchedule.templateId, systemTemplate.id);
+assert.equal(updatedSchedule.templateVersion, systemTemplate.version);
+assert.equal(updatedSchedule.templateName, systemTemplate.name);
+assert.equal(updatedSchedule.reportId, adminSaved.id, "editing a schedule without reportId keeps its saved report reference");
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  ...scheduleUpdateBody,
+  templateId: adminPersonal.id,
+  reportId: "",
+}, 422, "REPORT_TEMPLATE_MISMATCH", { "If-Match": `"${updatedSchedule.rev}"` });
+await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+  ...scheduleUpdateBody,
+  recipients: ["missing-recipient"],
+}, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID", { "If-Match": `"${updatedSchedule.rev}"` });
+// Partial schedule updates preserve omitted options instead of resetting
+// creation defaults: explicit false disables, then an omitted field keeps it.
+const disabledSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: updatedSchedule.id,
+  scheduleId: updatedSchedule.id,
+  name: "继承保存报表模板绑定的定时任务（停用）",
+  enabled: false,
+}, { "If-Match": `"${updatedSchedule.rev}"` })).data;
+assert.equal(disabledSchedule.enabled, false);
+assert.equal(disabledSchedule.kind, "SCHEDULE");
+assert.deepEqual(disabledSchedule.recipients, ["admin"]);
+assert.equal(disabledSchedule.cadence, "DAILY");
+assert.equal(disabledSchedule.hour, 8);
+assert.equal(disabledSchedule.dayOfWeek, 1);
+assert.equal(disabledSchedule.dayOfMonth, 1);
+assert.equal(disabledSchedule.templateId, systemTemplate.id);
+assert.equal(disabledSchedule.reportId, adminSaved.id);
+assert.equal(disabledSchedule.rev, updatedSchedule.rev + 1);
+const inheritedDisabled = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: disabledSchedule.id,
+  scheduleId: disabledSchedule.id,
+  name: "继承保存报表模板绑定的定时任务（局部更新）",
+}, { "If-Match": `"${disabledSchedule.rev}"` })).data;
+assert.equal(inheritedDisabled.enabled, false, "partial update must not re-enable a disabled schedule");
+assert.equal(inheritedDisabled.kind, "SCHEDULE");
+assert.deepEqual(inheritedDisabled.recipients, ["admin"]);
+assert.equal(inheritedDisabled.cadence, "DAILY");
+assert.equal(inheritedDisabled.hour, 8);
+assert.equal(inheritedDisabled.dayOfWeek, 1);
+assert.equal(inheritedDisabled.dayOfMonth, 1);
+assert.equal(inheritedDisabled.templateId, systemTemplate.id);
+assert.equal(inheritedDisabled.reportId, adminSaved.id);
+assert.equal(inheritedDisabled.rev, disabledSchedule.rev + 1);
 const schedules = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data;
 assert.ok(schedules.items.some(item => item.id === schedule.id));
 assert.ok(schedules.items.some(item => item.id === secondSchedule.id));
+let scheduleDeleteRev = schedule.rev;
 if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !== "1") {
   const { default: pg } = await import("pg");
   const db = new pg.Client({
@@ -621,21 +713,41 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     const adminScheduleView = (await expectOk(admin.token, admin.department, "GET", "report-schedules?page=1&pageSize=20")).data.items.find(item => item.id === schedule.id);
     const adminState = states.find(row => row.recipient === "admin");
     assert.equal(adminScheduleView.lastState, adminState.last_state, "schedule view must expose only the viewer's own anomaly baseline");
+    // Metadata-only updates keep per-recipient baselines; changing the anomaly
+    // rule resets them so the next run observes again.
+    const renamedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+      id: schedule.id, scheduleId: schedule.id, name: "销售月度异常检查（改名）", enabled: true,
+    }, { "If-Match": `"${adminScheduleView.rev}"` })).data;
+    assert.equal(renamedSchedule.rev, adminScheduleView.rev + 1);
+    const keptStates = (await db.query("select count(*)::int as count from bridge.report_schedule_states where schedule_id=$1", [schedule.id])).rows[0].count;
+    assert.equal(keptStates, 2, "metadata-only schedule edits must keep anomaly baselines");
+    const ruleChangedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+      id: schedule.id, scheduleId: schedule.id, name: "销售月度异常检查（改名）",
+      anomaly: { metric: "order_count", comparator: "ABOVE", threshold: 999, severity: "info" },
+    }, { "If-Match": `"${renamedSchedule.rev}"` })).data;
+    assert.equal(ruleChangedSchedule.rev, renamedSchedule.rev + 1);
+    const clearedStates = (await db.query("select count(*)::int as count from bridge.report_schedule_states where schedule_id=$1", [schedule.id])).rows[0].count;
+    assert.equal(clearedStates, 0, "changing the anomaly rule must clear old recipient baselines");
+    scheduleDeleteRev = ruleChangedSchedule.rev;
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: true });
     results.scheduleRun = { runId: scheduledRun.runId, secondRunId: secondScheduledRun.runId, requestedBy: scheduledRun.requestedBy, anomalySeverity: anomaly.severity, notificationId: anomalyNotification.id, adminFollowupRunId: adminFollowup.id };
   } finally {
     await db.end();
   }
 }
-await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: schedule.id, scheduleId: schedule.id });
-await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id });
+const scheduleDeleteBody = { id: schedule.id, scheduleId: schedule.id };
+await expectError(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${scheduleDeleteRev + 1}"` });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", scheduleDeleteBody, { "If-Match": `"${scheduleDeleteRev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: secondSchedule.id, scheduleId: secondSchedule.id }, { "If-Match": `"${secondSchedule.rev}"` });
 // A template referenced by a schedule or saved report cannot be deleted,
 // because nulling its binding would bypass the template ACTIVE/USE gate.
-await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
-  id: adminPersonal.id, templateId: adminPersonal.id,
-}, 409, "REPORT_TEMPLATE_IN_USE");
-await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: restrictedSchedule.id, scheduleId: restrictedSchedule.id });
-await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: adminPersonal.id, templateId: adminPersonal.id });
+const adminPersonalDeleteBody = { id: adminPersonal.id, templateId: adminPersonal.id };
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${adminPersonal.rev + 1}"` });
+await expectError(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, 409, "REPORT_TEMPLATE_IN_USE", { "If-Match": `"${adminPersonal.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-schedules/delete", { id: restrictedSchedule.id, scheduleId: restrictedSchedule.id }, { "If-Match": `"${restrictedSchedule.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", adminPersonalDeleteBody, { "If-Match": `"${adminPersonal.rev}"` });
 const refTemplate = (await expectOk(admin.token, admin.department, "POST", "report-templates/save", {
   id: "", templateId: "", name: "引用保护回归模板", description: "保存报表引用时不得删除",
   ownerType: "PERSONAL", spec: novSpec, changeNote: "引用保护回归",
@@ -646,9 +758,9 @@ const refSaved = (await expectOk(admin.token, admin.department, "POST", "reports
 })).data;
 await expectError(admin.token, admin.department, "POST", "report-templates/delete", {
   id: refTemplate.id, templateId: refTemplate.id,
-}, 409, "REPORT_TEMPLATE_IN_USE");
-await expectOk(admin.token, admin.department, "POST", "reports/delete", { id: refSaved.id, reportId: refSaved.id });
-await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: refTemplate.id, templateId: refTemplate.id });
+}, 409, "REPORT_TEMPLATE_IN_USE", { "If-Match": `"${refTemplate.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "reports/delete", { id: refSaved.id, reportId: refSaved.id }, { "If-Match": `"${refSaved.rev}"` });
+await expectOk(admin.token, admin.department, "POST", "report-templates/delete", { id: refTemplate.id, templateId: refTemplate.id }, { "If-Match": `"${refTemplate.rev}"` });
 results.schedules = { created: schedule.id, second: secondSchedule.id };
 
 // 12. Database pagination beyond 500 rows and physical retention cleanup.
@@ -662,6 +774,128 @@ if (fs.existsSync(localDbPassword)) {
     assert.equal(pageTwo.items.length, 50);
     assert.ok(pageTwo.total >= 505);
     await db.query("delete from bridge.report_runs where id=any($1::uuid[])", [inserted.rows.map(row => row.id)]);
+    // Reading a queued run whose job row is already terminal must synchronize
+    // the run and return the persisted error code, message and completion time
+    // rather than the pre-sync queued snapshot.
+    const insertQueuedFailedRun = async () => {
+      const job = await db.query(
+        "insert into bridge.resources(kind,binding,department,owner_name,capability,scope,version,epoch,target,state,data) " +
+        "select 'jobs', id, 'sales-east', 'sales', 'report.generate', '', 1, 0, 'report-sync-fixture-' || gen_random_uuid(), 'FAILED', '{}'::jsonb " +
+        "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
+        [],
+      );
+      const jobId = job.rows[0]?.id;
+      assert.ok(jobId, "sales console binding must exist for report sync fixture");
+      const run = await db.query(
+        "insert into bridge.report_runs(requested_by,binding,department,resolved_spec,state,job_id) " +
+        "select 'sales', id, 'sales-east', '{}'::jsonb, 'QUEUED', $1 " +
+        "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
+        [jobId],
+      );
+      const runId = run.rows[0]?.id;
+      assert.ok(runId, "report run sync fixture must be inserted");
+      return { jobId, runId };
+    };
+    const cleanupQueuedFailedRun = async ({ jobId, runId }) => {
+      await db.query("delete from bridge.report_runs where id=$1", [runId]);
+      await db.query("delete from bridge.resources where id=$1", [jobId]);
+    };
+    const detailSync = await insertQueuedFailedRun();
+    try {
+      const syncedView = (await expectOk(sales.token, sales.department, "GET", "reports/runs/" + detailSync.runId)).data;
+      assert.equal(syncedView.state, "FAILED", JSON.stringify(syncedView));
+      assert.equal(syncedView.status, "FAILED");
+      assert.equal(syncedView.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.ok((syncedView.errorMessage || "").includes("报表"), JSON.stringify(syncedView));
+      assert.ok(syncedView.completedAt, "synced run response must include completedAt");
+      assert.equal(syncedView.evidence?.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.equal(syncedView.evidence?.errorMessage, syncedView.errorMessage);
+      assert.equal(syncedView.evidence?.generatedAt, syncedView.completedAt);
+      const storedRun = await db.query("select state,error_code,error_message,completed_at from bridge.report_runs where id=$1", [detailSync.runId]);
+      assert.equal(storedRun.rows[0]?.state, "FAILED");
+      assert.equal(storedRun.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+      assert.ok(storedRun.rows[0]?.completed_at, "job sync must persist completed_at");
+    } finally {
+      await cleanupQueuedFailedRun(detailSync);
+    }
+    // Run lists and saved-report lastRun summaries must apply the same
+    // terminal job sync instead of returning a stale queued snapshot until a
+    // detail or export read happens.
+    const listSync = await insertQueuedFailedRun();
+    try {
+      const listed = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50&q=" + listSync.runId)).data;
+      const listedItem = listed.items.find(item => item.runId === listSync.runId);
+      assert.ok(listedItem, "queued fixture run must be listed");
+      assert.equal(listedItem.state, "FAILED", JSON.stringify(listedItem));
+      assert.equal(listedItem.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.ok(listedItem.completedAt, "list sync must expose completedAt");
+      const listedStored = await db.query("select state,error_code,completed_at from bridge.report_runs where id=$1", [listSync.runId]);
+      assert.equal(listedStored.rows[0]?.state, "FAILED");
+      assert.equal(listedStored.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+      assert.ok(listedStored.rows[0]?.completed_at, "list sync must persist completed_at");
+    } finally {
+      await cleanupQueuedFailedRun(listSync);
+    }
+    const originalSalesLastRun = (await db.query("select last_run_id from bridge.reports where id=$1", [resaved.id])).rows[0]?.last_run_id ?? null;
+    const lastRunSync = await insertQueuedFailedRun();
+    await db.query("update bridge.reports set last_run_id=$1 where id=$2", [lastRunSync.runId, resaved.id]);
+    try {
+      const myReports = (await expectOk(sales.token, sales.department, "GET", "reports?page=1&pageSize=50")).data;
+      const mySaved = myReports.items.find(item => item.id === resaved.id);
+      assert.ok(mySaved, "sales saved report must be listed");
+      assert.equal(mySaved.lastRun?.state, "FAILED", JSON.stringify(mySaved.lastRun));
+      assert.equal(mySaved.lastRun?.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.ok(mySaved.lastRun?.completedAt, "lastRun sync must expose completedAt");
+      const lastRunStored = await db.query("select state,error_code,completed_at from bridge.report_runs where id=$1", [lastRunSync.runId]);
+      assert.equal(lastRunStored.rows[0]?.state, "FAILED");
+      assert.equal(lastRunStored.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+      assert.ok(lastRunStored.rows[0]?.completed_at, "lastRun sync must persist completed_at");
+    } finally {
+      await db.query("update bridge.reports set last_run_id=$1 where id=$2", [originalSalesLastRun, resaved.id]);
+      await cleanupQueuedFailedRun(lastRunSync);
+    }
+    // Dataset pagination, drilldown, comparison and export creation must apply
+    // the same terminal job sync and surface the persisted cause instead of a
+    // misleading "still generating" response.
+    const assertTerminalSyncError = async (fixture, request) => {
+      try {
+        await request(fixture.runId);
+        const stored = await db.query("select state,error_code,completed_at from bridge.report_runs where id=$1", [fixture.runId]);
+        assert.equal(stored.rows[0]?.state, "FAILED");
+        assert.equal(stored.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+        assert.ok(stored.rows[0]?.completed_at, "read/export sync must persist completed_at");
+      } finally {
+        await cleanupQueuedFailedRun(fixture);
+      }
+    };
+    const datasetSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(datasetSync, id =>
+      expectError(sales.token, sales.department, "GET", `reports/runs/${id}/dataset?page=1&pageSize=10`, undefined, 409, "REPORT_EXECUTION_FAILED"),
+    );
+    const drilldownSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(drilldownSync, id =>
+      expectError(sales.token, sales.department, "POST", `reports/runs/${id}/drilldown`, {
+        dimension: "customer", value: "C-102", metric: "", page: 1, pageSize: 100, filters: {},
+      }, 409, "REPORT_EXECUTION_FAILED"),
+    );
+    const compareSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(compareSync, id =>
+      expectError(sales.token, sales.department, "GET", `reports/runs/${id}/compare?baseRunId=${novRun.runId}`, undefined, 409, "REPORT_EXECUTION_FAILED"),
+    );
+    const exportSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(exportSync, id =>
+      expectError(sales.token, sales.department, "POST", `reports/runs/${id}/export`, { fileType: "CSV", note: "" }, 409, "REPORT_EXECUTION_FAILED"),
+    );
+    const originalLastRun = (await db.query("select last_run_id from bridge.reports where id=$1", [adminSaved.id])).rows[0]?.last_run_id ?? null;
+    await db.query("update bridge.reports set last_run_id=$1 where id=$2", [run.runId, adminSaved.id]);
+    try {
+      const mine = (await expectOk(admin.token, admin.department, "GET", "reports?page=1&pageSize=50")).data;
+      const savedRow = mine.items.find(item => item.id === adminSaved.id);
+      assert.ok(savedRow, "admin saved report must remain listed");
+      assert.equal(savedRow.lastRun, null, "lastRun must not expose a run belonging to another identity");
+    } finally {
+      await db.query("update bridge.reports set last_run_id=$1 where id=$2", [originalLastRun, adminSaved.id]);
+    }
     await db.query("update bridge.report_datasets set expires_at=now()-interval '1 hour' where run_id=$1", [novRun.runId]);
     await db.query("update bridge.report_exports set expires_at=now()-interval '1 hour' where id=$1", [exported.id]);
     let cleaned = false;
@@ -675,8 +909,11 @@ if (fs.existsSync(localDbPassword)) {
   } finally { await db.end(); }
 }
 
-// 13. Delete saved report.
-const deleted = (await expectOk(sales.token, sales.department, "POST", "reports/delete", { id: saved.id, reportId: saved.id })).data;
+// 13. Delete saved report with the current If-Match revision.
+const savedDeleteBody = { id: saved.id, reportId: saved.id };
+await expectError(sales.token, sales.department, "POST", "reports/delete", savedDeleteBody, 428, "IF_MATCH_REQUIRED");
+await expectError(sales.token, sales.department, "POST", "reports/delete", savedDeleteBody, 412, "REVISION_CHANGED", { "If-Match": `"${resaved.rev + 1}"` });
+const deleted = (await expectOk(sales.token, sales.department, "POST", "reports/delete", savedDeleteBody, { "If-Match": `"${resaved.rev}"` })).data;
 assert.equal(deleted.deleted, true);
 
 // 14. Archived templates are terminal and cannot be re-enabled or published.
