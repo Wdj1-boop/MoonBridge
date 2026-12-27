@@ -316,7 +316,7 @@ AI 生成报表定义，Agent 返回权限内数据
 - `code`
 - `label`
 - `dataType`
-- `allowedValuesSource`
+- `allowedValuesSource`：可选，来源说明文本（最长 200 字符）或允许值字符串数组（最多 100 项、每项非空且最长 120 字符）
 - `permissionScope`
 - `defaultSort`
 - `groupable`
@@ -1025,6 +1025,8 @@ DRAFT
 - 保存与草稿字段严格类型校验：`reports/save` 的 `spec` 仅接受对象或 `null`、`filters` 仅接受对象或 `null`、`templateVersion` 必须是整数、`name` 必须是非空字符串；`reports/preview` 与 `reports/runs` 的 `spec`/`filters`/`dataScope` 仅接受对象或 `null`，`metrics`/`dimensions`/`visualizations` 仅接受数组或 `null`，`name` 必须是字符串；`reports/refresh` 的 `filters`、模板授权与通知订阅的必填文本字段同样按严格 JSON 类型校验，非法类型一律返回 `422`，不再把非对象定义静默替换为模板定义或空筛选对象。
 - 模板列表（`GET /api/v1/report-templates`）的可见性 OR 分支整体分组后再应用 `ownerType`/`status`/`keyword` 过滤，分页与总数使用同一作用域；列表查询 SQL 括号配平且可正常执行，筛选对本人、管理员、部门负责人和显式授权各可见性分支均生效。
 - ReportSpec 与 Agent 报表能力嵌套字段严格类型校验：新增共享解析器 `report_spec_text`/`report_spec_required_text`/`report_spec_optional_int`，`report_validate_spec_shape` 对 `schemaVersion`/`name`/`description`/`agentBindings`（`agentId`/`capability`/`version`）/`dataScope.type`、筛选 `field`/`operator`、指标 `code`/`aggregation`、图表 `type`/`x`/`y`/`limit`/`pageSize`/`title` 与对比 `metric`/`type` 拒绝错误 JSON 类型，可选字段缺省或 `null` 仍按空值处理；`report_validate_agent_capability` 对 `defaultDataScope`/`ownerField`/`departmentField`/`sourceExecution` 文本字段、实体与指标描述、表达式/行过滤、维度与筛选的 `permissionScope`/`sourceField`/`transform`/`operators`/`operator`/`operation` 等执行严格校验，非字符串或非整数（含小数 `limit`/`pageSize`/`version`）返回 `422 REPORT_SPEC_INVALID` 或 `REPORT_AGENT_CAPABILITY_INVALID`，不再通过 `s()`/`required()`/`n_from_json()` 静默折叠为空串、默认数据范围或截断整数；特别修复非字符串 `permissionScope` 退化为空作用域导致维度/筛选字段权限门禁失效，以及非字符串指标 `field` 被清空后静默按 0 计算口径的问题。
+
+- 定时任务日期与服务能力允许值输入校验：定时字段先校验 Int32 数值范围再转换，超出范围/小数/非数值仍返回 `422 REPORT_SPEC_INVALID`；显式 `dayOfMonth: 0` 不再静默改写为 `1`，按 `1–28` 范围返回 `422 REPORT_SPEC_INVALID`（省略该字段的局部更新对历史遗留 `day_of_month=0` 行仍归一化为 1）；Agent 报表能力维度 `allowedValuesSource` 仅接受 `null`、最长 200 字符文本或最多 100 个非空字符串（每项最长 120 字符）数组，非字符串元素或错误类型返回 `422 REPORT_AGENT_CAPABILITY_INVALID`，文本禁止内容沿用 `REPORT_SPEC_FORBIDDEN`。
 
 ### 18.4 体验验收
 

@@ -2441,6 +2441,32 @@ test "report schedule partial update inherits omitted fields" {
 }
 
 ///|
+/// Explicit dayOfMonth must be a calendar day in 1-28; the historical
+/// `0 -> 1` coercion is now only applied to legacy stored rows when the field
+/// is omitted from an update.
+test "report schedule day of month rejects explicit zero and out-of-range input" {
+  assert_eq(report_schedule_resolve_day_of_month(false, false, 0, 1), 1)
+  assert_eq(report_schedule_resolve_day_of_month(true, false, 0, 0), 1)
+  assert_eq(report_schedule_resolve_day_of_month(true, false, 0, 15), 15)
+  assert_eq(report_schedule_resolve_day_of_month(false, true, 28, 1), 28)
+  let invalidDays : Array[Int32] = [0, 29, -1]
+  for bad in invalidDays {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_resolve_day_of_month(false, true, bad, 1))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_resolve_day_of_month(true, true, bad, 15))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+}
+
+///|
 test "report schedule baseline resets only when execution rule changes" {
   let spec : Json = {
     "schemaVersion": "moonbridge.report/v1",
@@ -4895,6 +4921,8 @@ test "report schedule request parsers reject wrong JSON types" {
     { "hour": null },
     { "hour": 8.5 },
     { "hour": [] },
+    { "hour": 2147483648 },
+    { "hour": -2147483649 },
   ]
   for badInt in badInts {
     assert_eq(
@@ -5559,6 +5587,15 @@ test "report capability rejects wrong nested JSON types" {
     "sourceFields": { "order": "placedAt" },
   }
   let invalid : Array[Json] = [
+    join(base, {
+      "dimensions": [join(dimension, { "allowedValuesSource": [7] })],
+    }),
+    join(base, {
+      "dimensions": [join(dimension, { "allowedValuesSource": [""] })],
+    }),
+    join(base, {
+      "dimensions": [join(dimension, { "allowedValuesSource": { "source": "x" } })],
+    }),
     join(base, { "defaultDataScope": 7 }),
     join(base, { "ownerField": 7 }),
     join(base, { "departmentField": 7 }),
@@ -5601,4 +5638,27 @@ test "report capability rejects wrong nested JSON types" {
   // The unchanged capability still validates and non-string optional values
   // such as null description/title were never part of the accepted schema.
   ignore(report_validate_agent_capability(base))
+  let sourceText : Json = "orders.status"
+  let sourceList : Json = ["待确认", "已完成"]
+  for source in [sourceText, sourceList] {
+    ignore(
+      report_validate_agent_capability(join(base, {
+        "dimensions": [join(dimension, { "allowedValuesSource": source })],
+      })),
+    )
+  }
+  let forbiddenSource = try {
+    ignore(
+      report_validate_agent_capability(join(base, {
+        "dimensions": [
+          join(dimension, { "allowedValuesSource": "https://evil.example" }),
+        ],
+      })),
+    )
+    false
+  } catch {
+    Reject(_, code) => code == "REPORT_SPEC_FORBIDDEN"
+    _ => false
+  }
+  assert_true(forbiddenSource)
 }

@@ -484,6 +484,11 @@ fn report_schedule_request_text(b : Json, key : String) -> String raise {
 fn report_schedule_request_int(b : Json, key : String) -> Int32 raise {
   match get(b, key) {
     Number(value, ..) => {
+      check(
+        value >= -2147483648.0 && value <= 2147483647.0,
+        422,
+        "REPORT_SPEC_INVALID",
+      )
       let converted = value.to_int()
       check(value == converted.to_double(), 422, "REPORT_SPEC_INVALID")
       converted
@@ -561,6 +566,34 @@ fn report_schedule_effective_int(
     requested
   } else {
     fallback
+  }
+}
+
+///|
+/// Resolve the monthly day field: an explicit request must be within 1-28 and
+/// an explicit `0` is rejected instead of silently becoming `1`. Legacy stored
+/// rows may still carry `day_of_month = 0`; when the field is omitted from an
+/// update they keep the historical normalization to the first day.
+fn report_schedule_resolve_day_of_month(
+  updating : Bool,
+  requested_present : Bool,
+  requested : Int32,
+  existing : Int32,
+) -> Int32 raise {
+  if requested_present {
+    check(requested >= 1 && requested <= 28, 422, "REPORT_SPEC_INVALID")
+  }
+  let value = report_schedule_effective_int(
+    updating,
+    requested_present,
+    requested,
+    existing,
+    1,
+  )
+  if value == 0 {
+    1
+  } else {
+    value
   }
 }
 
@@ -741,7 +774,7 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     0,
   )
   let hasDayOfMonth = report_schedule_request_has(b, "dayOfMonth")
-  let requestedDayOfMonth = report_schedule_effective_int(
+  let dayOfMonth = report_schedule_resolve_day_of_month(
     updating,
     hasDayOfMonth,
     if hasDayOfMonth {
@@ -750,9 +783,7 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
       1
     },
     if updating { n(existing, "day_of_month") } else { 1 },
-    1,
   )
-  let dayOfMonth = if requestedDayOfMonth == 0 { 1 } else { requestedDayOfMonth }
   check(hour >= 0 && hour <= 23 && dayOfWeek >= 0 && dayOfWeek <= 6 &&
     dayOfMonth >= 1 && dayOfMonth <= 28, 422, "REPORT_SPEC_INVALID")
   let hasRecipients = report_schedule_request_has(b, "recipients")

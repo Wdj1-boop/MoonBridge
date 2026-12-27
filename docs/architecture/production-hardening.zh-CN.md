@@ -202,6 +202,8 @@
 
 - ReportSpec 与 Agent 报表能力嵌套字段严格类型校验：`backend/report_spec.mbt` 新增 `report_spec_text`/`report_spec_required_text`/`report_spec_optional_int`，对 ReportSpec 的 `schemaVersion`/`name`/`description`/`agentBindings`（`agentId`/`capability`/`version`）/`dataScope.type`、筛选字段与运算符、指标 `code`/`aggregation`、图表 `type`/`x`/`y`/`limit`/`pageSize`/`title` 与对比项 `metric`/`type`，以及 Agent 报表能力的 `defaultDataScope`/`ownerField`/`departmentField`/`sourceExecution`（`type`/`kind`/`interfaceId`/`ownerField`/`departmentField`）、实体字段、指标字段/表达式/行过滤、维度与筛选（含 `permissionScope`/`sourceField`/`transform`/`operators`/`operator`/`operation`/`label`/`dataType`）执行严格 JSON 类型校验：非字符串或非整数类型返回 `422 REPORT_SPEC_INVALID`/`REPORT_AGENT_CAPABILITY_INVALID` 而不是经 `s()`/`required()`/`n_from_json()` 静默折叠为空串、默认作用域或截断整数；修复非字符串 `permissionScope` 退化为空作用域使维度/筛选字段权限门禁失效，以及非字符串指标 `field` 被静默清空后按 0 计算口径、非字符串 `name` 等返回 `INVALID_*` 错误码的问题；可选字段的缺省/`null` 继承语义保持不变。回归 2 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 462 项（backend 373），wasm kernel 40 项。
 
+- 定时任务日期与服务能力允许值输入校验：`report_schedule_request_int` 对定时字段先校验 Int32 数值范围再转换，超出范围/小数/非数值仍返回 `422 REPORT_SPEC_INVALID`；显式 `dayOfMonth: 0` 不再静默改写为 `1`，按 `1–28` 范围返回 `422 REPORT_SPEC_INVALID`（省略该字段的局部更新对历史遗留 `day_of_month=0` 行仍归一化为 1）；Agent 报表能力维度 `allowedValuesSource` 仅接受 `null`、最长 200 字符文本或最多 100 个非空字符串（每项最长 120 字符）数组，非字符串元素或错误类型返回 `422 REPORT_AGENT_CAPABILITY_INVALID`，文本禁止内容沿用 `REPORT_SPEC_FORBIDDEN`。回归 1 项新增、2 项扩展位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 467 项（backend 378），wasm 62 项。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

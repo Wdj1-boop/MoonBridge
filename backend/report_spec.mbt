@@ -475,6 +475,45 @@ fn report_validate_source_fields(input : Json) -> Unit raise {
 }
 
 ///|
+/// Dimension `allowedValuesSource` is either a descriptive text or a bounded
+/// string array. Wrong JSON types, non-string array items and forbidden content
+/// fail closed instead of being stored and echoed back verbatim.
+fn report_validate_allowed_values_source(source : Json) -> Unit raise {
+  match source {
+    Json::Null => ()
+    String(text) => {
+      check(
+        text.length() <= 200 && !text.contains("\u0000"),
+        422,
+        "REPORT_AGENT_CAPABILITY_INVALID",
+      )
+      if !text.is_empty() {
+        report_validate_text(text, 200)
+      }
+    }
+    Array(items) => {
+      check(items.length() <= 100, 422, "REPORT_AGENT_CAPABILITY_INVALID")
+      for item in items {
+        match item {
+          String(text) => {
+            check(
+              !text.trim().is_empty() &&
+              text.length() <= 120 &&
+              !text.contains("\u0000"),
+              422,
+              "REPORT_AGENT_CAPABILITY_INVALID",
+            )
+            report_validate_text(text, 120)
+          }
+          _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
+        }
+      }
+    }
+    _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
+  }
+}
+
+///|
 fn report_capability_exact(value : Json, keys : Array[String]) -> Unit raise {
   check(value == select_fields(value, keys), 422, "REPORT_AGENT_CAPABILITY_INVALID")
 }
@@ -831,12 +870,7 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
         "REPORT_AGENT_CAPABILITY_INVALID",
       )
     }
-    let source = get(item, "allowedValuesSource")
-    check(
-      source == @json.null || source is String(_) || source is Array(_),
-      422,
-      "REPORT_AGENT_CAPABILITY_INVALID",
-    )
+    report_validate_allowed_values_source(get(item, "allowedValuesSource"))
   }
   // Filters
   let filters = match get(input, "filters") {
