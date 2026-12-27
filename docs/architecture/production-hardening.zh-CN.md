@@ -168,6 +168,8 @@
 
 - 报表筛选与 MCP 动态工具边界修正：`backend/report_template.mbt` 新增 `report_keyword_pattern`（转义 `\`、`%`、`_` 后按字面匹配关键字，修复报表运行/我的报表/模板列表关键字的通配符误匹配与尾部反斜杠导致的数据库模式错误）与 `report_query_checked`（查询串超过 1024 字符时以 `414 QUERY_TOO_LONG` 失败关闭，不再静默丢弃分页和筛选），报表列表/导出/通知/定时/对比处理器统一使用；`backend/report_export.mbt` 新增 `report_export_download_rejection`，导出下载按有效状态分别返回 `410 REPORT_EXPORT_EXPIRED`、`409 REPORT_EXPORT_NOT_READY` 与 `409 REPORT_EXPORT_FAILED`，不再把待生成/失败导出误报为过期，控制台错误字典同步中文提示；`backend/routes.mbt` 的 `once` 在资源型重放发现资源已删除时返回 `404 NOT_FOUND` 而非陈旧成功响应，MCP `tools/call` 对动态工具支持可选 HTTP `Idempotency-Key` 请求头（路由 `mcp/tool/<name>`，未携带时保持兼容），并复用同一资源可见性与工具 scope 复核。回归位于 `backend/report_wbtest.mbt` 与 `backend/ai_redteam_wbtest.mbt`。
 
+- 报表定时任务 spec 回退与模板快照对齐：`backend/report_schedule.mbt` 新增 `report_schedule_fallback_spec`，定时任务保存时显式 `spec` 仍优先，否则引用保存报表时先采用保存报表冻结的 `spec` 快照，再回退到绑定模板当前 `spec`（与报表预览/创建入口顺序一致），修复从绑定模板的保存报表创建定时任务且请求省略 `spec` 时误用模板当前定义、丢弃保存报表定义的问题；`report_schedule_save_template_meta` 仅在冻结 `spec` 仍等于保存报表 `spec` 时沿用保存报表的旧模板版本/名称，显式改写 `spec` 时改为刷新为当前模板元数据，避免旧模板版本号/名称与新定义错配。回归 1 项及模板快照矩阵扩展位于 `backend/report_wbtest.mbt`。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

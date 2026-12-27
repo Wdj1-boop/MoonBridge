@@ -1001,6 +1001,8 @@ DRAFT
 - 报表列表关键字按字面匹配：用户输入中的 `%`、`_` 与反斜杠均转义后参与 LIKE，尾部反斜杠不再导致数据库模式错误（`report_keyword_pattern`）；查询串超过 1024 字符时列表接口显式返回 `414 QUERY_TOO_LONG`，不再静默丢弃分页与筛选条件（`report_query_checked`）；导出下载按有效状态返回 `410 REPORT_EXPORT_EXPIRED`、`409 REPORT_EXPORT_NOT_READY` 或 `409 REPORT_EXPORT_FAILED`，不把待生成或失败的导出误报为过期；`once` 幂等重放遇到已删除资源时返回 `404 NOT_FOUND`，不再回放陈旧成功响应。
 - 审计员或同部门非所有者读取他人过期运行详情/导出记录时只返回计算的 `EXPIRED` 视图状态，不持久化写入他人行；所有者读路径（详情、数据集分页、下钻、对比（含 `baseRunId` 基准运行）、导出创建/查看）在请求事务前以独立已提交事务持久化过期转换与关联任务终态同步，随后因 `409 REPORT_EXPIRED`/`409 REPORT_EXECUTION_FAILED` 等回滚请求事务时仍保留同步结果；导出下载在返回 `410 REPORT_EXPORT_EXPIRED` 前同样以独立已提交事务按所有者限定把 `READY` 且已过期的导出标为 `EXPIRED`，回滚请求事务不撤销该状态；运行与导出的更新语句分别按 `COMPLETED`/`PARTIAL`、最新数据集过期条件与 `file_status='READY'`、`expires_at` 过期及 `requested_by`/`department` 所有者条件守卫，Worker 过期清理继续兜底。
 
+- 保存报表与定时任务的 spec 来源保持一致：定时任务保存请求显式提供 `spec` 时优先采用；未提供且引用保存报表时采用该保存报表冻结的 `spec` 快照（优先于绑定模板的当前 `spec`），仅在无保存报表或保存报表无 `spec` 时回退到绑定模板 `spec`；模板版本/名称仅在与所存 `spec` 对应的冻结快照仍匹配时沿用，否则刷新为当前模板元数据，避免定时任务执行的定义与记录的模板版本错配。
+
 ### 18.4 体验验收
 
 - 高频报表从输入到结果不超过三个主要步骤。
