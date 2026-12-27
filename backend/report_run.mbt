@@ -1264,7 +1264,9 @@ fn report_run_view(a : Json, id : String) -> Json raise {
   }
   let mut state = s(run_, "state")
   let owner = report_run_owner_matches(a, run_)
-  let dataset = report_dataset_row(id)
+  // The detail response includes only a bounded preview. Reuse the SQL page
+  // query so polling a completed run never ships the full dataset to the API.
+  let dataset = report_dataset_page_row(id, 1, REPORT_PREVIEW_ROW_LIMIT)
   // Effective state mirrors the list view and maintenance sweep: only a
   // COMPLETED/PARTIAL run whose latest dataset expired becomes EXPIRED, and a
   // persisted EXPIRED run stays expired even after its dataset is purged.
@@ -1319,12 +1321,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
   let mut datasetView : Json = @json.null
   let mut resultView : Json = @json.null
   if dataset != @json.null && !expired && !accessDenied && !dataRestricted && owner {
-    let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
-    let preview : Array[Json] = []
-    let max = if rows.length() > REPORT_PREVIEW_ROW_LIMIT { REPORT_PREVIEW_ROW_LIMIT } else { rows.length() }
-    for i in 0..<max {
-      preview.push(rows[i])
-    }
+    let preview = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
     let unitMeta = report_dataset_visible_unit_metadata(get(dataset, "unit_metadata"), context)
     let visibleSchema = report_dataset_schema_visible(get(dataset, "schema"), context)
     datasetView = {
