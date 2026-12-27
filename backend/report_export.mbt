@@ -372,6 +372,44 @@ fn report_export_viewer_view(a : Json, row_ : Json, view : Json) -> Json {
 }
 
 ///|
+/// Export list entries that would otherwise advertise a READY download must
+/// pass the same source-run re-authorization as the detail and download paths.
+/// Non-owner rows and non-READY exports never expose a download address, so
+/// they need no source re-check.
+fn report_export_list_needs_source_check(
+  a : Json,
+  row_ : Json,
+  view : Json,
+) -> Bool {
+  report_export_owner_matches(a, row_) && s(view, "fileStatus") == "READY"
+}
+
+///|
+/// Applies the list-time source re-authorization result to one export view.
+/// A denied owner gets restricted metadata with no download address and an
+/// explicit `sourceAccessDenied` flag instead of a stale `canDownload`; every
+/// other viewer keeps the viewer-view behavior and reports the flag false.
+fn report_export_list_item_view(
+  a : Json,
+  row_ : Json,
+  view : Json,
+  sourceAllowed : Bool,
+) -> Json {
+  let owner = report_export_owner_matches(a, row_)
+  let base = report_export_viewer_view(a, row_, view)
+  if owner && s(view, "fileStatus") == "READY" && !sourceAllowed {
+    join(base, {
+      "downloadUrl": "",
+      "fileRef": "",
+      "canDownload": Json::boolean(false),
+      "sourceAccessDenied": Json::boolean(true),
+    })
+  } else {
+    join(base, { "sourceAccessDenied": Json::boolean(false) })
+  }
+}
+
+///|
 fn report_export_view(a : Json, id : String) -> Json raise {
   console_only(a)
   let row_ = report_export_row(id)
@@ -418,12 +456,30 @@ fn report_export_list(a : Json, query : String) -> Json raise {
   ))
   let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_exports where " + predicate, args=args), "count")
   let items : Array[Json] = []
+  // A page has at most 50 rows; cache the per-run/column permission result so
+  // multiple exports of the same run never repeat the full source re-check.
+  let sourceCache : Map[String, Bool] = Map([])
   for row_ in rows {
-    let view = report_export_viewer_view(
-      a,
-      row_,
-      report_export_public_with_expired(row_, flag(row_, "__expired")),
-    )
+    let base = report_export_public_with_expired(row_, flag(row_, "__expired"))
+    let mut sourceAllowed = true
+    if report_export_list_needs_source_check(a, row_, base) {
+      let key = s(row_, "run_id") + "|" +
+        strings(get(row_, "column_keys")).join(",")
+      sourceAllowed = match sourceCache.get(key) {
+        Some(cached) => cached
+        None => {
+          let allowed = try {
+            ignore(report_export_source_context(a, row_))
+            true
+          } catch {
+            _ => false
+          }
+          sourceCache[key] = allowed
+          allowed
+        }
+      }
+    }
+    let view = report_export_list_item_view(a, row_, base, sourceAllowed)
     if report_export_status_filter_matches(
       s(view, "fileStatus"),
       flag(view, "expired"),

@@ -4441,3 +4441,49 @@ test "report export viewer metadata hides download address from non-owners" {
   assert_eq(s(expiredView, "fileRef"), "")
   assert_false(flag(expiredView, "canDownload"))
 }
+///|
+test "report export list masks revoked owner download metadata" {
+  let owner : Json = { "subject": "sales", "department": "sales-east" }
+  let auditor : Json = { "subject": "admin", "department": "sales-east" }
+  let row_ : Json = {
+    "requested_by": "sales",
+    "department": "sales-east",
+    "file_status": "READY",
+    "expires_at": "2099-01-01T00:00:00Z",
+    "file_ref": "/api/v1/report-exports/abc/download",
+  }
+  let readyView : Json = {
+    "fileStatus": "READY",
+    "status": "READY",
+    "downloadUrl": "/api/v1/report-exports/abc/download",
+    "fileRef": "/api/v1/report-exports/abc/download",
+    "expired": false,
+  }
+  assert_true(report_export_list_needs_source_check(owner, row_, readyView))
+  assert_false(report_export_list_needs_source_check(auditor, row_, readyView))
+  let expiredView = join(readyView, {
+    "fileStatus": "EXPIRED",
+    "status": "EXPIRED",
+    "expired": true,
+  })
+  assert_false(report_export_list_needs_source_check(owner, row_, expiredView))
+  let allowed = report_export_list_item_view(owner, row_, readyView, true)
+  assert_eq(s(allowed, "downloadUrl"), "/api/v1/report-exports/abc/download")
+  assert_eq(s(allowed, "fileRef"), "/api/v1/report-exports/abc/download")
+  assert_true(flag(allowed, "canDownload"))
+  assert_false(flag(allowed, "sourceAccessDenied"))
+  let denied = report_export_list_item_view(owner, row_, readyView, false)
+  assert_eq(s(denied, "downloadUrl"), "")
+  assert_eq(s(denied, "fileRef"), "")
+  assert_false(flag(denied, "canDownload"))
+  assert_true(flag(denied, "sourceAccessDenied"))
+  let auditorView = report_export_list_item_view(auditor, row_, readyView, false)
+  assert_eq(s(auditorView, "downloadUrl"), "")
+  assert_eq(s(auditorView, "fileRef"), "")
+  assert_false(flag(auditorView, "canDownload"))
+  assert_false(flag(auditorView, "sourceAccessDenied"))
+  let expired = report_export_list_item_view(owner, row_, expiredView, false)
+  assert_eq(s(expired, "downloadUrl"), "")
+  assert_false(flag(expired, "canDownload"))
+  assert_false(flag(expired, "sourceAccessDenied"))
+}
