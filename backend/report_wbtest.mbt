@@ -3922,3 +3922,83 @@ test "report schedule spec fallback prefers saved report over template" {
     @json.null,
   )
 }
+
+///|
+test "report run template metadata follows the executed spec snapshot" {
+  let template : Json = {
+    "name": "monthly-analysis-v3",
+    "version": 3,
+  }
+  let savedSpec : Json = { "name": "saved-v1" }
+  let differentSpec : Json = { "name": "overridden-v2" }
+  let saved : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+    "spec": savedSpec,
+  }
+  // Reusing the saved report's frozen spec keeps its frozen template snapshot.
+  let (sameVersion, sameName) = report_run_template_meta(
+    saved,
+    "tpl-a",
+    "tpl-a",
+    savedSpec,
+    template,
+  )
+  assert_eq(sameVersion, 1)
+  assert_eq(sameName, "monthly-analysis-v1")
+  // An explicit or merged different spec refreshes to the current template.
+  let (overrideVersion, overrideName) = report_run_template_meta(
+    saved,
+    "tpl-a",
+    "tpl-a",
+    differentSpec,
+    template,
+  )
+  assert_eq(overrideVersion, 3)
+  assert_eq(overrideName, "monthly-analysis-v3")
+  // Legacy rows with a missing snapshot field fall back only for that field.
+  let legacy : Json = {
+    "template_id": "tpl-a",
+    "template_version": 0,
+    "template_name": "",
+    "spec": savedSpec,
+  }
+  let (legacyVersion, legacyName) = report_run_template_meta(
+    legacy,
+    "tpl-a",
+    "tpl-a",
+    savedSpec,
+    template,
+  )
+  assert_eq(legacyVersion, 3)
+  assert_eq(legacyName, "monthly-analysis-v3")
+  // No template or an unbound/different template carries no saved snapshot.
+  let (noneVersion, noneName) = report_run_template_meta(
+    saved,
+    "tpl-a",
+    "",
+    savedSpec,
+    template,
+  )
+  assert_eq(noneVersion, 0)
+  assert_eq(noneName, "")
+  let (otherVersion, otherName) = report_run_template_meta(
+    saved,
+    "tpl-a",
+    "tpl-b",
+    savedSpec,
+    template,
+  )
+  assert_eq(otherVersion, 3)
+  assert_eq(otherName, "monthly-analysis-v3")
+  let (nullVersion, nullName) = report_run_template_meta(
+    saved,
+    "tpl-a",
+    "tpl-a",
+    savedSpec,
+    @json.null,
+  )
+  assert_eq(nullVersion, 0)
+  assert_eq(nullName, "")
+}

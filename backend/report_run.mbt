@@ -803,6 +803,36 @@ fn report_queue_run_cancel_job(jobId : String) -> Unit {
 }
 
 ///|
+/// Template metadata recorded on a queued run must describe the spec that run
+/// actually executes. A saved report freezes its template version/name with
+/// its own spec snapshot, so a run reusing that spec keeps the frozen metadata;
+/// an explicit or merged different spec refreshes to the current template
+/// metadata. Legacy rows with a missing version or name still fall back for
+/// only the missing field. Mirrors the schedule save rule so runs, schedules
+/// and saved reports never pair a historical or new spec with the wrong
+/// template snapshot.
+fn report_run_template_meta(
+  saved : Json,
+  savedTemplateId : String,
+  templateId : String,
+  spec : Json,
+  template : Json,
+) -> (Int32, String) {
+  if templateId.is_empty() || template == @json.null {
+    return (0, "")
+  }
+  if saved != @json.null && savedTemplateId == templateId &&
+    get(saved, "spec") == spec {
+    return report_saved_report_template_meta(
+      n(saved, "template_version"),
+      s(saved, "template_name"),
+      template,
+    )
+  }
+  (n(template, "version"), s(template, "name"))
+}
+
+///|
 fn report_queue_run(
   a : Json,
   spec : Json,
@@ -825,9 +855,11 @@ fn report_queue_run(
     if !savedTemplateId.is_empty() {
       let template = report_template_view_row(savedTemplateId)
       report_template_require_usable(template, a)
-      let (version, name_) = report_saved_report_template_meta(
-        n(saved, "template_version"),
-        s(saved, "template_name"),
+      let (version, name_) = report_run_template_meta(
+        saved,
+        savedTemplateId,
+        runTemplateId,
+        spec,
         template,
       )
       runTemplateVersion = version
