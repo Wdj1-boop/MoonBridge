@@ -1029,6 +1029,8 @@ DRAFT
 - 定时任务日期与服务能力允许值输入校验：定时字段先校验 Int32 数值范围再转换，超出范围/小数/非数值仍返回 `422 REPORT_SPEC_INVALID`；显式 `dayOfMonth: 0` 不再静默改写为 `1`，按 `1–28` 范围返回 `422 REPORT_SPEC_INVALID`（省略该字段的局部更新对历史遗留 `day_of_month=0` 行仍归一化为 1）；Agent 报表能力维度 `allowedValuesSource` 仅接受 `null`、最长 200 字符文本或最多 100 个非空字符串（每项最长 120 字符）数组，非字符串元素或错误类型返回 `422 REPORT_AGENT_CAPABILITY_INVALID`，文本禁止内容沿用 `REPORT_SPEC_FORBIDDEN`。
 - 多 Agent 同名字段权限隔离：筛选定义按 `agentId + field` 分别登记与查询，解析时对每个被选定指标所属 Agent 校验运算符与 `permissionScope`，执行时只使用当前来源 Agent 的描述符，不再由低权限同名筛选定义覆盖其他 Agent 的字段门禁；每个 Agent 独立维护已授权字段清单并挂载到已解析指标，明细投影按主来源 Agent 清单求交，历史数据集可见字段与导出列对多指标来源取授权字段交集，避免同名放行字段把另一 Agent 拒绝的字段带出明细、历史数据或导出。
 
+- 多 Agent 同名指标/维度编码与历史畸形权限范围失败关闭：解析阶段选中的指标与维度编码在所有绑定 Agent 的能力描述中必须唯一，重复声明返回 `422 REPORT_SPEC_INVALID`，不再由首个绑定 Agent 的定义遮蔽其他 Agent 的 `permissionScope`、`groupable`/`drilldownAllowed` 门禁或来源映射；读取历史能力配置时权限范围按严格 JSON 类型解析，可选描述符缺省/`null`/空串仍表示无额外范围，非字符串的维度/筛选 `permissionScope` 失败关闭，指标 `permissionScope` 必须为非空字符串，不再通过 `s()` 折叠为空作用域后放行。
+
 ### 18.4 体验验收
 
 - 高频报表从输入到结果不超过三个主要步骤。

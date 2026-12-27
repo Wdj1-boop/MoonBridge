@@ -206,6 +206,8 @@
 
 - 多 Agent 同名字段权限隔离：`backend/report_resolver.mbt` 的筛选定义改为按 `agentId + field` 分别登记与查询（`report_find_filter_def`），解析阶段对每个被选定指标所属 Agent 校验筛选运算符与 `permissionScope`，执行阶段 `report_fetch_scoped_rows` 只使用当前来源 Agent 的描述符，修复低权限 Agent 的同名筛选定义以空作用域覆盖目标 Agent 描述符、进而按目标来源行筛选或投影被拒绝字段的问题；解析上下文为每个 Agent 维护独立授权字段清单并挂载到已解析指标的 `sourceAllowedFields`，`backend/report_dataset.mbt` 的 `report_detail_source_fields` 改按主指标来源 Agent 清单求交，`report_visible_dataset_keys` 与 `report_dataset_visible_unit_metadata` 对多指标来源取授权字段交集（无来源清单的旧上下文回退并集），避免另一 Agent 的同名字段授权把被拒绝字段带出明细、历史数据集或导出。回归 2 项新增、1 项改写位于 `backend/report_wbtest.mbt`（按 Agent 隔离的定义查询与跨 Agent 无回退、来源白名单阻止同名字段污染及多源历史字段交集），MoonBit 自动化回归更新为 native 469 项（backend 380），wasm kernel 40 项。
 
+- 多 Agent 同名指标/维度编码歧义与历史畸形权限范围失败关闭：`backend/report_resolver.mbt` 不再按首个绑定 Agent 去重保留指标与维度定义，新增 `report_find_unique_by_code` 在解析阶段对选中的指标与维度编码要求跨绑定 Agent 唯一，重复定义返回 `422 REPORT_SPEC_INVALID`，避免首个 Agent 的定义遮蔽其他 Agent 的权限范围、分组/钻取门禁或来源映射；新增 `report_scope_allowed`/`report_descriptor_scope_allowed` 对读取路径的存储权限范围执行严格 JSON 类型判定，可选描述符缺省/`null`/空串仍按无额外范围处理，非字符串等历史畸形值（如数字、数组、对象）一律拒绝而不是经 `s()` 折叠为空作用域后放行，指标必填权限范围同样拒绝空值/非字符串。回归 2 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 471 项（backend 382），wasm kernel 40 项。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

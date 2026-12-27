@@ -5796,3 +5796,90 @@ test "report visible dataset keys intersect source allowed fields across metrics
   assert_eq(n(singleVisible[0], "amount"), 10)
   assert_true(get(singleVisible[0], "grossProfit") == @json.null)
 }
+
+///|
+test "report descriptor codes resolve uniquely across bound agents" {
+  let defs : Array[Json] = [
+    { "code": "revenue", "agentId": "agent-a", "label": "A" },
+    { "code": "revenue", "agentId": "agent-b", "label": "B" },
+    { "code": "orders", "agentId": "agent-b", "label": "订单" },
+  ]
+  let single = report_find_unique_by_code(
+    defs,
+    "orders",
+    "REPORT_SPEC_INVALID",
+  )
+  assert_eq(s(single, "agentId"), "agent-b")
+  assert_eq(
+    report_find_unique_by_code(defs, "missing", "REPORT_SPEC_INVALID"),
+    @json.null,
+  )
+  let ambiguous = try {
+    ignore(
+      report_find_unique_by_code(defs, "revenue", "REPORT_SPEC_INVALID"),
+    )
+    false
+  } catch {
+    Reject(422, "REPORT_SPEC_INVALID") => true
+    _ => false
+  }
+  assert_true(ambiguous)
+  let sameAgentDup : Array[Json] = [
+    { "code": "orders", "agentId": "agent-a" },
+    { "code": "orders", "agentId": "agent-a" },
+  ]
+  let duplicateRejected = try {
+    ignore(
+      report_find_unique_by_code(
+        sameAgentDup,
+        "orders",
+        "REPORT_SPEC_INVALID",
+      ),
+    )
+    false
+  } catch {
+    Reject(422, "REPORT_SPEC_INVALID") => true
+    _ => false
+  }
+  assert_true(duplicateRejected)
+}
+
+///|
+test "report descriptor scopes fail closed on malformed legacy values" {
+  let actor : Json = {
+    "client": "console",
+    "subject": "sales",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let allowedDescriptor : Json = { "permissionScope": "sales.customer_month" }
+  let deniedDescriptor : Json = { "permissionScope": "finance.salary" }
+  let emptyDescriptor : Json = { "permissionScope": "" }
+  let nullDescriptor : Json = { "permissionScope": @json.null }
+  let noScopeDescriptor : Json = Json::empty_object()
+  let numericDescriptor : Json = { "permissionScope": 7 }
+  let arrayDescriptor : Json = { "permissionScope": ["sales.customer_month"] }
+  let objectDescriptor : Json = {
+    "permissionScope": { "scope": "sales.customer_month" },
+  }
+  assert_true(report_descriptor_scope_allowed(actor, allowedDescriptor))
+  assert_false(report_descriptor_scope_allowed(actor, deniedDescriptor))
+  assert_true(report_descriptor_scope_allowed(actor, emptyDescriptor))
+  assert_true(report_descriptor_scope_allowed(actor, nullDescriptor))
+  assert_true(report_descriptor_scope_allowed(actor, noScopeDescriptor))
+  assert_false(report_descriptor_scope_allowed(actor, numericDescriptor))
+  assert_false(report_descriptor_scope_allowed(actor, arrayDescriptor))
+  assert_false(report_descriptor_scope_allowed(actor, objectDescriptor))
+  let grantedScope : Json = "sales.customer_month"
+  let deniedScope : Json = "finance.salary"
+  let emptyScope : Json = ""
+  let numericScope : Json = 7
+  assert_true(report_scope_allowed(actor, grantedScope, false))
+  assert_false(report_scope_allowed(actor, deniedScope, false))
+  assert_false(report_scope_allowed(actor, emptyScope, false))
+  assert_false(report_scope_allowed(actor, @json.null, false))
+  assert_false(report_scope_allowed(actor, numericScope, false))
+}

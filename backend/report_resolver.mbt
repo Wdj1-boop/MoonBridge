@@ -16,13 +16,27 @@ fn report_capability_scopes(capability : Json) -> Array[String] {
 }
 
 ///|
-fn report_find_by_code(items : Array[Json], code : String) -> Json {
+/// Resolve a metric/dimension code uniquely across all bound Agents. Two Agents
+/// may declare the same code with different sources, permissions or grouping
+/// rules; a spec-level code reference cannot be disambiguated, so fail closed
+/// instead of letting the first bound Agent shadow the other.
+fn report_find_unique_by_code(
+  items : Array[Json],
+  code : String,
+  conflictCode : String,
+) -> Json raise {
+  let mut found = @json.null
+  let mut matches = 0
   for item in items {
     if s(item, "code") == code {
-      return item
+      matches += 1
+      if found == @json.null {
+        found = item
+      }
     }
   }
-  @json.null
+  check(matches <= 1, 422, conflictCode)
+  found
 }
 
 ///|
@@ -64,11 +78,32 @@ fn report_find_filter_def(
 }
 
 ///|
-/// Optional descriptor permission scopes are fail-open only when absent; a
-/// configured scope must be held by the caller before the descriptor's source
-/// fields may enter the detail/export field whitelist.
-fn report_field_scope_allowed(a : Json, scope : String) -> Bool {
-  scope.is_empty() || allowed(a, scope)
+/// Evaluate a stored permission scope with fail-closed JSON typing. Optional
+/// descriptor scopes (dimensions/filters) may be absent, null or empty; a
+/// required metric scope must be a non-empty string. Any malformed legacy
+/// value such as a number or array denies access instead of collapsing to an
+/// empty scope through `s()` and becoming ungated.
+fn report_scope_allowed(
+  a : Json,
+  scopeValue : Json,
+  allowEmpty : Bool,
+) -> Bool {
+  match scopeValue {
+    Json::Null => allowEmpty
+    String(scope) =>
+      if scope.is_empty() {
+        allowEmpty
+      } else {
+        allowed(a, scope)
+      }
+    _ => false
+  }
+}
+
+///|
+/// Optional descriptor scope gate shared by dimension and filter whitelists.
+fn report_descriptor_scope_allowed(a : Json, descriptor : Json) -> Bool {
+  report_scope_allowed(a, get(descriptor, "permissionScope"), true)
 }
 
 ///|
@@ -252,15 +287,15 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
       }
     }
     for metric in arr(get(capability, "metrics")) {
-      if report_find_by_code(metricDefs, s(metric, "code")) == @json.null {
-        metricDefs.push({
-          "code": s(metric, "code"),
-          "metric": metric,
-          "agentId": agentId,
-          "agentScopes": Json::array(agentScopes.map(x => Json::string(x))),
-          "reportCapability": capability,
-        })
-      }
+      // Keep every Agent's descriptor; code collisions are rejected at
+      // resolution instead of silently keeping the first bound Agent.
+      metricDefs.push({
+        "code": s(metric, "code"),
+        "metric": metric,
+        "agentId": agentId,
+        "agentScopes": Json::array(agentScopes.map(x => Json::string(x))),
+        "reportCapability": capability,
+      })
       let metricScope = s(metric, "permissionScope")
       let metricCode = s(metric, "code")
       if !metricScope.is_empty() && allowed(a, metricScope) &&
@@ -280,13 +315,11 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
       }
     }
     for dimension in arr(get(capability, "dimensions")) {
-      if report_find_by_code(dimensionDefs, s(dimension, "code")) == @json.null {
-        dimensionDefs.push(join(dimension, {
-          "agentId": agentId,
-          "reportCapability": capability,
-        }))
-      }
-      if report_field_scope_allowed(a, s(dimension, "permissionScope")) {
+      dimensionDefs.push(join(dimension, {
+        "agentId": agentId,
+        "reportCapability": capability,
+      }))
+      if report_descriptor_scope_allowed(a, dimension) {
         report_add_agent_field(allowedFields, localFields, s(dimension, "sourceField"))
         match get(dimension, "sourceFields") {
           Object(fields) => {
@@ -300,7 +333,7 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
     }
     for filter in arr(get(capability, "filters")) {
       report_register_filter_def(filterDefs, filter, agentId)
-      if report_field_scope_allowed(a, s(filter, "permissionScope")) {
+      if report_descriptor_scope_allowed(a, filter) {
         for key in [s(filter, "sourceField"), s(filter, "field")] {
           report_add_agent_field(allowedFields, localFields, key)
         }
@@ -335,7 +368,11 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
   // 4. Resolve filters against every Agent whose metrics are selected.
   let selectedMetricAgents : Array[String] = []
   for item in arr(get(spec, "metrics")) {
-    let descriptor = report_find_by_code(metricDefs, s(item, "code"))
+    let descriptor = report_find_unique_by_code(
+      metricDefs,
+      s(item, "code"),
+      "REPORT_SPEC_INVALID",
+    )
     if descriptor != @json.null {
       let agentId = s(descriptor, "agentId")
       if !selectedMetricAgents.contains(agentId) {
@@ -356,10 +393,11 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
       if !allowedOperators.is_empty() {
         check(allowedOperators.contains(operator_), 422, "REPORT_FILTER_INVALID")
       }
-      let permissionScope = s(definition, "permissionScope")
-      if !permissionScope.is_empty() {
-        check(allowed(a, permissionScope), 403, "REPORT_FILTER_DENIED")
-      }
+      check(
+        report_descriptor_scope_allowed(a, definition),
+        403,
+        "REPORT_FILTER_DENIED",
+      )
     }
     let value = report_resolve_filter_value(
       get(filter, "value"),
@@ -378,15 +416,27 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
   let resolvedMetrics : Array[Json] = []
   for item in arr(get(spec, "metrics")) {
     let code = s(item, "code")
-    let descriptor = report_find_by_code(metricDefs, code)
+    let descriptor = report_find_unique_by_code(
+      metricDefs,
+      code,
+      "REPORT_SPEC_INVALID",
+    )
     check(descriptor != @json.null, 422, "REPORT_METRIC_UNAVAILABLE")
     let metric = get(descriptor, "metric")
     check(s(item, "aggregation") == s(metric, "aggregation"), 422, "REPORT_SPEC_INVALID")
-    let permissionScope = s(metric, "permissionScope")
+    let permissionScope = match get(metric, "permissionScope") {
+      String(scope) if !scope.is_empty() => {
+        check(allowed(a, scope), 403, "REPORT_METRIC_DENIED")
+        scope
+      }
+      _ => {
+        check(false, 403, "REPORT_METRIC_DENIED")
+        ""
+      }
+    }
     let agentId = s(descriptor, "agentId")
     let agentScopes = strings(get(descriptor, "agentScopes"))
     let capability = get(descriptor, "reportCapability")
-    check(allowed(a, permissionScope), 403, "REPORT_METRIC_DENIED")
     check(
       metric_allowed(a, permissionScope, code) &&
       metric_allowed(a, s(metric, "sourceAgentCapability"), code),
@@ -424,12 +474,17 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
   let resolvedDimensions : Array[Json] = []
   for item in arr(get(spec, "dimensions")) {
     let code = str(item)
-    let descriptor = report_find_by_code(dimensionDefs, code)
+    let descriptor = report_find_unique_by_code(
+      dimensionDefs,
+      code,
+      "REPORT_SPEC_INVALID",
+    )
     check(descriptor != @json.null, 422, "REPORT_DIMENSION_UNAVAILABLE")
-    let permissionScope = s(descriptor, "permissionScope")
-    if !permissionScope.is_empty() {
-      check(allowed(a, permissionScope), 403, "REPORT_DIMENSION_DENIED")
-    }
+    check(
+      report_descriptor_scope_allowed(a, descriptor),
+      403,
+      "REPORT_DIMENSION_DENIED",
+    )
     check(get(descriptor, "groupable") != Json::boolean(false), 422, "REPORT_DIMENSION_NOT_GROUPABLE")
     resolvedDimensions.push({
       "code": code,
