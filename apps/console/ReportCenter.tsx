@@ -208,6 +208,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const [exportsRows, setExportsRows] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [notificationUnread, setNotificationUnread] = useState(0);
   const [metrics, setMetrics] = useState<any>();
   const [runPage, setRunPage] = useState(1);
   const [runFilters, setRunFilters] = useState({ q: "", state: "", page: 1 });
@@ -333,6 +334,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
       setRunFilters(current => ({ ...current, page: pageValue }));
       setExportsRows(exportData.items || exportData.exports || []);
       setNotifications(notificationData?.items || notificationData?.notifications || []);
+      setNotificationUnread(notificationData?.unread || 0);
       if (canManage) setSchedules(scheduleData?.items || scheduleData?.schedules || []);
       if (canManage) setMetrics(metricsData);
     } catch (reason) {
@@ -1151,7 +1153,17 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     setNotifications(current => current.map(item =>
       (item.notificationId || item.id) === id ? { ...item, status: "READ", readAt: new Date().toISOString() } : item
     ));
+    setNotificationUnread(current => Math.max(0, current - 1));
+    setMetrics((current: any) => current ? { ...current, unreadNotifications: Math.max(0, (current.unreadNotifications || 0) - 1) } : current);
     setNotice("通知已标记为已读");
+  });
+  const markAllNotificationsRead = () => runAction(async () => {
+    const result = await api("report-notifications/read-all", {});
+    const readAt = new Date().toISOString();
+    setNotifications(current => current.map(item => item.status === "UNREAD" ? { ...item, status: "READ", readAt } : item));
+    setNotificationUnread(0);
+    setMetrics((current: any) => current ? { ...current, unreadNotifications: 0 } : current);
+    setNotice(result.readCount > 0 ? `已将 ${result.readCount} 条通知标记为已读` : "没有需要标记的未读通知");
   });
   const toggleNotificationSubscription = (notification: any) => runAction(async () => {
     const scheduleId = notification.scheduleId;
@@ -1365,6 +1377,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
           schedules={schedules}
           metrics={metrics}
           notifications={notifications}
+          notificationUnread={notificationUnread}
           busy={busy}
           loading={historyLoading}
           error={historyError}
@@ -1384,6 +1397,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
           onDeleteSchedule={deleteSchedule}
           onToggleSchedule={schedule => void toggleSchedule(schedule)}
           onReadNotification={notification => void markNotificationRead(notification)}
+          onReadAllNotifications={() => void markAllNotificationsRead()}
           onToggleNotificationSubscription={notification => void toggleNotificationSubscription(notification)}
         />
       )}

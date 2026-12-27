@@ -62,6 +62,29 @@ fn report_notification_read(a : Json, b : Json) -> Json raise {
 }
 
 ///|
+/// Mark every unread row owned by the current console binding in one statement.
+/// The SQL helper is kept separate so the recipient boundary can be regression
+/// tested without opening a database.
+fn report_notification_read_all_sql() -> String {
+  "with changed as (update bridge.report_notifications set status='READ',read_at=coalesce(read_at,now()) where binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and status='UNREAD' returning id) select jsonb_build_object('readCount',count(*)) from changed"
+}
+
+///|
+fn report_notification_read_all(a : Json, b : Json) -> Json raise {
+  console_only(a)
+  exact(b, [])
+  let updated = db(
+    report_notification_read_all_sql(),
+    args={ "binding": s(a, "id"), "department": s(a, "department") },
+  )
+  let count = n(updated, "readCount")
+  if count > 0 {
+    event(s(a, "subject"), "notifications", "report.notification.read_all", details={ "count": count })
+  }
+  { "read": true, "readCount": count }
+}
+
+///|
 /// Subscription updates must state the target state explicitly: a missing or
 /// non-boolean `enabled` fails closed instead of silently unsubscribing.
 fn report_notification_subscription_enabled(b : Json) -> Bool raise {

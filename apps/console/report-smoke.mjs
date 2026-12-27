@@ -730,6 +730,13 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     const adminNotifications = (await expectOk(admin.token, admin.department, "GET", "report-notifications?page=1&pageSize=50")).data;
     assert.equal(adminMetrics.unreadNotifications, adminNotifications.unread, "report metrics unread count must match the caller's own notifications");
     await expectOk(sales.token, sales.department, "POST", "report-notifications/read", { id: anomalyNotification.id, notificationId: anomalyNotification.id });
+    const readAll = (await expectOk(sales.token, sales.department, "POST", "report-notifications/read-all", {})).data;
+    assert.ok(readAll.readCount >= 1, "read-all must mark the remaining unread notifications");
+    const allRead = (await expectOk(sales.token, sales.department, "GET", "report-notifications?page=1&pageSize=50")).data;
+    assert.equal(allRead.unread, 0);
+    assert.ok(allRead.items.every(item => item.status === "READ"));
+    const readAllAgain = (await expectOk(sales.token, sales.department, "POST", "report-notifications/read-all", {})).data;
+    assert.equal(readAllAgain.readCount, 0, "read-all must be a no-op when no unread rows remain");
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: false });
     await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id=$1", [schedule.id]);
     let adminFollowup;

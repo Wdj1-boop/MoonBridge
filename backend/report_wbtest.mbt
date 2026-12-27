@@ -3352,6 +3352,15 @@ test "report notification subscription requires an explicit boolean state" {
     "REPORT_SUBSCRIPTION_INVALID",
   )
 }
+
+///|
+test "report notification read all stays scoped to the current recipient" {
+  let sql = report_notification_read_all_sql()
+  assert_true(sql.contains("binding=($1::jsonb->>'binding')::uuid"))
+  assert_true(sql.contains("department=$1::jsonb->>'department'"))
+  assert_true(sql.contains("status='UNREAD'"))
+  assert_true(sql.contains("read_at=coalesce(read_at,now())"))
+}
 ///|
 test "report schedule metadata edits keep working after template becomes unusable" {
   let spec : Json = { "metrics": [] }
