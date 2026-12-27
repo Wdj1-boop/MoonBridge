@@ -1593,7 +1593,7 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
   if flag(dataset, "expired") {
     raise Reject(409, "REPORT_EXPIRED")
   }
-  let dimension = s(b, "dimension")
+  let dimension = report_request_text(b, "dimension", "REPORT_SPEC_INVALID")
   check(!dimension.is_empty(), 422, "REPORT_FIELD_DENIED")
   check(report_safe_id(dimension), 422, "REPORT_SPEC_INVALID")
   let spec = get(run_, "resolved_spec")
@@ -1611,9 +1611,11 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
     403,
     "REPORT_DIMENSION_DENIED",
   )
-  let value = s(b, "value")
-  let page = if get(b, "page") != @json.null { n(b, "page") } else { 1 }
-  let requestedSize = if get(b, "pageSize") != @json.null { n(b, "pageSize") } else { 100 }
+  ignore(report_request_text(b, "metric", "REPORT_SPEC_INVALID"))
+  report_request_object_or_null(b, "filters", "REPORT_SPEC_INVALID")
+  let value = report_request_text(b, "value", "REPORT_SPEC_INVALID")
+  let page = report_request_int(b, "page", 1, "REPORT_SPEC_INVALID")
+  let requestedSize = report_request_int(b, "pageSize", 100, "REPORT_SPEC_INVALID")
   let pageSize = if requestedSize < 1 {
     100
   } else if requestedSize > 100 {
@@ -1691,7 +1693,8 @@ fn report_run_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
-  let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
+  let requestedSize = report_query_int(params, "pageSize", 20)
+  let pageSize = if requestedSize > 50 { 50 } else { requestedSize }
   let stateFilter = params.get("state").unwrap_or("")
   let keyword = report_keyword_pattern(params.get("q").unwrap_or(""))
   let args : Json = {
@@ -1888,7 +1891,8 @@ fn report_my_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
-  let pageSize = if report_query_int(params, "pageSize", 12) > 100 { 100 } else { report_query_int(params, "pageSize", 12) }
+  let requestedSize = report_query_int(params, "pageSize", 12)
+  let pageSize = if requestedSize > 100 { 100 } else { requestedSize }
   let keyword = report_keyword_pattern(params.get("q").unwrap_or(""))
   let businessType = params.get("businessType").unwrap_or("")
   let status = params.get("status").unwrap_or("")

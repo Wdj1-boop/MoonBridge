@@ -1020,6 +1020,8 @@ DRAFT
 - 聚合与明细投影遵循同一跨实体/跨 Agent 字段隔离：维度源字段统一经主来源实体/接口映射解析，`sourceFields` 仅映射其他实体或接口的维度不得回退到未限定 `sourceField`；其他 Agent 或同 Agent 其他实体的维度在聚合分组中固定为空值，不再读取主来源行中未声明的同名字段，`aggregatedRows` 与明细行使用一致白名单。
 - 指标、维度、筛选及明细/导出字段白名单统一以当前调用人已授权的解析结果为准：未通过 `permissionScope` 或 `metric_allowed` 的能力描述符不得把其 `field`/`sourceField`/`sourceFields` 放入 `allowedFields` 或明细投影白名单；筛选匹配与运行时字段检查仅解析主来源实体/接口映射，未映射时失败关闭而不是回退到公开字段名或匹配全部行；多 Agent 声明同名字段时保留首个筛选定义。
 
+- 钻取与分页请求严格类型校验：`reports/runs/{id}/drilldown` 的 `dimension`/`value`/`metric` 必须是 JSON 字符串，`filters` 仅接受对象或 `null`，`page`/`pageSize` 必须是整数（字符串、布尔、数组、对象、小数与超出 Int32 范围均拒绝），`null` 与缺省沿用默认值；列表与数据集分页查询参数 `page`/`pageSize` 只接受 1–10 位十进制正整数，空值、非数字、0/负数、小数与溢出值一律返回 `422 REPORT_SPEC_INVALID`，不再静默回落默认页或把非字符串钻取值折叠为空串。
+
 ### 18.4 体验验收
 
 - 高频报表从输入到结果不超过三个主要步骤。

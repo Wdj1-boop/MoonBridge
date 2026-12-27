@@ -52,13 +52,26 @@ fn report_keyword_pattern(raw : String) -> String {
 }
 
 ///|
-fn report_query_int(query : Map[String, String], key : String, fallback : Int32) -> Int32 {
+fn report_query_int(
+  query : Map[String, String],
+  key : String,
+  fallback : Int32,
+) -> Int32 raise {
   match query.get(key) {
-    Some(text) => {
-      let value = @string.parse_int(text) catch { _ => return fallback }
-      if value >= 1 { value } else { fallback }
-    }
     None => fallback
+    Some(text) => {
+      let digitsOk = !text.is_empty() && text.length() <= 10 &&
+        text.iter().all(c => c >= '0' && c <= '9')
+      check(digitsOk, 422, "REPORT_SPEC_INVALID")
+      let value = @string.parse_int(text) catch {
+        _ => {
+          check(false, 422, "REPORT_SPEC_INVALID")
+          fallback
+        }
+      }
+      check(value >= 1, 422, "REPORT_SPEC_INVALID")
+      value
+    }
   }
 }
 
@@ -535,7 +548,8 @@ fn report_template_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
-  let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
+  let requestedSize = report_query_int(params, "pageSize", 20)
+  let pageSize = if requestedSize > 50 { 50 } else { requestedSize }
   let ownerType = params.get("ownerType").unwrap_or("")
   let status = params.get("status").unwrap_or("")
   let keyword = report_keyword_pattern(params.get("q").unwrap_or(""))

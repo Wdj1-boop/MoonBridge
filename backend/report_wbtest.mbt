@@ -5053,3 +5053,110 @@ test "report request parsers reject wrong JSON types" {
     )
   }
 }
+
+///|
+/// Drilldown body fields and pagination query values must be typed strictly:
+/// a non-string dimension/value or malformed `page`/`pageSize` fails closed with
+/// 422 instead of collapsing to `""` / the default page and returning rows that
+/// do not match the request.
+test "report drilldown and pagination request values reject wrong types" {
+  assert_eq(report_request_int({}, "page", 7, "REPORT_SPEC_INVALID"), 7)
+  assert_eq(
+    report_request_int({ "page": null }, "page", 7, "REPORT_SPEC_INVALID"),
+    7,
+  )
+  assert_eq(
+    report_request_int({ "page": 1 }, "page", 7, "REPORT_SPEC_INVALID"),
+    1,
+  )
+  assert_eq(
+    report_request_int(
+      { "page": 2147483647 },
+      "page",
+      1,
+      "REPORT_SPEC_INVALID",
+    ),
+    2147483647,
+  )
+  let badInts : Array[Json] = [
+    { "page": "1" },
+    { "page": true },
+    { "page": [] },
+    { "page": {} },
+    { "page": 1.5 },
+    { "page": 2147483648 },
+    { "page": -2147483649 },
+  ]
+  for badInt in badInts {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_int(badInt, "page", 1, "REPORT_SPEC_INVALID"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  report_request_object_or_null({}, "filters", "REPORT_SPEC_INVALID")
+  report_request_object_or_null(
+    { "filters": null },
+    "filters",
+    "REPORT_SPEC_INVALID",
+  )
+  report_request_object_or_null(
+    { "filters": {} },
+    "filters",
+    "REPORT_SPEC_INVALID",
+  )
+  let badObjects : Array[Json] = [
+    { "filters": "customer" },
+    { "filters": 1 },
+    { "filters": [] },
+    { "filters": true },
+  ]
+  for badObject in badObjects {
+    assert_eq(
+      report_test_error_code(() => {
+        report_request_object_or_null(
+          badObject,
+          "filters",
+          "REPORT_SPEC_INVALID",
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let validQuery = report_query_map("page=2&pageSize=50")
+  assert_eq(report_query_int(validQuery, "page", 1), 2)
+  assert_eq(report_query_int(validQuery, "pageSize", 20), 50)
+  assert_eq(report_query_int(report_query_map(""), "page", 1), 1)
+  assert_eq(
+    report_query_int(report_query_map("page=2147483647"), "page", 1),
+    2147483647,
+  )
+  let badPages : Array[String] = [
+    "abc",
+    "",
+    "0",
+    "-1",
+    "1.5",
+    "2147483648",
+    "99999999999999999999",
+    "12x",
+    " 2",
+  ]
+  for bad in badPages {
+    let pageQuery = report_query_map("page=" + bad)
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_query_int(pageQuery, "page", 1))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+    let sizeQuery = report_query_map("pageSize=" + bad)
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_query_int(sizeQuery, "pageSize", 20))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+}

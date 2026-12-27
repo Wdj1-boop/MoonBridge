@@ -64,3 +64,43 @@ fn report_request_texts(
     }
   }
 }
+
+///|
+/// Optional integer field: absent or `null` keeps the default; any other JSON
+/// type, a fractional number or a value outside the Int32 range fails closed
+/// with the caller's error code instead of collapsing to 0 via `n()`.
+fn report_request_int(
+  b : Json,
+  key : String,
+  fallback : Int32,
+  code : String,
+) -> Int32 raise {
+  match get(b, key) {
+    Json::Null => fallback
+    Number(value, ..) => {
+      check(value >= -2147483648.0 && value <= 2147483647.0, 422, code)
+      let converted = value.to_int()
+      check(converted.to_double() == value, 422, code)
+      converted
+    }
+    _ => {
+      check(false, 422, code)
+      fallback
+    }
+  }
+}
+
+///|
+/// Optional object field (drilldown `filters` placeholder): absent, `null` and
+/// an object are accepted; scalar and array values fail closed.
+fn report_request_object_or_null(
+  b : Json,
+  key : String,
+  code : String,
+) -> Unit raise {
+  match get(b, key) {
+    Json::Null => ()
+    Object(_) => ()
+    _ => check(false, 422, code)
+  }
+}
