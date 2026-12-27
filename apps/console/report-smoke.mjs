@@ -287,6 +287,18 @@ const edited = (await expectOk(sales.token, sales.department, "POST", "report-te
 assert.equal(edited.version, 2);
 const versions = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}/versions`)).data;
 assert.ok(versions.versions.length >= 2);
+// Template list SQL must execute and its ownerType/status/keyword filters must
+// apply to every visibility branch, not only the explicit-grant branch.
+const templateList = (await expectOk(sales.token, sales.department, "GET", "report-templates?page=1&pageSize=50")).data;
+assert.ok(templateList.items.some(template => template.id === personal.id), "template list must return the caller's personal template");
+const filteredTemplates = (await expectOk(sales.token, sales.department, "GET", "report-templates?status=ACTIVE&ownerType=PERSONAL&q=" + encodeURIComponent("月度开单分析"))).data;
+assert.ok(filteredTemplates.items.every(template => template.status === "ACTIVE" && template.ownerType === "PERSONAL"), "template list filters must apply to every visibility branch");
+assert.ok(filteredTemplates.items.some(template => template.id === personal.id), "filtered template list must include the matching personal template");
+const archivedTemplates = (await expectOk(sales.token, sales.department, "GET", "report-templates?status=ARCHIVED&page=1&pageSize=50")).data;
+assert.ok(archivedTemplates.items.every(template => template.status === "ARCHIVED"), "archived filter must exclude active personal templates");
+const noTemplates = (await expectOk(sales.token, sales.department, "GET", "report-templates?q=" + encodeURIComponent("__no_such_template_keyword_zz__"))).data;
+assert.equal(noTemplates.total, 0, "keyword filter must not fall back to unfiltered rows");
+assert.equal(noTemplates.items.length, 0);
 
 const systemTemplate = catalog.templates.find(template => template.ownerType === "SYSTEM");
 assert.ok(systemTemplate);

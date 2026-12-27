@@ -972,6 +972,7 @@ DRAFT
 - 部门范围（`CURRENT_DEPARTMENT`）报表要求来源行带有可验证且与当前部门一致的部门字段；缺字段、空值或 `null` 的行不会被当作本部门数据放行，来源整体缺少部门字段时以 `502 REPORT_SCOPE_MISMATCH` 停止展示。
 - 模板显式授权按 `ROLE` 生效时与组织角色状态保持一致：被分配角色已停用则其模板授权不生效，角色继承链中已停用角色自身的授权同样不生效，仅继承链上的有效角色参与可见性与动作判定；创建或修改角色授权时拒绝停用或不存在的角色。
 - 模板列表与 AI 模板目录的个人模板可见性仅对当前用户本人的 `owner_type='PERSONAL'` 记录生效，历史 `created_by`/`owner_id` 不能把已转为部门模板的跨部门元数据继续暴露给原创建人；模板版本端点先校验交互式控制台会话再读取模板行，避免非交互式调用人依据 404/403 差异探测模板是否存在。
+- 报表运行详情在所有者当前权限被撤销（`accessDenied`）时与受限查看者一致，仅返回安全 spec 元数据，不下发历史 `metrics`/`dimensions`/`filters`/`visualizations` 等字段键；所有者权限仍有效时返回完整 `resolvedSpec`。
 
 ### 18.3 数据正确性验收
 
@@ -1022,6 +1023,7 @@ DRAFT
 
 - 钻取与分页请求严格类型校验：`reports/runs/{id}/drilldown` 的 `dimension`/`value`/`metric` 必须是 JSON 字符串，`filters` 仅接受对象或 `null`，`page`/`pageSize` 必须是整数（字符串、布尔、数组、对象、小数与超出 Int32 范围均拒绝），`null` 与缺省沿用默认值；列表与数据集分页查询参数 `page`/`pageSize` 只接受 1–10 位十进制正整数，空值、非数字、0/负数、小数与溢出值一律返回 `422 REPORT_SPEC_INVALID`，不再静默回落默认页或把非字符串钻取值折叠为空串。
 - 保存与草稿字段严格类型校验：`reports/save` 的 `spec` 仅接受对象或 `null`、`filters` 仅接受对象或 `null`、`templateVersion` 必须是整数、`name` 必须是非空字符串；`reports/preview` 与 `reports/runs` 的 `spec`/`filters`/`dataScope` 仅接受对象或 `null`，`metrics`/`dimensions`/`visualizations` 仅接受数组或 `null`，`name` 必须是字符串；`reports/refresh` 的 `filters`、模板授权与通知订阅的必填文本字段同样按严格 JSON 类型校验，非法类型一律返回 `422`，不再把非对象定义静默替换为模板定义或空筛选对象。
+- 模板列表（`GET /api/v1/report-templates`）的可见性 OR 分支整体分组后再应用 `ownerType`/`status`/`keyword` 过滤，分页与总数使用同一作用域；列表查询 SQL 括号配平且可正常执行，筛选对本人、管理员、部门负责人和显式授权各可见性分支均生效。
 
 ### 18.4 体验验收
 

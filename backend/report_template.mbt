@@ -518,11 +518,55 @@ fn report_template_owner_visible_predicate() -> String {
 }
 
 ///|
+/// Explicit template grants that confer any template action on the current
+/// subject, department or active role. Shared by the template list and the AI
+/// catalog so their visibility clauses cannot drift apart; the OR groups stay
+/// balanced inside the single `exists(...)` predicate.
+fn report_template_grant_exists_predicate() -> String {
+  "exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
+}
+
+///|
+/// Visibility branches for the template list. The whole OR chain is wrapped in
+/// parentheses so the ownerType/status/keyword filters that follow apply to
+/// every branch, not just the trailing explicit-grant branch (AND binds tighter
+/// than OR in SQL).
+fn report_template_list_visibility_predicate() -> String {
+  "(" +
+  report_template_owner_visible_predicate() +
+  " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department'))" +
+  " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
+  " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
+  " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
+  " or " + report_template_grant_exists_predicate() + ")"
+}
+
+///|
+/// Query filters for the template list, applied after the visibility group so
+/// a filtered list and its total count share the same scoped predicate.
+fn report_template_list_filter_predicate() -> String {
+  "($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword')"
+}
+
+///|
+/// Full `visible` CTE for the template list. Built by one helper so the role
+/// closure, visibility group, filters and closing parenthesis stay balanced and
+/// callers cannot assemble a malformed statement.
+fn report_template_list_visible_sql() -> String {
+  report_template_role_closure_sql() +
+  ", visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where " +
+  report_template_list_visibility_predicate() +
+  " and " +
+  report_template_list_filter_predicate() +
+  ")"
+}
+
+///|
 fn report_template_all_rows(a : Json) -> Array[Json] raise {
   let sql = report_template_role_closure_sql() +
     " select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or " +
     report_template_owner_visible_predicate() +
-    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
+    " or " + report_template_grant_exists_predicate()
   arr(
     db(
       sql,
@@ -561,17 +605,7 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     "status": status, "keyword": keyword, "pageSize": pageSize,
     "offset": report_page_offset(page, pageSize),
   }
-  let visible = (
-    report_template_role_closure_sql() +
-    ", visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where" +
-    " " + report_template_owner_visible_predicate() +
-    " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department'))" +
-    " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
-    " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
-    " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
-    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department')))))" +
-    " and ($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword'))"
-  )
+  let visible = report_template_list_visible_sql()
   let rows = arr(db(
     visible + " select coalesce(jsonb_agg(to_jsonb(v) order by v.updated_at desc),'[]') from (select * from visible order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)v",
     args=args,

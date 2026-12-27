@@ -5295,3 +5295,70 @@ test "report request object array and required parsers reject wrong types" {
     "REPORT_TEMPLATE_INVALID",
   )
 }
+///|
+test "report template list SQL is balanced and filters apply after the visibility group" {
+  let sql = report_template_list_visible_sql()
+  let mut depth = 0
+  let mut minDepth = 0
+  for c in sql {
+    if c == '(' {
+      depth += 1
+    } else if c == ')' {
+      depth -= 1
+      if depth < minDepth {
+        minDepth = depth
+      }
+    }
+  }
+  assert_eq(depth, 0)
+  assert_eq(minDepth, 0)
+  let visibility = report_template_list_visibility_predicate()
+  assert_true(visibility.has_prefix("("))
+  assert_true(visibility.has_suffix(")"))
+  assert_true(visibility.contains(report_template_grant_exists_predicate()))
+  // The filter group follows the closing parenthesis of the visibility OR
+  // chain, so ownerType/status/keyword apply to every visibility branch.
+  assert_true(sql.contains(") and ($1::jsonb->>'ownerType'=''"))
+  assert_true(sql.contains(") and ($1::jsonb->>'status'=''"))
+  let grant = report_template_grant_exists_predicate()
+  let mut grantDepth = 0
+  let mut grantMin = 0
+  for c in grant {
+    if c == '(' {
+      grantDepth += 1
+    } else if c == ')' {
+      grantDepth -= 1
+      if grantDepth < grantMin {
+        grantMin = grantDepth
+      }
+    }
+  }
+  assert_eq(grantDepth, 0)
+  assert_eq(grantMin, 0)
+}
+
+///|
+test "report run detail spec hides historical field keys when owner access is revoked" {
+  let spec : Json = {
+    "schemaVersion": 1,
+    "name": "月度开单分析",
+    "description": "按客户统计",
+    "dataScope": { "type": "CURRENT_USER" },
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+    "dimensions": ["customer"],
+    "filters": [{ "field": "customer", "op": "eq", "value": "C-102" }],
+    "visualizations": [{ "type": "TABLE", "columns": ["orderId"] }],
+  }
+  let ownerView = report_run_detail_spec_view(spec, true, false)
+  assert_true(ownerView is Object(_) && obj(ownerView).contains("metrics"))
+  assert_true(obj(ownerView).contains("filters"))
+  let revokedView = report_run_detail_spec_view(spec, true, true)
+  assert_eq(s(revokedView, "name"), "月度开单分析")
+  assert_false(obj(revokedView).contains("metrics"))
+  assert_false(obj(revokedView).contains("dimensions"))
+  assert_false(obj(revokedView).contains("filters"))
+  assert_false(obj(revokedView).contains("visualizations"))
+  let auditorView = report_run_detail_spec_view(spec, false, false)
+  assert_false(obj(auditorView).contains("metrics"))
+  assert_false(obj(auditorView).contains("visualizations"))
+}

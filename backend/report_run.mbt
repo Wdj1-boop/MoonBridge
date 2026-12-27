@@ -1521,7 +1521,11 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     "errorCode": s(run_, "error_code"),
     "errorMessage": s(run_, "error_message"),
   }
-  let specView = report_run_spec_view(get(run_, "resolved_spec"), owner)
+  let specView = report_run_detail_spec_view(
+    get(run_, "resolved_spec"),
+    owner,
+    accessDenied,
+  )
   let base = report_run_summary(run_)
   join(base, {
     "state": stateView,
@@ -2712,4 +2716,16 @@ fn report_run_spec_view(spec : Json, owner : Bool) -> Json {
   } else {
     report_restricted_spec_view(spec)
   }
+}
+///|
+/// Detail projection for a run's resolved spec: an owner whose current access
+/// was revoked must receive the same restricted metadata as a non-owner, so
+/// historical metric/dimension/filter/visualization field keys cannot bypass
+/// revoked permissions through the run detail response.
+fn report_run_detail_spec_view(
+  spec : Json,
+  owner : Bool,
+  accessDenied : Bool,
+) -> Json {
+  report_run_spec_view(spec, owner && !accessDenied)
 }
