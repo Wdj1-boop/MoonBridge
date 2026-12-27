@@ -106,6 +106,51 @@ fn report_run_sync_required(state : String, jobId : String) -> Bool {
 }
 
 ///|
+/// Read-only projection of a terminal linked job onto an active run row. Used
+/// for non-owner (auditor) detail reads that must not write another user's row
+/// but still see the same effective state, error code and message as the owner
+/// read path and the list/metric projections.
+fn report_run_projected_job_state(run_ : Json, job : Json) -> Json {
+  if !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) ||
+    job == @json.null {
+    return run_
+  }
+  let currentState = s(run_, "state")
+  let nextState = report_run_effective_job_state(currentState, s(job, "state"))
+  if nextState == currentState {
+    return run_
+  }
+  let errorCode = match report_run_job_sync_transition(s(job, "state")) {
+    Some((_, code)) => code
+    None => ""
+  }
+  let message = report_error_message_for(errorCode)
+  join(run_, {
+    "state": nextState,
+    "error_code": errorCode,
+    "error_message": if s(run_, "error_message").is_empty() {
+      message
+    } else {
+      s(run_, "error_message")
+    },
+  })
+}
+
+///|
+/// Loads the linked job (if any) and projects its terminal state onto the run
+/// without persisting anything. Callers must have verified visibility first.
+fn report_run_projected_job_view(run_ : Json) -> Json raise {
+  if !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
+    return run_
+  }
+  let job = db(
+    "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": s(run_, "job_id") },
+  )
+  report_run_projected_job_state(run_, job)
+}
+
+///|
 /// Stable 409 error code returned by read/export paths when a run is not
 /// ready. Terminal failure states surface their persisted cause instead of the
 /// generic "still generating" message.
@@ -393,6 +438,20 @@ fn report_run_effective_state(storedState : String, datasetExpired : Bool) -> St
 }
 
 ///|
+/// Read-only effective state for an active run whose linked job already
+/// reached a terminal state. Mirrors `report_run_job_sync_transition` and
+/// `report_run_effective_state_sql` without writing the row.
+fn report_run_effective_job_state(state : String, jobState : String) -> String {
+  if !report_run_active_state(state) {
+    return state
+  }
+  match report_run_job_sync_transition(jobState) {
+    Some((nextState, _)) => nextState
+    None => state
+  }
+}
+
+///|
 /// Whether an owner's run should persist the expiry transition. Only a
 /// COMPLETED/PARTIAL run whose latest dataset has expired is eligible, matching
 /// `report_run_effective_state`; terminal failure, active and already-EXPIRED
@@ -480,11 +539,33 @@ fn report_run_compare_base_id(path : String, query : String) -> String {
 }
 
 ///|
-/// SQL expression for the effective run state, using alias `r`. It must mirror
-/// `report_run_effective_state` and the dataset lookup used by the detail view
-/// (latest dataset by created_at for the run).
-fn report_run_effective_state_sql() -> String {
+/// SQL projection of an active run's linked terminal job state, using alias
+/// `r`. Mirrors `report_run_job_sync_transition` and
+/// `report_run_projected_job_state` without mutating rows, so auditor reads
+/// and metrics see the same effective state as the owner read path.
+fn report_run_job_effective_state_sql() -> String {
+  "coalesce((select case j.state when 'INVALIDATED' then 'PERMISSION_DENIED' when 'EXPIRED' then 'PERMISSION_DENIED' when 'CANCELLED' then 'CANCELLED' when 'FAILED' then 'FAILED' else r.state end from bridge.resources j where j.id=r.job_id and j.state in ('INVALIDATED','EXPIRED','CANCELLED','FAILED') limit 1),r.state)"
+}
+
+///|
+/// SQL expression for the effective expiry state, using alias `r`. Mirrors
+/// `report_run_effective_state` and the latest-dataset lookup used by the
+/// detail view.
+fn report_run_expiry_state_sql() -> String {
   "case when r.state='EXPIRED' or (r.state in ('COMPLETED','PARTIAL') and coalesce((select d.expires_at<=now() from bridge.report_datasets d where d.run_id=r.id order by d.created_at desc limit 1),false)) then 'EXPIRED' else r.state end"
+}
+
+///|
+/// SQL expression for the effective run state, using alias `r`. It combines
+/// the terminal job projection for active runs with the expiry projection for
+/// completed runs, mirroring `report_run_effective_state`,
+/// `report_run_effective_job_state` and the list/metric read paths.
+fn report_run_effective_state_sql() -> String {
+  "case when r.state in ('QUEUED','RUNNING') then " +
+  report_run_job_effective_state_sql() +
+  " else " +
+  report_run_expiry_state_sql() +
+  " end"
 }
 
 ///|
@@ -1119,7 +1200,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
   let run_ = if report_run_owner_matches(a, original) {
     report_run_sync_job_state(id, original)
   } else {
-    original
+    report_run_projected_job_view(original)
   }
   let mut state = s(run_, "state")
   let owner = report_run_owner_matches(a, run_)
@@ -1578,7 +1659,9 @@ fn report_my_last_run_predicate() -> String {
 ///|
 /// Keep saved-report list reads bounded to the summary contract. In particular,
 /// resolved specs, policy snapshots and execution payloads can be large and are
-/// not needed by `report_run_summary`.
+/// not needed by `report_run_summary`. The caller's own active runs are batch
+/// synced to terminal job states before this query, so the projection only
+/// needs the expiry expression and never references the non-projected job id.
 fn report_my_last_run_projection() -> String {
   "jsonb_build_object(" +
   "'id',r.id,'template_id',r.template_id,'template_version',r.template_version," +
@@ -1588,7 +1671,7 @@ fn report_my_last_run_projection() -> String {
   "'error_message',r.error_message,'message',r.message,'created_at',r.created_at," +
   "'completed_at',r.completed_at,'updated_at',r.updated_at,'expires_at',r.expires_at," +
   "'agent_execution_ids',r.agent_execution_ids,'dataset_id',r.dataset_id," +
-  "'__effective_state'," + report_run_effective_state_sql() + ")"
+  "'__effective_state'," + report_run_expiry_state_sql() + ")"
 }
 
 ///|

@@ -3412,6 +3412,72 @@ test "report metrics aggregate effective run state" {
 }
 
 ///|
+test "report run effective state projects terminal jobs read-only" {
+  assert_eq(report_run_effective_job_state("QUEUED", "FAILED"), "FAILED")
+  assert_eq(report_run_effective_job_state("RUNNING", "CANCELLED"), "CANCELLED")
+  assert_eq(
+    report_run_effective_job_state("QUEUED", "INVALIDATED"),
+    "PERMISSION_DENIED",
+  )
+  assert_eq(
+    report_run_effective_job_state("RUNNING", "EXPIRED"),
+    "PERMISSION_DENIED",
+  )
+  assert_eq(report_run_effective_job_state("QUEUED", "RUNNING"), "QUEUED")
+  assert_eq(report_run_effective_job_state("RUNNING", ""), "RUNNING")
+  assert_eq(report_run_effective_job_state("COMPLETED", "FAILED"), "COMPLETED")
+  assert_eq(report_run_effective_job_state("FAILED", "CANCELLED"), "FAILED")
+  let stateSql = report_run_effective_state_sql()
+  assert_true(stateSql.contains("r.state in ('QUEUED','RUNNING')"))
+  assert_true(stateSql.contains("from bridge.resources j"))
+  assert_true(stateSql.contains("j.id=r.job_id"))
+  assert_true(stateSql.contains("when 'INVALIDATED' then 'PERMISSION_DENIED'"))
+  assert_true(stateSql.contains("when 'CANCELLED' then 'CANCELLED'"))
+  assert_true(stateSql.contains("when 'FAILED' then 'FAILED'"))
+  let run_ : Json = {
+    "state": "QUEUED",
+    "job_id": "11111111-1111-1111-1111-111111111111",
+    "error_code": "",
+    "error_message": "",
+  }
+  let job : Json = { "state": "FAILED" }
+  let projected = report_run_projected_job_state(run_, job)
+  assert_eq(s(projected, "state"), "FAILED")
+  assert_eq(s(projected, "error_code"), "REPORT_EXECUTION_FAILED")
+  assert_eq(
+    s(projected, "error_message"),
+    report_error_message_for("REPORT_EXECUTION_FAILED"),
+  )
+  let existing = join(run_, {
+    "error_code": "KEEP",
+    "error_message": "keep",
+  })
+  assert_eq(
+    s(report_run_projected_job_state(existing, job), "error_code"),
+    "REPORT_EXECUTION_FAILED",
+  )
+  assert_eq(
+    s(report_run_projected_job_state(existing, job), "error_message"),
+    "keep",
+  )
+  assert_eq(
+    s(report_run_projected_job_state(run_, { "state": "RUNNING" }), "state"),
+    "QUEUED",
+  )
+  assert_eq(
+    s(report_run_projected_job_state(run_, @json.null), "state"),
+    "QUEUED",
+  )
+  let completed = join(run_, { "state": "COMPLETED" })
+  assert_eq(
+    s(report_run_projected_job_state(completed, job), "state"),
+    "COMPLETED",
+  )
+  let unbound = join(run_, { "job_id": "" })
+  assert_eq(s(report_run_projected_job_state(unbound, job), "state"), "QUEUED")
+}
+
+///|
 test "report run expiry state persists owner-only before rejecting reads" {
   assert_true(report_run_should_persist_expired(true, "COMPLETED", true))
   assert_true(report_run_should_persist_expired(true, "PARTIAL", true))
