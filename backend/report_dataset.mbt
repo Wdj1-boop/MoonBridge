@@ -644,6 +644,107 @@ fn report_aggregate_all_rows(rows : Array[Json], metricCtx : Json, context : Jso
 }
 
 ///|
+/// A metric's source is the combination of Agent, interface and entity. Two
+/// bound Agents may expose the same field names over different interfaces or
+/// default inputs, so detail rows may only compute and project metrics from
+/// the primary metric's own source.
+fn report_metric_source_key(metricCtx : Json) -> String {
+  s(metricCtx, "agentId") + "|" + s(metricCtx, "interfaceId") + "|" +
+  s(get(metricCtx, "entity"), "code")
+}
+
+///|
+/// Field whitelist for detail rows of the primary metric's source. The
+/// resolved context unions fields across every bound Agent; reusing that union
+/// for detail projection would let another Agent's field declaration expose an
+/// undeclared field from the primary source's rows.
+fn report_detail_source_fields(
+  primaryMetric : Json,
+  context : Json,
+  allowedFields : Array[String],
+) -> Array[String] {
+  let capability = get(primaryMetric, "reportCapability")
+  if !(capability is Object(_)) || obj(capability).is_empty() {
+    return allowedFields
+  }
+  let fields : Array[String] = []
+  let entity = get(primaryMetric, "entity")
+  let interfaceId = s(primaryMetric, "interfaceId")
+  let primarySource = report_metric_source_key(primaryMetric)
+  for field in strings(get(capability, "fields")) {
+    report_add_allowed_field(fields, field)
+  }
+  for item in arr(get(capability, "entities")) {
+    for field in strings(get(item, "fields")) {
+      report_add_allowed_field(fields, field)
+    }
+    for key in [s(item, "ownerField"), s(item, "departmentField")] {
+      report_add_allowed_field(fields, key)
+    }
+  }
+  for key in [
+    s(entity, "ownerField"),
+    s(entity, "departmentField"),
+    s(capability, "ownerField"),
+    s(capability, "departmentField"),
+  ] {
+    report_add_allowed_field(fields, key)
+  }
+  match get(capability, "sourceExecution") {
+    Object(_) => {
+      let source = get(capability, "sourceExecution")
+      for key in [s(source, "ownerField"), s(source, "departmentField")] {
+        report_add_allowed_field(fields, key)
+      }
+    }
+    _ => ()
+  }
+  for item in arr(get(context, "metrics")) {
+    if report_metric_source_key(item) != primarySource {
+      continue
+    }
+    let metric = get(item, "metric")
+    for field in [s(metric, "field"), s(metric, "timeField")] {
+      report_add_allowed_field(fields, field)
+    }
+    match get(metric, "expression") {
+      Object(_) => {
+        let expression = get(metric, "expression")
+        for key in ["left", "right"] {
+          report_add_allowed_field(fields, s(expression, key))
+        }
+      }
+      _ => ()
+    }
+  }
+  for item in arr(get(context, "dimensions")) {
+    let descriptor = get(item, "dimension")
+    report_add_allowed_field(
+      fields,
+      report_desc_source_field(descriptor, entity, interfaceId),
+    )
+  }
+  for filter in arr(get(capability, "filters")) {
+    report_add_allowed_field(
+      fields,
+      report_desc_source_field(filter, entity, interfaceId),
+    )
+    for key in ["sourceField", "field"] {
+      report_add_allowed_field(fields, s(filter, key))
+    }
+    match get(filter, "sourceFields") {
+      Object(sourceFields) => {
+        for _, value in sourceFields {
+          report_add_allowed_field(fields, str(value))
+        }
+      }
+      _ => ()
+    }
+  }
+  fields
+}
+
+///|
 fn report_project_detail_rows(
   rows : Array[Json],
   spec : Json,
@@ -654,6 +755,12 @@ fn report_project_detail_rows(
   let entity = get(primaryMetric, "entity")
   let interfaceId = s(primaryMetric, "interfaceId")
   let capability = get(primaryMetric, "reportCapability")
+  let primarySource = report_metric_source_key(primaryMetric)
+  let detailFields = report_detail_source_fields(
+    primaryMetric,
+    context,
+    allowedFields,
+  )
   let columns : Array[String] = []
   for visualization in arr(get(spec, "visualizations")) {
     if s(visualization, "type") == "TABLE" {
@@ -672,14 +779,18 @@ fn report_project_detail_rows(
     }
   }
   for field in strings(get(capability, "fields")) {
-    if !columns.contains(field) && report_field_allowed(allowedFields, field) {
+    if !columns.contains(field) && report_field_allowed(detailFields, field) {
       columns.push(field)
     }
   }
   for item in arr(get(context, "metrics")) {
+    if report_metric_source_key(item) != primarySource {
+      continue
+    }
     let metric = get(item, "metric")
     for field in [s(metric, "field"), s(metric, "timeField")] {
-      if !field.is_empty() && !columns.contains(field) && report_field_allowed(allowedFields, field) {
+      if !field.is_empty() && !columns.contains(field) &&
+        report_field_allowed(detailFields, field) {
         columns.push(field)
       }
     }
@@ -687,7 +798,8 @@ fn report_project_detail_rows(
       Object(_) => {
         for key in ["left", "right"] {
           let field = s(get(metric, "expression"), key)
-          if !field.is_empty() && !columns.contains(field) && report_field_allowed(allowedFields, field) {
+          if !field.is_empty() && !columns.contains(field) &&
+            report_field_allowed(detailFields, field) {
             columns.push(field)
           }
         }
@@ -698,13 +810,16 @@ fn report_project_detail_rows(
   for item in arr(get(context, "dimensions")) {
     let descriptor = get(item, "dimension")
     let field = report_desc_source_field(descriptor, entity, interfaceId)
-    if !field.is_empty() && !columns.contains(field) && report_field_allowed(allowedFields, field) {
+    if !field.is_empty() && !columns.contains(field) &&
+      report_field_allowed(detailFields, field) {
       columns.push(field)
     }
   }
   let metricMap : Map[String, Json] = Map([])
   for item in arr(get(context, "metrics")) {
-    metricMap[s(item, "code")] = get(item, "metric")
+    if report_metric_source_key(item) == primarySource {
+      metricMap[s(item, "code")] = get(item, "metric")
+    }
   }
   let dimensionMap : Map[String, Json] = Map([])
   for item in arr(get(context, "dimensions")) {
@@ -726,7 +841,8 @@ fn report_project_detail_rows(
           0.0
         }
         projected[column] = @json.to_json(value)
-      } else if get(row, column) != @json.null {
+      } else if get(row, column) != @json.null &&
+        report_field_allowed(detailFields, column) {
         projected[column] = get(row, column)
       }
     }

@@ -2683,3 +2683,143 @@ test "report planner only emits filters within declared operator whitelists" {
   )
   assert_eq(report_planner_filter_for(capabilityFilters, "supplierId", "EQ"), @json.null)
 }
+
+///|
+test "report multi-source detail projection stays scoped to primary metric source" {
+  let orderMetric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let amountMetric : Json = {
+    "code": "amount_total",
+    "label": "订单金额",
+    "aggregation": "SUM",
+    "field": "amount",
+  }
+  let costMetric : Json = {
+    "code": "cost_total",
+    "label": "成本合计",
+    "aggregation": "SUM",
+    "field": "cost",
+  }
+  let orderCapability : Json = {
+    "enabled": true,
+    "fields": ["orderId", "amount"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId", "amount", "ownerId", "department"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [],
+  }
+  let costCapability : Json = {
+    "enabled": true,
+    "fields": ["cost", "internalCost"],
+    "entities": [
+      {
+        "code": "cost",
+        "interfaceId": "demo.costs",
+        "fields": ["cost", "internalCost"],
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [],
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": orderMetric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": orderCapability,
+  }
+  let sameSource : Json = {
+    "code": "amount_total",
+    "aggregation": "SUM",
+    "metric": amountMetric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": orderCapability,
+  }
+  let otherSource : Json = {
+    "code": "cost_total",
+    "aggregation": "SUM",
+    "metric": costMetric,
+    "agentId": "agent-costs",
+    "interfaceId": "demo.costs",
+    "entity": { "code": "cost", "interfaceId": "demo.costs" },
+    "reportCapability": costCapability,
+  }
+  assert_true(
+    report_metric_source_key(primary) == report_metric_source_key(sameSource),
+  )
+  assert_true(
+    report_metric_source_key(primary) != report_metric_source_key(otherSource),
+  )
+  let unionFields = ["orderId", "amount", "cost", "internalCost"]
+  let context : Json = {
+    "dimensions": [],
+    "metrics": [primary, sameSource, otherSource],
+    "allowedFields": unionFields,
+  }
+  let spec : Json = {
+    "dimensions": [],
+    "visualizations": [
+      {
+        "type": "TABLE",
+        "columns": [
+          "orderId", "amount", "cost", "internalCost", "order_count",
+          "amount_total", "cost_total",
+        ],
+      },
+    ],
+  }
+  let rows : Array[Json] = [
+    {
+      "orderId": "O1",
+      "amount": 120,
+      "ownerId": "sales",
+      "department": "sales-east",
+      "cost": 999,
+      "internalCost": "confidential",
+    },
+  ]
+  let projected = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    primary,
+    unionFields,
+  )
+  assert_eq(projected.length(), 1)
+  assert_eq(s(projected[0], "orderId"), "O1")
+  assert_eq(n(projected[0], "amount"), 120)
+  assert_eq(report_json_double(get(projected[0], "order_count")), 1.0)
+  assert_eq(report_json_double(get(projected[0], "amount_total")), 120.0)
+  // A metric declared by another Agent is never evaluated against the primary
+  // source's rows, even when the row happens to contain a field of that name.
+  assert_true(get(projected[0], "cost_total") == @json.null)
+  // Raw fields declared only by another Agent are not projected either.
+  assert_true(get(projected[0], "cost") == @json.null)
+  assert_true(get(projected[0], "internalCost") == @json.null)
+  let schema = arr(report_dataset_schema(projected, context))
+  let keys : Array[String] = schema.map(item => s(item, "key"))
+  assert_true(keys.contains("orderId"))
+  assert_true(keys.contains("amount"))
+  assert_true(keys.contains("order_count"))
+  assert_true(keys.contains("amount_total"))
+  assert_false(keys.contains("cost"))
+  assert_false(keys.contains("internalCost"))
+  assert_false(keys.contains("cost_total"))
+}
