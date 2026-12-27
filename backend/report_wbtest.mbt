@@ -3650,3 +3650,10 @@ test "report run compare baseline shares pre-request committed sync" {
     [],
   )
 }
+
+///|
+test "report notification event only emits when the row was inserted" {
+  let inserted : Json = { "id": "11111111-1111-1111-1111-111111111111" }
+  assert_true(report_notification_should_emit_event(inserted))
+  assert_false(report_notification_should_emit_event(@json.null))
+}
