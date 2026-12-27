@@ -275,17 +275,27 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
 }
 
 ///|
+/// Export rows belong to the requester in the same department. Auditors may
+/// read them, but GET handlers only persist state transitions for rows the
+/// caller owns so a read never writes another user's record.
+fn report_export_owner_matches(a : Json, row_ : Json) -> Bool {
+  s(row_, "requested_by") == s(a, "subject") &&
+  s(row_, "department") == s(a, "department")
+}
+
+///|
 fn report_export_view(a : Json, id : String) -> Json raise {
   console_only(a)
   let row_ = report_export_row(id)
   check(
     s(row_, "department") == s(a, "department") &&
-    (s(row_, "requested_by") == s(a, "subject") || report_auditor(a)),
+    (report_export_owner_matches(a, row_) || report_auditor(a)),
     403,
     "REPORT_EXPORT_FORBIDDEN",
   )
   let view = report_export_public(row_)
-  if flag(view, "expired") && s(row_, "file_status") == "READY" {
+  if flag(view, "expired") && s(row_, "file_status") == "READY" &&
+    report_export_owner_matches(a, row_) {
     ignore(db(
       "update bridge.report_exports set file_status='EXPIRED' where id=($1::jsonb->>'id')::uuid",
       args={ "id": id },
@@ -354,8 +364,7 @@ fn report_export_download(a : Json, id : String) -> Json raise {
   console_only(a)
   let row_ = report_export_row(id)
   check(
-    s(row_, "requested_by") == s(a, "subject") &&
-    s(row_, "department") == s(a, "department"),
+    report_export_owner_matches(a, row_),
     403,
     "REPORT_EXPORT_FORBIDDEN",
   )

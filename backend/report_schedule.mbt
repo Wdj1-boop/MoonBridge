@@ -160,6 +160,32 @@ fn report_schedule_save_template_meta(
 }
 
 ///|
+/// Whether a schedule save must re-check that its bound template is ACTIVE
+/// and usable by the caller. Creating a schedule, changing its template
+/// binding, rewriting the frozen spec or re-enabling a disabled schedule all
+/// require a usable template; metadata-only edits (rename, recipients, cadence,
+/// disabling) stay available after the template is disabled, archived or
+/// unshared, with execution-time gates still rechecking every recipient.
+fn report_schedule_requires_template_usable(
+  updating : Bool,
+  existing : Json,
+  templateId : String,
+  spec : Json,
+  enabled : Bool,
+) -> Bool {
+  if !updating {
+    return true
+  }
+  if s(existing, "template_id") != templateId {
+    return true
+  }
+  if get(existing, "spec") != spec {
+    return true
+  }
+  enabled && !flag(existing, "enabled")
+}
+
+///|
 /// Reject duplicate recipients so one schedule cannot create duplicate runs
 /// and duplicate notifications for the same identity in a single tick.
 fn report_schedule_recipients_unique(recipients : Array[String]) -> Bool {
@@ -611,11 +637,25 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     existingTemplateId,
     savedTemplateId,
   )
+  let enabled = report_schedule_effective_bool(
+    updating,
+    report_schedule_request_has(b, "enabled"),
+    get(b, "enabled") != Json::boolean(false),
+    if updating { flag(existing, "enabled") } else { true },
+  )
   let mut templateVersion : Int32 = 0
   let mut templateName = ""
   if !templateId.is_empty() {
     let template = report_template_view_row(templateId)
-    report_template_require_usable(template, a)
+    if report_schedule_requires_template_usable(
+      updating,
+      existing,
+      templateId,
+      spec,
+      enabled,
+    ) {
+      report_template_require_usable(template, a)
+    }
     let (version, name_) = report_schedule_save_template_meta(
       updating,
       existing,
@@ -652,12 +692,6 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   if anomaly != @json.null {
     check(report_anomaly_metric_in_spec(anomaly, spec), 422, "REPORT_SPEC_INVALID")
   }
-  let enabled = report_schedule_effective_bool(
-    updating,
-    report_schedule_request_has(b, "enabled"),
-    get(b, "enabled") != Json::boolean(false),
-    if updating { flag(existing, "enabled") } else { true },
-  )
   if enabled {
     check(report_context_schedule_allowed(context), 403, "REPORT_SCHEDULE_DENIED")
   }

@@ -3282,3 +3282,65 @@ test "report notification subscription requires an explicit boolean state" {
     "REPORT_SUBSCRIPTION_INVALID",
   )
 }
+///|
+test "report schedule metadata edits keep working after template becomes unusable" {
+  let spec : Json = { "metrics": [] }
+  let existing : Json = {
+    "template_id": "tpl-a",
+    "spec": spec,
+    "enabled": true,
+  }
+  // Creating or changing the execution configuration still requires a usable
+  // template (ACTIVE + USE performed by the caller after this helper returns).
+  assert_true(
+    report_schedule_requires_template_usable(false, @json.null, "tpl-a", spec, true),
+  )
+  assert_true(
+    report_schedule_requires_template_usable(true, existing, "tpl-b", spec, true),
+  )
+  assert_true(
+    report_schedule_requires_template_usable(
+      true,
+      existing,
+      "tpl-a",
+      { "metrics": [{ "code": "order_count" }] },
+      true,
+    ),
+  )
+  // Metadata-only edits (rename, recipients, cadence) keep working while the
+  // schedule stays enabled and the frozen spec/template binding is unchanged.
+  assert_false(
+    report_schedule_requires_template_usable(true, existing, "tpl-a", spec, true),
+  )
+  // Disabling is always allowed; turning a disabled schedule back on is gated.
+  let disabled = join(existing, { "enabled": false })
+  assert_false(
+    report_schedule_requires_template_usable(true, disabled, "tpl-a", spec, false),
+  )
+  assert_true(
+    report_schedule_requires_template_usable(true, disabled, "tpl-a", spec, true),
+  )
+}
+
+///|
+test "report read paths persist expiry transitions only for the owner" {
+  let caller : Json = { "subject": "sales", "department": "sales-east" }
+  let owned : Json = {
+    "requested_by": "sales",
+    "department": "sales-east",
+  }
+  assert_true(report_run_owner_matches(caller, owned))
+  assert_false(
+    report_run_owner_matches(caller, join(owned, { "requested_by": "admin" })),
+  )
+  assert_false(
+    report_run_owner_matches(caller, join(owned, { "department": "finance-only" })),
+  )
+  assert_true(report_export_owner_matches(caller, owned))
+  assert_false(
+    report_export_owner_matches(caller, join(owned, { "requested_by": "admin" })),
+  )
+  assert_false(
+    report_export_owner_matches(caller, join(owned, { "department": "finance-only" })),
+  )
+}

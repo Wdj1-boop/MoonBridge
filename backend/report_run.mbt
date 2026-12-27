@@ -992,10 +992,15 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     if flag(dataset, "expired") || state == "EXPIRED" {
       expired = true
       if state != "EXPIRED" {
-        ignore(db(
-          "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid and state in ('COMPLETED','PARTIAL')",
-          args={ "id": id },
-        ))
+        // Persist the expiry transition only for the run owner: an auditor
+        // reading another user's run gets the computed EXPIRED view without
+        // triggering a cross-owner write (maintenance settles expired rows).
+        if owner {
+          ignore(db(
+            "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid and state in ('COMPLETED','PARTIAL')",
+            args={ "id": id },
+          ))
+        }
         state = "EXPIRED"
       }
     } else if ["COMPLETED", "PARTIAL"].contains(state) {
