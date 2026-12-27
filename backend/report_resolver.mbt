@@ -26,26 +26,17 @@ fn report_find_by_code(items : Array[Json], code : String) -> Json {
 }
 
 ///|
-fn report_find_by_field(items : Array[Json], field : String) -> Json {
-  for item in items {
-    if s(item, "field") == field {
-      return item
-    }
-  }
-  @json.null
-}
-
-///|
-/// Capability filters are keyed by their public `field`; duplicate fields across
-/// bound Agents keep the first definition so runtime lookups and validation see
-/// one canonical descriptor.
+/// Capability filters stay scoped to the Agent that declared them. A shared
+/// public field name may exist on several bound Agents with different source
+/// mappings or permission scopes; keeping only the first definition let a
+/// lower-scoped Agent shadow another Agent's descriptor and read its rows.
 fn report_register_filter_def(
   filterDefs : Array[Json],
   filter : Json,
   agentId : String,
 ) -> Unit {
   let field = s(filter, "field")
-  if report_find_by_field(filterDefs, field) != @json.null {
+  if report_find_filter_def(filterDefs, field, agentId) != @json.null {
     return
   }
   filterDefs.push({
@@ -53,6 +44,23 @@ fn report_register_filter_def(
     "definition": filter,
     "agentId": agentId,
   })
+}
+
+///|
+/// Resolve a filter descriptor only from the Agent whose source rows are being
+/// read. Cross-Agent fallback would apply another Agent's source mapping and
+/// bypass the owning descriptor's permission scope.
+fn report_find_filter_def(
+  filterDefs : Array[Json],
+  field : String,
+  agentId : String,
+) -> Json {
+  for item in filterDefs {
+    if s(item, "field") == field && s(item, "agentId") == agentId {
+      return item
+    }
+  }
+  @json.null
 }
 
 ///|
@@ -143,6 +151,33 @@ fn report_add_allowed_field(allowedFields : Array[String], field : String) -> Un
 }
 
 ///|
+/// Add a field to both the union whitelist and the owning Agent's whitelist.
+/// Detail projection and historical dataset visibility must use the owning
+/// Agent's list so a same-named field granted by another Agent cannot widen the
+/// current source.
+fn report_add_agent_field(
+  allowedFields : Array[String],
+  agentFields : Array[String],
+  field : String,
+) -> Unit {
+  report_add_allowed_field(allowedFields, field)
+  report_add_allowed_field(agentFields, field)
+}
+
+///|
+fn report_agent_allowed_fields(
+  allowedByAgent : Array[Json],
+  agentId : String,
+) -> Array[String] {
+  for item in allowedByAgent {
+    if s(item, "agentId") == agentId {
+      return strings(get(item, "fields"))
+    }
+  }
+  []
+}
+
+///|
 fn report_policy_snapshot(a : Json) -> Json raise {
   let cfg = settings()
   {
@@ -199,19 +234,21 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
   let dimensionDefs : Array[Json] = []
   let filterDefs : Array[Json] = []
   let allowedFields : Array[String] = []
+  let allowedByAgent : Array[Json] = []
   for record in agents {
     let agentId = s(record, "agentId")
     let agentScopes = strings(get(record, "scopes"))
     let capability = get(record, "reportCapability")
+    let localFields : Array[String] = []
     for field in strings(get(capability, "fields")) {
-      report_add_allowed_field(allowedFields, field)
+      report_add_agent_field(allowedFields, localFields, field)
     }
     for entity in arr(get(capability, "entities")) {
       for field in strings(get(entity, "fields")) {
-        report_add_allowed_field(allowedFields, field)
+        report_add_agent_field(allowedFields, localFields, field)
       }
       for key in [s(entity, "ownerField"), s(entity, "departmentField")] {
-        report_add_allowed_field(allowedFields, key)
+        report_add_agent_field(allowedFields, localFields, key)
       }
     }
     for metric in arr(get(capability, "metrics")) {
@@ -230,12 +267,12 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
         metric_allowed(a, metricScope, metricCode) &&
         metric_allowed(a, s(metric, "sourceAgentCapability"), metricCode) {
         for field in [s(metric, "field"), s(metric, "timeField")] {
-          report_add_allowed_field(allowedFields, field)
+          report_add_agent_field(allowedFields, localFields, field)
         }
         match get(metric, "expression") {
           Object(_) => {
             for key in ["left", "right"] {
-              report_add_allowed_field(allowedFields, s(get(metric, "expression"), key))
+              report_add_agent_field(allowedFields, localFields, s(get(metric, "expression"), key))
             }
           }
           _ => ()
@@ -250,11 +287,11 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
         }))
       }
       if report_field_scope_allowed(a, s(dimension, "permissionScope")) {
-        report_add_allowed_field(allowedFields, s(dimension, "sourceField"))
+        report_add_agent_field(allowedFields, localFields, s(dimension, "sourceField"))
         match get(dimension, "sourceFields") {
           Object(fields) => {
             for _, value in fields {
-              report_add_allowed_field(allowedFields, str(value))
+              report_add_agent_field(allowedFields, localFields, str(value))
             }
           }
           _ => ()
@@ -265,18 +302,22 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
       report_register_filter_def(filterDefs, filter, agentId)
       if report_field_scope_allowed(a, s(filter, "permissionScope")) {
         for key in [s(filter, "sourceField"), s(filter, "field")] {
-          report_add_allowed_field(allowedFields, key)
+          report_add_agent_field(allowedFields, localFields, key)
         }
         match get(filter, "sourceFields") {
           Object(fields) => {
             for _, value in fields {
-              report_add_allowed_field(allowedFields, str(value))
+              report_add_agent_field(allowedFields, localFields, str(value))
             }
           }
           _ => ()
         }
       }
     }
+    allowedByAgent.push({
+      "agentId": agentId,
+      "fields": Json::array(localFields.map(x => Json::string(x))),
+    })
   }
   // 3. Resolve data scope and re-check agent scope ceiling.
   let requestedScope = s(get(spec, "dataScope"), "type")
@@ -291,22 +332,34 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
   let scopeSnapshot = report_data_scope_context(a, requestedScope)
   let permittedSubjects = strings(get(scopeSnapshot, "permittedSubjects"))
   let timeContext = report_time_context()
-  // 4. Resolve filters.
+  // 4. Resolve filters against every Agent whose metrics are selected.
+  let selectedMetricAgents : Array[String] = []
+  for item in arr(get(spec, "metrics")) {
+    let descriptor = report_find_by_code(metricDefs, s(item, "code"))
+    if descriptor != @json.null {
+      let agentId = s(descriptor, "agentId")
+      if !selectedMetricAgents.contains(agentId) {
+        selectedMetricAgents.push(agentId)
+      }
+    }
+  }
   let resolvedFilters : Array[Json] = []
   for filter in arr(get(spec, "filters")) {
     let field = s(filter, "field")
-    let descriptor = report_find_by_field(filterDefs, field)
-    check(descriptor != @json.null, 422, "REPORT_FILTER_INVALID")
-    let definition = get(descriptor, "definition")
     let operator_ = s(filter, "operator")
-    let allowedOperators = report_filter_operators(definition)
-    if !allowedOperators.is_empty() {
-      check(allowedOperators.contains(operator_), 422, "REPORT_FILTER_INVALID")
-    }
     check(report_filter_operators_list.contains(operator_), 422, "REPORT_FILTER_INVALID")
-    let permissionScope = s(definition, "permissionScope")
-    if !permissionScope.is_empty() {
-      check(allowed(a, permissionScope), 403, "REPORT_FILTER_DENIED")
+    for agentId in selectedMetricAgents {
+      let descriptor = report_find_filter_def(filterDefs, field, agentId)
+      check(descriptor != @json.null, 422, "REPORT_FILTER_INVALID")
+      let definition = get(descriptor, "definition")
+      let allowedOperators = report_filter_operators(definition)
+      if !allowedOperators.is_empty() {
+        check(allowedOperators.contains(operator_), 422, "REPORT_FILTER_INVALID")
+      }
+      let permissionScope = s(definition, "permissionScope")
+      if !permissionScope.is_empty() {
+        check(allowed(a, permissionScope), 403, "REPORT_FILTER_DENIED")
+      }
     }
     let value = report_resolve_filter_value(
       get(filter, "value"),
@@ -358,6 +411,9 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
       "metric": metric,
       "agentId": agentId,
       "agentScopes": Json::array(agentScopes.map(x => Json::string(x))),
+      "sourceAllowedFields": Json::array(
+        report_agent_allowed_fields(allowedByAgent, agentId).map(x => Json::string(x)),
+      ),
       "interfaceId": interfaceId,
       "interface": interfaceRow,
       "entity": entity,
@@ -483,6 +539,48 @@ fn report_context_has_drilldown(context : Json) -> Bool {
   false
 }
 ///|
+/// Raw fields visible in a stored dataset must be authorized for every selected
+/// metric source. Detail rows originate from a single primary source, but the
+/// stored run does not retain which Agent produced them when a partial failure
+/// changes the first successful metric; intersecting source-scoped fields is the
+/// only fail-closed union that cannot resurrect a revoked field through a
+/// same-named grant from another Agent. Contexts resolved before per-Agent
+/// whitelists existed fall back to the union list.
+fn report_context_source_allowed_fields(context : Json) -> Array[String] {
+  if !(context is Object(_)) {
+    return []
+  }
+  let metrics = arr(get(context, "metrics"))
+  let mut found = false
+  let mut result : Array[String] = []
+  for item in metrics {
+    match get(item, "sourceAllowedFields") {
+      Array(_) => {
+        let fields = strings(get(item, "sourceAllowedFields"))
+        if !found {
+          found = true
+          result = fields
+        } else {
+          let kept : Array[String] = []
+          for field in result {
+            if fields.contains(field) {
+              kept.push(field)
+            }
+          }
+          result = kept
+        }
+      }
+      _ => ()
+    }
+  }
+  if found {
+    result
+  } else {
+    strings(get(context, "allowedFields"))
+  }
+}
+
+///|
 /// Keys a stored report dataset row may expose under the current resolved
 /// context: currently allowed capability fields plus selected metric and
 /// dimension codes. It is deliberately rebuilt from the live context so a
@@ -492,7 +590,7 @@ fn report_visible_dataset_keys(context : Json) -> Array[String] {
   if !(context is Object(_)) {
     return keys
   }
-  for field in strings(get(context, "allowedFields")) {
+  for field in report_context_source_allowed_fields(context) {
     if report_safe_id(field) && !report_sensitive_field(field) &&
       !keys.contains(field) {
       keys.push(field)
@@ -587,8 +685,10 @@ fn report_dataset_schema_within_context(schema : Json, context : Json) -> Bool {
 ///|
 fn report_dataset_visible_unit_metadata(unitMeta : Json, context : Json) -> Json {
   if unitMeta is Object(_) {
-    let allowed : Json = if get(context, "allowedFields") is Array(_) {
-      get(context, "allowedFields")
+    let allowed : Json = if context is Object(_) {
+      Json::array(
+        report_context_source_allowed_fields(context).map(x => Json::string(x)),
+      )
     } else {
       Json::array([])
     }

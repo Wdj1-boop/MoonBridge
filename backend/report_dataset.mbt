@@ -730,6 +730,7 @@ async fn report_fetch_scoped_rows(
   }
   let filterDefs = arr(get(context, "filterDefinitions"))
   let rows : Array[Json] = []
+  let metricAgentId = s(metricCtx, "agentId")
   for row in rawRows {
     if !report_row_in_scope(row, a, scope, capability, entity) {
       continue
@@ -737,11 +738,12 @@ async fn report_fetch_scoped_rows(
     let mut matches = true
     for filter in arr(get(spec, "filters")) {
       let field = s(filter, "field")
-      let descriptor = report_find_by_field(filterDefs, field)
-      if descriptor == @json.null {
-        matches = false
-        break
-      }
+      let descriptor = report_find_filter_def(
+        filterDefs,
+        field,
+        metricAgentId,
+      )
+      check(descriptor != @json.null, 422, "REPORT_FILTER_INVALID")
       let definition = get(descriptor, "definition")
       let sourceField = report_primary_desc_source_field(definition, entity, interfaceId)
       check(get(row, sourceField) != @json.null, 502, "REPORT_FILTER_FIELD_MISSING")
@@ -1052,9 +1054,16 @@ fn report_detail_source_fields(
   context : Json,
   allowedFields : Array[String],
 ) -> Array[String] {
+  // The resolver records the field whitelist authorized for this metric's own
+  // Agent. The union list also contains fields granted by other bound Agents; a
+  // same-named grant there must not widen the primary source's projection.
+  let scopedAllowed : Array[String] = match get(primaryMetric, "sourceAllowedFields") {
+    Array(_) => strings(get(primaryMetric, "sourceAllowedFields"))
+    _ => allowedFields
+  }
   let capability = get(primaryMetric, "reportCapability")
   if !(capability is Object(_)) || obj(capability).is_empty() {
-    return allowedFields
+    return scopedAllowed
   }
   let fields : Array[String] = []
   let entity = get(primaryMetric, "entity")
@@ -1130,7 +1139,7 @@ fn report_detail_source_fields(
   // never entered `allowedFields`, so their source columns stay unprojectable.
   let permitted : Array[String] = []
   for field in fields {
-    if allowedFields.contains(field) && !permitted.contains(field) {
+    if scopedAllowed.contains(field) && !permitted.contains(field) {
       permitted.push(field)
     }
   }

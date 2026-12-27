@@ -4774,18 +4774,38 @@ test "report filter matching keeps sourceFields scoped to the primary entity" {
 }
 
 ///|
-test "report filter definitions dedupe by field across bound agents" {
+test "report filter definitions stay scoped per bound agent" {
   let defs : Array[Json] = []
   let filter : Json = { "field": "state", "label": "状态" }
   report_register_filter_def(defs, filter, "agent-a")
   report_register_filter_def(defs, join(filter, { "label": "状态副本" }), "agent-b")
-  assert_eq(defs.length(), 1)
-  assert_eq(s(defs[0], "field"), "state")
-  assert_eq(s(defs[0], "agentId"), "agent-a")
-  assert_eq(s(get(defs[0], "definition"), "label"), "状态")
-  report_register_filter_def(defs, { "field": "amount", "label": "金额" }, "agent-b")
+  report_register_filter_def(defs, { "field": "state", "label": "重复" }, "agent-a")
   assert_eq(defs.length(), 2)
-  assert_eq(s(defs[1], "field"), "amount")
+  let a = report_find_filter_def(defs, "state", "agent-a")
+  let b = report_find_filter_def(defs, "state", "agent-b")
+  assert_eq(s(a, "field"), "state")
+  assert_eq(s(a, "agentId"), "agent-a")
+  assert_eq(s(get(a, "definition"), "label"), "状态")
+  assert_eq(s(get(b, "definition"), "label"), "状态副本")
+  // A lookup never falls back to another Agent's descriptor.
+  assert_eq(report_find_filter_def(defs, "state", "agent-c"), @json.null)
+  assert_eq(report_find_filter_def(defs, "amount", "agent-b"), @json.null)
+  let lowVsHigh : Array[Json] = []
+  report_register_filter_def(lowVsHigh, {
+    "field": "probe",
+    "sourceFields": { "order": "salary" },
+  }, "agent-low")
+  report_register_filter_def(lowVsHigh, {
+    "field": "probe",
+    "permissionScope": "finance.salary",
+    "sourceFields": { "order": "salary" },
+  }, "agent-high")
+  assert_eq(lowVsHigh.length(), 2)
+  assert_eq(
+    s(get(report_find_filter_def(lowVsHigh, "probe", "agent-high"), "definition"), "permissionScope"),
+    "finance.salary",
+  )
+  assert_eq(report_find_filter_def(lowVsHigh, "probe", "agent-other"), @json.null)
 }
 ///|
 test "report detail projection excludes capability fields gated by denied descriptor scopes" {
@@ -5661,4 +5681,118 @@ test "report capability rejects wrong nested JSON types" {
     _ => false
   }
   assert_true(forbiddenSource)
+}
+
+///|
+test "report detail projection ignores same-named grants from another agent" {
+  let capability : Json = {
+    "enabled": true,
+    "fields": ["orderId"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [
+      {
+        "field": "profit_gt",
+        "sourceField": "grossProfit",
+        "sourceFields": { "order": "grossProfit" },
+        "permissionScope": "finance.gross_profit",
+      },
+    ],
+  }
+  let metric : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": metric,
+    "agentId": "agent-orders",
+    "sourceAllowedFields": ["orderId"],
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": capability,
+  }
+  // The union whitelist includes a same-named field granted by another bound
+  // Agent with an unrestricted descriptor; the primary Agent's scoped whitelist
+  // must still keep the field out of projection.
+  let unionAllowed = ["orderId", "grossProfit"]
+  let context : Json = {
+    "dimensions": [],
+    "metrics": [primary],
+    "allowedFields": unionAllowed,
+  }
+  let spec : Json = {
+    "dimensions": [],
+    "visualizations": [
+      { "type": "TABLE", "columns": ["orderId", "grossProfit"] },
+    ],
+  }
+  let rows : Array[Json] = [{ "orderId": "O1", "grossProfit": 123 }]
+  let detailFields = report_detail_source_fields(primary, context, unionAllowed)
+  assert_false(detailFields.contains("grossProfit"))
+  let projected = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    primary,
+    unionAllowed,
+  )
+  assert_eq(s(projected[0], "orderId"), "O1")
+  assert_true(get(projected[0], "grossProfit") == @json.null)
+}
+
+///|
+test "report visible dataset keys intersect source allowed fields across metrics" {
+  let multi : Json = {
+    "allowedFields": ["orderId", "amount", "grossProfit"],
+    "metrics": [
+      {
+        "code": "order_count",
+        "sourceAllowedFields": ["orderId", "amount"],
+      },
+      { "code": "cost_total", "sourceAllowedFields": ["orderId"] },
+    ],
+    "dimensions": [{ "code": "order_month" }],
+  }
+  let keys = report_visible_dataset_keys(multi)
+  assert_true(keys.contains("orderId"))
+  assert_false(keys.contains("amount"))
+  assert_false(keys.contains("grossProfit"))
+  assert_true(keys.contains("order_count"))
+  assert_true(keys.contains("cost_total"))
+  assert_true(keys.contains("order_month"))
+  let rows : Array[Json] = [
+    { "orderId": "O1", "amount": 10, "grossProfit": 99 },
+  ]
+  let visible = report_dataset_rows_visible(rows, multi)
+  assert_eq(visible.length(), 1)
+  assert_eq(s(visible[0], "orderId"), "O1")
+  assert_true(get(visible[0], "amount") == @json.null)
+  assert_true(get(visible[0], "grossProfit") == @json.null)
+  // A single-source dataset keeps its own authorized raw fields.
+  let single : Json = {
+    "allowedFields": ["orderId", "amount"],
+    "metrics": [
+      {
+        "code": "order_count",
+        "sourceAllowedFields": ["orderId", "amount"],
+      },
+    ],
+    "dimensions": [],
+  }
+  let singleVisible = report_dataset_rows_visible(rows, single)
+  assert_eq(s(singleVisible[0], "orderId"), "O1")
+  assert_eq(n(singleVisible[0], "amount"), 10)
+  assert_true(get(singleVisible[0], "grossProfit") == @json.null)
 }
