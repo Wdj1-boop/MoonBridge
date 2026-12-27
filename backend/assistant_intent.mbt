@@ -931,7 +931,7 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
   let turnId = required(input, "turnId")
   let answer = required(input, "answer", limit=2000)
   let turn = assistant_turn_row(a, turnId)
-  check(s(turn, "binding") == s(a, "id") && s(turn, "status") == "CLARIFICATION_REQUIRED", 409, "INTENT_CONFIRMATION_NOT_REQUIRED")
+  check(assistant_turn_confirmable(a, turn), 409, "INTENT_CONFIRMATION_NOT_REQUIRED")
   let conversation = s(turn, "conversation")
   ignore(conversation_row(a, conversation))
   let attachments = chat_attachments(input)
@@ -941,14 +941,21 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
     args={ "conversation": conversation },
   ))
   let plan = model_chat_plan(a, message, arr(catalog(a)), history, attachments)
-  let result = transaction(() => chat(a, conversation, {
-    "message": message,
-    "conversationId": conversation,
-    "attachments": Json::array(attachments),
-    "plan": plan,
-    "planningRunId": "",
-    "answerOverride": "",
-  }, trustedPlan=true))
+  let result = transaction(() => {
+    let claimed = db(
+      assistant_turn_confirm_sql(),
+      args={ "turnId": turnId, "binding": s(a, "id"), "department": s(a, "department") },
+    )
+    check(claimed != @json.null, 409, "INTENT_CONFIRMATION_NOT_REQUIRED")
+    chat(a, conversation, {
+      "message": message,
+      "conversationId": conversation,
+      "attachments": Json::array(attachments),
+      "plan": plan,
+      "planningRunId": "",
+      "answerOverride": "",
+    }, trustedPlan=true)
+  })
   join(result, { "confirmedTurnId": turnId })
 }
 
@@ -956,4 +963,21 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
 fn assistant_intent_policy_view(a : Json) -> Json raise {
   console_only(a)
   intent_policy(s(a, "department"))
+}
+
+///|
+/// A clarification turn can be confirmed only once by the binding that owns it in
+/// the same department. Replaying the confirmation must never execute chat again.
+fn assistant_turn_confirmable(a : Json, turn : Json) -> Bool {
+  s(turn, "binding") == s(a, "id") &&
+  s(turn, "department") == s(a, "department") &&
+  s(turn, "status") == "CLARIFICATION_REQUIRED"
+}
+
+///|
+/// Atomically claim a pending clarification turn inside the confirmation
+/// transaction. The status guard makes a concurrent or replayed confirmation
+/// fail closed and rolls back with the rest of the chat transaction on error.
+fn assistant_turn_confirm_sql() -> String {
+  "update bridge.assistant_turns set status='CONFIRMED',updated=now() where id=($1::jsonb->>'turnId')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and status='CLARIFICATION_REQUIRED' returning jsonb_build_object('turnId',id,'conversation',conversation,'question',question)"
 }
