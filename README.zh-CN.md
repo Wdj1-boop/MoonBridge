@@ -50,7 +50,7 @@ API 与 Worker 是 MoonBit 原生程序，控制台使用 React，PostgreSQL 是
 
 ## Token 委派与动态工具
 
-每次 ERP、注册接口、SOAP 和动态工具业务调用均由 MoonBit 服务调用端签发并注入最长 60 秒的不透明委派令牌，绑定当前 Binding、audience、scope 和授权 epoch，数据库只保存 SHA-256 哈希。下游通过 `POST /api/v1/delegation/introspect` 校验 `X-MoonBridge-Delegation`，参考拦截器位于 `examples/moonbridge-service-sdk/index.mjs`。`POST /api/v1/token/exchange` 同时支持简洁 JSON 合约与 RFC 8693 风格的 JSON/表单请求；撤销在下一次内省时立即生效。
+每次 ERP、注册接口、SOAP 和动态工具业务调用均由 MoonBit 服务调用端签发并注入最长 60 秒的不透明委派令牌，绑定当前 Binding、audience、scope 和授权 epoch，数据库只保存 SHA-256 哈希。下游通过 `POST /api/v1/delegation/introspect` 校验 `X-MoonBridge-Delegation`，参考拦截器位于 `examples/moonbridge-service-sdk/index.mjs`。`POST /api/v1/token/exchange` 同时支持简洁 JSON 合约与 RFC 8693 风格的 JSON/表单请求；撤销在下一次内省时立即生效。`mbd_` 委派令牌只能作为下游 audience 凭证，不得再次作为交换主体凭证，JSON 与表单二次交换均返回 `403 DELEGATION_CHAIN_DENIED`，防止链式 audience 跳转。
 
 当权限内没有匹配能力时，大模型只能提议受限的 `moonbridge-tool/v1` DSL，不能执行 Shell、访问文件、安装依赖或调用任意 URL。真实有界只读沙箱执行通过后才能临时使用；达到调用频率阈值的工具必须经过独立人工审核才能进入共享工具池。创建人或授权管理员可停用工具；接口契约变化后必须重新沙箱验证，已归档工具还需再次独立审核。
 

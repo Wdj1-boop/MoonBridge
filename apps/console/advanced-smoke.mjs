@@ -122,6 +122,14 @@ export async function advancedSmoke(origin) {
     assert.equal(rfc.data.token_type, "Bearer");
     assert.equal(rfc.data.scope, "sales.customer_month");
     assert.equal(rfc.data.expires_in, 60);
+    for (const body of [
+      { audience: "advanced-erp", scopes: ["sales.customer_month"] },
+      { ...rfcBody, subject_token: exchanged.data.accessToken },
+    ]) {
+      const chained = await api("token/exchange", exchanged.data.accessToken, body);
+      assert.equal(chained.status, 403);
+      assert.equal(chained.data.code, "DELEGATION_CHAIN_DENIED");
+    }
     assert.equal((await api("token/exchange", salesToken, { ...rfcBody, subject_token: "incorrect-subject-token" })).status, 403);
     const formResponse = await fetch(origin + "/api/v1/token/exchange", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: origin, Authorization: "Bearer " + salesToken, "X-MoonBridge-Department": "sales-east" }, body: new URLSearchParams(rfcBody) });
     assert.equal(formResponse.status, 200);

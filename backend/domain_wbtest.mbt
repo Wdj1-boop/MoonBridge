@@ -886,6 +886,13 @@ test "role delegation ceiling covers grants and explicit denies" {
 }
 
 ///|
+test "delegated audience tokens cannot be exchanged as subject credentials" {
+  assert_true(delegation_exchange_subject_allowed("Bearer interactive-token"))
+  assert_true(delegation_exchange_subject_allowed(""))
+  assert_false(delegation_exchange_subject_allowed("Bearer mbd_0123456789abcdef"))
+}
+
+///|
 test "department managers only see grantable and assigned role definitions" {
   let roles : Array[Json] = [
     { "id": "employee", "parent_id": "", "status": "active", "scopes": ["sales.customer_month"], "denied": [] },

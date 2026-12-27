@@ -26,7 +26,20 @@ fn exchange_delegation(a : Json, input : Json) -> Json raise {
 }
 
 ///|
+/// Delegated tokens are downstream audience credentials, not interactive
+/// subject credentials. Keeping them out of token exchange prevents unbounded
+/// audience hopping and makes the no-redelegation boundary explicit.
+fn delegation_exchange_subject_allowed(authorization : String) -> Bool {
+  !authorization.has_prefix("Bearer mbd_")
+}
+
+///|
 fn exchange_delegation_request(req : @http.RequestHeader, input : Json) -> Json raise {
+  check(
+    delegation_exchange_subject_allowed(header(req, "Authorization")),
+    403,
+    "DELEGATION_CHAIN_DENIED",
+  )
   let a = transaction(() => authenticate(req))
   if s(input, "grant_type").is_empty() { return exchange_delegation(a, input) }
   exact(input, ["grant_type", "subject_token", "subject_token_type", "requested_token_type", "audience", "scope"])
