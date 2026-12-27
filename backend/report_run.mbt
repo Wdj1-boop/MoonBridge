@@ -97,6 +97,68 @@ fn report_run_job_sync_transition(
 }
 
 ///|
+/// Whether a loaded run row should consult its linked job row for a terminal
+/// state. Only active runs with a job binding are eligible; terminal runs must
+/// never be rewritten by a stale job row.
+fn report_run_sync_required(state : String, jobId : String) -> Bool {
+  report_run_active_state(state) && !jobId.is_empty()
+}
+
+///|
+/// Stable 409 error code returned by read/export paths when a run is not
+/// ready. Terminal failure states surface their persisted cause instead of the
+/// generic "still generating" message.
+fn report_run_not_ready_code(state : String) -> String {
+  match state {
+    "EXPIRED" => "REPORT_EXPIRED"
+    "FAILED" => "REPORT_EXECUTION_FAILED"
+    "CANCELLED" => "REPORT_CANCELLED"
+    "PERMISSION_DENIED" => "REPORT_PERMISSION_CHANGED"
+    _ => "REPORT_RUN_NOT_READY"
+  }
+}
+
+///|
+/// Synchronizes a terminal job state into an active report run and returns
+/// the persisted row. Shared by detail, dataset pagination, drilldown,
+/// comparison and export creation so a run whose job already
+/// failed/cancelled/invalidated does not stay "not ready" on one endpoint
+/// while the detail endpoint reports a terminal state. Callers must verify
+/// visibility/ownership before calling so reads cannot trigger cross-user
+/// mutations.
+fn report_run_sync_job_state(id : String, run_ : Json) -> Json raise {
+  if !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
+    return run_
+  }
+  let job = db(
+    "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": s(run_, "job_id") },
+  )
+  if job == @json.null {
+    return run_
+  }
+  match report_run_job_sync_transition(s(job, "state")) {
+    Some((nextState, errorCode)) => {
+      ignore(db(report_run_job_sync_sql(), args={
+        "id": id,
+        "state": nextState,
+        "code": errorCode,
+        "message": report_error_message_for(errorCode),
+      }))
+      // Reload even when the conditional update lost a race so response
+      // metadata always reflects the persisted terminal row.
+      let fresh = report_run_view_row(id) catch { _ => @json.null }
+      if fresh != @json.null {
+        fresh
+      } else {
+        run_
+      }
+    }
+    None => run_
+  }
+}
+
+///|
 fn report_dataset_row(runId : String) -> Json raise {
   db(
     "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
@@ -753,49 +815,15 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
 ///|
 fn report_run_view(a : Json, id : String) -> Json raise {
   console_only(a)
-  let mut run_ = report_run_view_row(id)
-  if !report_run_visible(a, run_) {
+  let original = report_run_view_row(id)
+  if !report_run_visible(a, original) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
+  // Sync after visibility so a non-owner read cannot mutate another user's
+  // run; the helper reloads the row after any terminal job-state sync so
+  // summary and evidence never expose the pre-sync QUEUED/RUNNING snapshot.
+  let run_ = report_run_sync_job_state(id, original)
   let mut state = s(run_, "state")
-  if (state == "QUEUED" || state == "RUNNING") && !s(run_, "job_id").is_empty() {
-    let job = db(
-      "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
-      args={ "id": s(run_, "job_id") },
-    )
-    if job != @json.null {
-      match report_run_job_sync_transition(s(job, "state")) {
-        Some((nextState, errorCode)) => {
-          let synced = db(report_run_job_sync_sql(), args={
-            "id": id,
-            "state": nextState,
-            "code": errorCode,
-            "message": report_error_message_for(errorCode),
-          })
-          if synced != @json.null {
-            state = nextState
-          } else {
-            let latest = report_run_current_state(id) catch { _ => state }
-            if !latest.is_empty() {
-              state = latest
-            }
-          }
-          // Reload the row after the sync attempt so summary and evidence
-          // expose the persisted terminal error and completion time instead
-          // of the pre-sync QUEUED/RUNNING snapshot.
-          let fresh = report_run_view_row(id) catch { _ => @json.null }
-          if fresh != @json.null {
-            run_ = fresh
-            let freshState = s(run_, "state")
-            if !freshState.is_empty() {
-              state = freshState
-            }
-          }
-        }
-        None => ()
-      }
-    }
-  }
   let owner = s(run_, "requested_by") == s(a, "subject") &&
     s(run_, "department") == s(a, "department")
   let dataset = report_dataset_row(id)
@@ -954,22 +982,27 @@ fn report_run_view(a : Json, id : String) -> Json raise {
 ///|
 fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise {
   console_only(a)
-  let run_ = report_run_view_row(id)
-  if !report_run_visible(a, run_) {
+  let initial = report_run_view_row(id)
+  if !report_run_visible(a, initial) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
   check(
-    s(run_, "requested_by") == s(a, "subject") &&
-    s(run_, "department") == s(a, "department"),
+    s(initial, "requested_by") == s(a, "subject") &&
+    s(initial, "department") == s(a, "department"),
     403,
     "REPORT_RUN_FORBIDDEN",
   )
+  let run_ = report_run_sync_job_state(id, initial)
   let params = report_query_map(query)
   let page = report_query_int(params, "page", 1)
   let requestedSize = report_query_int(params, "pageSize", 100)
   let pageSize = if requestedSize > 100 { 100 } else { requestedSize }
   let state = s(run_, "state")
-  check(["COMPLETED", "PARTIAL"].contains(state), 409, "REPORT_RUN_NOT_READY")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(state),
+    409,
+    report_run_not_ready_code(state),
+  )
   let dataset = report_dataset_row(id)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
@@ -1008,10 +1041,21 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
 fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["dimension", "value", "metric", "page", "pageSize", "filters"])
-  let run_ = report_run_view_row(id)
-  let context = report_check_run_access(a, run_)
+  let initial = report_run_view_row(id)
+  check(
+    s(initial, "requested_by") == s(a, "subject") &&
+    s(initial, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  let run_ = report_run_sync_job_state(id, initial)
   let state = s(run_, "state")
-  check(["COMPLETED", "PARTIAL"].contains(state), 409, "REPORT_RUN_NOT_READY")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(state),
+    409,
+    report_run_not_ready_code(state),
+  )
+  let context = report_check_run_access(a, run_)
   let dataset = report_dataset_row(id)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
@@ -1563,8 +1607,36 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   if !report_run_visible(a, base) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
-  ignore(report_check_run_access(a, current))
-  ignore(report_check_run_access(a, base))
+  // Comparison requires ownership of both runs; verify before syncing so a
+  // non-owner cannot mutate job states through compare.
+  check(
+    s(current, "requested_by") == s(a, "subject") &&
+    s(current, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  check(
+    s(base, "requested_by") == s(a, "subject") &&
+    s(base, "department") == s(a, "department"),
+    403,
+    "REPORT_RUN_FORBIDDEN",
+  )
+  let currentRun = report_run_sync_job_state(id, current)
+  let baseRun = report_run_sync_job_state(baseId, base)
+  let currentState = s(currentRun, "state")
+  let baseState = s(baseRun, "state")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(currentState),
+    409,
+    report_run_not_ready_code(currentState),
+  )
+  check(
+    ["COMPLETED", "PARTIAL"].contains(baseState),
+    409,
+    report_run_not_ready_code(baseState),
+  )
+  ignore(report_check_run_access(a, currentRun))
+  ignore(report_check_run_access(a, baseRun))
   let currentDataset = report_dataset_row(id)
   let baseDataset = report_dataset_row(baseId)
   check(currentDataset != @json.null && baseDataset != @json.null, 409, "REPORT_RUN_NOT_READY")
@@ -1577,7 +1649,7 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   {
     "baseRunId": baseId,
     "currentRunId": id,
-    "specChanged": get(current, "resolved_spec") != get(base, "resolved_spec"),
+    "specChanged": get(currentRun, "resolved_spec") != get(baseRun, "resolved_spec"),
     "metrics": Json::array(metrics),
   }
 }

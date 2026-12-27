@@ -134,14 +134,20 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   if !note.is_empty() {
     report_validate_text(note, 500)
   }
-  let run_ = report_run_view_row(runId)
+  let initial = report_run_view_row(runId)
   check(
-    s(run_, "requested_by") == s(a, "subject") &&
-    s(run_, "department") == s(a, "department"),
+    s(initial, "requested_by") == s(a, "subject") &&
+    s(initial, "department") == s(a, "department"),
     403,
     "REPORT_RUN_FORBIDDEN",
   )
-  check(["COMPLETED", "PARTIAL"].contains(s(run_, "state")), 409, "REPORT_RUN_NOT_READY")
+  let run_ = report_run_sync_job_state(runId, initial)
+  let state = s(run_, "state")
+  check(
+    ["COMPLETED", "PARTIAL"].contains(state),
+    409,
+    report_run_not_ready_code(state),
+  )
   let context = report_check_run_access(a, run_)
   check(report_context_export_allowed(context), 403, "REPORT_EXPORT_DENIED")
   let dataset = report_dataset_row(runId)

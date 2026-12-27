@@ -2333,3 +2333,35 @@ test "report schedule baseline resets only when execution rule changes" {
     report_schedule_baseline_reset(legacy, "ANOMALY", "tpl-a", spec, anomaly),
   )
 }
+///|
+test "report run read and export paths map terminal job sync states" {
+  assert_true(report_run_sync_required("QUEUED", "job-1"))
+  assert_true(report_run_sync_required("RUNNING", "job-1"))
+  assert_false(report_run_sync_required("QUEUED", ""))
+  assert_false(report_run_sync_required("RUNNING", ""))
+  for state in [
+    "COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "PERMISSION_DENIED",
+    "EXPIRED", "NEEDS_INPUT",
+  ] {
+    assert_false(report_run_sync_required(state, "job-1"))
+  }
+  assert_eq(report_run_not_ready_code("EXPIRED"), "REPORT_EXPIRED")
+  assert_eq(
+    report_run_not_ready_code("FAILED"),
+    "REPORT_EXECUTION_FAILED",
+  )
+  assert_eq(report_run_not_ready_code("CANCELLED"), "REPORT_CANCELLED")
+  assert_eq(
+    report_run_not_ready_code("PERMISSION_DENIED"),
+    "REPORT_PERMISSION_CHANGED",
+  )
+  for state in ["QUEUED", "RUNNING", "NEEDS_INPUT", "DRAFT", ""] {
+    assert_eq(report_run_not_ready_code(state), "REPORT_RUN_NOT_READY")
+  }
+  for code in [
+    "REPORT_EXPIRED", "REPORT_EXECUTION_FAILED", "REPORT_CANCELLED",
+    "REPORT_PERMISSION_CHANGED", "REPORT_RUN_NOT_READY",
+  ] {
+    assert_true(!report_error_message_for(code).is_empty())
+  }
+}

@@ -777,24 +777,32 @@ if (fs.existsSync(localDbPassword)) {
     // Reading a queued run whose job row is already terminal must synchronize
     // the run and return the persisted error code, message and completion time
     // rather than the pre-sync queued snapshot.
-    const syncJob = await db.query(
-      "insert into bridge.resources(kind,binding,department,owner_name,capability,scope,version,epoch,target,state,data) " +
-      "select 'jobs', id, 'sales-east', 'sales', 'report.generate', '', 1, 0, 'report-sync-fixture-' || gen_random_uuid(), 'FAILED', '{}'::jsonb " +
-      "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
-      [],
-    );
-    const syncJobId = syncJob.rows[0]?.id;
-    assert.ok(syncJobId, "sales console binding must exist for report sync fixture");
-    const syncRun = await db.query(
-      "insert into bridge.report_runs(requested_by,binding,department,resolved_spec,state,job_id) " +
-      "select 'sales', id, 'sales-east', '{}'::jsonb, 'QUEUED', $1 " +
-      "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
-      [syncJobId],
-    );
-    const syncRunId = syncRun.rows[0]?.id;
-    assert.ok(syncRunId, "report run sync fixture must be inserted");
+    const insertQueuedFailedRun = async () => {
+      const job = await db.query(
+        "insert into bridge.resources(kind,binding,department,owner_name,capability,scope,version,epoch,target,state,data) " +
+        "select 'jobs', id, 'sales-east', 'sales', 'report.generate', '', 1, 0, 'report-sync-fixture-' || gen_random_uuid(), 'FAILED', '{}'::jsonb " +
+        "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
+        [],
+      );
+      const jobId = job.rows[0]?.id;
+      assert.ok(jobId, "sales console binding must exist for report sync fixture");
+      const run = await db.query(
+        "insert into bridge.report_runs(requested_by,binding,department,resolved_spec,state,job_id) " +
+        "select 'sales', id, 'sales-east', '{}'::jsonb, 'QUEUED', $1 " +
+        "from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent='' and active=true and (valid_until is null or valid_until > now()) limit 1 returning id",
+        [jobId],
+      );
+      const runId = run.rows[0]?.id;
+      assert.ok(runId, "report run sync fixture must be inserted");
+      return { jobId, runId };
+    };
+    const cleanupQueuedFailedRun = async ({ jobId, runId }) => {
+      await db.query("delete from bridge.report_runs where id=$1", [runId]);
+      await db.query("delete from bridge.resources where id=$1", [jobId]);
+    };
+    const detailSync = await insertQueuedFailedRun();
     try {
-      const syncedView = (await expectOk(sales.token, sales.department, "GET", "reports/runs/" + syncRunId)).data;
+      const syncedView = (await expectOk(sales.token, sales.department, "GET", "reports/runs/" + detailSync.runId)).data;
       assert.equal(syncedView.state, "FAILED", JSON.stringify(syncedView));
       assert.equal(syncedView.status, "FAILED");
       assert.equal(syncedView.errorCode, "REPORT_EXECUTION_FAILED");
@@ -803,14 +811,45 @@ if (fs.existsSync(localDbPassword)) {
       assert.equal(syncedView.evidence?.errorCode, "REPORT_EXECUTION_FAILED");
       assert.equal(syncedView.evidence?.errorMessage, syncedView.errorMessage);
       assert.equal(syncedView.evidence?.generatedAt, syncedView.completedAt);
-      const storedRun = await db.query("select state,error_code,error_message,completed_at from bridge.report_runs where id=$1", [syncRunId]);
+      const storedRun = await db.query("select state,error_code,error_message,completed_at from bridge.report_runs where id=$1", [detailSync.runId]);
       assert.equal(storedRun.rows[0]?.state, "FAILED");
       assert.equal(storedRun.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
       assert.ok(storedRun.rows[0]?.completed_at, "job sync must persist completed_at");
     } finally {
-      await db.query("delete from bridge.report_runs where id=$1", [syncRunId]);
-      await db.query("delete from bridge.resources where id=$1", [syncJobId]);
+      await cleanupQueuedFailedRun(detailSync);
     }
+    // Dataset pagination, drilldown, comparison and export creation must apply
+    // the same terminal job sync and surface the persisted cause instead of a
+    // misleading "still generating" response.
+    const assertTerminalSyncError = async (fixture, request) => {
+      try {
+        await request(fixture.runId);
+        const stored = await db.query("select state,error_code,completed_at from bridge.report_runs where id=$1", [fixture.runId]);
+        assert.equal(stored.rows[0]?.state, "FAILED");
+        assert.equal(stored.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+        assert.ok(stored.rows[0]?.completed_at, "read/export sync must persist completed_at");
+      } finally {
+        await cleanupQueuedFailedRun(fixture);
+      }
+    };
+    const datasetSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(datasetSync, id =>
+      expectError(sales.token, sales.department, "GET", `reports/runs/${id}/dataset?page=1&pageSize=10`, undefined, 409, "REPORT_EXECUTION_FAILED"),
+    );
+    const drilldownSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(drilldownSync, id =>
+      expectError(sales.token, sales.department, "POST", `reports/runs/${id}/drilldown`, {
+        dimension: "customer", value: "C-102", metric: "", page: 1, pageSize: 100, filters: {},
+      }, 409, "REPORT_EXECUTION_FAILED"),
+    );
+    const compareSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(compareSync, id =>
+      expectError(sales.token, sales.department, "GET", `reports/runs/${id}/compare?baseRunId=${novRun.runId}`, undefined, 409, "REPORT_EXECUTION_FAILED"),
+    );
+    const exportSync = await insertQueuedFailedRun();
+    await assertTerminalSyncError(exportSync, id =>
+      expectError(sales.token, sales.department, "POST", `reports/runs/${id}/export`, { fileType: "CSV", note: "" }, 409, "REPORT_EXECUTION_FAILED"),
+    );
     const originalLastRun = (await db.query("select last_run_id from bridge.reports where id=$1", [adminSaved.id])).rows[0]?.last_run_id ?? null;
     await db.query("update bridge.reports set last_run_id=$1 where id=$2", [run.runId, adminSaved.id]);
     try {
