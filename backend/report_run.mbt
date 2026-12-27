@@ -361,7 +361,44 @@ fn report_run_template_usable(a : Json, run : Json) -> Unit raise {
 }
 
 ///|
+/// Effective run state mirrors the detail view and the export list: a
+/// COMPLETED/PARTIAL run whose latest dataset expired is reported as EXPIRED
+/// even before the maintenance sweep persists the transition. Failed, running
+/// and other states are unaffected.
+fn report_run_effective_state(storedState : String, datasetExpired : Bool) -> String {
+  if storedState == "EXPIRED" {
+    "EXPIRED"
+  } else if (storedState == "COMPLETED" || storedState == "PARTIAL") &&
+    datasetExpired {
+    "EXPIRED"
+  } else {
+    storedState
+  }
+}
+
+///|
+/// SQL expression for the effective run state, using alias `r`. It must mirror
+/// `report_run_effective_state` and the dataset lookup used by the detail view
+/// (latest dataset by created_at for the run).
+fn report_run_effective_state_sql() -> String {
+  "case when r.state='EXPIRED' or (r.state in ('COMPLETED','PARTIAL') and coalesce((select d.expires_at<=now() from bridge.report_datasets d where d.run_id=r.id order by d.created_at desc limit 1),false)) then 'EXPIRED' else r.state end"
+}
+
+///|
+/// Shared list predicate so filtering and total counting use the same
+/// effective state as the returned rows instead of the stale stored state.
+fn report_run_list_predicate() -> String {
+  "r.department=$1::jsonb->>'department' and (r.requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'state'='' or (" +
+  report_run_effective_state_sql() +
+  ")=$1::jsonb->>'state') and ($1::jsonb->>'keyword'='%%' or lower(r.question) like $1::jsonb->>'keyword' or lower(r.template_name) like $1::jsonb->>'keyword' or lower(r.id::text) like $1::jsonb->>'keyword')"
+}
+
+///|
 fn report_run_summary(row_ : Json) -> Json {
+  let state = match s(row_, "__effective_state") {
+    "" => s(row_, "state")
+    value => value
+  }
   {
     "id": s(row_, "id"),
     "runId": s(row_, "id"),
@@ -374,8 +411,8 @@ fn report_run_summary(row_ : Json) -> Json {
     "requestedBy": s(row_, "requested_by"),
     "department": s(row_, "department"),
     "question": s(row_, "question"),
-    "state": s(row_, "state"),
-    "status": s(row_, "state"),
+    "state": state,
+    "status": state,
     "errorCode": s(row_, "error_code"),
     "errorMessage": s(row_, "error_message"),
     "message": s(row_, "message"),
@@ -984,13 +1021,17 @@ fn report_run_view(a : Json, id : String) -> Json raise {
   let mut state = s(run_, "state")
   let owner = report_run_owner_matches(a, run_)
   let dataset = report_dataset_row(id)
-  let mut expired = false
+  // Effective state mirrors the list view and maintenance sweep: only a
+  // COMPLETED/PARTIAL run whose latest dataset expired becomes EXPIRED, and a
+  // persisted EXPIRED run stays expired even after its dataset is purged.
+  let datasetExpired = dataset != @json.null && flag(dataset, "expired")
+  let effectiveState = report_run_effective_state(state, datasetExpired)
+  let expired = effectiveState == "EXPIRED"
   let mut accessDenied = false
   let mut dataRestricted = false
   let mut context : Json = @json.null
   if dataset != @json.null {
-    if flag(dataset, "expired") || state == "EXPIRED" {
-      expired = true
+    if effectiveState == "EXPIRED" {
       if state != "EXPIRED" {
         // Persist the expiry transition only for the run owner: an auditor
         // reading another user's run gets the computed EXPIRED view without
@@ -1023,7 +1064,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     }
   }
   if owner && !expired && !accessDenied &&
-    !["NEEDS_INPUT", "PERMISSION_DENIED", "FAILED", "CANCELLED", "QUEUED", "RUNNING"].contains(state) &&
+    !["NEEDS_INPUT", "PERMISSION_DENIED", "FAILED", "CANCELLED", "EXPIRED", "QUEUED", "RUNNING"].contains(state) &&
     context == @json.null && get(run_, "resolved_spec") is Object(_) &&
     !obj(get(run_, "resolved_spec")).is_empty() {
     context = report_check_run_access(a, run_) catch {
@@ -1325,17 +1366,18 @@ fn report_run_list(a : Json, query : String) -> Json raise {
     "auditor": report_auditor(a), "state": stateFilter, "keyword": keyword,
     "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
-  let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'state'='' or state=$1::jsonb->>'state') and ($1::jsonb->>'keyword'='%%' or lower(question) like $1::jsonb->>'keyword' or lower(template_name) like $1::jsonb->>'keyword' or lower(id::text) like $1::jsonb->>'keyword')"
+  let predicate = report_run_list_predicate()
   ignore(db(
     report_run_batch_sync_sql() +
     " and r.requested_by=$1::jsonb->>'subject' and r.department=$1::jsonb->>'department'",
     args=join(args, report_run_batch_sync_messages()),
   ))
+  let effectiveStateSql = report_run_effective_state_sql()
   let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(r) order by created_at desc),'[]') from (select * from bridge.report_runs where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
+    "select coalesce(jsonb_agg(to_jsonb(r) || jsonb_build_object('__effective_state'," + effectiveStateSql + ") order by r.created_at desc),'[]') from (select * from bridge.report_runs r where " + predicate + " order by r.created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
     args=args,
   ))
-  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_runs where " + predicate, args=args), "count")
+  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_runs r where " + predicate, args=args), "count")
   let items = rows.map(report_run_summary)
   report_page_envelope(items, total, page, pageSize, "runs")
 }
@@ -1461,8 +1503,9 @@ fn report_my_list(a : Json, query : String) -> Json raise {
     let item = report_my_report_public(row_)
     let lastRun = if s(row_, "last_run_id").is_empty() { @json.null } else {
       db(
-        "select to_jsonb(r) from bridge.report_runs r where " +
-        report_my_last_run_predicate(),
+        "select to_jsonb(r) || jsonb_build_object('__effective_state'," +
+        report_run_effective_state_sql() +
+        ") from bridge.report_runs r where " + report_my_last_run_predicate(),
         args={
           "id": s(row_, "last_run_id"),
           "owner": s(row_, "owner"),

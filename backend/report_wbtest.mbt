@@ -3344,3 +3344,29 @@ test "report read paths persist expiry transitions only for the owner" {
     report_export_owner_matches(caller, join(owned, { "department": "finance-only" })),
   )
 }
+
+///|
+test "report run list reports effective expired state like run detail" {
+  assert_eq(report_run_effective_state("COMPLETED", true), "EXPIRED")
+  assert_eq(report_run_effective_state("PARTIAL", true), "EXPIRED")
+  assert_eq(report_run_effective_state("COMPLETED", false), "COMPLETED")
+  assert_eq(report_run_effective_state("PARTIAL", false), "PARTIAL")
+  assert_eq(report_run_effective_state("EXPIRED", false), "EXPIRED")
+  assert_eq(report_run_effective_state("FAILED", true), "FAILED")
+  assert_eq(report_run_effective_state("RUNNING", true), "RUNNING")
+  let stateSql = report_run_effective_state_sql()
+  assert_true(stateSql.contains("r.state='EXPIRED'"))
+  assert_true(stateSql.contains("r.state in ('COMPLETED','PARTIAL')"))
+  assert_true(stateSql.contains("expires_at<=now()"))
+  assert_true(stateSql.contains("from bridge.report_datasets"))
+  let predicate = report_run_list_predicate()
+  assert_true(predicate.contains(stateSql))
+  assert_true(predicate.contains("($1::jsonb->>'state'='' or ("))
+  assert_true(predicate.contains(")=$1::jsonb->>'state')"))
+  let stored : Json = { "id": "run-1", "state": "COMPLETED" }
+  assert_eq(s(report_run_summary(stored), "state"), "COMPLETED")
+  let effective = join(stored, { "__effective_state": "EXPIRED" })
+  let summary = report_run_summary(effective)
+  assert_eq(s(summary, "state"), "EXPIRED")
+  assert_eq(s(summary, "status"), "EXPIRED")
+}
