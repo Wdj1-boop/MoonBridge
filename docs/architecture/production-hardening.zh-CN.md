@@ -128,6 +128,8 @@
 - 定时与异常任务执行失败站内通知：`backend/report_notification.mbt` 新增 `report_schedule_failure_notification_create` 与 `report_schedule_notify_failure`，在调度器排队前拒绝（`report_schedule.mbt` 触发期调用 `report_terminal_run`）及 Worker 执行期权限拒绝/模板失效/来源失败/汇总失败等全部终态失败路径，为对应接收人创建站内通知（沿用任务类型 `SCHEDULE`/`ANOMALY` 复用既有订阅与 `(run_id,recipient,kind)` 去重约束，标题区分“定时报表未完成/异常检查未完成”，正文使用中文错误说明，`payload` 保留 `scheduleId`/`runId`/`status=FAILED`/`errorCode`/`errorMessage`）；失败通知为最佳努力，写入异常仅记录 `report.schedule.failure_notify.error` 事件，不掩盖已落库的运行失败。控制台通知列表对带 `errorCode` 的通知标注“未完成”。回归 1 项位于 `backend/report_wbtest.mbt`。
 - 报表规则规划排行图维度与声明维度一致：`backend/report_planner.mbt` 新增 `report_planner_rank_dimension` 与 `report_planner_include_dimension`，规则规划器生成排行图时优先使用问题中明确匹配的非月份维度（如“按业务员排名”“按供应商排名”），不再固定优先客户维度；仅请求趋势与排名时把回退维度补入 `ReportSpec.dimensions`，确保 BAR 的 `x` 轴始终属于已声明维度并通过 `report_validate_spec_shape` 校验，避免常见自然语言请求在规划后以 `422 REPORT_SPEC_INVALID` 失败或按错误维度排行。回归 1 项位于 `backend/report_wbtest.mbt`。
 
+- 报表时间变量白名单与解析保持一致：`backend/report_spec.mbt` 将时间上下文与解析器已支持的 `{{previousMonthStart}}` 补入 `report_variables` 白名单并在 `report_resolve_variables` 中解析，修复使用“上月”范围（`{{previousMonthStart}}`/`{{currentMonthStart}}`）的模型或高级模板定义被 `422 REPORT_SPEC_INVALID` 拒绝或以字面量下传的问题；`backend/report_planner.mbt` 新增 `report_planner_variable_hint` 从同一白名单生成模型提示词的允许变量列表，避免提示词承诺、校验白名单与解析器再次漂移。回归 1 项位于 `backend/report_wbtest.mbt`（上月范围校验与解析、全部白名单变量均被解析且包含在提示词中）。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

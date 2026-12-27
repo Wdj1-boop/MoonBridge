@@ -613,13 +613,17 @@ Agent 和数据权限继续复用现有 Binding、OrgAssignment、Agent scopes�
 | `{{authorizedSubordinates}}` | 当前负责人获授权的下级集合 |
 | `{{currentYear}}` | 当前年度 |
 | `{{currentYearStart}}` | 当前年度开始时间 |
-| `{{currentYearEnd}}` | 当前年度结束时间 |
-| `{{currentMonth}}` | 当前月份 |
+| `{{currentYearEnd}}` | 当前年度结束时间（下一年度起始，供 `BETWEEN` 上界使用） |
+| `{{currentMonth}}` | 当前月份（`YYYY-MM`） |
+| `{{currentDate}}` | 当前日期（`YYYY-MM-DD`） |
 | `{{currentMonthStart}}` / `{{currentMonthEnd}}` | 当前自然月起始与结束边界（结束边界为下月起始，供 `BETWEEN` 上界使用） |
+| `{{nextMonthStart}}` | 下月起始时间 |
+| `{{previousMonthStart}}` | 上月起始时间（与 `{{currentMonthStart}}` 组成上月 `BETWEEN` 范围） |
+| `{{previousYearStart}}` / `{{previousYearEnd}}` | 上一年度起止边界（结束边界为今年起始） |
 
 规则：
 
-- 变量只能由服务端解析。
+- 变量只能由服务端解析；白名单校验、模型规划器提示词与变量解析器使用同一变量清单，未列入白名单的变量在校验阶段拒绝。
 - 客户端不能直接提交解析后的人员集合来改变权限。
 - 数据集缓存键必须包含用户、部门、权限版本和变量解析结果。
 - 部门或下级关系变化后，旧缓存立即失效。

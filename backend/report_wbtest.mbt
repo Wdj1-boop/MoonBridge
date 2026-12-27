@@ -2520,3 +2520,50 @@ test "report planner ranking uses explicit dimension and keeps axes declared" {
     "order_month",
   )
 }
+
+///|
+test "report previous month variable validates and resolves with every whitelisted name" {
+  assert_true(report_variables.contains("previousMonthStart"))
+  let spec = join(report_test_valid_spec(), {
+    "filters": [
+      {
+        "field": "orderedAt",
+        "operator": "BETWEEN",
+        "value": ["{{previousMonthStart}}", "{{currentMonthStart}}"],
+      },
+    ],
+  })
+  report_validate_spec_shape(spec)
+  let actor : Json = { "subject": "sales", "department": "sales-east" }
+  let ctx : Json = {
+    "currentDate": "2026-12-27",
+    "currentYear": "2026",
+    "currentMonth": "2026-12",
+    "currentYearStart": "2026-01-01T00:00:00+08:00",
+    "currentYearEnd": "2027-01-01T00:00:00+08:00",
+    "currentMonthStart": "2026-12-01T00:00:00+08:00",
+    "currentMonthEnd": "2027-01-01T00:00:00+08:00",
+    "nextMonthStart": "2027-01-01T00:00:00+08:00",
+    "previousMonthStart": "2026-11-01T00:00:00+08:00",
+    "previousYearStart": "2025-01-01T00:00:00+08:00",
+    "previousYearEnd": "2026-01-01T00:00:00+08:00",
+  }
+  assert_eq(
+    report_resolve_variables(
+      "{{previousMonthStart}}/{{currentMonthStart}}",
+      actor,
+      ctx,
+      [],
+    ),
+    "2026-11-01T00:00:00+08:00/2026-12-01T00:00:00+08:00",
+  )
+  // Every whitelisted variable must have a matching server-side resolver and
+  // must be advertised to the model planner.
+  let hint = report_planner_variable_hint()
+  for name in report_variables {
+    let rendered = report_resolve_variables("{{" + name + "}}", actor, ctx, ["sub-1"])
+    assert_false(rendered.contains("{{"))
+    assert_true(!rendered.is_empty())
+    assert_true(hint.contains("{{" + name + "}}"))
+  }
+}

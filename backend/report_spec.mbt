@@ -29,7 +29,7 @@ let report_variables : ReadOnlyArray[String] = [
   "currentUser", "currentDepartment", "authorizedSubordinates",
   "currentYear", "currentYearStart", "currentYearEnd", "currentMonth",
   "currentMonthStart", "currentMonthEnd", "nextMonthStart", "currentDate",
-  "previousYearStart", "previousYearEnd",
+  "previousYearStart", "previousYearEnd", "previousMonthStart",
 ]
 
 ///|
@@ -164,6 +164,7 @@ fn report_resolve_variables(
   out = out.replace(old="{{currentMonth}}", new=s(ctx, "currentMonth"))
   out = out.replace(old="{{currentMonthStart}}", new=s(ctx, "currentMonthStart"))
   out = out.replace(old="{{currentMonthEnd}}", new=s(ctx, "currentMonthEnd"))
+  out = out.replace(old="{{previousMonthStart}}", new=s(ctx, "previousMonthStart"))
   out = out.replace(old="{{nextMonthStart}}", new=s(ctx, "nextMonthStart"))
   out = out.replace(old="{{currentDate}}", new=s(ctx, "currentDate"))
   out = out.replace(old="{{previousYearStart}}", new=s(ctx, "previousYearStart"))
