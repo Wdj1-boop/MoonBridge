@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { Suspense, lazy, useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Boxes,
@@ -103,9 +103,6 @@ import {
   auditExportFilename,
 } from "./model";
 import { Brand } from "./Brand";
-import { EnterprisePage } from "./enterprise";
-import { ReportCenter } from "./ReportCenter";
-import { InnovationPage } from "./InnovationPage";
 import { allowedTabs, isAuditTab, isCatalogTab, isOperateTab, pageNames } from "./navigation";
 import { AttachmentList, AttachmentPreview, readChatAttachment, wireChatAttachments } from "./attachments";
 import { AssistantInsight } from "./AssistantInsight";
@@ -113,6 +110,16 @@ import { IntentPolicyPanel } from "./IntentPolicyPanel";
 import "./ui.css";
 import "./refinements.css";
 import "./assistant-intent.css";
+
+const EnterprisePage = lazy(() =>
+  import("./enterprise").then(module => ({ default: module.EnterprisePage })),
+);
+const ReportCenter = lazy(() =>
+  import("./ReportCenter").then(module => ({ default: module.ReportCenter })),
+);
+const InnovationPage = lazy(() =>
+  import("./InnovationPage").then(module => ({ default: module.InnovationPage })),
+);
 
 let bearer = "";
 let localDemo = false;
@@ -2347,9 +2354,11 @@ function App() {
             </Modal>}
           </div>
         )}
-        {["接入向导", "服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} navigate={target => void task(() => load(target, true))} />}
-        {tab === "动态工具" && me && <InnovationPage tab={tab} api={request} me={me} />}
-        {tab === "报表中心" && me && <ReportCenter api={request} me={me} downloadReportExport={downloadReportExport} />}
+        <Suspense fallback={<LoadingPanel text="正在加载工作区…" />}>
+          {["接入向导", "服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} navigate={target => void task(() => load(target, true))} />}
+          {tab === "动态工具" && me && <InnovationPage tab={tab} api={request} me={me} />}
+          {tab === "报表中心" && me && <ReportCenter api={request} me={me} downloadReportExport={downloadReportExport} />}
+        </Suspense>
         {tab === "业务办理" && <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="业务办理工作区"><button role="tab" tabIndex={businessSection === "launch" ? 0 : -1} aria-selected={businessSection === "launch"} className={businessSection === "launch" ? "active" : ""} onClick={() => { setBusinessSection("launch"); open(); }}>发起业务</button><button role="tab" tabIndex={businessSection === "records" ? 0 : -1} aria-selected={businessSection === "records"} className={businessSection === "records" ? "active" : ""} onClick={() => setBusinessSection("records")}>最近任务 <span>{records.length}</span></button></div>}
         {tab === "业务办理" && businessSection === "launch" && (
           <div className="columns">

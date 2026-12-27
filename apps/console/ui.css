@@ -2443,3 +2443,21 @@ dialog.drawer:has(nav) nav button { margin: 0; }
 .crumb-home { padding: 4px 6px; color: var(--soft); background: transparent; border: 0; border-radius: 6px; font-size: 13px; }
 .crumb-home:hover, .crumb-home:focus-visible { color: var(--mint); }
 .sso-entry { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 13px; border: 1px solid transparent; border-radius: 9px; text-decoration: none; }
+
+/* Shared by the shell and lazily loaded workspaces. */
+.scope-chip { display: inline-flex; padding: 4px 7px; color: #b8c5ff; background: rgba(117, 104, 234, .11); border-radius: 6px; font-size: 10px; }
+.enterprise-error { margin: 0; padding: 11px 13px; color: var(--red); background: rgba(234, 106, 121, .07); border: 1px solid rgba(234, 106, 121, .22); border-radius: 8px; }
+.enterprise-error > span { display: block; line-height: 1.65; }
+.enterprise-error > small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.agent-subtabs { display: inline-flex; flex-wrap: wrap; gap: 5px; justify-self: start; max-width: 100%; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.agent-subtabs button { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 7px 13px; background: transparent; border-color: transparent; color: var(--muted); }
+.agent-subtabs button.active { color: var(--mint); background: var(--accent-soft); border-color: var(--line); }
+.agent-subtabs svg { width: 15px; }
+.agent-subtabs button > span { color: var(--muted); font-size: 10px; }
+.run-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.run-pagination button { display: inline-flex; align-items: center; gap: 4px; padding: 6px 8px; font-size: 10px; }
+.run-pagination svg { width: 13px; }
+.run-pagination span { color: var(--muted); font-size: 10px; }
+@media (max-width: 1000px) {
+  .run-pagination { grid-column: 1 / -1; }
+}

@@ -36,6 +36,13 @@ const shot = async (target, name, options = {}) => {
 const browser = await chromium.launch({ executablePath: chrome && fs.existsSync(chrome) ? chrome : undefined, headless: true });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
 const page = await context.newPage();
+const workspaceAssets = [];
+page.on("request", request => {
+  const url = request.url();
+  if (/\/(ReportCenter|enterprise|InnovationPage)(?:-[A-Za-z0-9_-]+)?\.(?:js|css|tsx)(?:\?|$)/.test(url)) {
+    workspaceAssets.push(url);
+  }
+});
 const pageErrors = [];
 page.on("pageerror", error => pageErrors.push(error.message));
 page.on("console", message => {
@@ -48,8 +55,13 @@ try {
   await page.locator("#password").fill(password);
   await page.locator('button[type="submit"]').click();
   await page.getByRole("button", { name: /报表中心/ }).first().waitFor({ timeout: 20000 });
+  assert.deepEqual(workspaceAssets, [], "default workspace must not eager-load report, enterprise or innovation assets");
   await page.getByRole("button", { name: /报表中心/ }).first().click();
   await page.getByRole("heading", { name: "报表中心" }).waitFor({ timeout: 15000 });
+  assert.ok(
+    workspaceAssets.some(url => url.includes("ReportCenter") && /\.(?:js|tsx)(?:\?|$)/.test(url)),
+    "report workspace must load its deferred JavaScript chunk",
+  );
   await page.getByRole("tab", { name: /报表工作台/ }).waitFor();
   await page.locator(".report-kpi-card").first().waitFor({ timeout: 45000 });
 
@@ -515,7 +527,7 @@ try {
 
   const realErrors = pageErrors.filter(message => !/401|Failed to load resource/.test(message));
   assert.deepEqual(realErrors, [], "browser console/page errors: " + realErrors.join(" | "));
-  console.log(JSON.stringify({ ok: true, kpiText, csvFilename, mobileOverflow: overflow }, null, 2));
+  console.log(JSON.stringify({ ok: true, kpiText, csvFilename, mobileOverflow: overflow, lazyWorkspace: true }, null, 2));
 } finally {
   await browser.close();
 }
