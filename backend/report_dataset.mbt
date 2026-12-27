@@ -456,9 +456,9 @@ fn report_is_date_like(value : Json) -> Bool {
 
 ///|
 fn report_filter_matches(row : Json, filter : Json, descriptor : Json, entity : Json, interfaceId : String) -> Bool {
-  let field = report_desc_source_field(descriptor, entity, interfaceId)
+  let field = report_primary_desc_source_field(descriptor, entity, interfaceId)
   if field.is_empty() {
-    return true
+    return false
   }
   if report_sensitive_field(field) {
     return false
@@ -743,7 +743,7 @@ async fn report_fetch_scoped_rows(
         break
       }
       let definition = get(descriptor, "definition")
-      let sourceField = report_desc_source_field(definition, entity, interfaceId)
+      let sourceField = report_primary_desc_source_field(definition, entity, interfaceId)
       check(get(row, sourceField) != @json.null, 502, "REPORT_FILTER_FIELD_MISSING")
       if !report_filter_matches(row, filter, definition, entity, interfaceId) {
         matches = false
@@ -1125,7 +1125,16 @@ fn report_detail_source_fields(
       report_primary_desc_source_field(filter, entity, interfaceId),
     )
   }
-  fields
+  // The capability-derived whitelist is still bounded by the caller's resolved
+  // field permissions: descriptors whose permission scope the caller lacks
+  // never entered `allowedFields`, so their source columns stay unprojectable.
+  let permitted : Array[String] = []
+  for field in fields {
+    if allowedFields.contains(field) && !permitted.contains(field) {
+      permitted.push(field)
+    }
+  }
+  permitted
 }
 
 ///|

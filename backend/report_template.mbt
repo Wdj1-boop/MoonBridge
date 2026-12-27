@@ -495,9 +495,21 @@ fn report_template_summary_actions(
 }
 
 ///|
+/// A user's personal templates follow that user across bindings, but a
+/// department or system template is visible only through department/system
+/// scope or an explicit grant. Historical `created_by` rows must not leak
+/// another department's template metadata after the template was approved into
+/// a department template.
+fn report_template_owner_visible_predicate() -> String {
+  "((t.owner_type='PERSONAL' and (t.created_by=$1::jsonb->>'subject' or t.owner_id=$1::jsonb->>'subject')))"
+}
+
+///|
 fn report_template_all_rows(a : Json) -> Array[Json] raise {
   let sql = report_template_role_closure_sql() +
-    " select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or t.created_by=$1::jsonb->>'subject' or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
+    " select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or " +
+    report_template_owner_visible_predicate() +
+    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
   arr(
     db(
       sql,
@@ -538,7 +550,7 @@ fn report_template_list(a : Json, query : String) -> Json raise {
   let visible = (
     report_template_role_closure_sql() +
     ", visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where" +
-    " (t.created_by=$1::jsonb->>'subject' or (t.owner_type='PERSONAL' and t.owner_id=$1::jsonb->>'subject')" +
+    " " + report_template_owner_visible_predicate() +
     " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department'))" +
     " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
     " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
@@ -556,8 +568,9 @@ fn report_template_list(a : Json, query : String) -> Json raise {
 }
 
 ///|
-fn report_template_versions_view(a : Json, row_ : Json) -> Json raise {
+fn report_template_versions_view(a : Json, id : String) -> Json raise {
   console_only(a)
+  let row_ = report_template_view_row(id)
   if !report_template_can(row_, a, "VIEW") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
