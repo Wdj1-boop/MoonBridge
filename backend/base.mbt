@@ -102,6 +102,36 @@ fn check(ok : Bool, status : Int32, code : String) -> Unit raise {
 }
 
 ///|
+/// Maps a PostgreSQL bridge result sentinel to the HTTP error contract. A
+/// foreign-key violation (23503) is a stale reference/conflict (for example a
+/// concurrent template delete racing a new report/schedule reference), not a
+/// store outage, so it fails closed with 409 CONFLICT instead of 503.
+fn db_error_reject(out : String) -> (Int32, String)? {
+  if out == "!conflict" {
+    return Some((409, "CONFLICT"))
+  }
+  if out == "!state:23503" {
+    return Some((409, "CONFLICT"))
+  }
+  if out == "!transaction:nested" {
+    return Some((503, "TRANSACTION_NESTED"))
+  }
+  if out == "!transaction:inactive" {
+    return Some((503, "TRANSACTION_INACTIVE"))
+  }
+  if out.has_prefix("!state:22") {
+    return Some((422, "INVALID_DATA"))
+  }
+  if out.has_prefix("!state:42") {
+    return Some((422, "INVALID_SQL"))
+  }
+  if out.has_prefix("!") {
+    return Some((503, "STORE_UNAVAILABLE"))
+  }
+  None
+}
+
+///|
 fn db(sql : String, args? : Json) -> Json raise {
   let data = match args {
     Some(v) => v.stringify()
@@ -110,23 +140,9 @@ fn db(sql : String, args? : Json) -> Json raise {
   let out = @utf8.decode(
     pq(@utf8.encode(sql + "\u0000"), @utf8.encode(data + "\u0000")),
   )
-  if out == "!conflict" {
-    raise Reject(409, "CONFLICT")
-  }
-  if out == "!transaction:nested" {
-    raise Reject(503, "TRANSACTION_NESTED")
-  }
-  if out == "!transaction:inactive" {
-    raise Reject(503, "TRANSACTION_INACTIVE")
-  }
-  if out.has_prefix("!state:22") {
-    raise Reject(422, "INVALID_DATA")
-  }
-  if out.has_prefix("!state:42") {
-    raise Reject(422, "INVALID_SQL")
-  }
-  if out.has_prefix("!") {
-    raise Reject(503, "STORE_UNAVAILABLE")
+  match db_error_reject(out) {
+    Some((status, code)) => raise Reject(status, code)
+    None => ()
   }
   @json.parse(out)
 }
