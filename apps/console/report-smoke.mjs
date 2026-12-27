@@ -287,6 +287,18 @@ const edited = (await expectOk(sales.token, sales.department, "POST", "report-te
 assert.equal(edited.version, 2);
 const versions = (await expectOk(sales.token, sales.department, "GET", `report-templates/${personal.id}/versions`)).data;
 assert.ok(versions.versions.length >= 2);
+// Template list SQL must execute and its ownerType/status/keyword filters must
+// apply to every visibility branch, not only the explicit-grant branch.
+const templateList = (await expectOk(sales.token, sales.department, "GET", "report-templates?page=1&pageSize=50")).data;
+assert.ok(templateList.items.some(template => template.id === personal.id), "template list must return the caller's personal template");
+const filteredTemplates = (await expectOk(sales.token, sales.department, "GET", "report-templates?status=ACTIVE&ownerType=PERSONAL&q=" + encodeURIComponent("月度开单分析"))).data;
+assert.ok(filteredTemplates.items.every(template => template.status === "ACTIVE" && template.ownerType === "PERSONAL"), "template list filters must apply to every visibility branch");
+assert.ok(filteredTemplates.items.some(template => template.id === personal.id), "filtered template list must include the matching personal template");
+const archivedTemplates = (await expectOk(sales.token, sales.department, "GET", "report-templates?status=ARCHIVED&page=1&pageSize=50")).data;
+assert.ok(archivedTemplates.items.every(template => template.status === "ARCHIVED"), "archived filter must exclude active personal templates");
+const noTemplates = (await expectOk(sales.token, sales.department, "GET", "report-templates?q=" + encodeURIComponent("__no_such_template_keyword_zz__"))).data;
+assert.equal(noTemplates.total, 0, "keyword filter must not fall back to unfiltered rows");
+assert.equal(noTemplates.items.length, 0);
 
 const systemTemplate = catalog.templates.find(template => template.ownerType === "SYSTEM");
 assert.ok(systemTemplate);
@@ -593,6 +605,27 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
   id: "", scheduleId: "", name: "不存在的接收人任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
   recipients: ["missing-recipient"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 }, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID");
+// Wrong JSON field types must fail closed with 422 instead of being coerced
+// into defaults (for example a string `enabled` enabling a schedule).
+const scheduleTypePayload = {
+  id: "", scheduleId: "", name: "非法输入类型任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+};
+for (const [field, value] of [
+  ["enabled", "false"],
+  ["enabled", 0],
+  ["hour", "8"],
+  ["hour", 8.5],
+  ["dayOfWeek", true],
+  ["dayOfMonth", "1"],
+  ["recipients", "admin"],
+  ["recipients", ["admin", 7]],
+  ["kind", 7],
+  ["spec", "invalid"],
+  ["anomaly", "invalid"],
+]) {
+  await expectError(admin.token, admin.department, "POST", "report-schedules/save", { ...scheduleTypePayload, [field]: value }, 422, "REPORT_SPEC_INVALID");
+}
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",
@@ -665,6 +698,12 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
   ...scheduleUpdateBody,
   recipients: ["missing-recipient"],
 }, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID", { "If-Match": `"${updatedSchedule.rev}"` });
+for (const [field, value] of [["enabled", "false"], ["hour", 8.5]]) {
+  await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+    ...scheduleUpdateBody,
+    [field]: value,
+  }, 422, "REPORT_SPEC_INVALID", { "If-Match": `"${updatedSchedule.rev}"` });
+}
 // Partial schedule updates preserve omitted options instead of resetting
 // creation defaults: explicit false disables, then an omitted field keeps it.
 const disabledSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
@@ -782,6 +821,7 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     assert.ok(allRead.items.every(item => item.status === "READ"));
     const readAllAgain = (await expectOk(sales.token, sales.department, "POST", "report-notifications/read-all", {})).data;
     assert.equal(readAllAgain.readCount, 0, "read-all must be a no-op when no unread rows remain");
+    await expectError(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: "false" }, 422, "REPORT_SUBSCRIPTION_INVALID");
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: false });
     await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id=$1", [schedule.id]);
     let adminFollowup;

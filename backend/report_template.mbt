@@ -52,13 +52,26 @@ fn report_keyword_pattern(raw : String) -> String {
 }
 
 ///|
-fn report_query_int(query : Map[String, String], key : String, fallback : Int32) -> Int32 {
+fn report_query_int(
+  query : Map[String, String],
+  key : String,
+  fallback : Int32,
+) -> Int32 raise {
   match query.get(key) {
-    Some(text) => {
-      let value = @string.parse_int(text) catch { _ => return fallback }
-      if value >= 1 { value } else { fallback }
-    }
     None => fallback
+    Some(text) => {
+      let digitsOk = !text.is_empty() && text.length() <= 10 &&
+        text.iter().all(c => c >= '0' && c <= '9')
+      check(digitsOk, 422, "REPORT_SPEC_INVALID")
+      let value = @string.parse_int(text) catch {
+        _ => {
+          check(false, 422, "REPORT_SPEC_INVALID")
+          fallback
+        }
+      }
+      check(value >= 1, 422, "REPORT_SPEC_INVALID")
+      value
+    }
   }
 }
 
@@ -505,12 +518,47 @@ fn report_template_owner_visible_predicate() -> String {
 }
 
 ///|
-/// Explicit-grant visibility shared by the catalog and management list. The
-/// final four parentheses close the department IN expression, ROLE branch,
-/// subject disjunction and EXISTS subquery, respectively; the surrounding
-/// template predicate remains open for its own filters.
-fn report_template_grant_visible_sql() -> String {
+/// Explicit template grants that confer any template action on the current
+/// subject, department or active role. Shared by the template list and the AI
+/// catalog so their visibility clauses cannot drift apart; the OR groups stay
+/// balanced inside the single `exists(...)` predicate.
+fn report_template_grant_exists_predicate() -> String {
   "exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
+}
+
+///|
+/// Visibility branches for the template list. The whole OR chain is wrapped in
+/// parentheses so the ownerType/status/keyword filters that follow apply to
+/// every branch, not just the trailing explicit-grant branch (AND binds tighter
+/// than OR in SQL).
+fn report_template_list_visibility_predicate() -> String {
+  "(" +
+  report_template_owner_visible_predicate() +
+  " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department'))" +
+  " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
+  " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
+  " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
+  " or " + report_template_grant_exists_predicate() + ")"
+}
+
+///|
+/// Query filters for the template list, applied after the visibility group so
+/// a filtered list and its total count share the same scoped predicate.
+fn report_template_list_filter_predicate() -> String {
+  "($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword')"
+}
+
+///|
+/// Full `visible` CTE for the template list. Built by one helper so the role
+/// closure, visibility group, filters and closing parenthesis stay balanced and
+/// callers cannot assemble a malformed statement.
+fn report_template_list_visible_sql() -> String {
+  report_template_role_closure_sql() +
+  ", visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where " +
+  report_template_list_visibility_predicate() +
+  " and " +
+  report_template_list_filter_predicate() +
+  ")"
 }
 
 ///|
@@ -518,7 +566,7 @@ fn report_template_all_rows(a : Json) -> Array[Json] raise {
   let sql = report_template_role_closure_sql() +
     " select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or " +
     report_template_owner_visible_predicate() +
-    " or " + report_template_grant_visible_sql()
+    " or " + report_template_grant_exists_predicate()
   arr(
     db(
       sql,
@@ -544,7 +592,8 @@ fn report_template_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
-  let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
+  let requestedSize = report_query_int(params, "pageSize", 20)
+  let pageSize = if requestedSize > 50 { 50 } else { requestedSize }
   let ownerType = params.get("ownerType").unwrap_or("")
   let status = params.get("status").unwrap_or("")
   let keyword = report_keyword_pattern(params.get("q").unwrap_or(""))
@@ -556,17 +605,7 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     "status": status, "keyword": keyword, "pageSize": pageSize,
     "offset": report_page_offset(page, pageSize),
   }
-  let visible = (
-    report_template_role_closure_sql() +
-    ", visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where" +
-    " " + report_template_owner_visible_predicate() +
-    " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department'))" +
-    " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
-    " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
-    " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
-    " or " + report_template_grant_visible_sql() +
-    " and ($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword'))"
-  )
+  let visible = report_template_list_visible_sql()
   let rows = arr(db(
     visible + " select coalesce(jsonb_agg(to_jsonb(v) order by v.updated_at desc),'[]') from (select * from visible order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)v",
     args=args,
@@ -628,7 +667,7 @@ fn report_template_view(a : Json, id : String) -> Json raise {
 
 ///|
 fn report_template_usage_note(b : Json) -> String raise {
-  let note = s(b, "changeNote")
+  let note = report_request_text(b, "changeNote", "REPORT_TEMPLATE_INVALID")
   check(note.length() <= 500, 422, "REPORT_SPEC_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
@@ -643,10 +682,19 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
     "id", "templateId", "name", "description", "ownerType", "spec",
     "changeNote",
   ])
-  let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
-  let name = required(b, "name", limit=120)
+  let rawId = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
+  let name = report_request_required_text(
+    b,
+    "name",
+    120,
+    "REPORT_TEMPLATE_INVALID",
+  )
   report_validate_text(name, 120)
-  let description = s(b, "description")
+  let description = report_request_text(
+    b,
+    "description",
+    "REPORT_TEMPLATE_INVALID",
+  )
   report_validate_text(description, 1000)
   let changeNote = report_template_usage_note(b)
   let spec = get(b, "spec")
@@ -654,7 +702,7 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
   // Validate Agent/metric/data permission against the current actor without
   // storing the resolved variable values.
   ignore(report_resolve_spec(a, spec))
-  let inputOwner = s(b, "ownerType")
+  let inputOwner = report_request_text(b, "ownerType", "REPORT_TEMPLATE_INVALID")
   if rawId.is_empty() {
     let ownerType = if inputOwner.is_empty() { "PERSONAL" } else { inputOwner }
     check(
@@ -745,7 +793,7 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
 fn report_template_copy(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId", "name", "description"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
   // Lock the source row so sourceVersion and the copied spec come from the
   // same template revision, and require VIEW in addition to COPY so a
@@ -756,15 +804,24 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
   check(s(source, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
-  let requestedName = s(b, "name").trim()
+  let requestedName = report_request_text(
+    b,
+    "name",
+    "REPORT_TEMPLATE_INVALID",
+  ).trim()
   let name = if requestedName.is_empty() {
     s(source, "name") + "（副本）"
   } else {
     requestedName.to_owned()
   }
   report_validate_text(name, 120)
-  let description = if !s(b, "description").is_empty() {
-    s(b, "description")
+  let requestedDescription = report_request_text(
+    b,
+    "description",
+    "REPORT_TEMPLATE_INVALID",
+  )
+  let description = if !requestedDescription.is_empty() {
+    requestedDescription
   } else {
     s(source, "description")
   }
@@ -802,7 +859,7 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
 fn report_template_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
   let existing = report_template_row(id)
   if !report_template_can(existing, a, "EDIT") {
@@ -839,15 +896,15 @@ fn report_template_delete(a : Json, b : Json, etag : String) -> Json raise {
 fn report_template_publish(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId", "action", "note"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
-  let action = s(b, "action")
+  let action = report_request_text(b, "action", "REPORT_TEMPLATE_INVALID")
   check(
     ["submit", "publish", "disable", "archive", "enable"].contains(action),
     422,
     "REPORT_TEMPLATE_INVALID",
   )
-  let note = s(b, "note")
+  let note = report_request_text(b, "note", "REPORT_TEMPLATE_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
   }
@@ -919,11 +976,11 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
 fn report_template_review(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId", "decision", "note"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
-  let decision = s(b, "decision")
+  let decision = report_request_text(b, "decision", "REPORT_TEMPLATE_INVALID")
   check(["approve", "reject"].contains(decision), 422, "REPORT_TEMPLATE_INVALID")
-  let note = s(b, "note")
+  let note = report_request_text(b, "note", "REPORT_TEMPLATE_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
   }
@@ -986,19 +1043,36 @@ fn report_template_review(a : Json, b : Json) -> Json raise {
 fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "subjectType", "subjectId", "department", "actions"])
-  let templateId = required(b, "templateId")
-  let subjectType = s(b, "subjectType")
+  let templateId = report_request_required_text(
+    b,
+    "templateId",
+    128,
+    "REPORT_SPEC_INVALID",
+  )
+  let subjectType = report_request_text(b, "subjectType", "REPORT_SPEC_INVALID")
   check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
-  let subjectId = required(b, "subjectId", limit=120)
-  let actions = report_template_grant_actions(get(b, "actions"))
+  let subjectId = report_request_required_text(
+    b,
+    "subjectId",
+    120,
+    "REPORT_SPEC_INVALID",
+  )
+  let actions = report_template_grant_actions(
+    report_request_texts(b, "actions", "REPORT_SPEC_INVALID"),
+  )
   let row_ = report_template_row(templateId)
   if !report_template_can(row_, a, "PUBLISH") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
-  let department = if s(b, "department").is_empty() {
+  let requestedDepartment = report_request_text(
+    b,
+    "department",
+    "REPORT_SPEC_INVALID",
+  )
+  let department = if requestedDepartment.is_empty() {
     s(row_, "department")
   } else {
-    required(b, "department", limit=120)
+    report_request_required_text(b, "department", 120, "REPORT_SPEC_INVALID")
   }
   if !system_admin(a) {
     check(department == s(a, "department"), 403, "REPORT_TEMPLATE_FORBIDDEN")
@@ -1050,9 +1124,8 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
 ///|
 /// Canonical action order keeps repeated writes idempotent and prevents
 /// duplicate grant arrays from growing across API submissions.
-fn report_template_grant_actions(input : Json) -> Array[String] raise {
-  let requested = strings(input)
-  check(!requested.is_empty(), 422, "REPORT_SPEC_INVALID")
+fn report_template_grant_actions(requested : Array[String]) -> Array[String] raise {
+  check(!requested.is_empty() && requested.length() <= 5, 422, "REPORT_SPEC_INVALID")
   for action in requested {
     check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
   }
@@ -1069,8 +1142,18 @@ fn report_template_grant_actions(input : Json) -> Array[String] raise {
 fn report_template_grant_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "grantId"])
-  let templateId = required(b, "templateId")
-  let grantId = required(b, "grantId")
+  let templateId = report_request_required_text(
+    b,
+    "templateId",
+    128,
+    "REPORT_SPEC_INVALID",
+  )
+  let grantId = report_request_required_text(
+    b,
+    "grantId",
+    128,
+    "REPORT_SPEC_INVALID",
+  )
   let row_ = report_template_row(templateId)
   if !report_template_can(row_, a, "PUBLISH") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")

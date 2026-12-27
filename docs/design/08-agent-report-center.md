@@ -972,6 +972,7 @@ DRAFT
 - 部门范围（`CURRENT_DEPARTMENT`）报表要求来源行带有可验证且与当前部门一致的部门字段；缺字段、空值或 `null` 的行不会被当作本部门数据放行，来源整体缺少部门字段时以 `502 REPORT_SCOPE_MISMATCH` 停止展示。
 - 模板显式授权按 `ROLE` 生效时与组织角色状态保持一致：被分配角色已停用则其模板授权不生效，角色继承链中已停用角色自身的授权同样不生效，仅继承链上的有效角色参与可见性与动作判定；创建或修改角色授权时拒绝停用或不存在的角色。
 - 模板列表与 AI 模板目录的个人模板可见性仅对当前用户本人的 `owner_type='PERSONAL'` 记录生效，历史 `created_by`/`owner_id` 不能把已转为部门模板的跨部门元数据继续暴露给原创建人；模板版本端点先校验交互式控制台会话再读取模板行，避免非交互式调用人依据 404/403 差异探测模板是否存在。
+- 报表运行详情在所有者当前权限被撤销（`accessDenied`）时与受限查看者一致，仅返回安全 spec 元数据，不下发历史 `metrics`/`dimensions`/`filters`/`visualizations` 等字段键；所有者权限仍有效时返回完整 `resolvedSpec`。
 
 ### 18.3 数据正确性验收
 
@@ -996,6 +997,8 @@ DRAFT
 - 保存报表更新必须携带与当前 `rev` 一致的 `If-Match` 版本头，缺失或过期时拒绝写入，更新成功后 `rev` 递增，避免并发编辑静默覆盖较新内容。
 - 定时与异常任务更新同样必须携带与当前 `rev` 一致的 `If-Match` 版本头，缺失返回 428、版本不一致返回 412，更新成功后 `rev` 递增；创建新任务无需版本头。
 - 定时与异常任务局部更新在省略字段时继承已有配置而非回落创建默认值：`kind`/`cadence` 留空、`hour`/`dayOfWeek`/`dayOfMonth`/`recipients`/`enabled`/`anomaly` 缺省均保留原任务值，显式传入 `0`/`false`/`[]`/`null` 仍生效；未更换保存报表引用或未绑定保存报表的任务省略 `spec` 时同样继承已有 `spec`，重新绑定到另一份保存报表且省略 `spec` 时改用新保存报表冻结的 `spec` 快照（显式 `spec` 仍优先），避免仅改名称或启停时静默重置周期、接收人、异常规则或重新启用已停用任务，也避免旧定义被关联到新报表，创建任务仍使用原默认值。
+- 定时与异常任务保存的 JSON 字段严格按类型校验：`enabled` 必须是布尔值，`hour`/`dayOfWeek`/`dayOfMonth` 必须是范围内的整数，`recipients` 必须是字符串数组，`kind`/`cadence`/`templateId`/`reportId` 必须是文本，`spec` 仅接受对象或 `null`，`anomaly` 仅接受对象或 `null` 且 `severity` 必须是文本；非法类型返回 `422 REPORT_SPEC_INVALID`，不再被 `s()`/`n()`/`flag()` 静默转换或回落到继承值，局部更新省略字段时的继承语义保持不变。
+- 报表与模板写入接口的请求文本字段严格按类型校验：`id`（及其别名 `reportId`/`templateId`/`runId`/`scheduleId`/`notificationId`）、`description`、`businessType`、`ownerType`、`changeNote`、`subjectType`、`department`、`fileType`、`note`、`action`、`decision`、`question`、`templateId` 必须是 JSON 字符串，模板授权的 `actions` 不得包含非字符串元素；非法类型返回 `422 REPORT_SPEC_INVALID`，模板内容与生命周期接口返回 `422 REPORT_TEMPLATE_INVALID`，`null` 仍表示未传入。非字符串 `id` 不再被静默当作空串而使保存接口落入创建分支重复新建记录，非字符串文本字段不再被静默丢弃或替换为默认值。
 - 按接收人保存的异常历史基线仅在任务类型、冻结模板/`spec` 或异常规则（指标、比较器、阈值、级别）变化时清空并重新观察；仅修改任务名称、接收人、执行周期/时间或启用状态等元数据时保留既有基线，避免正常运维操作让下一周期无法进行阈值或环比判断。
 - 模板删除/授权增删、保存报表删除与定时任务删除必须携带与当前 `rev` 一致的 `If-Match` 版本头，缺失返回 428、版本不一致返回 412；模板授权增删与删除在事务内锁定模板行并复核版本与权限，授权变更递增模板 `rev`，删除在持有行锁时复核引用约束，避免并发授权覆盖与陈旧页面误删。
 - 创建或修改定时/异常任务显式传入 `recipients` 时，每个接收人必须是当前部门内存在有效控制台（`client='console'`、无 Agent、未过期、启用）绑定的账号，否则返回 `422 REPORT_SCHEDULE_RECIPIENT_INVALID`，避免拼写错误或跨部门用户名在每次触发时被静默跳过；局部更新省略 `recipients` 时保留既有列表，不因接收人后续离职或停用而阻断任务改名、停用或删除。
@@ -1017,6 +1020,10 @@ DRAFT
 - 报表运行冻结产生它的定时任务定义：调度器在触发运行及排队前拒绝的终态失败运行中保存 `kind`/`name`/模板/`spec`/`anomaly` 快照，完成与失败副作用（站内通知、异常检测、接收人基线）使用该快照；任务在运行在途期间修改基线相关定义时，旧运行不得以过期规则写入告警/通知/基线，仅元数据修改保留既有基线；无模板绑定的保存报表/任务/运行统一将遗留模板版本/名称规范化为 `0`/空字符串。保存报表被定时任务引用时删除返回 `409 REPORT_IN_USE`，任务引用的保存报表外键使用 `ON DELETE RESTRICT`（迁移 `058`）。
 - 聚合与明细投影遵循同一跨实体/跨 Agent 字段隔离：维度源字段统一经主来源实体/接口映射解析，`sourceFields` 仅映射其他实体或接口的维度不得回退到未限定 `sourceField`；其他 Agent 或同 Agent 其他实体的维度在聚合分组中固定为空值，不再读取主来源行中未声明的同名字段，`aggregatedRows` 与明细行使用一致白名单。
 - 指标、维度、筛选及明细/导出字段白名单统一以当前调用人已授权的解析结果为准：未通过 `permissionScope` 或 `metric_allowed` 的能力描述符不得把其 `field`/`sourceField`/`sourceFields` 放入 `allowedFields` 或明细投影白名单；筛选匹配与运行时字段检查仅解析主来源实体/接口映射，未映射时失败关闭而不是回退到公开字段名或匹配全部行；多 Agent 声明同名字段时保留首个筛选定义。
+
+- 钻取与分页请求严格类型校验：`reports/runs/{id}/drilldown` 的 `dimension`/`value`/`metric` 必须是 JSON 字符串，`filters` 仅接受对象或 `null`，`page`/`pageSize` 必须是整数（字符串、布尔、数组、对象、小数与超出 Int32 范围均拒绝），`null` 与缺省沿用默认值；列表与数据集分页查询参数 `page`/`pageSize` 只接受 1–10 位十进制正整数，空值、非数字、0/负数、小数与溢出值一律返回 `422 REPORT_SPEC_INVALID`，不再静默回落默认页或把非字符串钻取值折叠为空串。
+- 保存与草稿字段严格类型校验：`reports/save` 的 `spec` 仅接受对象或 `null`、`filters` 仅接受对象或 `null`、`templateVersion` 必须是整数、`name` 必须是非空字符串；`reports/preview` 与 `reports/runs` 的 `spec`/`filters`/`dataScope` 仅接受对象或 `null`，`metrics`/`dimensions`/`visualizations` 仅接受数组或 `null`，`name` 必须是字符串；`reports/refresh` 的 `filters`、模板授权与通知订阅的必填文本字段同样按严格 JSON 类型校验，非法类型一律返回 `422`，不再把非对象定义静默替换为模板定义或空筛选对象。
+- 模板列表（`GET /api/v1/report-templates`）的可见性 OR 分支整体分组后再应用 `ownerType`/`status`/`keyword` 过滤，分页与总数使用同一作用域；列表查询 SQL 括号配平且可正常执行，筛选对本人、管理员、部门负责人和显式授权各可见性分支均生效。
 
 ### 18.4 体验验收
 

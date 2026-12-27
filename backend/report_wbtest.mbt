@@ -486,7 +486,7 @@ test "report template grant batch SQL scopes ids and reuses active role closure"
 
 ///|
 test "report template grant visibility keeps the outer predicate open" {
-  let sql = report_template_grant_visible_sql()
+  let sql = report_template_grant_exists_predicate()
   assert_true(sql.has_prefix("exists("))
   assert_true(sql.has_suffix("))))"))
   assert_false(sql.has_suffix(")))))"))
@@ -4860,4 +4860,534 @@ test "report template department templates stay hidden from other departments in
       report_template_decision(template, otherDepartmentUser, action, []),
     )
   }
+}
+
+///|
+test "report schedule request parsers reject wrong JSON types" {
+  let body : Json = {
+    "id": "schedule-1",
+    "kind": "SCHEDULE",
+    "hour": 8,
+    "dayOfWeek": 1,
+    "dayOfMonth": 28,
+    "enabled": false,
+    "recipients": ["sales", "admin"],
+  }
+  assert_eq(report_schedule_request_text(body, "id"), "schedule-1")
+  assert_eq(report_schedule_request_text(body, "templateId"), "")
+  assert_eq(report_schedule_request_int(body, "hour"), 8)
+  assert_eq(report_schedule_request_int(body, "dayOfMonth"), 28)
+  assert_false(report_schedule_request_bool(body, "enabled"))
+  assert_eq(
+    report_schedule_request_recipients(body, "recipients"),
+    ["sales", "admin"],
+  )
+  let badKind : Json = { "kind": 7 }
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_request_text(badKind, "kind"))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badInts : Array[Json] = [
+    { "hour": "8" },
+    { "hour": true },
+    { "hour": null },
+    { "hour": 8.5 },
+    { "hour": [] },
+  ]
+  for badInt in badInts {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_request_int(badInt, "hour"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badBools : Array[Json] = [
+    { "enabled": "false" },
+    { "enabled": 0 },
+    { "enabled": 1 },
+    { "enabled": null },
+    { "enabled": [] },
+  ]
+  for badBool in badBools {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_request_bool(badBool, "enabled"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badRecipients : Array[Json] = [
+    { "recipients": "sales" },
+    { "recipients": null },
+    { "recipients": { "name": "sales" } },
+    { "recipients": ["sales", 7] },
+  ]
+  for badRecipient in badRecipients {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_request_recipients(badRecipient, "recipients"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badAnomalyText : Json = "invalid"
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_validate_anomaly(badAnomalyText))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badAnomalyArray : Json = []
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_validate_anomaly(badAnomalyArray))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badAnomalySeverity : Json = {
+    "metric": "order_count",
+    "comparator": "BELOW",
+    "threshold": 5,
+    "severity": 7,
+  }
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_validate_anomaly(badAnomalySeverity))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  assert_eq(report_validate_anomaly(@json.null), @json.null)
+  let validAnomaly : Json = {
+    "metric": "order_count",
+    "comparator": "BELOW",
+    "threshold": 5,
+    "severity": "warning",
+  }
+  assert_true(report_validate_anomaly(validAnomaly) is Object(_))
+}
+
+///|
+/// Report write endpoints must reject wrong JSON types instead of coercing them
+/// into `""`. A non-string `id` used to fall through to the create branch of
+/// `/reports/save` and `/report-templates/save`, duplicating a record; a
+/// non-string text field was silently dropped or replaced by a default.
+test "report request parsers reject wrong JSON types" {
+  let body : Json = {
+    "id": "report-1",
+    "reportId": "report-2",
+    "description": "月度开单分析",
+    "actions": ["VIEW", "USE"],
+  }
+  assert_eq(report_request_text(body, "description", "REPORT_SPEC_INVALID"), "月度开单分析")
+  assert_eq(report_request_text(body, "missing", "REPORT_SPEC_INVALID"), "")
+  assert_eq(
+    report_request_text({ "note": null }, "note", "REPORT_SPEC_INVALID"),
+    "",
+  )
+  assert_eq(
+    report_request_id(body, "id", "reportId", "REPORT_SPEC_INVALID"),
+    "report-1",
+  )
+  // An explicitly blank primary id still falls back to the alias.
+  assert_eq(
+    report_request_id(
+      { "id": "", "reportId": "report-2" },
+      "id",
+      "reportId",
+      "REPORT_SPEC_INVALID",
+    ),
+    "report-2",
+  )
+  assert_eq(
+    report_request_id({}, "id", "reportId", "REPORT_SPEC_INVALID"),
+    "",
+  )
+  assert_eq(
+    report_request_texts(body, "actions", "REPORT_SPEC_INVALID"),
+    ["VIEW", "USE"],
+  )
+  assert_eq(
+    report_request_texts({ "actions": null }, "actions", "REPORT_SPEC_INVALID"),
+    [],
+  )
+  let badIds : Array[Json] = [
+    { "id": 7 },
+    { "id": true },
+    { "id": [] },
+    { "id": {} },
+  ]
+  for badId in badIds {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_text(badId, "id", "REPORT_TEMPLATE_INVALID"))
+      }),
+      "REPORT_TEMPLATE_INVALID",
+    )
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_id(badId, "id", "reportId", "REPORT_SPEC_INVALID"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badDescriptions : Array[Json] = [
+    { "description": 7 },
+    { "description": ["月度开单分析"] },
+    { "description": false },
+  ]
+  for badDescription in badDescriptions {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(
+          report_request_text(
+            badDescription,
+            "description",
+            "REPORT_TEMPLATE_INVALID",
+          ),
+        )
+      }),
+      "REPORT_TEMPLATE_INVALID",
+    )
+  }
+  // A malformed identifier is rejected rather than silently becoming blank,
+  // which is what made an update fall into the create branch.
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(
+        report_request_id(
+          { "id": "", "reportId": 9 },
+          "id",
+          "reportId",
+          "REPORT_SPEC_INVALID",
+        ),
+      )
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badLists : Array[Json] = [
+    { "actions": "VIEW" },
+    { "actions": { "VIEW": true } },
+    { "actions": ["VIEW", 1] },
+    { "actions": ["VIEW", null] },
+  ]
+  for badList in badLists {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_texts(badList, "actions", "REPORT_SPEC_INVALID"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+}
+
+///|
+/// Drilldown body fields and pagination query values must be typed strictly:
+/// a non-string dimension/value or malformed `page`/`pageSize` fails closed with
+/// 422 instead of collapsing to `""` / the default page and returning rows that
+/// do not match the request.
+test "report drilldown and pagination request values reject wrong types" {
+  assert_eq(report_request_int({}, "page", 7, "REPORT_SPEC_INVALID"), 7)
+  assert_eq(
+    report_request_int({ "page": null }, "page", 7, "REPORT_SPEC_INVALID"),
+    7,
+  )
+  assert_eq(
+    report_request_int({ "page": 1 }, "page", 7, "REPORT_SPEC_INVALID"),
+    1,
+  )
+  assert_eq(
+    report_request_int(
+      { "page": 2147483647 },
+      "page",
+      1,
+      "REPORT_SPEC_INVALID",
+    ),
+    2147483647,
+  )
+  let badInts : Array[Json] = [
+    { "page": "1" },
+    { "page": true },
+    { "page": [] },
+    { "page": {} },
+    { "page": 1.5 },
+    { "page": 2147483648 },
+    { "page": -2147483649 },
+  ]
+  for badInt in badInts {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_int(badInt, "page", 1, "REPORT_SPEC_INVALID"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  report_request_object_or_null({}, "filters", "REPORT_SPEC_INVALID")
+  report_request_object_or_null(
+    { "filters": null },
+    "filters",
+    "REPORT_SPEC_INVALID",
+  )
+  report_request_object_or_null(
+    { "filters": {} },
+    "filters",
+    "REPORT_SPEC_INVALID",
+  )
+  let badObjects : Array[Json] = [
+    { "filters": "customer" },
+    { "filters": 1 },
+    { "filters": [] },
+    { "filters": true },
+  ]
+  for badObject in badObjects {
+    assert_eq(
+      report_test_error_code(() => {
+        report_request_object_or_null(
+          badObject,
+          "filters",
+          "REPORT_SPEC_INVALID",
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let validQuery = report_query_map("page=2&pageSize=50")
+  assert_eq(report_query_int(validQuery, "page", 1), 2)
+  assert_eq(report_query_int(validQuery, "pageSize", 20), 50)
+  assert_eq(report_query_int(report_query_map(""), "page", 1), 1)
+  assert_eq(
+    report_query_int(report_query_map("page=2147483647"), "page", 1),
+    2147483647,
+  )
+  let badPages : Array[String] = [
+    "abc",
+    "",
+    "0",
+    "-1",
+    "1.5",
+    "2147483648",
+    "99999999999999999999",
+    "12x",
+    " 2",
+  ]
+  for bad in badPages {
+    let pageQuery = report_query_map("page=" + bad)
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_query_int(pageQuery, "page", 1))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+    let sizeQuery = report_query_map("pageSize=" + bad)
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_query_int(sizeQuery, "pageSize", 20))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+}
+
+///|
+/// Object, array and required-text request parsers must fail closed on wrong
+/// JSON types: a non-object `spec`/`filters` used to be silently replaced by a
+/// template fallback or an empty object, and non-string required fields used to
+/// report unrelated field errors.
+test "report request object array and required parsers reject wrong types" {
+  let fallback : Json = { "fallback": true }
+  let object : Json = { "field": "customerId" }
+  assert_eq(
+    report_request_object(
+      {},
+      "spec",
+      fallback,
+      "REPORT_SPEC_INVALID",
+    ),
+    fallback,
+  )
+  assert_eq(
+    report_request_object(
+      { "spec": null },
+      "spec",
+      fallback,
+      "REPORT_SPEC_INVALID",
+    ),
+    fallback,
+  )
+  assert_eq(
+    report_request_object(
+      { "spec": object },
+      "spec",
+      fallback,
+      "REPORT_SPEC_INVALID",
+    ),
+    object,
+  )
+  let badObjects : Array[Json] = [
+    { "spec": "report" },
+    { "spec": 7 },
+    { "spec": [] },
+    { "spec": true },
+  ]
+  for badObject in badObjects {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(
+          report_request_object(
+            badObject,
+            "spec",
+            fallback,
+            "REPORT_SPEC_INVALID",
+          ),
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  report_request_array_or_null({}, "metrics", "REPORT_SPEC_INVALID")
+  report_request_array_or_null(
+    { "metrics": null },
+    "metrics",
+    "REPORT_SPEC_INVALID",
+  )
+  report_request_array_or_null(
+    { "metrics": [] },
+    "metrics",
+    "REPORT_SPEC_INVALID",
+  )
+  let badArrays : Array[Json] = [
+    { "metrics": "order_count" },
+    { "metrics": 1 },
+    { "metrics": {} },
+    { "metrics": false },
+  ]
+  for badArray in badArrays {
+    assert_eq(
+      report_test_error_code(() => {
+        report_request_array_or_null(
+          badArray,
+          "metrics",
+          "REPORT_SPEC_INVALID",
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  assert_eq(
+    report_request_required_text(
+      { "name": "我的报表" },
+      "name",
+      120,
+      "REPORT_SPEC_INVALID",
+    ),
+    "我的报表",
+  )
+  let badNames : Array[Json] = [
+    {},
+    { "name": null },
+    { "name": "" },
+    { "name": "   " },
+    { "name": 7 },
+    { "name": ["我的报表"] },
+    { "name": true },
+    { "name": "a\u0000b" },
+    { "name": "12345678901" },
+  ]
+  for badName in badNames {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(
+          report_request_required_text(
+            badName,
+            "name",
+            10,
+            "REPORT_SPEC_INVALID",
+          ),
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(
+        report_request_required_text(
+          { "name": 7 },
+          "name",
+          120,
+          "REPORT_TEMPLATE_INVALID",
+        ),
+      )
+    }),
+    "REPORT_TEMPLATE_INVALID",
+  )
+}
+///|
+test "report template list SQL is balanced and filters apply after the visibility group" {
+  let sql = report_template_list_visible_sql()
+  let mut depth = 0
+  let mut minDepth = 0
+  for c in sql {
+    if c == '(' {
+      depth += 1
+    } else if c == ')' {
+      depth -= 1
+      if depth < minDepth {
+        minDepth = depth
+      }
+    }
+  }
+  assert_eq(depth, 0)
+  assert_eq(minDepth, 0)
+  let visibility = report_template_list_visibility_predicate()
+  assert_true(visibility.has_prefix("("))
+  assert_true(visibility.has_suffix(")"))
+  assert_true(visibility.contains(report_template_grant_exists_predicate()))
+  // The filter group follows the closing parenthesis of the visibility OR
+  // chain, so ownerType/status/keyword apply to every visibility branch.
+  assert_true(sql.contains(") and ($1::jsonb->>'ownerType'=''"))
+  assert_true(sql.contains(") and ($1::jsonb->>'status'=''"))
+  let grant = report_template_grant_exists_predicate()
+  let mut grantDepth = 0
+  let mut grantMin = 0
+  for c in grant {
+    if c == '(' {
+      grantDepth += 1
+    } else if c == ')' {
+      grantDepth -= 1
+      if grantDepth < grantMin {
+        grantMin = grantDepth
+      }
+    }
+  }
+  assert_eq(grantDepth, 0)
+  assert_eq(grantMin, 0)
+}
+
+///|
+test "report run detail spec hides historical field keys when owner access is revoked" {
+  let spec : Json = {
+    "schemaVersion": 1,
+    "name": "月度开单分析",
+    "description": "按客户统计",
+    "dataScope": { "type": "CURRENT_USER" },
+    "metrics": [{ "code": "order_count", "aggregation": "COUNT" }],
+    "dimensions": ["customer"],
+    "filters": [{ "field": "customer", "op": "eq", "value": "C-102" }],
+    "visualizations": [{ "type": "TABLE", "columns": ["orderId"] }],
+  }
+  let ownerView = report_run_detail_spec_view(spec, true, false)
+  assert_true(ownerView is Object(_) && obj(ownerView).contains("metrics"))
+  assert_true(obj(ownerView).contains("filters"))
+  let revokedView = report_run_detail_spec_view(spec, true, true)
+  assert_eq(s(revokedView, "name"), "月度开单分析")
+  assert_false(obj(revokedView).contains("metrics"))
+  assert_false(obj(revokedView).contains("dimensions"))
+  assert_false(obj(revokedView).contains("filters"))
+  assert_false(obj(revokedView).contains("visualizations"))
+  let auditorView = report_run_detail_spec_view(spec, false, false)
+  assert_false(obj(auditorView).contains("metrics"))
+  assert_false(obj(auditorView).contains("visualizations"))
 }

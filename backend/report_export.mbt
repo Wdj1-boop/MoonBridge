@@ -124,13 +124,18 @@ fn report_export_row(id : String) -> Json raise {
 fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["fileType", "note"])
-  let fileType = if s(b, "fileType").is_empty() {
+  let requestedFileType = report_request_text(
+    b,
+    "fileType",
+    "REPORT_SPEC_INVALID",
+  )
+  let fileType = if requestedFileType.is_empty() {
     "CSV"
   } else {
-    s(b, "fileType").to_upper()
+    requestedFileType.to_upper()
   }
   check(["CSV", "XLSX", "PDF"].contains(fileType), 422, "REPORT_EXPORT_TYPE_UNSUPPORTED")
-  let note = s(b, "note")
+  let note = report_request_text(b, "note", "REPORT_SPEC_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
   }
@@ -442,7 +447,8 @@ fn report_export_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
-  let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
+  let requestedSize = report_query_int(params, "pageSize", 20)
+  let pageSize = if requestedSize > 50 { 50 } else { requestedSize }
   let stateFilter = params.get("status").unwrap_or("")
   let args : Json = {
     "department": s(a, "department"), "subject": s(a, "subject"),
