@@ -124,13 +124,18 @@ fn report_export_row(id : String) -> Json raise {
 fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["fileType", "note"])
-  let fileType = if s(b, "fileType").is_empty() {
+  let requestedFileType = report_request_text(
+    b,
+    "fileType",
+    "REPORT_SPEC_INVALID",
+  )
+  let fileType = if requestedFileType.is_empty() {
     "CSV"
   } else {
-    s(b, "fileType").to_upper()
+    requestedFileType.to_upper()
   }
   check(["CSV", "XLSX", "PDF"].contains(fileType), 422, "REPORT_EXPORT_TYPE_UNSUPPORTED")
-  let note = s(b, "note")
+  let note = report_request_text(b, "note", "REPORT_SPEC_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
   }

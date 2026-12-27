@@ -61,7 +61,12 @@ fn report_notification_list(a : Json, query : String) -> Json raise {
 fn report_notification_read(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "notificationId"])
-  let id = if s(b, "id").is_empty() { s(b, "notificationId") } else { s(b, "id") }
+  let id = report_request_id(
+    b,
+    "id",
+    "notificationId",
+    "REPORT_SPEC_INVALID",
+  )
   check(valid_uuid(id), 404, "REPORT_NOTIFICATION_NOT_FOUND")
   ignore(db(
     "update bridge.report_notifications set status='READ',read_at=coalesce(read_at,now()) where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department'",

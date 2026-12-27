@@ -619,7 +619,7 @@ fn report_template_view(a : Json, id : String) -> Json raise {
 
 ///|
 fn report_template_usage_note(b : Json) -> String raise {
-  let note = s(b, "changeNote")
+  let note = report_request_text(b, "changeNote", "REPORT_TEMPLATE_INVALID")
   check(note.length() <= 500, 422, "REPORT_SPEC_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
@@ -634,10 +634,14 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
     "id", "templateId", "name", "description", "ownerType", "spec",
     "changeNote",
   ])
-  let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let rawId = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   let name = required(b, "name", limit=120)
   report_validate_text(name, 120)
-  let description = s(b, "description")
+  let description = report_request_text(
+    b,
+    "description",
+    "REPORT_TEMPLATE_INVALID",
+  )
   report_validate_text(description, 1000)
   let changeNote = report_template_usage_note(b)
   let spec = get(b, "spec")
@@ -645,7 +649,7 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
   // Validate Agent/metric/data permission against the current actor without
   // storing the resolved variable values.
   ignore(report_resolve_spec(a, spec))
-  let inputOwner = s(b, "ownerType")
+  let inputOwner = report_request_text(b, "ownerType", "REPORT_TEMPLATE_INVALID")
   if rawId.is_empty() {
     let ownerType = if inputOwner.is_empty() { "PERSONAL" } else { inputOwner }
     check(
@@ -736,7 +740,7 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
 fn report_template_copy(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId", "name", "description"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
   // Lock the source row so sourceVersion and the copied spec come from the
   // same template revision, and require VIEW in addition to COPY so a
@@ -747,15 +751,24 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
   check(s(source, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
-  let requestedName = s(b, "name").trim()
+  let requestedName = report_request_text(
+    b,
+    "name",
+    "REPORT_TEMPLATE_INVALID",
+  ).trim()
   let name = if requestedName.is_empty() {
     s(source, "name") + "（副本）"
   } else {
     requestedName.to_owned()
   }
   report_validate_text(name, 120)
-  let description = if !s(b, "description").is_empty() {
-    s(b, "description")
+  let requestedDescription = report_request_text(
+    b,
+    "description",
+    "REPORT_TEMPLATE_INVALID",
+  )
+  let description = if !requestedDescription.is_empty() {
+    requestedDescription
   } else {
     s(source, "description")
   }
@@ -793,7 +806,7 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
 fn report_template_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
   let existing = report_template_row(id)
   if !report_template_can(existing, a, "EDIT") {
@@ -830,15 +843,15 @@ fn report_template_delete(a : Json, b : Json, etag : String) -> Json raise {
 fn report_template_publish(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId", "action", "note"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
-  let action = s(b, "action")
+  let action = report_request_text(b, "action", "REPORT_TEMPLATE_INVALID")
   check(
     ["submit", "publish", "disable", "archive", "enable"].contains(action),
     422,
     "REPORT_TEMPLATE_INVALID",
   )
-  let note = s(b, "note")
+  let note = report_request_text(b, "note", "REPORT_TEMPLATE_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
   }
@@ -910,11 +923,11 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
 fn report_template_review(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "templateId", "decision", "note"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
+  let id = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
-  let decision = s(b, "decision")
+  let decision = report_request_text(b, "decision", "REPORT_TEMPLATE_INVALID")
   check(["approve", "reject"].contains(decision), 422, "REPORT_TEMPLATE_INVALID")
-  let note = s(b, "note")
+  let note = report_request_text(b, "note", "REPORT_TEMPLATE_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
   }
@@ -978,10 +991,10 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "subjectType", "subjectId", "department", "actions"])
   let templateId = required(b, "templateId")
-  let subjectType = s(b, "subjectType")
+  let subjectType = report_request_text(b, "subjectType", "REPORT_SPEC_INVALID")
   check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
   let subjectId = required(b, "subjectId", limit=120)
-  let actions = strings(get(b, "actions"))
+  let actions = report_request_texts(b, "actions", "REPORT_SPEC_INVALID")
   check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
   for action in actions {
     check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
@@ -990,7 +1003,12 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   if !report_template_can(row_, a, "PUBLISH") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
-  let department = if s(b, "department").is_empty() {
+  let requestedDepartment = report_request_text(
+    b,
+    "department",
+    "REPORT_SPEC_INVALID",
+  )
+  let department = if requestedDepartment.is_empty() {
     s(row_, "department")
   } else {
     required(b, "department", limit=120)

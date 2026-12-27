@@ -4939,3 +4939,117 @@ test "report schedule request parsers reject wrong JSON types" {
   }
   assert_true(report_validate_anomaly(validAnomaly) is Object(_))
 }
+
+///|
+/// Report write endpoints must reject wrong JSON types instead of coercing them
+/// into `""`. A non-string `id` used to fall through to the create branch of
+/// `/reports/save` and `/report-templates/save`, duplicating a record; a
+/// non-string text field was silently dropped or replaced by a default.
+test "report request parsers reject wrong JSON types" {
+  let body : Json = {
+    "id": "report-1",
+    "reportId": "report-2",
+    "description": "月度开单分析",
+    "actions": ["VIEW", "USE"],
+  }
+  assert_eq(report_request_text(body, "description", "REPORT_SPEC_INVALID"), "月度开单分析")
+  assert_eq(report_request_text(body, "missing", "REPORT_SPEC_INVALID"), "")
+  assert_eq(
+    report_request_text({ "note": null }, "note", "REPORT_SPEC_INVALID"),
+    "",
+  )
+  assert_eq(
+    report_request_id(body, "id", "reportId", "REPORT_SPEC_INVALID"),
+    "report-1",
+  )
+  // An explicitly blank primary id still falls back to the alias.
+  assert_eq(
+    report_request_id(
+      { "id": "", "reportId": "report-2" },
+      "id",
+      "reportId",
+      "REPORT_SPEC_INVALID",
+    ),
+    "report-2",
+  )
+  assert_eq(
+    report_request_id({}, "id", "reportId", "REPORT_SPEC_INVALID"),
+    "",
+  )
+  assert_eq(
+    report_request_texts(body, "actions", "REPORT_SPEC_INVALID"),
+    ["VIEW", "USE"],
+  )
+  assert_eq(
+    report_request_texts({ "actions": null }, "actions", "REPORT_SPEC_INVALID"),
+    [],
+  )
+  let badIds : Array[Json] = [
+    { "id": 7 },
+    { "id": true },
+    { "id": [] },
+    { "id": {} },
+  ]
+  for badId in badIds {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_text(badId, "id", "REPORT_TEMPLATE_INVALID"))
+      }),
+      "REPORT_TEMPLATE_INVALID",
+    )
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_id(badId, "id", "reportId", "REPORT_SPEC_INVALID"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badDescriptions : Array[Json] = [
+    { "description": 7 },
+    { "description": ["月度开单分析"] },
+    { "description": false },
+  ]
+  for badDescription in badDescriptions {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(
+          report_request_text(
+            badDescription,
+            "description",
+            "REPORT_TEMPLATE_INVALID",
+          ),
+        )
+      }),
+      "REPORT_TEMPLATE_INVALID",
+    )
+  }
+  // A malformed identifier is rejected rather than silently becoming blank,
+  // which is what made an update fall into the create branch.
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(
+        report_request_id(
+          { "id": "", "reportId": 9 },
+          "id",
+          "reportId",
+          "REPORT_SPEC_INVALID",
+        ),
+      )
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badLists : Array[Json] = [
+    { "actions": "VIEW" },
+    { "actions": { "VIEW": true } },
+    { "actions": ["VIEW", 1] },
+    { "actions": ["VIEW", null] },
+  ]
+  for badList in badLists {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_request_texts(badList, "actions", "REPORT_SPEC_INVALID"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+}

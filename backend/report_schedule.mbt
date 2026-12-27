@@ -474,15 +474,9 @@ fn report_schedule_request_has(b : Json, key : String) -> Bool {
 /// Schedule writes accept typed JSON fields only: wrong types fail closed with
 /// 422 instead of being coerced into defaults (for example a string `enabled`
 /// silently enabling a task or a fractional `hour` truncating to an integer).
+/// Shared report request parsers live in `report_request.mbt`.
 fn report_schedule_request_text(b : Json, key : String) -> String raise {
-  match get(b, key) {
-    Json::Null => ""
-    String(value) => value
-    _ => {
-      check(false, 422, "REPORT_SPEC_INVALID")
-      ""
-    }
-  }
+  report_request_text(b, key, "REPORT_SPEC_INVALID")
 }
 
 ///|
@@ -998,7 +992,7 @@ fn report_schedule_save_expected_rev(etag : String, existingRev : Int32) -> Int3
 fn report_schedule_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "scheduleId"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "scheduleId") }
+  let id = report_request_id(b, "id", "scheduleId", "REPORT_SPEC_INVALID")
   check(valid_uuid(id), 404, "REPORT_SCHEDULE_NOT_FOUND")
   let existing = report_schedule_row(id)
   check(

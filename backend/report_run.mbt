@@ -1032,9 +1032,14 @@ fn report_assistant_generate(a : Json, b : Json) -> Json raise {
   exact(b, ["question", "templateId", "conversationId"])
   let question = required(b, "question", limit=3000)
   report_validate_text(question, 3000)
-  let templateId = s(b, "templateId")
-  if !s(b, "conversationId").is_empty() {
-    ignore(conversation_row(a, s(b, "conversationId")))
+  let templateId = report_request_text(b, "templateId", "REPORT_SPEC_INVALID")
+  let conversationId = report_request_text(
+    b,
+    "conversationId",
+    "REPORT_SPEC_INVALID",
+  )
+  if !conversationId.is_empty() {
+    ignore(conversation_row(a, conversationId))
   }
   if !templateId.is_empty() {
     let template = report_template_view_row(templateId)
@@ -1107,8 +1112,13 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
   console_only(a)
   let question = required(b, "question", limit=3000)
   report_validate_text(question, 3000)
-  if !s(b, "conversationId").is_empty() {
-    ignore(conversation_row(a, s(b, "conversationId")))
+  let conversationId = report_request_text(
+    b,
+    "conversationId",
+    "REPORT_SPEC_INVALID",
+  )
+  if !conversationId.is_empty() {
+    ignore(conversation_row(a, conversationId))
   }
   let planState = s(plan, "state")
   let metadata = report_assistant_plan_metadata(plan)
@@ -1200,8 +1210,9 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
     "templateId", "reportId", "spec", "question", "filters", "metrics",
     "dimensions", "visualizations", "dataScope", "name",
   ])
-  let templateId = s(b, "templateId")
-  let reportId = s(b, "reportId")
+  let templateId = report_request_text(b, "templateId", "REPORT_SPEC_INVALID")
+  let reportId = report_request_text(b, "reportId", "REPORT_SPEC_INVALID")
+  let question = report_request_text(b, "question", "REPORT_SPEC_INVALID")
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
@@ -1218,7 +1229,7 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
       spec = get(savedReport, "spec")
     } else if template != @json.null {
       spec = get(template, "spec")
-    } else if !s(b, "question").is_empty() {
+    } else if !question.is_empty() {
       let plan = report_plan_from_question(a, required(b, "question", limit=3000))
       if s(plan, "state") != "READY" {
         return report_terminal_run(
@@ -1226,7 +1237,7 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
           s(plan, "state"),
           s(plan, "errorCode"),
           s(plan, "message"),
-          question=s(b, "question"),
+          question~,
           trigger="PREVIEW",
         )
       }
@@ -1271,7 +1282,7 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
   report_queue_run(
     a,
     spec,
-    question=s(b, "question"),
+    question~,
     template_id=templateId,
     template_version=if template == @json.null { 0 } else { n(template, "version") },
     template_name=if template == @json.null { "" } else { s(template, "name") },
@@ -1287,8 +1298,9 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
     "templateId", "reportId", "spec", "question", "filters", "metrics",
     "dimensions", "visualizations", "dataScope", "name",
   ])
-  let templateId = s(b, "templateId")
-  let reportId = s(b, "reportId")
+  let templateId = report_request_text(b, "templateId", "REPORT_SPEC_INVALID")
+  let reportId = report_request_text(b, "reportId", "REPORT_SPEC_INVALID")
+  let question = report_request_text(b, "question", "REPORT_SPEC_INVALID")
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
@@ -1312,7 +1324,7 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
   let result = report_queue_run(
     a,
     spec,
-    question=s(b, "question"),
+    question~,
     template_id=templateId,
     template_version=if template == @json.null { 0 } else { n(template, "version") },
     template_name=if template == @json.null { "" } else { s(template, "name") },
@@ -1641,7 +1653,11 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
 fn report_run_cancel(a : Json, b : Json, routeId~ : String = "") -> Json raise {
   console_only(a)
   exact(b, ["id", "runId"])
-  let id = if !routeId.is_empty() { routeId } else if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "runId") }
+  let id = if !routeId.is_empty() {
+    routeId
+  } else {
+    report_request_id(b, "id", "runId", "REPORT_SPEC_INVALID")
+  }
   check(valid_uuid(id), 404, "REPORT_RUN_NOT_FOUND")
   let run_ = report_run_row(id)
   check(
@@ -1909,12 +1925,12 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
     "id", "reportId", "name", "description", "businessType", "templateId",
     "templateVersion", "spec", "filters",
   ])
-  let rawId = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
+  let rawId = report_request_id(b, "id", "reportId", "REPORT_SPEC_INVALID")
   let name = required(b, "name", limit=120)
   report_validate_text(name, 120)
-  let description = s(b, "description")
+  let description = report_request_text(b, "description", "REPORT_SPEC_INVALID")
   report_validate_text(description, 1000)
-  let businessType = s(b, "businessType")
+  let businessType = report_request_text(b, "businessType", "REPORT_SPEC_INVALID")
   if !businessType.is_empty() {
     report_validate_text(businessType, 60)
   }
@@ -1940,7 +1956,10 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
   // is chosen. The binding is re-checked and re-frozen on every save so an
   // archived, revoked or renamed template can never pair a new spec with stale
   // template metadata, and client supplied metadata is never trusted.
-  let templateId = report_saved_template_binding(s(b, "templateId"), savedTemplateId)
+  let templateId = report_saved_template_binding(
+    report_request_text(b, "templateId", "REPORT_SPEC_INVALID"),
+    savedTemplateId,
+  )
   let mut template : Json = @json.null
   if !templateId.is_empty() {
     template = report_template_view_row(templateId)
@@ -2009,7 +2028,7 @@ fn report_my_save(a : Json, b : Json, etag : String) -> Json raise {
 fn report_my_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["id", "reportId"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
+  let id = report_request_id(b, "id", "reportId", "REPORT_SPEC_INVALID")
   check(valid_uuid(id), 404, "REPORT_NOT_FOUND")
   let existing = report_my_report_row(id)
   check(
@@ -2049,7 +2068,7 @@ fn report_saved_report_delete_guard(scheduleRefs : Int32) -> Unit raise {
 fn report_my_refresh(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["id", "reportId", "filters"])
-  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "reportId") }
+  let id = report_request_id(b, "id", "reportId", "REPORT_SPEC_INVALID")
   check(valid_uuid(id), 404, "REPORT_NOT_FOUND")
   let existing = report_my_report_row(id)
   check(
