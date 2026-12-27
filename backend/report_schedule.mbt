@@ -121,6 +121,45 @@ fn report_schedule_run_template_meta(
 }
 
 ///|
+/// Template metadata written by a schedule save must describe the frozen spec
+/// snapshot it is stored with. Creating a schedule from a saved report keeps
+/// that report's frozen template version/name, a metadata-only edit (same
+/// template binding and unchanged frozen spec) keeps the schedule's own
+/// snapshot, and a new schedule, a rewritten spec or a new binding refreshes
+/// to the current template metadata.
+fn report_schedule_save_template_meta(
+  updating : Bool,
+  existing : Json,
+  templateId : String,
+  spec : Json,
+  saved : Json,
+  template : Json,
+) -> (Int32, String) {
+  if templateId.is_empty() || template == @json.null {
+    return (0, "")
+  }
+  if !updating {
+    if saved != @json.null && s(saved, "template_id") == templateId {
+      return report_saved_report_template_meta(
+        n(saved, "template_version"),
+        s(saved, "template_name"),
+        template,
+      )
+    }
+    return (n(template, "version"), s(template, "name"))
+  }
+  if s(existing, "template_id") == templateId && get(existing, "spec") == spec {
+    report_schedule_run_template_meta(
+      n(existing, "template_version"),
+      s(existing, "template_name"),
+      template,
+    )
+  } else {
+    (n(template, "version"), s(template, "name"))
+  }
+}
+
+///|
 /// Reject duplicate recipients so one schedule cannot create duplicate runs
 /// and duplicate notifications for the same identity in a single tick.
 fn report_schedule_recipients_unique(recipients : Array[String]) -> Bool {
@@ -577,8 +616,16 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   if !templateId.is_empty() {
     let template = report_template_view_row(templateId)
     report_template_require_usable(template, a)
-    templateVersion = n(template, "version")
-    templateName = s(template, "name")
+    let (version, name_) = report_schedule_save_template_meta(
+      updating,
+      existing,
+      templateId,
+      spec,
+      saved,
+      template,
+    )
+    templateVersion = version
+    templateName = name_
     if !(spec is Object(_)) {
       spec = get(template, "spec")
     }

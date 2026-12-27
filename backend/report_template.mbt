@@ -305,6 +305,14 @@ fn report_template_public(row_ : Json, a : Json) -> Json raise {
 }
 
 ///|
+/// Template summaries only expose the full spec to callers allowed to VIEW the
+/// template, matching the detail endpoint's VIEW gate; USE-only grantees still
+/// see the summary and `canUse` but receive a null spec.
+fn report_template_summary_exposes_spec(actions : Array[String]) -> Bool {
+  actions.contains("VIEW")
+}
+
+///|
 fn report_template_summary(row_ : Json, a : Json) -> Json raise {
   let actions = report_template_actions(row_, a)
   {
@@ -324,7 +332,11 @@ fn report_template_summary(row_ : Json, a : Json) -> Json raise {
     "updatedAt": s(row_, "updated_at"),
     "usageCount": n(row_, "usage_count"),
     "actions": Json::array(actions.map(x => Json::string(x))),
-    "spec": get(row_, "spec"),
+    "spec": if report_template_summary_exposes_spec(actions) {
+      get(row_, "spec")
+    } else {
+      @json.null
+    },
   }
 }
 

@@ -51,12 +51,25 @@ fn report_notification_read(a : Json, b : Json) -> Json raise {
 }
 
 ///|
+/// Subscription updates must state the target state explicitly: a missing or
+/// non-boolean `enabled` fails closed instead of silently unsubscribing.
+fn report_notification_subscription_enabled(b : Json) -> Bool raise {
+  let value = get(b, "enabled")
+  check(
+    value == Json::boolean(true) || value == Json::boolean(false),
+    422,
+    "REPORT_SUBSCRIPTION_INVALID",
+  )
+  value == Json::boolean(true)
+}
+
+///|
 fn report_notification_subscription(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["scheduleId", "enabled"])
   let scheduleId = required(b, "scheduleId")
   check(valid_uuid(scheduleId), 404, "REPORT_SCHEDULE_NOT_FOUND")
-  let enabled = flag(b, "enabled")
+  let enabled = report_notification_subscription_enabled(b)
   let schedule = db("select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid and s.department=$1::jsonb->>'department'", args={ "id": scheduleId, "department": s(a, "department") })
   check(schedule != @json.null, 404, "REPORT_SCHEDULE_NOT_FOUND")
   ignore(db(

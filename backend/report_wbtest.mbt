@@ -3168,3 +3168,117 @@ test "report capability rejects sensitive source fields and runtime guards never
     { "field": "api_key" }, {}, "",
   ))
 }
+///|
+test "report schedule save keeps frozen template snapshot on metadata-only edits" {
+  let template : Json = {
+    "id": "tpl-a",
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v2",
+    "version": 2,
+    "spec": { "name": "v2-spec" },
+  }
+  let existing : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+    "spec": { "name": "v1-spec" },
+  }
+  let saved : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+  }
+  let frozenSpec : Json = { "name": "v1-spec" }
+  // Creating a new schedule snapshots the current template metadata.
+  let (createVersion, createName) = report_schedule_save_template_meta(
+    false, existing, "tpl-a", frozenSpec, @json.null, template,
+  )
+  assert_eq(createVersion, 2)
+  assert_eq(createName, "monthly-analysis-v2")
+  // Creating from a saved report keeps that report's frozen snapshot.
+  let (savedVersion, savedName) = report_schedule_save_template_meta(
+    false, @json.null, "tpl-a", frozenSpec, saved, template,
+  )
+  assert_eq(savedVersion, 1)
+  assert_eq(savedName, "monthly-analysis-v1")
+  // A metadata-only edit keeps the schedule's own frozen snapshot so the stored
+  // template metadata never drifts from the frozen spec it was paired with.
+  let (editVersion, editName) = report_schedule_save_template_meta(
+    true, existing, "tpl-a", frozenSpec, @json.null, template,
+  )
+  assert_eq(editVersion, 1)
+  assert_eq(editName, "monthly-analysis-v1")
+  // Rewriting the spec refreshes metadata to the current template.
+  let rewrittenSpec : Json = { "name": "v2-spec" }
+  let (rewriteVersion, rewriteName) = report_schedule_save_template_meta(
+    true, existing, "tpl-a", rewrittenSpec, @json.null, template,
+  )
+  assert_eq(rewriteVersion, 2)
+  assert_eq(rewriteName, "monthly-analysis-v2")
+  // Rebinding to another template also refreshes to that template's metadata.
+  let other : Json = { "status": "ACTIVE", "name": "finance-v3", "version": 3 }
+  let (rebindVersion, rebindName) = report_schedule_save_template_meta(
+    true, existing, "tpl-b", frozenSpec, @json.null, other,
+  )
+  assert_eq(rebindVersion, 3)
+  assert_eq(rebindName, "finance-v3")
+  // Legacy rows without a stored snapshot fall back to the current template.
+  let legacy : Json = {
+    "template_id": "tpl-a",
+    "template_version": 0,
+    "template_name": "",
+    "spec": frozenSpec,
+  }
+  let (legacyVersion, legacyName) = report_schedule_save_template_meta(
+    true, legacy, "tpl-a", frozenSpec, @json.null, template,
+  )
+  assert_eq(legacyVersion, 2)
+  assert_eq(legacyName, "monthly-analysis-v2")
+  // Unbound schedules never carry template metadata.
+  let (unboundVersion, unboundName) = report_schedule_save_template_meta(
+    true, existing, "", frozenSpec, @json.null, @json.null,
+  )
+  assert_eq(unboundVersion, 0)
+  assert_eq(unboundName, "")
+}
+
+///|
+test "report run owner check gates cross-owner job sync writes" {
+  let owner : Json = { "subject": "sales", "department": "sales-east" }
+  let peer : Json = { "subject": "admin", "department": "sales-east" }
+  let otherDept : Json = { "subject": "sales", "department": "finance-only" }
+  let run_ : Json = { "requested_by": "sales", "department": "sales-east" }
+  assert_true(report_run_owner_matches(owner, run_))
+  assert_false(report_run_owner_matches(peer, run_))
+  assert_false(report_run_owner_matches(otherDept, run_))
+  let anonymousRun : Json = { "requested_by": "", "department": "" }
+  assert_false(report_run_owner_matches(owner, anonymousRun))
+}
+
+///|
+test "report template summary hides spec unless the caller can view" {
+  assert_true(report_template_summary_exposes_spec(["VIEW", "USE"]))
+  assert_true(report_template_summary_exposes_spec(["VIEW"]))
+  assert_false(report_template_summary_exposes_spec(["USE"]))
+  assert_false(report_template_summary_exposes_spec(["USE", "COPY"]))
+  assert_false(report_template_summary_exposes_spec([]))
+}
+
+///|
+test "report notification subscription requires an explicit boolean state" {
+  assert_true(report_notification_subscription_enabled({ "enabled": true }))
+  assert_false(report_notification_subscription_enabled({ "enabled": false }))
+  let missing : Json = { "scheduleId": "x" }
+  assert_eq(
+    report_test_error_code(() => ignore(report_notification_subscription_enabled(missing))),
+    "REPORT_SUBSCRIPTION_INVALID",
+  )
+  assert_eq(
+    report_test_error_code(() => ignore(report_notification_subscription_enabled({ "enabled": "false" }))),
+    "REPORT_SUBSCRIPTION_INVALID",
+  )
+  assert_eq(
+    report_test_error_code(() => ignore(report_notification_subscription_enabled({ "enabled": @json.null }))),
+    "REPORT_SUBSCRIPTION_INVALID",
+  )
+}

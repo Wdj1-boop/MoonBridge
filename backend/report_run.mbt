@@ -159,16 +159,31 @@ fn report_run_sync_job_state(id : String, run_ : Json) -> Json raise {
 }
 
 ///|
+/// Whether the caller owns the report run (same requester and department).
+/// Read paths that persist job-state syncs must be owner-only: an auditor
+/// visible to the department may read another user's run, but reads must
+/// never write rows owned by someone else.
+fn report_run_owner_matches(a : Json, run_ : Json) -> Bool {
+  s(run_, "requested_by") == s(a, "subject") &&
+  s(run_, "department") == s(a, "department")
+}
+
+///|
 /// Persists a terminal job state for one run in its own transaction. Read paths
 /// that raise a 409 after syncing must still leave the persisted terminal row
 /// behind, and a request transaction rolls that write back, so the sync is run
-/// through a separate committed transaction instead.
-fn report_run_sync_job_state_committed(id : String) -> Unit raise {
+/// through a separate committed transaction instead. Only the owner's run is
+/// synced; an unauthenticated or non-owner lookup is a no-op.
+fn report_run_sync_job_state_committed(a : Json, id : String) -> Unit raise {
   let run_ = db(
     "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid",
     args={ "id": id },
   )
-  if run_ == @json.null || !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
+  if run_ == @json.null ||
+    !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
+    return
+  }
+  if !report_run_owner_matches(a, run_) {
     return
   }
   let job = db(
@@ -193,12 +208,16 @@ fn report_run_sync_job_state_committed(id : String) -> Unit raise {
 }
 
 ///|
-/// Terminal job-state sync for a report run path. Safe to call before the request
-/// transaction opens so a later rejection cannot roll the persisted row back.
-fn report_run_sync_before_request(id : String) -> Unit {
-  if !valid_uuid(id) { return }
+/// Terminal job-state sync for a report run path. Safe to call before the
+/// request transaction opens so a later rejection cannot roll the persisted
+/// row back. The caller identity is resolved read-only up front so only an
+/// authenticated owner persists the sync; missing/invalid credentials and
+/// non-owner callers leave this a no-op and the request transaction below
+/// reports the standard auth/permission error contract.
+fn report_run_sync_before_request(a : Json, id : String) -> Unit {
+  if a == @json.null || !valid_uuid(id) { return }
   try {
-    report_run_sync_job_state_committed(id)
+    report_run_sync_job_state_committed(a, id)
   } catch {
     _ => ()
   }
@@ -483,6 +502,24 @@ fn report_terminal_run(
 }
 
 ///|
+/// Best-effort compensation used when a queued report run cannot be inserted
+/// after its job resource was created: the provisional job is cancelled so a
+/// caught rejection never leaves an orphan QUEUED task behind.
+fn report_queue_run_cancel_job(jobId : String) -> Unit {
+  if !valid_uuid(jobId) {
+    return
+  }
+  try {
+    ignore(db(
+      "update bridge.resources set state='CANCELLED',result=jsonb_build_object('errorCode','REPORT_QUEUE_FAILED'),rev=rev+1,updated=clock_timestamp() where id=($1::jsonb->>'id')::uuid and kind='runs' and state='QUEUED'",
+      args={ "id": jobId },
+    ))
+  } catch {
+    _ => ()
+  }
+}
+
+///|
 fn report_queue_run(
   a : Json,
   spec : Json,
@@ -537,6 +574,27 @@ fn report_queue_run(
     "policy": get(context, "policy"),
   })
   let runId = uuid()
+  // Create the job resource before persisting the run row: callers catch a
+  // rejection here and record a terminal run in the same transaction, so a
+  // provisional QUEUED run must not exist yet or it would be committed as an
+  // orphan alongside the terminal row.
+  let job = create_resource(
+    a,
+    definition("report.generate", department=s(a, "department")),
+    "runs",
+    "QUEUED",
+    runId,
+    { "input": { "reportRunId": runId } },
+    scope=planning_scope(a),
+  )
+  let mut runInserted = false
+  errdefer (
+    if !runInserted {
+      // The job was created but the run row could not be persisted: cancel the
+      // provisional job so a caught rejection leaves no orphan QUEUED task.
+      report_queue_run_cancel_job(s(job, "id"))
+    }
+  )
   let run_ = report_insert_run(a, {
     "id": runId,
     "templateId": runTemplateId,
@@ -551,20 +609,9 @@ fn report_queue_run(
     "policySnapshot": get(context, "policy"),
     "state": "QUEUED",
     "cacheKey": cacheKey,
+    "jobId": s(job, "id"),
   })
-  let job = create_resource(
-    a,
-    definition("report.generate", department=s(a, "department")),
-    "runs",
-    "QUEUED",
-    runId,
-    { "input": { "reportRunId": runId } },
-    scope=planning_scope(a),
-  )
-  ignore(db(
-    "update bridge.report_runs set job_id=($1::jsonb->>'job')::uuid,updated_at=now() where id=($1::jsonb->>'id')::uuid",
-    args={ "job": s(job, "id"), "id": runId },
-  ))
+  runInserted = true
   event(s(a, "subject"), runId, "report.run.queued", details={
     "templateId": runTemplateId,
     "trigger": trigger,
@@ -605,6 +652,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
     "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
     "REPORT_TEMPLATE_IN_USE" => "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档。"
+    "REPORT_SUBSCRIPTION_INVALID" => "订阅设置缺少有效的启用状态，请刷新后重试。"
     "REPORT_TEMPLATE_MISMATCH" => "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。"
     "REPORT_SCOPE_CHANGED" => "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
@@ -924,12 +972,17 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
   // Sync after visibility so a non-owner read cannot mutate another user's
-  // run; the helper reloads the row after any terminal job-state sync so
+  // run, and only when the caller owns the run: an auditor reading someone
+  // else's detail sees the persisted row without triggering a cross-owner
+  // write. The helper reloads the row after any terminal job-state sync so
   // summary and evidence never expose the pre-sync QUEUED/RUNNING snapshot.
-  let run_ = report_run_sync_job_state(id, original)
+  let run_ = if report_run_owner_matches(a, original) {
+    report_run_sync_job_state(id, original)
+  } else {
+    original
+  }
   let mut state = s(run_, "state")
-  let owner = s(run_, "requested_by") == s(a, "subject") &&
-    s(run_, "department") == s(a, "department")
+  let owner = report_run_owner_matches(a, run_)
   let dataset = report_dataset_row(id)
   let mut expired = false
   let mut accessDenied = false
@@ -1270,7 +1323,7 @@ fn report_run_list(a : Json, query : String) -> Json raise {
   let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'state'='' or state=$1::jsonb->>'state') and ($1::jsonb->>'keyword'='%%' or lower(question) like $1::jsonb->>'keyword' or lower(template_name) like $1::jsonb->>'keyword' or lower(id::text) like $1::jsonb->>'keyword')"
   ignore(db(
     report_run_batch_sync_sql() +
-    " and r.department=$1::jsonb->>'department' and (r.requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean)",
+    " and r.requested_by=$1::jsonb->>'subject' and r.department=$1::jsonb->>'department'",
     args=join(args, report_run_batch_sync_messages()),
   ))
   let rows = arr(db(
