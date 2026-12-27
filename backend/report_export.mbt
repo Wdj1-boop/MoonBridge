@@ -354,6 +354,22 @@ fn report_export_download_path_id(path : String) -> String {
 }
 
 ///|
+/// Export metadata must not advertise a download address the viewer cannot
+/// use. Only the owner of a READY export receives `downloadUrl`/`fileRef`; a
+/// same-department auditor stays on the restricted metadata branch, and every
+/// viewer gets an explicit `canDownload` flag matching the download gate.
+fn report_export_viewer_view(a : Json, row_ : Json, view : Json) -> Json {
+  let owner = report_export_owner_matches(a, row_)
+  let ready = s(view, "fileStatus") == "READY"
+  let base = if owner {
+    view
+  } else {
+    join(view, { "downloadUrl": "", "fileRef": "" })
+  }
+  join(base, { "canDownload": Json::boolean(owner && ready) })
+}
+
+///|
 fn report_export_view(a : Json, id : String) -> Json raise {
   console_only(a)
   let row_ = report_export_row(id)
@@ -366,7 +382,7 @@ fn report_export_view(a : Json, id : String) -> Json raise {
   if report_export_view_needs_source_check(a, row_) {
     ignore(report_export_source_context(a, row_))
   }
-  let view = report_export_public(row_)
+  let view = report_export_viewer_view(a, row_, report_export_public(row_))
   if report_export_should_persist_expired(
     report_export_owner_matches(a, row_),
     s(row_, "file_status"),
@@ -401,7 +417,11 @@ fn report_export_list(a : Json, query : String) -> Json raise {
   let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_exports where " + predicate, args=args), "count")
   let items : Array[Json] = []
   for row_ in rows {
-    let view = report_export_public_with_expired(row_, flag(row_, "__expired"))
+    let view = report_export_viewer_view(
+      a,
+      row_,
+      report_export_public_with_expired(row_, flag(row_, "__expired")),
+    )
     if report_export_status_filter_matches(
       s(view, "fileStatus"),
       flag(view, "expired"),

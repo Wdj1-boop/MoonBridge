@@ -4403,3 +4403,42 @@ test "report export view re-checks source run access for owners" {
     "REPORT_EXPORT_DENIED",
   )
 }
+test "report export viewer metadata hides download address from non-owners" {
+  let owner : Json = { "subject": "sales", "department": "sales-east" }
+  let auditor : Json = { "subject": "admin", "department": "sales-east" }
+  let row_ : Json = {
+    "requested_by": "sales",
+    "department": "sales-east",
+    "file_status": "READY",
+    "expires_at": "2099-01-01T00:00:00Z",
+    "file_ref": "/api/v1/report-exports/abc/download",
+  }
+  let readyView : Json = {
+    "fileStatus": "READY",
+    "status": "READY",
+    "downloadUrl": "/api/v1/report-exports/abc/download",
+    "fileRef": "/api/v1/report-exports/abc/download",
+    "expired": false,
+  }
+  let ownerView = report_export_viewer_view(owner, row_, readyView)
+  assert_eq(s(ownerView, "downloadUrl"), "/api/v1/report-exports/abc/download")
+  assert_eq(s(ownerView, "fileRef"), "/api/v1/report-exports/abc/download")
+  assert_true(flag(ownerView, "canDownload"))
+  let auditorView = report_export_viewer_view(auditor, row_, readyView)
+  assert_eq(s(auditorView, "downloadUrl"), "")
+  assert_eq(s(auditorView, "fileRef"), "")
+  assert_false(flag(auditorView, "canDownload"))
+  let expiredView = report_export_viewer_view(
+    owner,
+    row_,
+    join(readyView, {
+      "fileStatus": "EXPIRED",
+      "status": "EXPIRED",
+      "downloadUrl": "",
+      "fileRef": "",
+      "expired": true,
+    }),
+  )
+  assert_eq(s(expiredView, "downloadUrl"), "")
+  assert_false(flag(expiredView, "canDownload"))
+}
