@@ -208,6 +208,7 @@ const titles: Record<string, string> = {
   tickets: "人工办理",
   LOGIN_REQUIRED: "登录状态已失效，请重新登录",
   RATE_LIMITED: "当前操作过于频繁，请稍后重试",
+  REQUEST_IN_PROGRESS: "相同请求正在处理中，请稍候查看结果后再重试",
   STORE_UNAVAILABLE: "系统暂时无法保存或读取数据，请稍后重试；若持续出现请联系管理员",
   AMBIGUOUS_OR_MISSING: "未找到唯一匹配的业务对象，请核对编号",
   NOT_FOUND: "未找到该记录，可能已删除或不在当前权限范围内",

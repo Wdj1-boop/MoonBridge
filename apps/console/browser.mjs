@@ -45,6 +45,54 @@ export async function verify(base, users) {
       await tokenInput.waitFor();
       await tokenInput.fill(users.sales);
       await page.getByText("连接测试服务").click();
+      const composer = page.getByLabel("向 AI 提问或下发任务");
+      await composer.waitFor();
+      const mockPlanningRunId = "00000000-0000-4000-8000-0000000000a1";
+      const chatRetryMessage = "聊天重试幂等回归-" + width;
+      const chatStreamKeys = [];
+      const chatStreamBodies = [];
+      const chatPlanKeys = [];
+      let chatStreamCalls = 0;
+      await page.route("**/api/v1/assistant/plan", async route => {
+        chatPlanKeys.push(route.request().headers()["idempotency-key"]);
+        await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ planningRunId: mockPlanningRunId }) });
+      });
+      await page.route("**/api/v1/runs/" + mockPlanningRunId, async route => {
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: mockPlanningRunId, state: "COMPLETED", result: { plan: { action: "answer", note: "mock plan" } } }) });
+      });
+      await page.route("**/api/v1/assistant/chat-stream", async route => {
+        chatStreamCalls += 1;
+        const body = JSON.parse(route.request().postData() || "{}");
+        chatStreamKeys.push(route.request().headers()["idempotency-key"]);
+        chatStreamBodies.push(body);
+        if (chatStreamCalls === 1) {
+          await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "STORE_UNAVAILABLE", traceId: "trace-ui-chat-retry" }) });
+          return;
+        }
+        const conversationId = body.conversationId || "00000000-0000-4000-8000-0000000000c1";
+        const events = [
+          { type: "start", conversationId },
+          { type: "messages", messages: [{ id: 1, role: "user", content: chatRetryMessage, createdAt: "2026-12-23T00:00:00.000Z", payload: {} }, { id: 2, role: "assistant", content: "重试幂等验证成功", createdAt: "2026-12-23T00:00:01.000Z", payload: {} }] },
+          { type: "done", conversationId, state: "COMPLETED" },
+        ];
+        await route.fulfill({ status: 200, contentType: "application/x-ndjson; charset=utf-8", body: events.map(event => JSON.stringify(event)).join("\n") + "\n" });
+      });
+      await composer.fill(chatRetryMessage);
+      await page.getByRole("button", { name: "发送", exact: true }).click();
+      await page.locator(".assistant-failure").waitFor();
+      assert.match(await page.locator(".assistant-failure").innerText(), /trace-ui-chat-retry/);
+      assert.equal(await composer.inputValue(), chatRetryMessage, "chat draft must be restored after failure");
+      await page.locator(".assistant-failure").getByRole("button", { name: "重试发送", exact: true }).click();
+      await page.getByText("重试幂等验证成功", { exact: true }).waitFor();
+      assert.equal(chatStreamCalls, 2, "chat retry must issue a second stream request");
+      assert.ok(chatStreamKeys[0], "chat stream request must carry an Idempotency-Key");
+      assert.equal(chatStreamKeys[1], chatStreamKeys[0], "chat retry must reuse the same Idempotency-Key");
+      assert.deepEqual(chatStreamBodies[1], chatStreamBodies[0], "chat retry must keep the idempotent request body identical");
+      assert.equal(chatStreamBodies[0].planningRunId, mockPlanningRunId, "chat request must submit the planningRunId");
+      assert.equal(chatPlanKeys.length, 1, "chat retry must not create a second planning run");
+      await page.unroute("**/api/v1/assistant/plan");
+      await page.unroute("**/api/v1/runs/" + mockPlanningRunId);
+      await page.unroute("**/api/v1/assistant/chat-stream");
       console.log("Native browser check", width, "opening middleware page");
       await openNavigation();
       await page.getByRole("button", { name: "基础组件", exact: true }).click();
