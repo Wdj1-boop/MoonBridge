@@ -1040,6 +1040,30 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
       setNotice("任务已删除");
     });
   };
+  // A notification's schedule can be absent (schedule_id is nullable and cascades on
+  // delete), and the subscription endpoint requires a scheduleId, so the toggle is
+  // only offered for notifications that still reference a schedule.
+  const markNotificationRead = (notification: any) => runAction(async () => {
+    const id = notification.notificationId || notification.id;
+    await api("report-notifications/read", { id, notificationId: id });
+    setNotifications(current => current.map(item =>
+      (item.notificationId || item.id) === id ? { ...item, status: "READ", readAt: new Date().toISOString() } : item
+    ));
+    setNotice("通知已标记为已读");
+  });
+  const toggleNotificationSubscription = (notification: any) => runAction(async () => {
+    const scheduleId = notification.scheduleId;
+    if (!scheduleId) throw Error("该通知没有关联的定时任务，无法调整订阅");
+    const subscribed = notification.subscribed !== false;
+    await api("report-notifications/subscription", { scheduleId, enabled: !subscribed });
+    // The override is keyed by schedule, so every notification of that schedule
+    // flips together rather than only the row that was clicked.
+    setNotifications(current => current.map(item =>
+      item.scheduleId === scheduleId ? { ...item, subscribed: !subscribed } : item
+    ));
+    setNotice(subscribed ? "已取消该定时任务的订阅" : "已恢复该定时任务的订阅");
+  });
+
   const toggleSchedule = (schedule: ReportSchedule) => runAction(async () => {
     const payload: any = {
       id: schedule.id,
@@ -1253,6 +1277,8 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
           onCreateSchedule={openScheduleEditor}
           onDeleteSchedule={deleteSchedule}
           onToggleSchedule={schedule => void toggleSchedule(schedule)}
+          onReadNotification={notification => void markNotificationRead(notification)}
+          onToggleNotificationSubscription={notification => void toggleNotificationSubscription(notification)}
         />
       )}
 

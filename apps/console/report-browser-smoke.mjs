@@ -2,8 +2,27 @@
 // Usage: node apps/console/report-browser-smoke.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { chromium } from "playwright";
+
+// The seeded demo has no notifications, and schedules only fire through the worker,
+// so the notification panel would otherwise render an empty table and its wired
+// actions would stay untested. When run under report-ci.mjs the isolated
+// PostgreSQL port and password are available, so we seed one notification row and
+// drive the real buttons instead of only asserting the empty caption.
+async function isolatedDb() {
+  const root = (process.env.MB_LOCAL_ROOT || "").trim();
+  const port = Number(process.env.MB_LOCAL_PG_PORT || 0);
+  if (!root || !port) return null;
+  const dbpass = path.join(root, "dbpass");
+  if (!fs.existsSync(dbpass)) return null;
+  const { default: pg } = await import("pg");
+  const client = new pg.Client({ host: "127.0.0.1", port, database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
+  await client.connect();
+  return client;
+}
 
 const base = (process.env.MB_REPORT_BASE || "http://127.0.0.1:3210").replace(/\/$/, "");
 const password = process.env.MB_LOCAL_PASSWORD || "Demo@12345";
@@ -170,6 +189,72 @@ try {
   assert.ok(historyText.includes("已完成") || historyText.includes("成功"));
   await page.getByRole("tab", { name: /^通知/ }).click();
   await page.getByText("报表通知与订阅", { exact: true }).waitFor();
+
+  // Exercise the notification actions, which had no handler wired at all: mark-read
+  // and subscription toggle. The seeded demo has no notifications and schedules only
+  // fire through the worker, so seed one row against a run the signed-in user already
+  // owns. The panel refetches when the top-level tab changes, so bouncing to the
+  // workbench and back reloads it without a full page reload.
+  const seedDb = await isolatedDb();
+  if (seedDb) {
+    const seededRun = await seedDb.query(
+      `select b.id as binding, r.id as run_id, r.requested_by as recipient, r.department
+         from bridge.report_runs r
+         join bridge.bindings b on b.id=r.binding and b.subject=r.requested_by
+        where r.requested_by='sales' and r.department='sales-east'
+        order by r.created_at desc limit 1`,
+    );
+    if (seededRun.rows.length) {
+      const runRow = seededRun.rows[0];
+      const seededSchedule = randomUUID();
+      await seedDb.query(
+        // enabled=false keeps the worker scheduler from claiming this fixture row
+        // and creating extra runs while the rest of the acceptance is running.
+        "insert into bridge.report_schedules(id,name,kind,owner,department,recipients,created_by,enabled,next_run_at) " +
+        "values ($1::uuid,'browser smoke schedule','SCHEDULE',$2,$3,'[]'::jsonb,$2,false,now()+interval '1 year')",
+        [seededSchedule, runRow.recipient, runRow.department],
+      );
+      await seedDb.query(
+        "insert into bridge.report_notifications(schedule_id,run_id,recipient,binding,department,kind,title,content,payload,status) " +
+        "values ($1::uuid,$2::uuid,$3,$4::uuid,$5,'SCHEDULE','browser smoke notification','verifies notification actions',$6::jsonb,'UNREAD')",
+        [seededSchedule, runRow.run_id, runRow.recipient, runRow.binding, runRow.department,
+         JSON.stringify({ browserSmokeSeeded: true })],
+      );
+      try {
+        await page.getByRole("tab", { name: /报表工作台/ }).click();
+        await page.getByRole("tab", { name: /生成与导出记录/ }).click();
+        await page.getByRole("tab", { name: /^通知/ }).click();
+        const seededRow = page.locator("tr", { hasText: "browser smoke notification" }).first();
+        await seededRow.waitFor({ timeout: 20000 });
+        assert.equal(
+          await seededRow.getByRole("button", { name: "标记已读" }).count(),
+          1,
+          "an unread notification must offer the mark-read action",
+        );
+        assert.equal(
+          await seededRow.getByRole("button", { name: "取消订阅" }).count(),
+          1,
+          "a notification bound to a schedule must offer the subscription toggle",
+        );
+        await seededRow.getByRole("button", { name: "取消订阅" }).click();
+        await page.getByText("已取消该定时任务的订阅", { exact: true }).waitFor({ timeout: 20000 });
+        await seededRow.getByRole("button", { name: "恢复订阅" }).waitFor({ timeout: 20000 });
+        await seededRow.getByRole("button", { name: "标记已读" }).click();
+        await page.getByText("通知已标记为已读", { exact: true }).waitFor({ timeout: 20000 });
+        assert.equal(
+          await seededRow.getByRole("button", { name: "标记已读" }).count(),
+          0,
+          "a read notification must stop offering mark-read",
+        );
+      } finally {
+        await seedDb.query("delete from bridge.report_notifications where payload->>'browserSmokeSeeded'='true'");
+        await seedDb.query("delete from bridge.report_schedules where id=$1::uuid", [seededSchedule]);
+        await seedDb.end();
+      }
+    } else {
+      await seedDb.end();
+    }
+  }
 
   await page.getByRole("tab", { name: /报表工作台/ }).click();
   await page.getByRole("button", { name: "存为模板", exact: true }).click();
