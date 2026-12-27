@@ -156,6 +156,13 @@ fn report_schedule_save_template_meta(
       s(existing, "template_name"),
       template,
     )
+  } else if saved != @json.null && s(saved, "template_id") == templateId &&
+    get(saved, "spec") == spec {
+    report_saved_report_template_meta(
+      n(saved, "template_version"),
+      s(saved, "template_name"),
+      template,
+    )
   } else {
     (n(template, "version"), s(template, "name"))
   }
@@ -504,6 +511,25 @@ fn report_schedule_effective_spec(
 }
 
 ///|
+/// A schedule relinked to a different saved report adopts that report's frozen
+/// spec when the request omits `spec`; keeping the previous schedule's spec
+/// would pair the new report/template binding with an unrelated definition.
+/// Metadata-only edits that keep the same reference still inherit the stored
+/// spec so renaming or toggling never rewrites the frozen definition.
+fn report_schedule_update_spec(
+  updating : Bool,
+  requested : Json,
+  existing : Json,
+  reportChanged : Bool,
+) -> Json {
+  if updating && reportChanged && !(requested is Object(_)) {
+    @json.null
+  } else {
+    report_schedule_effective_spec(updating, requested, existing)
+  }
+}
+
+///|
 /// Resolve the frozen spec a schedule save stores: an explicit request spec
 /// wins, otherwise a referenced saved report keeps its saved spec snapshot
 /// ahead of the template's current spec. Mirrors run preview/create so a
@@ -630,14 +656,18 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     s(b, "reportId"),
     existingReportId,
   )
-  // An update that omits `spec` keeps the schedule's own frozen spec. This must
-  // happen before the template and saved-report fallbacks: otherwise a
-  // metadata-only rename re-resolves to the current template spec, silently
-  // rewriting the schedule and resetting every recipient anomaly baseline.
-  let mut spec = report_schedule_effective_spec(
+  // An update that omits `spec` keeps the schedule's own frozen spec while the
+  // saved report reference is unchanged. This must happen before the template
+  // and saved-report fallbacks: otherwise a metadata-only rename re-resolves to
+  // the current template spec, silently rewriting the schedule and resetting
+  // every recipient anomaly baseline. Relinking to a different saved report
+  // does resolve to that report's frozen spec instead of keeping the old one.
+  let reportChanged = updating && reportId != existingReportId
+  let mut spec = report_schedule_update_spec(
     updating,
     get(b, "spec"),
-    if updating { existing } else { @json.null },
+    existing,
+    reportChanged,
   )
   let mut saved : Json = @json.null
   if !reportId.is_empty() {

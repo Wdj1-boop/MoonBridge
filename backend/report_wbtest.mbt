@@ -4002,3 +4002,73 @@ test "report run template metadata follows the executed spec snapshot" {
   assert_eq(nullVersion, 0)
   assert_eq(nullName, "")
 }
+
+///|
+test "report schedule relink adopts new saved report spec and snapshot" {
+  let template : Json = {
+    "id": "tpl-a",
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v2",
+    "version": 2,
+    "spec": { "name": "v2-spec" },
+  }
+  let existing : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+    "report_id": "rep-old",
+    "spec": { "name": "old-spec" },
+  }
+  let savedSpec : Json = { "name": "saved-v1" }
+  let saved : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+    "spec": savedSpec,
+  }
+  // Same report reference keeps the stored spec on metadata-only edits.
+  assert_eq(
+    report_schedule_update_spec(true, @json.null, existing, false),
+    { "name": "old-spec" },
+  )
+  // Relinking without an explicit spec clears it so the saved report spec wins.
+  assert_eq(
+    report_schedule_update_spec(true, @json.null, existing, true),
+    @json.null,
+  )
+  let explicitSpec : Json = { "name": "explicit" }
+  assert_eq(
+    report_schedule_update_spec(true, explicitSpec, existing, true),
+    explicitSpec,
+  )
+  assert_eq(
+    report_schedule_update_spec(false, @json.null, @json.null, false),
+    @json.null,
+  )
+  // Relinking to a saved report keeps that report's frozen template snapshot
+  // when the stored spec matches it, instead of refreshing to the template.
+  let (relinkVersion, relinkName) = report_schedule_save_template_meta(
+    true, existing, "tpl-a", savedSpec, saved, template,
+  )
+  assert_eq(relinkVersion, 1)
+  assert_eq(relinkName, "monthly-analysis-v1")
+  // Metadata-only edits still keep the schedule's own snapshot.
+  let sameSpec : Json = { "name": "old-spec" }
+  let existingSame : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+    "spec": sameSpec,
+  }
+  let (keepVersion, keepName) = report_schedule_save_template_meta(
+    true, existingSame, "tpl-a", sameSpec, @json.null, template,
+  )
+  assert_eq(keepVersion, 1)
+  assert_eq(keepName, "monthly-analysis-v1")
+  // An explicit unrelated spec still refreshes to the current template metadata.
+  let (refreshVersion, refreshName) = report_schedule_save_template_meta(
+    true, existing, "tpl-a", { "name": "v2-spec" }, saved, template,
+  )
+  assert_eq(refreshVersion, 2)
+  assert_eq(refreshName, "monthly-analysis-v2")
+}
