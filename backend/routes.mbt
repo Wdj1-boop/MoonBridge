@@ -533,6 +533,16 @@ fn mcp_string_array_ok(value : Json, max_items : Int32, max_length : Int32) -> B
 }
 
 ///|
+/// Built-in MCP tools use their fixed required key list as the closed contract.
+/// Archived dynamic tools keep their projected `requestSchema` (including
+/// optional properties) and are validated by `dynamic_tool_mcp_arguments`.
+fn validate_mcp_tool_arguments(name : String, tool : Json, args : Json) -> Unit raise {
+  if !name.has_prefix("tool_") {
+    exact(args, strings(get(get(tool, "inputSchema"), "required")))
+  }
+}
+
+///|
 fn mcp(a : Json, b : Json) -> Json raise {
   check(s(b, "jsonrpc") == "2.0", 400, "BAD_RPC")
   let rpcMethod = match get(b, "method") {
@@ -558,7 +568,7 @@ fn mcp(a : Json, b : Json) -> Json raise {
       let directory = tool_catalog(a)
       let t = directory.filter(item => s(item, "name") == name)
       check(t.length() == 1, 403, "TOOL_NOT_ALLOWED")
-      exact(args, strings(get(get(t[0], "inputSchema"), "required")))
+      validate_mcp_tool_arguments(name, t[0], args)
       if name == "sales_customer_month" {
         check(mcp_string_array_ok(get(args, "metrics"), 12, 80), 422, "INVALID_TOOL_CALL")
       }

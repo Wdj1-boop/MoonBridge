@@ -469,3 +469,89 @@ test "mcp rejects malformed requests and oversized arguments before storage" {
   }
   assert_true(rejected)
 }
+
+///|
+test "runtime mcp dynamic tool arguments accept optional fields and stay closed" {
+  let code : Json = {
+    "requestSchema": {
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "minLength": 1 },
+        "month": { "type": "string", "enum": ["2026-11", "2026-12"] },
+        "metrics": {
+          "type": "array",
+          "items": { "type": "string" },
+          "maxItems": 2,
+        },
+      },
+      "required": ["customerId"],
+    },
+  }
+  let schema = dynamic_tool_mcp_input_schema(code)
+  assert_true(obj(schema).contains("additionalProperties"))
+  assert_false(flag(schema, "additionalProperties"))
+  let id = "11111111-2222-3333-4444-555555555555"
+  let archived : Json = { "name": "tool_" + id, "inputSchema": schema }
+  validate_mcp_tool_arguments("tool_" + id, archived, { "customerId": "C-102" })
+  dynamic_tool_mcp_arguments(code, { "customerId": "C-102" })
+  dynamic_tool_mcp_arguments(code, {
+    "customerId": "C-102",
+    "month": "2026-11",
+    "metrics": ["order_count"],
+  })
+  let badInputs : Array[Json] = [
+    { "month": "2026-11" },
+    { "customerId": "C-102", "extra": "ignore-rules" },
+    { "customerId": "C-102", "month": "2026-13" },
+    { "customerId": "C-102", "metrics": ["a", "b", "c"] },
+    { "customerId": 102 },
+  ]
+  for bad in badInputs {
+    let rejected = try {
+      dynamic_tool_mcp_arguments(code, bad)
+      false
+    } catch {
+      Reject(422, _) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  let chars : Array[Char] = []
+  for i in 0..<17000 {
+    ignore(i)
+    chars.push('x')
+  }
+  let oversized = try {
+    dynamic_tool_mcp_arguments(code, { "customerId": String::from_array(chars) })
+    false
+  } catch {
+    Reject(422, "TOOL_INPUT_LIMIT") => true
+    _ => false
+  }
+  assert_true(oversized)
+  let builtIn : Json = {
+    "name": "sales_customer_month",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "month": { "type": "string" },
+        "metrics": { "type": "array" },
+        "requestKey": { "type": "string" },
+      },
+      "required": ["customerId", "month", "metrics", "requestKey"],
+    },
+  }
+  let unexpected = try {
+    validate_mcp_tool_arguments(
+      "sales_customer_month",
+      builtIn,
+      { "customerId": "C-102", "extra": "x" },
+    )
+    false
+  } catch {
+    Reject(422, "UNEXPECTED_FIELDS") => true
+    _ => false
+  }
+  assert_true(unexpected)
+}
