@@ -168,7 +168,22 @@ fn dynamic_tool_mcp_input_schema(code : Json) -> Json raise {
   check(s(schema, "type") == "object", 409, "TOOL_SCHEMA_INVALID")
   let projected = select_fields(schema, ["type", "properties", "required"])
   check(projected is Object(_) && get(projected, "properties") is Object(_), 409, "TOOL_SCHEMA_INVALID")
-  projected
+  join(projected, { "additionalProperties": Json::boolean(false) })
+}
+
+///|
+/// Validate machine-facing dynamic tool arguments against the projected closed
+/// request schema. Optional properties declared in `properties` remain callable,
+/// while unknown properties and missing required fields are rejected before the
+/// run is queued. The same 16 KiB input bound as Worker execution applies here
+/// so oversized payloads fail fast instead of becoming failed queued runs.
+fn dynamic_tool_mcp_arguments(code : Json, args : Json) -> Unit raise {
+  validate_interface_input(dynamic_tool_mcp_input_schema(code), args)
+  check(
+    @utf8.encode(args.stringify()).length() <= 16384,
+    422,
+    "TOOL_INPUT_LIMIT",
+  )
 }
 
 ///|
@@ -227,8 +242,7 @@ fn dynamic_tool_mcp_call(a : Json, name : String, args : Json) -> Json raise {
   check(s(tool, "status") == "PROJECT_ACTIVE", 403, "TOOL_NOT_ACTIVE")
   let code = get(tool, "code")
   check(tool_contract_hash(code) == s(tool, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
-  exact(args, strings(get(get(code, "requestSchema"), "required")))
-  validate_interface_input(dynamic_tool_mcp_input_schema(code), args)
+  dynamic_tool_mcp_arguments(code, args)
   need_dynamic_tool_scopes(a, code)
   let scope = dynamic_tool_scope(code)
   let execution = create_resource(

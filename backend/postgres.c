@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <signal.h>
 #ifdef _WIN32
 #include <windows.h>
 #define symbol(h,n) GetProcAddress(h,n)
@@ -134,4 +135,31 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mb_read_secret_file(moonbit_bytes_t path) {
     moonbit_bytes_t out = secret_bytes('v', buf, total);
     free(buf);
     return out;
+}
+
+// Graceful shutdown flag for the API. MoonBit global cancellation signals are
+// disabled by server.mbt, which polls this flag to drain before exiting.
+static volatile sig_atomic_t mb_shutdown_flag = 0;
+#ifdef _WIN32
+static BOOL WINAPI mb_shutdown_console(DWORD type) {
+    (void)type;
+    mb_shutdown_flag = 1;
+    return TRUE;
+}
+#else
+static void mb_shutdown_signal(int sig) {
+    (void)sig;
+    mb_shutdown_flag = 1;
+}
+#endif
+MOONBIT_FFI_EXPORT void mb_shutdown_handler_install(void) {
+#ifdef _WIN32
+    SetConsoleCtrlHandler(mb_shutdown_console, TRUE);
+#else
+    signal(SIGTERM, mb_shutdown_signal);
+    signal(SIGINT, mb_shutdown_signal);
+#endif
+}
+MOONBIT_FFI_EXPORT int32_t mb_shutdown_requested(void) {
+    return mb_shutdown_flag ? 1 : 0;
 }

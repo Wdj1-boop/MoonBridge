@@ -104,6 +104,9 @@ async fn dispatch(
     )
   }
   if path == "/ready" {
+    if shutdown_is_draining() {
+      return shutdown_draining_response()
+    }
     ignore(settings())
     return (200, { "status": "ready", "version": build_version() })
   }
@@ -204,6 +207,22 @@ async fn body(conn : @http.ServerConnection, limit~ : Int32 = 65536) -> Json {
 }
 
 ///|
+async fn reject_shutting_down(conn : @http.ServerConnection) -> Unit {
+  let headers : Map[@http.CaseInsensitiveString, String] = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Connection": "close",
+    "X-Content-Type-Options": "nosniff",
+  }
+  conn.send_response(503, "Service Unavailable", extra_headers=headers) catch {
+    _ => ()
+  }
+  conn.text.write(shutdown_rejection_body().stringify()) catch { _ => () }
+  conn.end_response() catch { _ => () }
+  conn.close()
+}
+
+///|
 async fn raw_body(conn : @http.ServerConnection, limit~ : Int32 = 65536) -> String {
   let buf = @buffer.Buffer()
   while conn.read() is Some(chunk) {
@@ -260,17 +279,23 @@ pub async fn serve() -> Unit {
   }
   ignore(oauth_introspection_config())
   let otel = otel_config()
+  let shutdown = shutdown_config()
   let spanBuffer : OtelSpanBuffer = { spans: [] }
+  @signal.set_global_cancellation_signals([])
+  shutdown_install_signal_handler()
   let server = @http.Server(@socket.Addr::parse(listen))
   defer server.close()
   log_event("api.start", s(settings(), "installation"))
   // The settings read above is the first successful query, so the store is known
   // usable from here on and optional runtime enrichment may query it.
   store_ready_mark()
+  let inFlight : Array[Int32] = [0]
+  let rejectNew : Array[Bool] = [false]
   @async.with_task_group(group => {
+    let background : Array[@async.Task[Unit]] = []
     if !otel.endpoint.is_empty() {
       let otelConfig = otel
-      group.spawn_bg(no_wait=true, () => {
+      background.push(group.spawn(no_wait=true, () => {
         while true {
           @async.sleep(5000)
           otel_trace_tick(spanBuffer, otelConfig) catch {
@@ -278,10 +303,19 @@ pub async fn serve() -> Unit {
             _ => log_event("otel.export.error", "INTERNAL")
           }
         }
-      })
+      }))
     }
+    let serverTask = group.spawn(no_wait=true, () => {
     server.run_forever(
     (req, conn) => {
+      if rejectNew[0] {
+        reject_shutting_down(conn)
+        return
+      }
+      inFlight[0] += 1
+      defer {
+        inFlight[0] -= 1
+      }
       let routePath = api_path(req)
       let started_ms = @env.now()
       let incoming_traceparent = header(req, "traceparent")
@@ -522,5 +556,30 @@ pub async fn serve() -> Unit {
     allow_failure=true,
     max_connections=128,
     )
+    })
+    let mut stopRequested = false
+    while !stopRequested {
+      if shutdown_requested() {
+        stopRequested = true
+      } else {
+        @async.sleep(100)
+      }
+    }
+    shutdown_begin_draining()
+    log_event("api.shutdown", "draining")
+    if shutdown.drain_ms > 0 {
+      @async.sleep(shutdown.drain_ms)
+    }
+    rejectNew[0] = true
+    let deadline = @env.now() + shutdown.grace_ms.to_uint64()
+    while inFlight[0] > 0 && @env.now() < deadline {
+      @async.sleep(50)
+    }
+    let forced = inFlight[0] > 0
+    log_event("api.shutdown", if forced { "forced" } else { "complete" })
+    serverTask.cancel()
+    for task in background {
+      task.cancel()
+    }
   })
 }

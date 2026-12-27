@@ -15,6 +15,7 @@ import {
   "moonbitlang/core/async/http",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/signal",
 }
 
 import {

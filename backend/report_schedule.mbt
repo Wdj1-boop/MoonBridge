@@ -731,14 +731,21 @@ fn report_schedule_delete(a : Json, b : Json, etag : String) -> Json raise {
 }
 
 ///|
+/// One scheduler pass. Claiming due schedules, advancing their `next_run_at`
+/// and creating every recipient's run (or terminal failure run) all happen in
+/// a single transaction: if the Worker crashes mid-pass or a statement fails,
+/// PostgreSQL rolls the whole pass back and the schedules stay due for the
+/// next tick instead of silently skipping the occurrence. Failure
+/// notifications are best-effort and dispatched only after COMMIT so a
+/// notification write failure can never poison the scheduling transaction.
 fn report_scheduler_tick() -> Unit raise {
-  let nowEpoch = report_schedule_now_epoch()
-  let due = arr(transaction(() => {
-    let dueRow = db(
+  let failureNotifications = arr(transaction(() => {
+    let nowEpoch = report_schedule_now_epoch()
+    let due = arr(db(
       "select coalesce(jsonb_agg(to_jsonb(s) order by s.next_run_at),'[]') from (select * from bridge.report_schedules where enabled and next_run_at<=now() order by next_run_at limit 10 for update skip locked) s",
-    )
-    let claimed : Array[Json] = []
-    for schedule in arr(dueRow) {
+    ))
+    let pendingFailureNotifications : Array[Json] = []
+    for schedule in due {
       let nextEpoch = report_schedule_next_epoch(
         nowEpoch,
         s(schedule, "cadence"),
@@ -746,18 +753,11 @@ fn report_scheduler_tick() -> Unit raise {
         n(schedule, "day_of_week"),
         n(schedule, "day_of_month"),
       )
-      let updated = db(
-        "update bridge.report_schedules set next_run_at=to_timestamp(($1::jsonb->>'next')::double precision),last_run_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid returning to_jsonb(report_schedules)",
+      ignore(db(
+        "update bridge.report_schedules set next_run_at=to_timestamp(($1::jsonb->>'next')::double precision),last_run_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid",
         args={ "id": s(schedule, "id"), "next": nextEpoch.to_string() },
-      )
-      if updated != @json.null {
-        claimed.push(updated)
-      }
-    }
-    Json::array(claimed)
-  }))
-  for schedule in due {
-    let scheduleId = s(schedule, "id")
+      ))
+      let scheduleId = s(schedule, "id")
     let spec = get(schedule, "spec")
     let recipients = strings(get(schedule, "recipients"))
     if recipients.is_empty() {
@@ -797,7 +797,8 @@ fn report_scheduler_tick() -> Unit raise {
       let bound = try {
         actor("subject", recipient, department=s(schedule, "department"))
       } catch {
-        _ => @json.null
+        Reject(401, _) => @json.null
+        e => raise e
       }
       if bound == @json.null {
         event("worker", scheduleId, "report.schedule.skipped", details={
@@ -866,16 +867,24 @@ fn report_scheduler_tick() -> Unit raise {
             "runId": s(terminal, "runId"),
             "error": code,
           })
-          report_schedule_notify_failure(s(terminal, "runId"), scheduleId, code)
-        }
-        _ => {
-          event("worker", scheduleId, "report.schedule.failed", details={
-            "recipient": recipient,
-            "error": "INTERNAL",
+          pendingFailureNotifications.push({
+            "runId": s(terminal, "runId"),
+            "scheduleId": scheduleId,
+            "errorCode": code,
           })
         }
+        e => raise e
       }
     }
+  }
+    Json::array(pendingFailureNotifications)
+  }))
+  for notification in failureNotifications {
+    report_schedule_notify_failure(
+      s(notification, "runId"),
+      s(notification, "scheduleId"),
+      s(notification, "errorCode"),
+    )
   }
 }
 
