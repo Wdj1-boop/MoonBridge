@@ -306,6 +306,41 @@ const settleIdempotencyEntry = (scope: string, entry: IdempotencyEntry, succeede
   entry.inFlight = Math.max(0, entry.inFlight - 1);
   if (entry.succeeded && entry.inFlight === 0) idempotencyEntries.delete(scope);
 };
+type ChatAttempt = {
+  streamKey: string;
+  planningRunId: string;
+  plan: any;
+  planResolved: boolean;
+  orchestrationRunId: string;
+};
+const chatAttempts = new Map<string, ChatAttempt>();
+const chatAttemptScope = (conversationId: string, message: string, attachments: unknown) => {
+  const department = sessionStorage.getItem("moonbridge.native.department") || "";
+  return [bearer, department, conversationId, message, JSON.stringify(attachments) ?? ""].join("\n");
+};
+const acquireChatAttempt = (scope: string) => {
+  let attempt = chatAttempts.get(scope);
+  if (!attempt) {
+    attempt = { streamKey: crypto.randomUUID(), planningRunId: "", plan: undefined, planResolved: false, orchestrationRunId: "" };
+    chatAttempts.set(scope, attempt);
+    if (chatAttempts.size > 16) {
+      const oldest = chatAttempts.keys().next().value;
+      if (oldest !== undefined) chatAttempts.delete(oldest);
+    }
+  }
+  return attempt;
+};
+const settleChatAttempt = (scope: string, succeeded: boolean) => {
+  if (succeeded) chatAttempts.delete(scope);
+};
+const resetChatPlanning = (attempt: ChatAttempt) => {
+  attempt.planningRunId = "";
+  attempt.plan = undefined;
+  attempt.planResolved = false;
+  attempt.orchestrationRunId = "";
+  attempt.streamKey = crypto.randomUUID();
+};
+const CHAT_PLANNING_RETRY_CODES = ["PLANNING_RUN_INVALID", "PLANNING_RUN_MISMATCH", "PLANNING_RUN_NOT_READY"];
 async function request<T>(
   path: string,
   body?: unknown,
@@ -529,6 +564,7 @@ function Status({ value }: { value: string }) {
 }
 async function streamChatRequest(
   body: unknown,
+  idempotencyKey: string,
   handlers: {
     onStage: (stage: string, state?: string) => void;
     onDelta: (content: string) => void;
@@ -539,7 +575,7 @@ async function streamChatRequest(
   if (bearer) headers.Authorization = "Bearer " + bearer;
   const department = sessionStorage.getItem("moonbridge.native.department");
   if (department) headers["X-MoonBridge-Department"] = department;
-  headers["Idempotency-Key"] = crypto.randomUUID();
+  headers["Idempotency-Key"] = idempotencyKey;
   const response = await fetch("/api/v1/assistant/chat-stream", { method: "POST", headers, body: JSON.stringify(body) });
   if (!response.ok) {
     if (!(response.headers.get("content-type") || "").includes("application/json")) throw statusFailure(response.status);
@@ -990,37 +1026,73 @@ function App() {
     setChatPhase("正在提交问题…");
     let id = conversationId;
     let succeeded = false;
+    let attemptScope = "";
     try {
       id = await ensureConversation(me?.name || "", me?.department || "", true);
       setConversationId(id);
+      attemptScope = chatAttemptScope(id, message, attachments);
+      const chatAttempt = acquireChatAttempt(attemptScope);
       setChatPhase("正在理解问题并生成任务计划…");
-      const pending = await request<any>("assistant/plan", { message, conversationId: id, attachments });
-      const planningRunId = pending?.planningRunId || "";
-      const plan = planningRunId ? (await waitForRun(planningRunId)).result?.plan : pending;
-      const result = await streamChatRequest(
-        { conversationId: id, message, attachments, ...(planningRunId ? { planningRunId } : plan ? { plan } : {}) },
-        {
-          onStage: (stage, state) => {
-            setChatPhase(stage);
-            setMessages(current => current.map(item => item.id === optimisticAssistantId ? { ...item, payload: { ...item.payload, state: state || "STREAMING" } } : item));
+      if (!chatAttempt.planResolved) {
+        let pending: any = undefined;
+        if (!chatAttempt.planningRunId) {
+          pending = await request<any>("assistant/plan", { message, conversationId: id, attachments });
+          chatAttempt.planningRunId = pending?.planningRunId || "";
+        }
+        if (chatAttempt.planningRunId) {
+          const planned = await waitForRun(chatAttempt.planningRunId);
+          if (planned.state !== "COMPLETED" || !planned.result?.plan) {
+            resetChatPlanning(chatAttempt);
+            throw Error("任务计划未能完成，请重新发送问题");
+          }
+          chatAttempt.plan = planned.result.plan;
+        } else {
+          chatAttempt.plan = pending;
+        }
+        chatAttempt.planResolved = true;
+      }
+      const planningRunId = chatAttempt.planningRunId;
+      const plan = chatAttempt.plan;
+      let result: any;
+      try {
+        result = await streamChatRequest(
+          { conversationId: id, message, attachments, ...(planningRunId ? { planningRunId } : plan ? { plan } : {}) },
+          chatAttempt.streamKey,
+          {
+            onStage: (stage, state) => {
+              setChatPhase(stage);
+              setMessages(current => current.map(item => item.id === optimisticAssistantId ? { ...item, payload: { ...item.payload, state: state || "STREAMING" } } : item));
+            },
+            onDelta: content => {
+              setChatPhase("");
+              setMessages(current => current.map(item => item.id === optimisticAssistantId ? { ...item, content: item.content + content, payload: { ...item.payload, state: "STREAMING" } } : item));
+            },
+            onMessages: next => setMessages(next),
           },
-          onDelta: content => {
-            setChatPhase("");
-            setMessages(current => current.map(item => item.id === optimisticAssistantId ? { ...item, content: item.content + content, payload: { ...item.payload, state: "STREAMING" } } : item));
-          },
-          onMessages: next => setMessages(next),
-        },
-      );
+        );
+      } catch (error) {
+        const code = (error as ApiFailure)?.code || "";
+        if (CHAT_PLANNING_RETRY_CODES.includes(code)) resetChatPlanning(chatAttempt);
+        throw error;
+      }
       setConversationId(result.conversationId || id);
       if (result.state === "ORCHESTRATE_REQUIRED") {
         setChatPhase("正在规划并执行权限内业务任务…");
-        const queued = await request<any>("assistant/orchestrate", { conversationId: id, goal: message });
+        let queued: any;
+        if (chatAttempt.orchestrationRunId) {
+          queued = { planningRunId: chatAttempt.orchestrationRunId };
+        } else {
+          queued = await request<any>("assistant/orchestrate", { conversationId: id, goal: message });
+          chatAttempt.orchestrationRunId = queued.planningRunId || "";
+        }
         if (queued.planningRunId) {
           const planned = await waitForRun(queued.planningRunId);
           if (planned.result?.orchestrationId) {
             setMessages(await waitForOrchestration(planned.result.orchestrationId, id));
           } else if (planned.result?.messages) {
             setMessages(planned.result.messages);
+          } else {
+            setMessages(await request<AssistantMessage[]>(`conversations/${id}/messages`));
           }
         } else {
           setMessages(queued.messages);
@@ -1041,6 +1113,7 @@ function App() {
       setChatFailure({ text: errorMessage(error), detail, taskRecords: !!(error as TaskRecordTimeoutError).taskRecords });
       return;
     } finally {
+      if (attemptScope) settleChatAttempt(attemptScope, succeeded);
       if (succeeded) {
         for (const attachment of optimisticAttachments) {
           if (attachment.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.previewUrl);

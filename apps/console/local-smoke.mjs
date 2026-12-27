@@ -208,6 +208,45 @@ export async function smoke(origin) {
       await page.unroute(planPattern);
       await page.getByLabel("向 AI 提问或下发任务").fill("");
 
+      const chatRetryMessage = "查询中兴公司上月的订单、出货和毛利";
+      const chatStreamKeys = [];
+      const chatStreamBodies = [];
+      let chatStreamCalls = 0;
+      let chatPlanCalls = 0;
+      const countChatPlan = request => {
+        if (new URL(request.url()).pathname === "/api/v1/assistant/plan") chatPlanCalls += 1;
+      };
+      page.on("request", countChatPlan);
+      const chatStreamPattern = "**/api/v1/assistant/chat-stream";
+      await page.route(chatStreamPattern, async route => {
+        chatStreamCalls += 1;
+        chatStreamKeys.push(route.request().headers()["idempotency-key"]);
+        chatStreamBodies.push(JSON.parse(route.request().postData() || "{}"));
+        if (chatStreamCalls === 1) {
+          await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "STORE_UNAVAILABLE", traceId: "trace-chat-retry" }) });
+        } else {
+          await route.continue();
+        }
+      });
+      await page.getByLabel("向 AI 提问或下发任务").fill(chatRetryMessage);
+      await click("发送");
+      await page.locator(".assistant-failure").waitFor();
+      assert.match(await page.locator(".assistant-failure").innerText(), /trace-chat-retry/);
+      assert.equal(await page.getByLabel("向 AI 提问或下发任务").inputValue(), chatRetryMessage);
+      const retriedChat = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/assistant/chat-stream" && r.status() === 200);
+      await page.locator(".assistant-failure").getByRole("button", { name: "重试发送", exact: true }).click();
+      await retriedChat;
+      await page.getByText("650.00 CNY", { exact: true }).waitFor({ timeout: 45000 });
+      assert.equal(chatStreamCalls, 2, "chat retry must send the chat request again");
+      assert.ok(chatStreamKeys[0], "chat stream request must carry an Idempotency-Key");
+      assert.equal(chatStreamKeys[1], chatStreamKeys[0], "chat retry must reuse the same Idempotency-Key");
+      assert.deepEqual(chatStreamBodies[1], chatStreamBodies[0], "chat retry must send the identical idempotent body");
+      assert.ok(chatStreamBodies[0].planningRunId, "chat retry fixture must exercise a planning run");
+      assert.equal(chatPlanCalls, 1, "chat retry must reuse the existing planning run instead of planning again");
+      await page.unroute(chatStreamPattern);
+      page.off("request", countChatPlan);
+      await page.getByLabel("向 AI 提问或下发任务").fill("");
+
       await send("你能做什么？");
       assert.match(
         await page.locator(".assistant-message.assistant").last().innerText(),
