@@ -375,8 +375,8 @@ fn report_desc_source_field(descriptor : Json, entity : Json, interfaceId : Stri
 
 ///|
 fn report_dimension_value(row : Json, dimension : Json, entity : Json, interfaceId : String) -> String {
-  let field = report_desc_source_field(dimension, entity, interfaceId)
-  if report_sensitive_field(field) {
+  let field = report_primary_desc_source_field(dimension, entity, interfaceId)
+  if field.is_empty() || report_sensitive_field(field) {
     return ""
   }
   let raw = report_value_text(get(row, field))
@@ -771,14 +771,20 @@ async fn report_fetch_scoped_rows(
 fn report_dimensions_for_row(
   row : Json,
   context : Json,
-  entity : Json,
-  interfaceId : String,
+  metricCtx : Json,
 ) -> Json {
+  let entity = get(metricCtx, "entity")
+  let interfaceId = s(metricCtx, "interfaceId")
   let values : Map[String, Json] = Map([])
   for item in arr(get(context, "dimensions")) {
     let code = s(item, "code")
     let descriptor = get(item, "dimension")
-    values[code] = @json.to_json(report_dimension_value(row, descriptor, entity, interfaceId))
+    let value = if report_detail_dimension_matches(descriptor, metricCtx) {
+      report_dimension_value(row, descriptor, entity, interfaceId)
+    } else {
+      ""
+    }
+    values[code] = @json.to_json(value)
   }
   Json::object(values)
 }
@@ -800,8 +806,6 @@ fn report_metric_group_values(
 ) -> Json {
   let metric = get(metricCtx, "metric")
   let aggregation = s(metricCtx, "aggregation")
-  let entity = get(metricCtx, "entity")
-  let interfaceId = s(metricCtx, "interfaceId")
   let sums : Map[String, Double] = Map([])
   let counts : Map[String, Int32] = Map([])
   let distincts : Map[String, Map[String, Bool]] = Map([])
@@ -813,7 +817,7 @@ fn report_metric_group_values(
     if !report_metric_row_filter_ok(row, metric) {
       continue
     }
-    let dims = report_dimensions_for_row(row, context, entity, interfaceId)
+    let dims = report_dimensions_for_row(row, context, metricCtx)
     let key = report_group_key(dims)
     if !dimMaps.contains(key) {
       dimMaps[key] = dims
@@ -1189,7 +1193,7 @@ fn report_project_detail_rows(
   }
   for item in arr(get(context, "dimensions")) {
     let descriptor = get(item, "dimension")
-    let field = report_desc_source_field(descriptor, entity, interfaceId)
+    let field = report_primary_desc_source_field(descriptor, entity, interfaceId)
     if !field.is_empty() && !columns.contains(field) &&
       report_field_allowed(detailFields, field) {
       columns.push(field)

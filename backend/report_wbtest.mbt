@@ -4525,3 +4525,138 @@ test "report schedule list predicate excludes owner-only rows for revoked manage
   assert_true(predicate.contains("($1::jsonb->>'manager')::boolean"))
   assert_false(predicate.contains("owner="))
 }
+///|
+test "report dimension projection fails closed for unmapped source field mapping" {
+  let descriptor : Json = {
+    "code": "customer_segment",
+    "sourceField": "customerName",
+    "sourceFields": { "customer": "customerName" },
+  }
+  let row : Json = { "customerName": "ACME" }
+  assert_eq(
+    report_dimension_value(row, descriptor, { "code": "order" }, "demo.orders"),
+    "",
+  )
+  assert_eq(
+    report_dimension_value(
+      row,
+      descriptor,
+      { "code": "customer" },
+      "demo.customers",
+    ),
+    "ACME",
+  )
+}
+
+///|
+test "report aggregate grouping ignores foreign agent and entity dimensions" {
+  let capability : Json = {
+    "enabled": true,
+    "fields": ["orderId"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId", "amount", "ownerId", "department", "placedAt"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+      {
+        "code": "customer",
+        "interfaceId": "demo.customers",
+        "fields": ["customerName"],
+        "ownerField": "customerOwner",
+        "departmentField": "customerDepartment",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [],
+  }
+  let metric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": metric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": capability,
+  }
+  let context : Json = {
+    "dimensions": [
+      {
+        "code": "order_month",
+        "dimension": {
+          "code": "order_month",
+          "label": "月份",
+          "sourceField": "placedAt",
+          "transform": "MONTH",
+          "agentId": "agent-orders",
+          "entityCode": "order",
+        },
+      },
+      {
+        "code": "customer_segment",
+        "dimension": {
+          "code": "customer_segment",
+          "label": "客户分层",
+          "sourceFields": { "customer": "customerName" },
+          "agentId": "agent-orders",
+          "entityCode": "customer",
+        },
+      },
+      {
+        "code": "foreign_agent_dim",
+        "dimension": {
+          "code": "foreign_agent_dim",
+          "label": "其他 Agent 维度",
+          "sourceField": "customerName",
+          "agentId": "agent-customers",
+        },
+      },
+      {
+        "code": "unmapped_dim",
+        "dimension": {
+          "code": "unmapped_dim",
+          "label": "未映射维度",
+          "sourceField": "customerName",
+          "sourceFields": { "customer": "customerName" },
+          "agentId": "agent-orders",
+        },
+      },
+    ],
+    "metrics": [primary],
+    "allowedFields": [
+      "orderId", "amount", "placedAt", "customerName",
+    ],
+  }
+  let rows : Array[Json] = [
+    {
+      "orderId": "O1",
+      "amount": 120,
+      "placedAt": "2026-11-03T10:00:00+08:00",
+      "ownerId": "sales",
+      "department": "sales-east",
+      "customerName": "ACME-undeclared",
+    },
+  ]
+  let grouped = report_metric_group_values(rows, primary, context)
+  let dimensionGroups = obj(get(grouped, "dimensions"))
+  assert_eq(dimensionGroups.length(), 1)
+  let groupKeys = dimensionGroups.keys().collect()
+  let dims = dimensionGroups[groupKeys[0]]
+  assert_eq(s(dims, "order_month"), "2026-11")
+  assert_eq(s(dims, "customer_segment"), "")
+  assert_eq(s(dims, "foreign_agent_dim"), "")
+  assert_eq(s(dims, "unmapped_dim"), "")
+  let values = obj(get(grouped, "values"))
+  let valueKeys = values.keys().collect()
+  assert_eq(valueKeys.length(), 1)
+  assert_eq(report_json_double(values[valueKeys[0]]), 1.0)
+}
