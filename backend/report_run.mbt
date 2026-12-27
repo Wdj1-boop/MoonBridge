@@ -1062,7 +1062,7 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
   let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
   let total = rows.length()
   let pageRows = report_page_items(rows, page, pageSize)
-  let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
+  let pageCount = report_page_count(total, pageSize)
   {
     "runId": id,
     "datasetId": s(dataset, "id"),
@@ -1146,7 +1146,7 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
   let visibleRows = report_dataset_rows_visible(filtered, context)
   let pageRows = report_page_items(visibleRows, if page < 1 { 1 } else { page }, pageSize)
   let total = visibleRows.length()
-  let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
+  let pageCount = report_page_count(total, pageSize)
   {
     "runId": id,
     "datasetId": s(dataset, "id"),
@@ -1207,7 +1207,7 @@ fn report_run_list(a : Json, query : String) -> Json raise {
   let args : Json = {
     "department": s(a, "department"), "subject": s(a, "subject"),
     "auditor": report_auditor(a), "state": stateFilter, "keyword": keyword,
-    "pageSize": pageSize, "offset": (page - 1) * pageSize,
+    "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
   let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'state'='' or state=$1::jsonb->>'state') and ($1::jsonb->>'keyword'='%%' or lower(question) like $1::jsonb->>'keyword' or lower(template_name) like $1::jsonb->>'keyword' or lower(id::text) like $1::jsonb->>'keyword')"
   ignore(db(
@@ -1327,7 +1327,7 @@ fn report_my_list(a : Json, query : String) -> Json raise {
   let args : Json = {
     "owner": s(a, "subject"), "department": s(a, "department"),
     "businessType": businessType, "status": status, "keyword": keyword,
-    "pageSize": pageSize, "offset": (page - 1) * pageSize,
+    "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
   let predicate = "owner=$1::jsonb->>'owner' and department=$1::jsonb->>'department' and ($1::jsonb->>'businessType'='' or business_type=$1::jsonb->>'businessType') and ($1::jsonb->>'status'='' or status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(name) like $1::jsonb->>'keyword' or lower(description) like $1::jsonb->>'keyword')"
   ignore(db(

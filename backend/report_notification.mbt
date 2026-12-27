@@ -24,7 +24,7 @@ fn report_notification_list(a : Json, query : String) -> Json raise {
   let status = params.get("status").unwrap_or("")
   let args : Json = {
     "binding": s(a, "id"), "department": s(a, "department"), "status": status,
-    "pageSize": pageSize, "offset": (page - 1) * pageSize,
+    "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
   let predicate = "n.binding=($1::jsonb->>'binding')::uuid and n.department=$1::jsonb->>'department' and ($1::jsonb->>'status'='' or n.status=$1::jsonb->>'status')"
   let rows = arr(db(

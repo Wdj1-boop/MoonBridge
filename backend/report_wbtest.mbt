@@ -2944,3 +2944,41 @@ test "report same-agent sibling entity fields stay out of primary detail project
   assert_true(get(projected[0], "customerDepartment") == @json.null)
   assert_true(get(projected[0], "customer_segment") == @json.null)
 }
+///|
+test "report pagination offsets and page counts stay bounded for extreme values" {
+  let params = report_query_map("page=2147483647&pageSize=100")
+  assert_eq(report_query_int(params, "page", 1), 2147483647)
+  assert_eq(report_query_int(params, "pageSize", 20), 100)
+  assert_eq(report_page_offset(1, 20), 0)
+  assert_eq(report_page_offset(0, 20), 0)
+  assert_eq(report_page_offset(-3, 20), 0)
+  assert_eq(report_page_offset(2, 20), 20)
+  assert_eq(report_page_offset(107374183, 20), 2147483640)
+  assert_eq(report_page_offset(107374184, 20), 2147483647)
+  assert_eq(report_page_offset(2147483647, 100), 2147483647)
+  assert_eq(report_page_count(0, 20), 1)
+  assert_eq(report_page_count(5, 2), 3)
+  assert_eq(report_page_count(4, 2), 2)
+  assert_eq(report_page_count(2147483647, 100), 21474837)
+  let items : Array[Json] = [
+    { "n": 1 }, { "n": 2 }, { "n": 3 }, { "n": 4 }, { "n": 5 },
+  ]
+  let secondPage = report_page_items(items, 2, 2)
+  assert_eq(secondPage.length(), 2)
+  assert_eq(n(secondPage[0], "n"), 3)
+  assert_eq(n(secondPage[1], "n"), 4)
+  assert_eq(report_page_items(items, 3, 2).length(), 1)
+  assert_eq(report_page_items(items, 99, 2).length(), 0)
+  assert_eq(report_page_items(items, 2147483647, 100).length(), 0)
+  assert_eq(report_page_items(items, 107374184, 20).length(), 0)
+  let envelope = report_page_envelope(
+    report_page_items(items, 2147483647, 100),
+    5,
+    2147483647,
+    100,
+    "items",
+  )
+  assert_eq(n(envelope, "page"), 2147483647)
+  assert_eq(n(envelope, "pageCount"), 1)
+  assert_eq(arr(get(envelope, "items")).length(), 0)
+}

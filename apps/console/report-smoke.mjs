@@ -179,6 +179,21 @@ const drill = (await expectOk(sales.token, sales.department, "POST", `reports/ru
 assert.ok(drill.rows.length >= 1);
 assert.ok(drill.rows.every(row => row.customer === "C-102"));
 results.pagination = { totalRows: page.totalRows, drillRows: drill.rows.length };
+// Extreme page values must clamp offsets safely instead of overflowing into a
+// negative SQL OFFSET (HTTP 500) or wrapping back to the first page.
+const extremeQuery = "page=2147483647&pageSize=100";
+const extremeDataset = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${novRun.runId}/dataset?${extremeQuery}`)).data;
+assert.equal(extremeDataset.rows.length, 0, "extreme dataset page must be empty");
+assert.equal(extremeDataset.page, 2147483647);
+const extremeDrill = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/drilldown`, {
+  dimension: "customer", value: "C-102", metric: "", page: 2147483647, pageSize: 100, filters: {},
+})).data;
+assert.equal(extremeDrill.rows.length, 0, "extreme drilldown page must be empty");
+for (const endpoint of ["reports/runs", "reports", "report-exports", "report-templates", "report-schedules", "report-notifications"]) {
+  const extremeList = (await expectOk(sales.token, sales.department, "GET", `${endpoint}?${extremeQuery}`)).data;
+  assert.equal(extremeList.items.length, 0, `${endpoint} extreme page must be empty`);
+  assert.equal(extremeList.page, 2147483647, `${endpoint} must echo the requested page without wrapping`);
+}
 
 // 7. CSV export re-checks permissions and is downloadable as text/csv; another user cannot export it.
 const exported = (await expectOk(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/export`, { fileType: "CSV", note: "smoke" })).data;

@@ -33,20 +33,39 @@ fn report_query_int(query : Map[String, String], key : String, fallback : Int32)
 }
 
 ///|
-fn report_page_items(items : Array[Json], page : Int32, pageSize : Int32) -> Array[Json] {
-  let start = (page - 1) * pageSize
-  let output : Array[Json] = []
-  let end = if start + pageSize > items.length() {
-    items.length()
-  } else {
-    start + pageSize
+/// Safe page offset: clamps before multiplying so extreme `page` values can
+/// never overflow Int32 into a negative SQL OFFSET or wrap back into page 1.
+fn report_page_offset(page : Int32, pageSize : Int32) -> Int32 {
+  if page <= 1 || pageSize <= 0 {
+    return 0
   }
-  let mut index = start
-  while index < end {
-    if index >= 0 && index < items.length() {
-      output.push(items[index])
-    }
-    index += 1
+  let previous = page - 1
+  if previous > 2147483647 / pageSize {
+    return 2147483647
+  }
+  previous * pageSize
+}
+
+///|
+fn report_page_count(total : Int32, pageSize : Int32) -> Int32 {
+  if total <= 0 || pageSize <= 0 {
+    1
+  } else {
+    (total - 1) / pageSize + 1
+  }
+}
+
+///|
+fn report_page_items(items : Array[Json], page : Int32, pageSize : Int32) -> Array[Json] {
+  let output : Array[Json] = []
+  let start = report_page_offset(page, pageSize)
+  if start >= items.length() || pageSize <= 0 {
+    return output
+  }
+  let remaining = items.length() - start
+  let count = if pageSize > remaining { remaining } else { pageSize }
+  for index in start..<(start + count) {
+    output.push(items[index])
   }
   output
 }
@@ -59,7 +78,7 @@ fn report_page_envelope(
   pageSize : Int32,
   listKey : String,
 ) -> Json {
-  let pageCount = if total == 0 { 1 } else { (total + pageSize - 1) / pageSize }
+  let pageCount = report_page_count(total, pageSize)
   let envelope : Json = {
     "items": Json::array(items),
     "total": total,
@@ -358,7 +377,7 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     "department": s(a, "department"), "subject": s(a, "subject"),
     "admin": isAdmin, "manager": isManager, "ownerType": ownerType,
     "status": status, "keyword": keyword, "pageSize": pageSize,
-    "offset": (page - 1) * pageSize,
+    "offset": report_page_offset(page, pageSize),
   }
   let visible = (
     "with recursive my_roles as (" +
