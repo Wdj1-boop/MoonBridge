@@ -605,10 +605,32 @@ test "report schedule snapshots template metadata and fails closed on inactive t
   )
   assert_eq(legacyVersion, 2)
   assert_eq(legacyName, "monthly-analysis-v2")
+  // Partial legacy rows fall back only for the missing snapshot field.
+  let (partialVersion, partialName) = report_schedule_run_template_meta(
+    1,
+    "",
+    template,
+  )
+  assert_eq(partialVersion, 1)
+  assert_eq(partialName, "monthly-analysis-v2")
+  let (legacyNamedVersion, legacyNamedName) = report_schedule_run_template_meta(
+    0,
+    "monthly-analysis-legacy",
+    template,
+  )
+  assert_eq(legacyNamedVersion, 2)
+  assert_eq(legacyNamedName, "monthly-analysis-legacy")
   // No template means no metadata override.
   let (noneVersion, noneName) = report_schedule_run_template_meta(0, "", @json.null)
   assert_eq(noneVersion, 0)
   assert_eq(noneName, "")
+  let (storedVersion0, storedName0) = report_schedule_run_template_meta(
+    3,
+    "kept-name",
+    @json.null,
+  )
+  assert_eq(storedVersion0, 3)
+  assert_eq(storedName0, "kept-name")
   assert_eq(n(template, "version"), 2)
 }
 
@@ -2053,6 +2075,22 @@ test "report saved report last run summary stays scoped to its owner" {
   assert_true(pageSql.contains("left join bridge.report_runs r on"))
   assert_true(pageSql.contains("case when r.id is null then null else"))
   assert_true(pageSql.contains("'__effective_state'"))
+}
+
+///|
+test "report saved report last run updates require owner binding" {
+  // Saved-report last-run pointer updates re-check owner and department so
+  // schedule recipients who do not own the report cannot replace it.
+  let updateSql = report_saved_last_run_update_sql()
+  assert_true(updateSql.contains("update bridge.reports set last_run_id"))
+  assert_true(updateSql.contains("last_run_id=($1::jsonb->>'run')::uuid"))
+  assert_true(updateSql.contains("id=($1::jsonb->>'id')::uuid"))
+  assert_true(updateSql.contains("owner=$1::jsonb->>'owner'"))
+  assert_true(updateSql.contains("department=$1::jsonb->>'department'"))
+  // The list projection and pointer update agree on the owner/department scope.
+  let predicate = report_my_last_run_predicate()
+  assert_true(predicate.contains("r.requested_by=p.owner"))
+  assert_true(predicate.contains("r.department=p.department"))
 }
 
 ///|
@@ -4098,4 +4136,30 @@ test "report schedule relink adopts new saved report spec and snapshot" {
   )
   assert_eq(refreshVersion, 2)
   assert_eq(refreshName, "monthly-analysis-v2")
+}
+///|
+test "report schedule triggered runs carry saved report linkage" {
+  let scheduleId = "11111111-1111-1111-1111-111111111111"
+  let savedId = "22222222-2222-2222-2222-222222222222"
+  let overrideId = "33333333-3333-3333-3333-333333333333"
+  assert_eq(
+    report_schedule_report_link({ "report_id": savedId, "id": scheduleId }),
+    savedId,
+  )
+  assert_eq(report_schedule_report_link({ "report_id": "" }), "")
+  assert_eq(report_schedule_report_link({ "report_id": "not-a-uuid" }), "")
+  assert_eq(report_schedule_report_link(@json.null), "")
+  // A schedule-triggered run persists the schedule's saved-report link while
+  // explicit request-level report references still take precedence.
+  assert_eq(report_run_report_link("", savedId), savedId)
+  assert_eq(report_run_report_link(savedId, ""), savedId)
+  assert_eq(report_run_report_link(overrideId, savedId), overrideId)
+  assert_eq(report_run_report_link("", ""), "")
+  assert_eq(report_run_report_link("", "not-a-uuid"), "")
+  // Terminal failure runs from the same schedule carry both schedule and
+  // saved-report provenance.
+  let links = report_terminal_run_links("SCHEDULE", scheduleId, savedId)
+  assert_eq(s(links, "trigger"), "SCHEDULE")
+  assert_eq(s(links, "scheduleId"), scheduleId)
+  assert_eq(s(links, "reportId"), savedId)
 }
