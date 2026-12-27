@@ -473,6 +473,15 @@ test "report template summaries reuse action snapshots without changing exposure
 }
 
 ///|
+test "report template grant batch SQL scopes ids and reuses active role closure" {
+  let sql = report_template_grants_action_map_sql()
+  assert_true(sql.contains("jsonb_object_agg"))
+  assert_true(sql.contains("g.template_id::text in (select jsonb_array_elements_text($1::jsonb->'templateIds'))"))
+  assert_true(sql.contains("g.subject_id in (select role_id from active_roles)"))
+  assert_false(sql.contains("$1::jsonb->>'templateId'"))
+}
+
+///|
 test "report field whitelist fails closed when no fields are declared" {
   assert_true(report_field_allowed(["amount", "orderId"], "amount"))
   assert_false(report_field_allowed([], "amount"))

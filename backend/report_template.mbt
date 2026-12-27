@@ -223,6 +223,75 @@ fn report_template_actions(row_ : Json, a : Json) -> Array[String] raise {
 }
 
 ///|
+/// Batch the same grant predicate used by the single-template path. Only ids
+/// returned by the current page/catalog query are passed to this lookup.
+fn report_template_grants_action_map_sql() -> String {
+  report_template_role_closure_sql() +
+  " select coalesce(jsonb_object_agg(g.template_id,g.actions),'{}') from (select g.template_id::text as template_id,jsonb_agg(distinct x.action) as actions from bridge.report_template_grants g" +
+  " cross join lateral unnest(g.actions) x(action)" +
+  " where g.template_id::text in (select jsonb_array_elements_text($1::jsonb->'templateIds'))" +
+  " and g.department in ('',$1::jsonb->>'department') and (" +
+  " (g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject') or" +
+  " (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or" +
+  " (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles))" +
+  ") group by g.template_id) g"
+}
+
+///|
+fn report_template_grants_action_map(
+  rows : Array[Json],
+  a : Json,
+) -> Map[String, Array[String]] raise {
+  let output : Map[String, Array[String]] = Map([])
+  if rows.is_empty() {
+    return output
+  }
+  let ids = rows.map(row_ => Json::string(s(row_, "id")))
+  let granted = db(
+    report_template_grants_action_map_sql(),
+    args={
+      "templateIds": Json::array(ids),
+      "subject": s(a, "subject"),
+      "department": s(a, "department"),
+    },
+  )
+  for templateId, actions in obj(granted) {
+    output[templateId] = strings(actions)
+  }
+  output
+}
+
+///|
+/// Build all summaries from one grant query. `accessibleOnly` is used by the
+/// assistant catalog; the management list deliberately keeps visible rows even
+/// when their current action list is empty.
+fn report_template_summaries_with_grants(
+  rows : Array[Json],
+  a : Json,
+  accessibleOnly : Bool,
+  currentOnly : Bool,
+) -> Array[Json] raise {
+  let grants = report_template_grants_action_map(rows, a)
+  let output : Array[Json] = []
+  for row_ in rows {
+    let actions = report_template_actions_from_grants(
+      row_,
+      a,
+      grants.get(s(row_, "id")).unwrap_or([]),
+    )
+    if accessibleOnly && actions.is_empty() {
+      continue
+    }
+    if currentOnly &&
+      !(["ACTIVE", "PENDING_REVIEW"].contains(s(row_, "status"))) {
+      continue
+    }
+    output.push(report_template_summary_actions(row_, actions))
+  }
+  output
+}
+
+///|
 fn report_template_decision(
   row_ : Json,
   a : Json,
@@ -420,12 +489,6 @@ fn report_template_summary_actions(
 }
 
 ///|
-fn report_template_summary(row_ : Json, a : Json) -> Json raise {
-  let actions = report_template_actions(row_, a)
-  report_template_summary_actions(row_, actions)
-}
-
-///|
 fn report_template_all_rows(a : Json) -> Array[Json] raise {
   arr(
     db(
@@ -436,31 +499,15 @@ fn report_template_all_rows(a : Json) -> Array[Json] raise {
 }
 
 ///|
-fn report_accessible_template_action_rows(
-  a : Json,
-) -> Array[(Json, Array[String])] raise {
-  let rows = report_template_all_rows(a)
-  let output : Array[(Json, Array[String])] = []
-  for row_ in rows {
-    let actions = report_template_actions(row_, a)
-    if actions.length() > 0 {
-      output.push((row_, actions))
-    }
-  }
-  output
-}
-
-///|
 fn report_template_summary_list(a : Json) -> Json raise {
-  let rows = report_accessible_template_action_rows(a)
-  let summaries : Array[Json] = []
-  for pair in rows {
-    let (row_, actions) = pair
-    if s(row_, "status") == "ACTIVE" || s(row_, "status") == "PENDING_REVIEW" {
-      summaries.push(report_template_summary_actions(row_, actions))
-    }
-  }
-  Json::array(summaries)
+  Json::array(
+    report_template_summaries_with_grants(
+      report_template_all_rows(a),
+      a,
+      true,
+      true,
+    ),
+  )
 }
 
 ///|
@@ -496,7 +543,7 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     args=args,
   ))
   let total = n(db(visible + " select jsonb_build_object('count',count(*)) from visible", args=args), "count")
-  let items = rows.map(row_ => report_template_summary(row_, a))
+  let items = report_template_summaries_with_grants(rows, a, false, false)
   report_page_envelope(items, total, page, pageSize, "templates")
 }
 
