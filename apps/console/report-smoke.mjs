@@ -326,6 +326,25 @@ await expectError(sales.token, sales.department, "POST", "report-templates/grant
 const grantSaved = (await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, { "If-Match": `"${edited.rev}"` })).data;
 assert.equal(grantSaved.rev, edited.rev + 1, "grant save must advance the template revision");
 assert.ok((grantSaved.grants || []).some(grant => grant.subjectId === "admin"), "saved grant must be listed");
+if (fs.existsSync(localDbPassword)) {
+  const { default: pg } = await import("pg");
+  const db = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(localDbPassword, "utf8").trim(), ssl: false });
+  await db.connect();
+  try {
+    await db.query("insert into bridge.org_assignments(subject,department,role_id,updated_by) values('grant-fixture-employee',$1,'role-employee','report-smoke'),('grant-fixture-manager',$1,'role-manager','report-smoke') on conflict(subject,department) do update set role_id=excluded.role_id", [sales.department]);
+    await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", {
+      templateId: personal.id, subjectType: "ROLE", subjectId: "role-manager", department: sales.department, actions: ["VIEW", "USE"],
+    }, 403, "ROLE_GRANT_EXCEEDS_MANAGER", { "If-Match": `"${grantSaved.rev}"` });
+    const roleGrantSaved = (await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", {
+      templateId: personal.id, subjectType: "ROLE", subjectId: "role-employee", department: sales.department, actions: ["VIEW", "USE"],
+    }, { "If-Match": `"${grantSaved.rev}"` })).data;
+    assert.equal(roleGrantSaved.rev, grantSaved.rev + 1);
+    assert.ok(roleGrantSaved.grants.some(grant => grant.subjectType === "ROLE" && grant.subjectId === "role-employee"));
+  } finally {
+    await db.query("delete from bridge.org_assignments where subject in ('grant-fixture-employee','grant-fixture-manager')");
+    await db.end();
+  }
+}
 await expectOk(sales.token, sales.department, "POST", "report-templates/publish", {
   id: personal.id, templateId: personal.id, action: "disable", note: "临时停用验证",
 });

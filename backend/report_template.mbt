@@ -264,6 +264,23 @@ fn report_template_can(row_ : Json, a : Json, action : String) -> Bool raise {
 }
 
 ///|
+/// Template grants to a role follow the same delegation ceiling as organization
+/// assignments. A template publisher must not use a direct API call to grant
+/// management rights through a role they could not assign themselves.
+fn report_template_role_grant_ceiling(
+  roles : Array[Json],
+  roleId : String,
+  allow : (String) -> Bool,
+) -> Unit raise {
+  ignore(assignable_role(roles, roleId))
+  check(
+    role_within_delegation(role_closure(roles, roleId), allow),
+    403,
+    "ROLE_GRANT_EXCEEDS_MANAGER",
+  )
+}
+
+///|
 fn report_template_require_usable(row_ : Json, a : Json) -> Unit raise {
   if s(row_, "status") != "ACTIVE" && report_template_can(row_, a, "VIEW") {
     raise Reject(409, "REPORT_TEMPLATE_INACTIVE")
@@ -842,6 +859,10 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
       check(subjectId == s(a, "department"), 403, "REPORT_TEMPLATE_FORBIDDEN")
     } else if subjectType == "ROLE" {
       check(db("select to_jsonb(exists(select 1 from bridge.org_assignments where department=$1::jsonb->>'department' and role_id=$1::jsonb->>'role'))", args={ "department": department, "role": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
+      if !allowed(a, "catalog") {
+        let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+        report_template_role_grant_ceiling(roles, subjectId, scope => allowed(a, scope))
+      }
     } else {
       check(db("select to_jsonb(exists(select 1 from bridge.bindings where department=$1::jsonb->>'department' and subject=$1::jsonb->>'subject' and active))", args={ "department": department, "subject": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
     }

@@ -1064,6 +1064,25 @@ test "report system template management requires admin even with explicit grants
 }
 
 ///|
+test "report template role grants respect manager delegation ceiling" {
+  let roles : Array[Json] = [
+    { "id": "role-employee", "parent_id": "", "status": "active", "scopes": ["sales.customer_month"], "denied": [] },
+    { "id": "role-manager", "parent_id": "role-employee", "status": "active", "scopes": ["org.manage"], "denied": [] },
+    { "id": "role-disabled", "parent_id": "", "status": "disabled", "scopes": [], "denied": [] },
+  ]
+  let allow : (String) -> Bool = scope => scope == "sales.customer_month"
+  report_template_role_grant_ceiling(roles, "role-employee", allow)
+  assert_eq(
+    report_test_error_code(() => report_template_role_grant_ceiling(roles, "role-manager", allow)),
+    "ROLE_GRANT_EXCEEDS_MANAGER",
+  )
+  assert_eq(
+    report_test_error_code(() => report_template_role_grant_ceiling(roles, "role-disabled", allow)),
+    "ROLE_DISABLED",
+  )
+}
+
+///|
 test "report read endpoints require an interactive console client" {
   let agent : Json = {
     "client": "mcp",
