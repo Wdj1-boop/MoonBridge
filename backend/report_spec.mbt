@@ -272,11 +272,14 @@ fn report_json_double(value : Json) -> Double {
 }
 
 ///|
-fn report_round_int(value : Double) -> Int32 {
+/// Round a scaled value using Int64: fixed-point formatting multiplies by up to
+/// 10^6, so an Int32 result silently clamped every KPI above ~21.47M (currency,
+/// 2 decimals) or ~2147.48 (anomaly baselines, 6 decimals).
+fn report_round_int(value : Double) -> Int64 {
   if value >= 0.0 {
-    (value + 0.5).to_int()
+    (value + 0.5).to_int64()
   } else {
-    -((-value + 0.5).to_int())
+    -((-value + 0.5).to_int64())
   }
 }
 
@@ -290,7 +293,7 @@ fn report_format_number(value : Double, decimals : Int32) -> String {
   if decimals == 0 {
     return scaled.to_string()
   }
-  let negative = scaled < 0
+  let negative = scaled < 0L
   let digits = if negative { (-scaled).to_string() } else { scaled.to_string() }
   let padded = if digits.length() <= decimals {
     let zeros = StringBuilder()

@@ -153,7 +153,13 @@ fn report_schedule_save_template_meta(
     }
     return (n(template, "version"), s(template, "name"))
   }
-  if s(existing, "template_id") == templateId && get(existing, "spec") == spec {
+  // Only an unchanged saved-report binding may keep the schedule's own
+  // snapshot: relinking to another report with the same spec must adopt that
+  // report's frozen template version/name instead of the previous binding's.
+  let reportRelinked = saved != @json.null &&
+    s(existing, "report_id") != s(saved, "id")
+  if !reportRelinked && s(existing, "template_id") == templateId &&
+    get(existing, "spec") == spec {
     report_schedule_run_template_meta(
       n(existing, "template_version"),
       s(existing, "template_name"),

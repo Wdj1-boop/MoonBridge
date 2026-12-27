@@ -178,6 +178,8 @@
 
 - 报表定时运行回写保存报表最近运行与旧版模板元数据回退：`backend/report_run.mbt` 新增 `report_saved_last_run_update_sql` 与 `report_saved_last_run_link`，所有保存报表 `last_run_id` 写入统一要求 `owner` 与 `department` 同时匹配，`report_create_run`、`report_my_refresh` 与调度器共用该守卫；`backend/report_schedule.mbt` 的 `report_scheduler_tick` 在队列创建成功或排队前拒绝落终态失败运行后，仅当接收人正是所关联保存报表的所有者且同部门时回写 `last_run_id`，使所有者的保存报表列表 `lastRun` 摘要反映其定时运行，其他接收人的运行只保留 `reportId` 来源关联而不覆盖或暴露所有者指针；`report_schedule_run_template_meta` 改为与保存报表/运行一致的按字段回退，旧版定时任务仅缺失版本或名称时保留已有字段并仅回退缺失字段，避免部分快照行抛出空模板名称或配错版本。回归 2 项位于 `backend/report_wbtest.mbt`（定时任务模板快照按字段回退、保存报表最近运行更新归属守卫），`apps/console/report-smoke.mjs` 补充关联保存报表的定时任务完成运行成为所有者保存报表 `lastRun` 且状态一致的断言，MoonBit 自动化回归更新为 native 432 项（backend 343）。
 
+
+- 报表数值格式化精度与聚合排序修正：`backend/report_spec.mbt` 的 `report_round_int`/`report_format_number` 改用 `Int64` 定点缩放，修复金额类 KPI 超过约 2147 万被 `Int32` 截断为 `21474836.47`、定时异常基线（6 位小数）超过约 2147 被持久化为错误值、同环比百分比被截断的问题，负数与大额非货币指标同步保持完整；`backend/report_dataset.mbt` 新增 `report_aggregate_sort_compare` 并让聚合行按第一维度 `defaultSort` 使用码点字典序而非 shortlex；`backend/report_schedule.mbt` 的 `report_schedule_save_template_meta` 识别保存报表引用变化，重绑到新保存报表时即使冻结 `spec` 与旧任务相同也采用新保存报表冻结的模板版本/名称，仅引用与 `spec` 均未变化时保留任务自身快照。回归 3 项位于 `backend/report_wbtest.mbt`（大数格式化、聚合排序、重绑快照），MoonBit 自动化回归更新为 native 435 项（backend 346）。
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

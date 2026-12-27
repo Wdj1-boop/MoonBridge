@@ -4163,3 +4163,82 @@ test "report schedule triggered runs carry saved report linkage" {
   assert_eq(s(links, "scheduleId"), scheduleId)
   assert_eq(s(links, "reportId"), savedId)
 }
+///|
+test "report format number preserves large magnitudes beyond int32 scaling" {
+  // Currency KPIs use 2 decimals; values above 21,474,836.47 previously clamped.
+  assert_eq(report_format_number(30000000.0, 2), "30000000.00")
+  assert_eq(report_format_number(25000000.5, 2), "25000000.50")
+  assert_eq(report_format_number(-30000000.0, 2), "-30000000.00")
+  // Anomaly baselines are persisted with 6 decimals; values above ~2147 clamped.
+  assert_eq(report_format_number(5000.0, 6), "5000.000000")
+  assert_eq(report_format_number(2147.483648, 6), "2147.483648")
+  // Non-currency KPIs use 0 decimals.
+  assert_eq(report_format_number(3000000000.0, 0), "3000000000")
+}
+
+///|
+test "report aggregate sorting uses code-point order instead of shortlex" {
+  assert_eq(report_compare_text("b", "aa"), 1)
+  assert_eq(report_aggregate_sort_compare("b", "aa", false), 1)
+  assert_eq(report_aggregate_sort_compare("b", "aa", true), -1)
+  assert_eq(report_aggregate_sort_compare("同一", "同一", false), 0)
+  let groups = ["b", "aa", "10", "9"]
+  groups.sort_by((left, right) => report_aggregate_sort_compare(left, right, false))
+  assert_eq(groups, ["10", "9", "aa", "b"])
+}
+
+///|
+test "report schedule relink refreshes snapshot when saved spec matches existing" {
+  let template : Json = {
+    "id": "tpl-a",
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v2",
+    "version": 2,
+    "spec": { "name": "v2-spec" },
+  }
+  let sharedSpec : Json = { "name": "shared-spec" }
+  let existing : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+    "report_id": "rep-old",
+    "spec": sharedSpec,
+  }
+  let saved : Json = {
+    "id": "rep-new",
+    "template_id": "tpl-a",
+    "template_version": 2,
+    "template_name": "monthly-analysis-v2",
+    "spec": sharedSpec,
+  }
+  // Relinking to a new saved report with the same spec must adopt the new
+  // report's frozen snapshot rather than keeping the old binding's snapshot.
+  let (relinkVersion, relinkName) = report_schedule_save_template_meta(
+    true,
+    existing,
+    "tpl-a",
+    sharedSpec,
+    saved,
+    template,
+  )
+  assert_eq(relinkVersion, 2)
+  assert_eq(relinkName, "monthly-analysis-v2")
+  // Keeping the same saved report and spec keeps the schedule's own snapshot.
+  let sameReport : Json = {
+    "id": "rep-old",
+    "template_id": "tpl-a",
+    "template_version": 2,
+    "template_name": "monthly-analysis-v2",
+    "spec": sharedSpec,
+  }
+  let (keepVersion, keepName) = report_schedule_save_template_meta(
+    true,
+    existing,
+    "tpl-a",
+    sharedSpec,
+    sameReport,
+    template,
+  )
+  assert_eq(keepVersion, 1)
+  assert_eq(keepName, "monthly-analysis-v1")
+}
