@@ -2823,3 +2823,124 @@ test "report multi-source detail projection stays scoped to primary metric sourc
   assert_false(keys.contains("internalCost"))
   assert_false(keys.contains("cost_total"))
 }
+
+///|
+test "report same-agent sibling entity fields stay out of primary detail projection" {
+  let capability : Json = {
+    "enabled": true,
+    "fields": ["orderId"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId", "amount", "ownerId", "department"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+      {
+        "code": "customer",
+        "interfaceId": "demo.customers",
+        "fields": ["customerSecret", "customerName"],
+        "ownerField": "customerOwner",
+        "departmentField": "customerDepartment",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [
+      { "field": "orderedAt", "sourceFields": { "customer": "customerSecret" } },
+      { "field": "orderStatus", "sourceFields": { "order": "state" } },
+    ],
+  }
+  let metric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": metric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": capability,
+  }
+  let context : Json = {
+    "dimensions": [
+      {
+        "code": "order_month",
+        "dimension": {
+          "code": "order_month",
+          "label": "月份",
+          "sourceField": "placedAt",
+          "transform": "MONTH",
+          "agentId": "agent-orders",
+          "entityCode": "order",
+        },
+      },
+      {
+        "code": "customer_segment",
+        "dimension": {
+          "code": "customer_segment",
+          "label": "客户分层",
+          "sourceField": "customerSecret",
+          "agentId": "agent-orders",
+          "entityCode": "customer",
+        },
+      },
+    ],
+    "metrics": [primary],
+    "allowedFields": [
+      "orderId", "amount", "state", "customerSecret", "customerName",
+      "customerOwner", "customerDepartment",
+    ],
+  }
+  let spec : Json = {
+    "dimensions": ["order_month", "customer_segment"],
+    "visualizations": [
+      {
+        "type": "TABLE",
+        "columns": [
+          "orderId", "amount", "state", "placedAt", "customerSecret",
+          "customerName", "customerOwner", "customerDepartment",
+          "order_count",
+        ],
+      },
+    ],
+  }
+  let rows : Array[Json] = [
+    {
+      "orderId": "O1",
+      "amount": 120,
+      "state": "CONFIRMED",
+      "placedAt": "2026-11-03T10:00:00+08:00",
+      "ownerId": "sales",
+      "department": "sales-east",
+      "customerSecret": "confidential",
+      "customerName": "ACME",
+      "customerOwner": "other-owner",
+      "customerDepartment": "other-dept",
+    },
+  ]
+  let projected = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    primary,
+    strings(get(context, "allowedFields")),
+  )
+  assert_eq(projected.length(), 1)
+  assert_eq(s(projected[0], "orderId"), "O1")
+  assert_eq(n(projected[0], "amount"), 120)
+  assert_eq(s(projected[0], "state"), "CONFIRMED")
+  assert_eq(s(projected[0], "placedAt"), "2026-11-03T10:00:00+08:00")
+  assert_eq(s(projected[0], "order_month"), "2026-11")
+  assert_eq(report_json_double(get(projected[0], "order_count")), 1.0)
+  assert_true(get(projected[0], "customerSecret") == @json.null)
+  assert_true(get(projected[0], "customerName") == @json.null)
+  assert_true(get(projected[0], "customerOwner") == @json.null)
+  assert_true(get(projected[0], "customerDepartment") == @json.null)
+  assert_true(get(projected[0], "customer_segment") == @json.null)
+}

@@ -654,10 +654,75 @@ fn report_metric_source_key(metricCtx : Json) -> String {
 }
 
 ///|
+/// True when a capability entity is the primary metric's own entity source.
+/// Field/owner/department whitelists must not widen to sibling entities of the
+/// same Agent that use a different entity code or interface.
+fn report_detail_entity_matches(
+  item : Json,
+  entity : Json,
+  interfaceId : String,
+) -> Bool {
+  let code = s(entity, "code")
+  if !code.is_empty() && s(item, "code") == code {
+    return true
+  }
+  !interfaceId.is_empty() && code == interfaceId &&
+  s(item, "interfaceId") == interfaceId
+}
+
+///|
+/// True when a dimension descriptor belongs to the primary metric's own
+/// Agent/entity source. A foreign-source dimension must not read or project a
+/// same-named field from the primary source's detail rows.
+fn report_detail_dimension_matches(
+  descriptor : Json,
+  primaryMetric : Json,
+) -> Bool {
+  let descriptorAgent = s(descriptor, "agentId")
+  if !descriptorAgent.is_empty() &&
+    descriptorAgent != s(primaryMetric, "agentId") {
+    return false
+  }
+  let descriptorEntity = s(descriptor, "entityCode")
+  descriptorEntity.is_empty() ||
+  descriptorEntity == s(get(primaryMetric, "entity"), "code")
+}
+
+///|
+/// Resolves a descriptor's source field only when its `sourceFields` mapping
+/// applies to the primary metric's entity/interface. A descriptor that maps
+/// only other entities/interfaces returns empty instead of falling back to an
+/// unscoped field name that could unlock another entity's row field.
+fn report_primary_desc_source_field(
+  descriptor : Json,
+  entity : Json,
+  interfaceId : String,
+) -> String {
+  match get(descriptor, "sourceFields") {
+    Object(sourceFields) =>
+      if sourceFields.length() > 0 {
+        let byEntity = s(get(descriptor, "sourceFields"), s(entity, "code"))
+        if !byEntity.is_empty() {
+          return byEntity
+        }
+        let byInterface = s(get(descriptor, "sourceFields"), interfaceId)
+        if !byInterface.is_empty() {
+          return byInterface
+        }
+        return ""
+      }
+    _ => ()
+  }
+  report_desc_source_field(descriptor, entity, interfaceId)
+}
+
+///|
 /// Field whitelist for detail rows of the primary metric's source. The
 /// resolved context unions fields across every bound Agent; reusing that union
 /// for detail projection would let another Agent's field declaration expose an
-/// undeclared field from the primary source's rows.
+/// undeclared field from the primary source's rows. The same rule applies to
+/// sibling entities/interfaces of the primary Agent: only the primary entity's
+/// fields and descriptors mapped to that entity/interface stay allowed.
 fn report_detail_source_fields(
   primaryMetric : Json,
   context : Json,
@@ -675,6 +740,9 @@ fn report_detail_source_fields(
     report_add_allowed_field(fields, field)
   }
   for item in arr(get(capability, "entities")) {
+    if !report_detail_entity_matches(item, entity, interfaceId) {
+      continue
+    }
     for field in strings(get(item, "fields")) {
       report_add_allowed_field(fields, field)
     }
@@ -719,27 +787,19 @@ fn report_detail_source_fields(
   }
   for item in arr(get(context, "dimensions")) {
     let descriptor = get(item, "dimension")
+    if !report_detail_dimension_matches(descriptor, primaryMetric) {
+      continue
+    }
     report_add_allowed_field(
       fields,
-      report_desc_source_field(descriptor, entity, interfaceId),
+      report_primary_desc_source_field(descriptor, entity, interfaceId),
     )
   }
   for filter in arr(get(capability, "filters")) {
     report_add_allowed_field(
       fields,
-      report_desc_source_field(filter, entity, interfaceId),
+      report_primary_desc_source_field(filter, entity, interfaceId),
     )
-    for key in ["sourceField", "field"] {
-      report_add_allowed_field(fields, s(filter, key))
-    }
-    match get(filter, "sourceFields") {
-      Object(sourceFields) => {
-        for _, value in sourceFields {
-          report_add_allowed_field(fields, str(value))
-        }
-      }
-      _ => ()
-    }
   }
   fields
 }
@@ -823,7 +883,10 @@ fn report_project_detail_rows(
   }
   let dimensionMap : Map[String, Json] = Map([])
   for item in arr(get(context, "dimensions")) {
-    dimensionMap[s(item, "code")] = get(item, "dimension")
+    let descriptor = get(item, "dimension")
+    if report_detail_dimension_matches(descriptor, primaryMetric) {
+      dimensionMap[s(item, "code")] = descriptor
+    }
   }
   let output : Array[Json] = []
   for row in rows {
