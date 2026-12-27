@@ -290,18 +290,103 @@ fn dynamic_tool_mcp_tool_id(name : String) -> String raise {
 /// current scopes and the live interface contracts, so a revoked grant or a
 /// drifted contract removes the tool from the list instead of exposing a stale
 /// definition.
+fn dynamic_tool_interface_ids(rows : Array[Json]) -> Array[String] {
+  let ids : Array[String] = []
+  for tool in rows {
+    for step in arr(get(get(tool, "code"), "steps")) {
+      let id = s(step, "interfaceId")
+      if s(step, "op") == "interface" && !id.is_empty() && !ids.contains(id) {
+        ids.push(id)
+      }
+    }
+  }
+  ids
+}
+
+///|
+fn dynamic_tool_interface_map_sql() -> String {
+  "select coalesce(jsonb_object_agg(i.id,to_jsonb(i)||jsonb_build_object('definition_version',(select d.version from bridge.definitions d where d.code=i.id and d.status='PUBLISHED' limit 1))),'{}') from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id in (select jsonb_array_elements_text($1::jsonb->'interfaceIds')) and i.status='active' and s.status='active' and i.action='read'"
+}
+
+///|
+fn dynamic_tool_interface_map(
+  rows : Array[Json],
+) -> Map[String, Json] raise {
+  let output : Map[String, Json] = Map([])
+  let ids = dynamic_tool_interface_ids(rows)
+  if ids.is_empty() {
+    return output
+  }
+  let result = db(
+    dynamic_tool_interface_map_sql(),
+    args={ "interfaceIds": Json::array(ids.map(Json::string)) },
+  )
+  for id, row_ in obj(result) {
+    output[id] = row_
+  }
+  output
+}
+
+///|
+fn need_dynamic_tool_scopes_with_map(
+  a : Json,
+  code : Json,
+  interfaces : Map[String, Json],
+) -> Unit raise {
+  for step in arr(get(code, "steps")) {
+    if s(step, "op") == "interface" {
+      match interfaces.get(s(step, "interfaceId")) {
+        Some(row_) => need(a, s(row_, "scope"))
+        None => raise Reject(403, "TOOL_INTERFACE_NOT_READABLE")
+      }
+    }
+  }
+}
+
+///|
+fn dynamic_tool_contracts_with_map(
+  code : Json,
+  interfaces : Map[String, Json],
+) -> Array[Json] raise {
+  let contracts : Array[Json] = []
+  for step in arr(get(code, "steps")) {
+    if s(step, "op") == "interface" {
+      let id = s(step, "interfaceId")
+      match interfaces.get(id) {
+        Some(row_) =>
+          contracts.push({
+            "interfaceId": id,
+            "version": n(row_, "definition_version"),
+          })
+        None => raise Reject(403, "TOOL_INTERFACE_NOT_READABLE")
+      }
+    }
+  }
+  contracts
+}
+
+///|
+fn tool_contract_hash_with_map(
+  code : Json,
+  interfaces : Map[String, Json],
+) -> String raise {
+  hash(Json::array(dynamic_tool_contracts_with_map(code, interfaces)))
+}
+
+///|
 fn dynamic_tool_mcp_catalog(a : Json) -> Array[Json] raise {
   if !store_ready_flag() { return [] }
   let rows = arr(db(
     "select coalesce(jsonb_agg(to_jsonb(t) order by updated desc),'[]') from (select * from bridge.dynamic_tools where department=$1::jsonb->>'department' and status='PROJECT_ACTIVE' order by updated desc limit 50)t",
     args={ "department": s(a, "department") },
   ))
+  let interfaces = dynamic_tool_interface_map(rows)
   let list : Array[Json] = []
   for row in rows {
     let code = get(row, "code")
     let usable = try {
-      check(tool_contract_hash(code) == s(row, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
-      need_dynamic_tool_scopes(a, code)
+      check(tool_contract_hash_with_map(code, interfaces) == s(row, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
+      need_dynamic_tool_scopes_with_map(a, code, interfaces)
       ignore(dynamic_tool_mcp_input_schema(code))
       ignore(dynamic_tool_mcp_name(row))
       true

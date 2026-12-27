@@ -606,6 +606,40 @@ test "runtime mcp dynamic tool schemas close nested objects and reject impossibl
 }
 
 ///|
+test "runtime mcp interface snapshots deduplicate dependencies and preserve contracts" {
+  let code : Json = {
+    "steps": [
+      { "op": "interface", "interfaceId": "demo.sales.orders" },
+      { "op": "limit", "count": 2 },
+      { "op": "interface", "interfaceId": "demo.sales.orders" },
+    ],
+  }
+  let tools : Array[Json] = [
+    { "code": code },
+    { "code": code },
+  ]
+  assert_eq(dynamic_tool_interface_ids(tools), ["demo.sales.orders"])
+  let interfaces : Map[String, Json] = Map([])
+  interfaces["demo.sales.orders"] = {
+    "scope": "sales.customer_month",
+    "definition_version": 3,
+  }
+  let actor : Json = {
+    "person_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "denied": [],
+  }
+  need_dynamic_tool_scopes_with_map(actor, code, interfaces)
+  let expected : Array[Json] = [
+    { "interfaceId": "demo.sales.orders", "version": 3 },
+    { "interfaceId": "demo.sales.orders", "version": 3 },
+  ]
+  assert_eq(dynamic_tool_contracts_with_map(code, interfaces), expected)
+  assert_true(dynamic_tool_interface_map_sql().contains("d.status='PUBLISHED'"))
+}
+
+///|
 test "mcp built-in tool arguments require every declared field" {
   let builtIn : Json = {
     "name": "sales_customer_month",
