@@ -270,7 +270,7 @@ fn report_schedule_list(a : Json, query : String) -> Json raise {
   let manager = report_schedule_can_manage(a)
   let args : Json = {
     "department": s(a, "department"), "subject": s(a, "subject"),
-    "manager": manager, "pageSize": pageSize, "offset": (page - 1) * pageSize,
+    "manager": manager, "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
   let predicate = "department=$1::jsonb->>'department' and (owner=$1::jsonb->>'subject' or ($1::jsonb->>'manager')::boolean)"
   let rows = arr(db(

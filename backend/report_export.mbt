@@ -304,7 +304,7 @@ fn report_export_list(a : Json, query : String) -> Json raise {
   let args : Json = {
     "department": s(a, "department"), "subject": s(a, "subject"),
     "auditor": report_auditor(a), "status": stateFilter,
-    "pageSize": pageSize, "offset": (page - 1) * pageSize,
+    "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
   let predicate = report_export_list_status_predicate()
   let rows = arr(db(
