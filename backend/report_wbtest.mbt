@@ -5391,3 +5391,214 @@ test "report run detail spec hides historical field keys when owner access is re
   assert_false(obj(auditorView).contains("metrics"))
   assert_false(obj(auditorView).contains("visualizations"))
 }
+
+///|
+fn report_spec_rejects_with(spec : Json, code : String) -> Bool {
+  try {
+    report_validate_spec_shape(spec)
+    false
+  } catch {
+    Reject(_, actual) => actual == code
+    _ => false
+  }
+}
+
+///|
+fn report_capability_rejects_with(capability : Json, code : String) -> Bool {
+  try {
+    ignore(report_validate_agent_capability(capability))
+    false
+  } catch {
+    Reject(_, actual) => actual == code
+    _ => false
+  }
+}
+
+///|
+/// ReportSpec nested fields must reject wrong JSON types instead of collapsing
+/// through `s()`/`n_from_json()` into silent defaults. Optional fields remain
+/// nullable, while a malformed required field now keeps the spec error code.
+test "report spec rejects wrong nested JSON types" {
+  let base = report_test_valid_spec()
+  let invalid : Array[Json] = [
+    join(base, { "name": 123 }),
+    join(base, { "description": ["text"] }),
+    join(base, { "schemaVersion": 1 }),
+    join(base, {
+      "agentBindings": [
+        { "agentId": 7, "capability": "agent.report", "version": 1 },
+      ],
+    }),
+    join(base, {
+      "agentBindings": [
+        { "agentId": "agent-executor", "capability": 7, "version": 1 },
+      ],
+    }),
+    join(base, {
+      "agentBindings": [
+        { "agentId": "agent-executor", "capability": "agent.report", "version": 1.5 },
+      ],
+    }),
+    join(base, {
+      "agentBindings": [
+        { "agentId": "agent-executor", "capability": "agent.report", "version": "1" },
+      ],
+    }),
+    join(base, { "dataScope": { "type": 1 } }),
+    join(base, {
+      "filters": [{ "field": 7, "operator": "EQ", "value": "C-102" }],
+    }),
+    join(base, {
+      "filters": [{ "field": "customerId", "operator": 7, "value": "C-102" }],
+    }),
+    join(base, { "metrics": [{ "code": 7, "aggregation": "COUNT" }] }),
+    join(base, { "metrics": [{ "code": "order_count", "aggregation": 7 }] }),
+    join(base, {
+      "visualizations": [
+        { "type": "KPI", "metrics": ["order_count"], "title": 7 },
+      ],
+    }),
+    join(base, {
+      "visualizations": [
+        { "type": "LINE", "x": "order_month", "y": ["order_count"], "limit": 2.5 },
+      ],
+    }),
+    join(base, {
+      "visualizations": [
+        { "type": "BAR", "x": "customer", "y": ["order_count"], "title": {} },
+      ],
+    }),
+    join(base, {
+      "visualizations": [
+        { "type": "TABLE", "columns": ["customer"], "pageSize": 10.5 },
+      ],
+    }),
+    join(base, {
+      "visualizations": [
+        { "type": "TABLE", "columns": [7] },
+      ],
+    }),
+    join(base, {
+      "comparisons": [{ "metric": 7, "type": "YOY" }],
+    }),
+    join(base, {
+      "comparisons": [{ "metric": "order_count", "type": 7 }],
+    }),
+  ]
+  for spec in invalid {
+    assert_true(report_spec_rejects_with(spec, "REPORT_SPEC_INVALID"))
+  }
+  // Optional nested text and integers still accept null/missing values.
+  let nullable = join(base, {
+    "description": @json.null,
+    "visualizations": [
+      { "type": "KPI", "metrics": ["order_count"], "title": @json.null },
+      {
+        "type": "LINE",
+        "x": "order_month",
+        "y": ["order_count"],
+        "limit": @json.null,
+        "title": @json.null,
+      },
+      {
+        "type": "TABLE",
+        "columns": ["customer"],
+        "pageSize": @json.null,
+        "title": @json.null,
+      },
+    ],
+  })
+  report_validate_spec_shape(nullable)
+}
+
+///|
+/// Agent report capability nested fields must fail closed on wrong JSON types.
+/// In particular a non-string dimension/filter `permissionScope` must not
+/// collapse to an empty scope that `report_field_scope_allowed` treats as
+/// ungated; malformed metric fields must not silently compute as zero.
+test "report capability rejects wrong nested JSON types" {
+  let base = report_test_capability()
+  let entity : Json = {
+    "code": "order",
+    "label": "订单",
+    "interfaceId": "demo.sales.orders",
+    "ownerField": "ownerId",
+    "departmentField": "department",
+    "fields": ["orderId", "customerId", "ownerId", "placedAt", "state", "amount"],
+  }
+  let metric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "description": "有效订单数量",
+    "unit": "笔",
+    "timeField": "placedAt",
+    "formulaVersion": "v1",
+    "aggregation": "COUNT",
+    "sourceAgentCapability": "order",
+    "entityCode": "order",
+    "permissionScope": "sales.customer_month",
+    "exportable": true,
+    "field": "orderId",
+    "rowFilter": { "field": "state", "operator": "IN", "value": ["CONFIRMED"] },
+  }
+  let dimension : Json = {
+    "code": "order_month",
+    "label": "月份",
+    "dataType": "string",
+    "sourceField": "placedAt",
+    "transform": "MONTH",
+    "permissionScope": "sales.customer_month",
+    "defaultSort": "asc",
+  }
+  let filter : Json = {
+    "field": "orderedAt",
+    "label": "业务时间",
+    "dataType": "date",
+    "operators": ["BETWEEN"],
+    "permissionScope": "sales.customer_month",
+    "sourceFields": { "order": "placedAt" },
+  }
+  let invalid : Array[Json] = [
+    join(base, { "defaultDataScope": 7 }),
+    join(base, { "ownerField": 7 }),
+    join(base, { "departmentField": 7 }),
+    join(base, { "sourceExecution": { "kind": 7 } }),
+    join(base, { "sourceExecution": { "interfaceId": 7 } }),
+    join(base, { "entities": [join(entity, { "code": 7 })] }),
+    join(base, { "metrics": [join(metric, { "field": 7 })] }),
+    join(base, { "metrics": [join(metric, { "label": 7 })] }),
+    join(base, {
+      "metrics": [
+        join(metric, {
+          "expression": { "op": "SUBTRACT", "left": 7, "right": "rightField" },
+        }),
+      ],
+    }),
+    join(base, {
+      "metrics": [
+        join(metric, {
+          "rowFilter": { "field": "state", "operator": 7, "value": "CONFIRMED" },
+        }),
+      ],
+    }),
+    join(base, { "dimensions": [join(dimension, { "permissionScope": 7 })] }),
+    join(base, { "dimensions": [join(dimension, { "sourceField": 7 })] }),
+    join(base, { "dimensions": [join(dimension, { "transform": 7 })] }),
+    join(base, { "filters": [join(filter, { "permissionScope": 7 })] }),
+    join(base, { "filters": [join(filter, { "operators": 7 })] }),
+    join(base, { "filters": [join(filter, { "operator": {} })] }),
+    join(base, { "filters": [join(filter, { "operation": 7 })] }),
+    join(base, { "filters": [join(filter, { "sourceField": 7 })] }),
+  ]
+  for capability in invalid {
+    assert_true(
+      report_capability_rejects_with(
+        capability,
+        "REPORT_AGENT_CAPABILITY_INVALID",
+      ),
+    )
+  }
+  // The unchanged capability still validates and non-string optional values
+  // such as null description/title were never part of the accepted schema.
+  ignore(report_validate_agent_capability(base))
+}

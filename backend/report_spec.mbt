@@ -5,6 +5,71 @@
 const REPORT_SCHEMA_VERSION : String = "moonbridge.report/v1"
 
 ///|
+/// Strict text field inside ReportSpec / report capability JSON: absent or
+/// `null` means empty, while a wrong JSON type fails closed with the caller's
+/// error code instead of collapsing to an empty string via `s()`.
+fn report_spec_text(j : Json, key : String, code : String) -> String raise {
+  match get(j, key) {
+    Json::Null => ""
+    String(text) => text
+    _ => {
+      check(false, 422, code)
+      ""
+    }
+  }
+}
+
+///|
+/// Required text nested inside a ReportSpec or capability description: wrong
+/// JSON types and blank/overlong/NUL values fail with the owning endpoint code.
+fn report_spec_required_text(
+  j : Json,
+  key : String,
+  limit : Int32,
+  code : String,
+) -> String raise {
+  let value = report_spec_text(j, key, code)
+  check(
+    !value.trim().is_empty() &&
+    value.length() <= limit &&
+    !value.contains("\u0000"),
+    422,
+    code,
+  )
+  value
+}
+
+///|
+/// Strict optional integer: absent or `null` returns `None`; fractional
+/// numbers, wrong JSON types and out-of-range values fail closed with the
+/// caller's error code instead of being truncated by `n_from_json`.
+fn report_spec_optional_int(
+  j : Json,
+  key : String,
+  min : Int32,
+  max : Int32,
+  code : String,
+) -> Int32? raise {
+  match get(j, key) {
+    Json::Null => None
+    Number(value, ..) => {
+      check(
+        value >= min.to_double() && value <= max.to_double(),
+        422,
+        code,
+      )
+      let converted = value.to_int()
+      check(converted.to_double() == value, 422, code)
+      Some(converted)
+    }
+    _ => {
+      check(false, 422, code)
+      None
+    }
+  }
+}
+
+///|
 let report_chart_types : ReadOnlyArray[String] = [
   "KPI", "LINE", "BAR", "TABLE", "AREA", "PIE",
 ]
@@ -438,10 +503,15 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
     422,
     "REPORT_AGENT_CAPABILITY_INVALID",
   )
-  let defaultScope = if s(input, "defaultDataScope").is_empty() {
+  let requestedScope = report_spec_text(
+    input,
+    "defaultDataScope",
+    "REPORT_AGENT_CAPABILITY_INVALID",
+  )
+  let defaultScope = if requestedScope.is_empty() {
     "CURRENT_USER"
   } else {
-    s(input, "defaultDataScope")
+    requestedScope
   }
   check(report_data_scopes.contains(defaultScope), 422, "REPORT_AGENT_CAPABILITY_INVALID")
   let allowedScopes = if get(input, "allowedDataScopes") == @json.null {
@@ -465,7 +535,7 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
     )
   }
   for key in ["ownerField", "departmentField"] {
-    let value = s(input, key)
+    let value = report_spec_text(input, key, "REPORT_AGENT_CAPABILITY_INVALID")
     if !value.is_empty() {
       check(report_safe_id(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     }
@@ -484,8 +554,15 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
         "type", "kind", "interfaceId", "capabilities", "defaultInput",
         "ownerField", "departmentField",
       ])
+      for key in ["type", "kind"] {
+        ignore(report_spec_text(source, key, "REPORT_AGENT_CAPABILITY_INVALID"))
+      }
       for key in ["interfaceId", "ownerField", "departmentField"] {
-        let value = s(source, key)
+        let value = report_spec_text(
+          source,
+          key,
+          "REPORT_AGENT_CAPABILITY_INVALID",
+        )
         if !value.is_empty() {
           check(report_safe_id(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
         }
@@ -518,16 +595,32 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       "code", "label", "interfaceId", "defaultInput", "ownerField",
       "departmentField", "fields",
     ])
-    let code = required(item, "code", limit=80)
+    let code = report_spec_required_text(
+      item,
+      "code",
+      80,
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     check(report_safe_id(code) && !entityCodes.contains(code), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     entityCodes.push(code)
-    report_validate_text(s(item, "label"), 100)
-    let interfaceId = s(item, "interfaceId")
+    report_validate_text(
+      report_spec_text(item, "label", "REPORT_AGENT_CAPABILITY_INVALID"),
+      100,
+    )
+    let interfaceId = report_spec_text(
+      item,
+      "interfaceId",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     if !interfaceId.is_empty() {
       check(report_safe_id(interfaceId), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     }
     for key in ["ownerField", "departmentField"] {
-      let value = s(item, key)
+      let value = report_spec_text(
+        item,
+        key,
+        "REPORT_AGENT_CAPABILITY_INVALID",
+      )
       if !value.is_empty() {
         check(report_safe_id(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
       }
@@ -555,21 +648,54 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       "permissionScope", "exportable", "entityCode", "field", "expression",
       "rowFilter",
     ])
-    let code = required(item, "code", limit=80)
+    let code = report_spec_required_text(
+      item,
+      "code",
+      80,
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     check(report_safe_id(code) && !metricCodes.contains(code), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     metricCodes.push(code)
-    report_validate_text(s(item, "label"), 120)
-    report_validate_text(s(item, "description"), 500)
-    report_validate_text(s(item, "unit"), 30)
-    report_validate_text(s(item, "currency"), 12)
-    let aggregation = s(item, "aggregation")
+    report_validate_text(
+      report_spec_text(item, "label", "REPORT_AGENT_CAPABILITY_INVALID"),
+      120,
+    )
+    report_validate_text(
+      report_spec_text(item, "description", "REPORT_AGENT_CAPABILITY_INVALID"),
+      500,
+    )
+    report_validate_text(
+      report_spec_text(item, "unit", "REPORT_AGENT_CAPABILITY_INVALID"),
+      30,
+    )
+    report_validate_text(
+      report_spec_text(item, "currency", "REPORT_AGENT_CAPABILITY_INVALID"),
+      12,
+    )
+    let aggregation = report_spec_text(
+      item,
+      "aggregation",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     check(report_aggregations.contains(aggregation), 422, "REPORT_AGENT_CAPABILITY_INVALID")
-    let source = s(item, "sourceAgentCapability")
+    let source = report_spec_text(
+      item,
+      "sourceAgentCapability",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     check(!source.is_empty() && report_safe_id(source), 422, "REPORT_AGENT_CAPABILITY_INVALID")
-    let scope = s(item, "permissionScope")
+    let scope = report_spec_text(
+      item,
+      "permissionScope",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     report_validate_scope(scope, required=true)
     for key in ["timeField", "entityCode", "field", "formulaVersion"] {
-      let value = s(item, key)
+      let value = report_spec_text(
+        item,
+        key,
+        "REPORT_AGENT_CAPABILITY_INVALID",
+      )
       if !value.is_empty() {
         if key == "timeField" || key == "field" {
           report_validate_capability_source_field(value)
@@ -590,9 +716,18 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       Object(_) => {
         let expression = get(item, "expression")
         report_capability_exact(expression, ["op", "left", "right"])
-        check(["ADD", "SUBTRACT"].contains(s(expression, "op")), 422, "REPORT_AGENT_CAPABILITY_INVALID")
-        report_validate_capability_source_field(s(expression, "left"))
-        report_validate_capability_source_field(s(expression, "right"))
+        let op = report_spec_text(
+          expression,
+          "op",
+          "REPORT_AGENT_CAPABILITY_INVALID",
+        )
+        check(["ADD", "SUBTRACT"].contains(op), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        report_validate_capability_source_field(
+          report_spec_text(expression, "left", "REPORT_AGENT_CAPABILITY_INVALID"),
+        )
+        report_validate_capability_source_field(
+          report_spec_text(expression, "right", "REPORT_AGENT_CAPABILITY_INVALID"),
+        )
       }
       _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
     }
@@ -601,8 +736,19 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       Object(_) => {
         let rowFilter = get(item, "rowFilter")
         report_capability_exact(rowFilter, ["field", "operator", "value"])
-        report_validate_capability_source_field(s(rowFilter, "field"))
-        check(report_filter_operators_list.contains(s(rowFilter, "operator")), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        report_validate_capability_source_field(
+          report_spec_text(
+            rowFilter,
+            "field",
+            "REPORT_AGENT_CAPABILITY_INVALID",
+          ),
+        )
+        let operator_ = report_spec_text(
+          rowFilter,
+          "operator",
+          "REPORT_AGENT_CAPABILITY_INVALID",
+        )
+        check(report_filter_operators_list.contains(operator_), 422, "REPORT_AGENT_CAPABILITY_INVALID")
         validate_report_value_literal(get(rowFilter, "value")) catch {
           _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
         }
@@ -625,15 +771,34 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       "defaultSort", "groupable", "drilldownAllowed", "sourceField",
       "sourceFields", "transform", "entityCode",
     ])
-    let code = required(item, "code", limit=80)
+    let code = report_spec_required_text(
+      item,
+      "code",
+      80,
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     check(report_safe_id(code) && !dimensionCodes.contains(code), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     dimensionCodes.push(code)
-    report_validate_text(s(item, "label"), 120)
-    report_validate_text(s(item, "dataType"), 40)
-    let scope = s(item, "permissionScope")
+    report_validate_text(
+      report_spec_text(item, "label", "REPORT_AGENT_CAPABILITY_INVALID"),
+      120,
+    )
+    report_validate_text(
+      report_spec_text(item, "dataType", "REPORT_AGENT_CAPABILITY_INVALID"),
+      40,
+    )
+    let scope = report_spec_text(
+      item,
+      "permissionScope",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     report_validate_scope(scope)
     for key in ["sourceField", "entityCode"] {
-      let value = s(item, key)
+      let value = report_spec_text(
+        item,
+        key,
+        "REPORT_AGENT_CAPABILITY_INVALID",
+      )
       if !value.is_empty() {
         if key == "sourceField" {
           report_validate_capability_source_field(value)
@@ -644,10 +809,18 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
     }
     report_validate_source_fields(item)
     for key in ["defaultSort"] {
-      let value = s(item, key)
+      let value = report_spec_text(
+        item,
+        key,
+        "REPORT_AGENT_CAPABILITY_INVALID",
+      )
       check(["", "asc", "desc"].contains(value), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     }
-    let transform = s(item, "transform")
+    let transform = report_spec_text(
+      item,
+      "transform",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     check(["", "NONE", "MONTH", "DAY", "YEAR", "QUARTER"].contains(transform), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     for key in ["groupable", "drilldownAllowed"] {
       let value = get(item, key)
@@ -680,35 +853,66 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       "permissionScope", "required", "defaultValue", "sourceField",
       "sourceFields",
     ])
-    let field = required(item, "field", limit=80)
+    let field = report_spec_required_text(
+      item,
+      "field",
+      80,
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     check(report_safe_id(field) && !filterFields.contains(field), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     filterFields.push(field)
-    report_validate_text(s(item, "label"), 120)
-    let scope = s(item, "permissionScope")
+    report_validate_text(
+      report_spec_text(item, "label", "REPORT_AGENT_CAPABILITY_INVALID"),
+      120,
+    )
+    report_validate_text(
+      report_spec_text(item, "dataType", "REPORT_AGENT_CAPABILITY_INVALID"),
+      40,
+    )
+    let scope = report_spec_text(
+      item,
+      "permissionScope",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     report_validate_scope(scope)
-    let sourceField = s(item, "sourceField")
+    let sourceField = report_spec_text(
+      item,
+      "sourceField",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
     if !sourceField.is_empty() {
       report_validate_capability_source_field(sourceField)
     }
     report_validate_source_fields(item)
+    match get(item, "operator") {
+      Json::Null => ()
+      String(text) =>
+        check(report_filter_operators_list.contains(text), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+      _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
+    }
     let operatorsJson = match get(item, "operators") {
       Json::Null => get(item, "operator")
       _ => get(item, "operators")
     }
-    if operatorsJson != @json.null && operatorsJson != get(item, "operation") {
-      match operatorsJson {
-        String(text) =>
-          check(report_filter_operators_list.contains(text), 422, "REPORT_AGENT_CAPABILITY_INVALID")
-        Array(items) => {
-          check(!items.is_empty() && items.length() <= 12, 422, "REPORT_AGENT_CAPABILITY_INVALID")
-          for op in items {
-            check(op is String(_) && report_filter_operators_list.contains(str(op)), 422, "REPORT_AGENT_CAPABILITY_INVALID")
-          }
+    match operatorsJson {
+      Json::Null => ()
+      String(text) =>
+        check(report_filter_operators_list.contains(text), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+      Array(items) => {
+        check(!items.is_empty() && items.length() <= 12, 422, "REPORT_AGENT_CAPABILITY_INVALID")
+        for op in items {
+          check(op is String(_) && report_filter_operators_list.contains(str(op)), 422, "REPORT_AGENT_CAPABILITY_INVALID")
         }
-        _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
       }
-    } else if !s(item, "operation").is_empty() {
-      check(report_filter_operators_list.contains(s(item, "operation")), 422, "REPORT_AGENT_CAPABILITY_INVALID")
+      _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
+    }
+    let operation = report_spec_text(
+      item,
+      "operation",
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    )
+    if !operation.is_empty() {
+      check(report_filter_operators_list.contains(operation), 422, "REPORT_AGENT_CAPABILITY_INVALID")
     }
     let requiredFlag = get(item, "required")
     check(
@@ -760,10 +964,23 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
     "schemaVersion", "name", "description", "agentBindings", "dataScope",
     "filters", "metrics", "dimensions", "visualizations", "comparisons",
   ])
-  check(s(spec, "schemaVersion") == REPORT_SCHEMA_VERSION, 422, "REPORT_SPEC_INVALID")
-  let name = required(spec, "name", limit=120)
+  let schemaVersion = report_spec_text(
+    spec,
+    "schemaVersion",
+    "REPORT_SPEC_INVALID",
+  )
+  check(schemaVersion == REPORT_SCHEMA_VERSION, 422, "REPORT_SPEC_INVALID")
+  let name = report_spec_required_text(
+    spec,
+    "name",
+    120,
+    "REPORT_SPEC_INVALID",
+  )
   report_validate_text(name, 120)
-  report_validate_text(s(spec, "description"), 1000)
+  report_validate_text(
+    report_spec_text(spec, "description", "REPORT_SPEC_INVALID"),
+    1000,
+  )
   let bindings = match get(spec, "agentBindings") {
     Array(items) => items
     _ => raise Reject(422, "REPORT_SPEC_INVALID")
@@ -772,21 +989,41 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
   for binding in bindings {
     check(binding is Object(_), 422, "REPORT_SPEC_INVALID")
     report_spec_exact(binding, ["agentId", "capability", "version"])
-    let agentId = required(binding, "agentId", limit=120)
+    let agentId = report_spec_required_text(
+      binding,
+      "agentId",
+      120,
+      "REPORT_SPEC_INVALID",
+    )
     check(report_safe_id(agentId), 422, "REPORT_SPEC_INVALID")
-    let capability = s(binding, "capability")
+    let capability = report_spec_text(
+      binding,
+      "capability",
+      "REPORT_SPEC_INVALID",
+    )
     if !capability.is_empty() {
       check(report_safe_id(capability), 422, "REPORT_SPEC_INVALID")
     }
-    if get(binding, "version") != @json.null {
-      check(get(binding, "version") is Number(_), 422, "REPORT_SPEC_INVALID")
-      check(report_json_double(get(binding, "version")) >= 0.0, 422, "REPORT_SPEC_INVALID")
-    }
+    ignore(
+      report_spec_optional_int(
+        binding,
+        "version",
+        0,
+        2147483647,
+        "REPORT_SPEC_INVALID",
+      ),
+    )
   }
   let scope = get(spec, "dataScope")
   check(scope is Object(_), 422, "REPORT_SPEC_INVALID")
   report_spec_exact(scope, ["type"])
-  check(report_data_scopes.contains(s(scope, "type")), 422, "REPORT_SPEC_INVALID")
+  check(
+    report_data_scopes.contains(
+      report_spec_text(scope, "type", "REPORT_SPEC_INVALID"),
+    ),
+    422,
+    "REPORT_SPEC_INVALID",
+  )
   // Filters
   let filters = match get(spec, "filters") {
     Json::Null => []
@@ -797,21 +1034,32 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
   for filter in filters {
     check(filter is Object(_), 422, "REPORT_SPEC_INVALID")
     report_spec_exact(filter, ["field", "operator", "value"])
-    check(report_safe_id(required(filter, "field", limit=80)), 422, "REPORT_SPEC_INVALID")
-    check(report_filter_operators_list.contains(s(filter, "operator")), 422, "REPORT_SPEC_INVALID")
+    let field = report_spec_required_text(
+      filter,
+      "field",
+      80,
+      "REPORT_SPEC_INVALID",
+    )
+    check(report_safe_id(field), 422, "REPORT_SPEC_INVALID")
+    let operator_ = report_spec_text(
+      filter,
+      "operator",
+      "REPORT_SPEC_INVALID",
+    )
+    check(report_filter_operators_list.contains(operator_), 422, "REPORT_SPEC_INVALID")
     let value = get(filter, "value")
     if value == @json.null {
       raise Reject(422, "REPORT_SPEC_INVALID")
     }
     validate_report_value_literal(value)
-    if s(filter, "operator") == "BETWEEN" {
+    if operator_ == "BETWEEN" {
       let items = match value {
         Array(items) => items
         _ => raise Reject(422, "REPORT_SPEC_INVALID")
       }
       check(items.length() == 2, 422, "REPORT_SPEC_INVALID")
     }
-    if s(filter, "operator") == "IN" {
+    if operator_ == "IN" {
       check(value is Array(_), 422, "REPORT_SPEC_INVALID")
     }
   }
@@ -824,10 +1072,20 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
   for metric in metrics {
     check(metric is Object(_), 422, "REPORT_SPEC_INVALID")
     report_spec_exact(metric, ["code", "aggregation"])
-    let code = required(metric, "code", limit=80)
+    let code = report_spec_required_text(
+      metric,
+      "code",
+      80,
+      "REPORT_SPEC_INVALID",
+    )
     check(report_safe_id(code) && !metricCodes.contains(code), 422, "REPORT_SPEC_INVALID")
     metricCodes.push(code)
-    check(report_aggregations.contains(s(metric, "aggregation")), 422, "REPORT_SPEC_INVALID")
+    let aggregation = report_spec_text(
+      metric,
+      "aggregation",
+      "REPORT_SPEC_INVALID",
+    )
+    check(report_aggregations.contains(aggregation), 422, "REPORT_SPEC_INVALID")
   }
   let dimensions = match get(spec, "dimensions") {
     Json::Null => []
@@ -852,7 +1110,7 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
   check(!visualizations.is_empty() && visualizations.length() <= 10, 422, "REPORT_SPEC_INVALID")
   for visualization in visualizations {
     check(visualization is Object(_), 422, "REPORT_SPEC_INVALID")
-    let kind = s(visualization, "type")
+    let kind = report_spec_text(visualization, "type", "REPORT_SPEC_INVALID")
     check(report_chart_types.contains(kind), 422, "REPORT_SPEC_INVALID")
     match kind {
       "KPI" => {
@@ -865,10 +1123,19 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
         for item in items {
           check(item is String(_) && report_safe_id(str(item)), 422, "REPORT_SPEC_INVALID")
         }
+        let title = report_spec_text(
+          visualization,
+          "title",
+          "REPORT_SPEC_INVALID",
+        )
+        if !title.is_empty() {
+          report_validate_text(title, 120)
+        }
       }
       "LINE" | "BAR" | "AREA" | "PIE" => {
         report_spec_exact(visualization, ["type", "x", "y", "limit", "title"])
-        check(report_safe_id(s(visualization, "x")) && dimensionCodes.contains(s(visualization, "x")), 422, "REPORT_SPEC_INVALID")
+        let x = report_spec_text(visualization, "x", "REPORT_SPEC_INVALID")
+        check(report_safe_id(x) && dimensionCodes.contains(x), 422, "REPORT_SPEC_INVALID")
         let y = match get(visualization, "y") {
           Array(items) => items
           _ => raise Reject(422, "REPORT_SPEC_INVALID")
@@ -877,12 +1144,22 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
         for item in y {
           check(item is String(_) && report_safe_id(str(item)) && metricCodes.contains(str(item)), 422, "REPORT_SPEC_INVALID")
         }
-        if get(visualization, "limit") != @json.null {
-          let limit = n_from_json(get(visualization, "limit"))
-          check(limit >= 1 && limit <= 100, 422, "REPORT_SPEC_INVALID")
-        }
-        if !s(visualization, "title").is_empty() {
-          report_validate_text(s(visualization, "title"), 120)
+        ignore(
+          report_spec_optional_int(
+            visualization,
+            "limit",
+            1,
+            100,
+            "REPORT_SPEC_INVALID",
+          ),
+        )
+        let title = report_spec_text(
+          visualization,
+          "title",
+          "REPORT_SPEC_INVALID",
+        )
+        if !title.is_empty() {
+          report_validate_text(title, 120)
         }
       }
       "TABLE" => {
@@ -895,12 +1172,22 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
         for item in columns {
           check(item is String(_) && report_safe_id(str(item)), 422, "REPORT_SPEC_INVALID")
         }
-        if get(visualization, "pageSize") != @json.null {
-          let size = n_from_json(get(visualization, "pageSize"))
-          check(size >= 1 && size <= 100, 422, "REPORT_SPEC_INVALID")
-        }
-        if !s(visualization, "title").is_empty() {
-          report_validate_text(s(visualization, "title"), 120)
+        ignore(
+          report_spec_optional_int(
+            visualization,
+            "pageSize",
+            1,
+            100,
+            "REPORT_SPEC_INVALID",
+          ),
+        )
+        let title = report_spec_text(
+          visualization,
+          "title",
+          "REPORT_SPEC_INVALID",
+        )
+        if !title.is_empty() {
+          report_validate_text(title, 120)
         }
       }
       _ => raise Reject(422, "REPORT_SPEC_INVALID")
@@ -915,8 +1202,10 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
   for item in comparisons {
     check(item is Object(_), 422, "REPORT_SPEC_INVALID")
     report_spec_exact(item, ["metric", "type"])
-    check(report_safe_id(s(item, "metric")) && metricCodes.contains(s(item, "metric")), 422, "REPORT_SPEC_INVALID")
-    check(["YOY", "MOM"].contains(s(item, "type")), 422, "REPORT_SPEC_INVALID")
+    let metric = report_spec_text(item, "metric", "REPORT_SPEC_INVALID")
+    check(report_safe_id(metric) && metricCodes.contains(metric), 422, "REPORT_SPEC_INVALID")
+    let comparisonType = report_spec_text(item, "type", "REPORT_SPEC_INVALID")
+    check(["YOY", "MOM"].contains(comparisonType), 422, "REPORT_SPEC_INVALID")
   }
 }
 
