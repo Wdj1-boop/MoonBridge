@@ -322,6 +322,8 @@ AI 生成报表定义，Agent 返回权限内数据
 - `groupable`
 - `drilldownAllowed`
 
+`groupable: false` 的维度不能作为分组轴：ReportSpec 解析会以 `422 REPORT_DIMENSION_NOT_GROUPABLE` 拒绝，规则与模型规划器也不会把它选入 `dimensions` 或趋势、排行图轴；它仍可作为明细表字段使用。能力筛选声明的 `operators` 同时约束规则规划器生成的时间范围（`BETWEEN`）、客户/供应商（`EQ`）与状态（`IN`）筛选，未声明对应运算符时规划器不生成该筛选。
+
 ---
 
 ## 7. 自然语言生成报表流程

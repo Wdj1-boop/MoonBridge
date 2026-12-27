@@ -2567,3 +2567,119 @@ test "report previous month variable validates and resolves with every whitelist
     assert_true(hint.contains("{{" + name + "}}"))
   }
 }
+
+///|
+test "report planner never selects non-groupable dimensions" {
+  let nonGroupable : Json = {
+    "code": "customer_note",
+    "label": "客户",
+    "transform": "",
+    "permissionScope": "sales.customer_month",
+    "groupable": false,
+  }
+  let groupable : Json = {
+    "code": "customer",
+    "label": "客户",
+    "transform": "",
+    "permissionScope": "sales.customer_month",
+  }
+  assert_false(report_dimension_groupable(nonGroupable))
+  assert_true(report_dimension_groupable(groupable))
+  // Absent `groupable` keeps the historical default (groupable).
+  assert_true(report_dimension_groupable({ "code": "month", "transform": "MONTH" }))
+  // A non-groupable dimension never matches a question, even by exact label,
+  // so it cannot score an Agent or enter `ReportSpec.dimensions`.
+  assert_false(report_dimension_matches_question(nonGroupable, "按客户查看"))
+  assert_true(report_dimension_matches_question(groupable, "按客户查看"))
+  // Trend and ranking helpers skip them and fall back to a groupable one.
+  let month : Json = { "code": "order_month", "transform": "MONTH" }
+  let nonGroupableMonth : Json = {
+    "code": "placed_month",
+    "transform": "MONTH",
+    "groupable": false,
+  }
+  assert_eq(report_dimension_code_by([nonGroupable, groupable], "customer"), "customer")
+  assert_eq(report_dimension_code_by([nonGroupable], "customer"), "")
+  assert_eq(
+    report_dimension_code_by([nonGroupableMonth, month], "month"),
+    "order_month",
+  )
+  assert_eq(report_dimension_code_by([nonGroupableMonth], "month"), "")
+  let usable = report_planner_groupable_dimensions([nonGroupable, groupable])
+  assert_eq(usable.length(), 1)
+  assert_eq(s(usable[0], "code"), "customer")
+  // The model hint lists only dimensions the resolver can accept.
+  let agent : Json = {
+    "agentId": "sales-agent",
+    "name": "销售分析",
+    "entities": [],
+    "metrics": [
+      { "code": "order_count", "label": "订单量", "aggregation": "COUNT" },
+    ],
+    "dimensions": [nonGroupable, groupable],
+    "filters": [],
+    "defaultDataScope": "CURRENT_USER",
+    "allowedDataScopes": ["CURRENT_USER"],
+  }
+  let hinted = arr(get(report_model_agent_hint(agent), "dimensions"))
+  assert_eq(hinted.length(), 1)
+  assert_eq(s(hinted[0], "code"), "customer")
+  assert_true(get(hinted[0], "groupable") == @json.null)
+}
+
+///|
+test "report planner only emits filters within declared operator whitelists" {
+  let anyOperator : Json = { "field": "orderedAt", "dataType": "date" }
+  let betweenAndGte : Json = {
+    "field": "orderedAt",
+    "dataType": "date",
+    "operators": ["BETWEEN", "GTE"],
+  }
+  let equalityOnly : Json = {
+    "field": "orderedAt",
+    "dataType": "date",
+    "operators": ["EQ"],
+  }
+  let singleOperator : Json = {
+    "field": "placedAt",
+    "dataType": "date",
+    "operator": "BETWEEN",
+  }
+  assert_true(report_filter_allows_operator(anyOperator, "BETWEEN"))
+  assert_true(report_filter_allows_operator(betweenAndGte, "BETWEEN"))
+  assert_false(report_filter_allows_operator(betweenAndGte, "IN"))
+  assert_true(report_filter_allows_operator(equalityOnly, "EQ"))
+  assert_false(report_filter_allows_operator(equalityOnly, "BETWEEN"))
+  assert_true(report_filter_allows_operator(singleOperator, "BETWEEN"))
+  assert_false(report_filter_allows_operator(singleOperator, "IN"))
+  let metric : Json = { "code": "order_count", "timeField": "placedAt" }
+  // A time filter that cannot express BETWEEN is never picked for the
+  // planner's range filter; the next compatible time filter is used and no
+  // filter is emitted when none supports BETWEEN.
+  let picked = report_pick_time_filter([equalityOnly, betweenAndGte], metric)
+  assert_eq(s(picked, "field"), "orderedAt")
+  assert_eq(report_filter_operators(picked), ["BETWEEN", "GTE"])
+  assert_eq(report_pick_time_filter([equalityOnly], metric), @json.null)
+  // Source-field preference still applies among BETWEEN-capable filters.
+  let preferred : Json = {
+    "field": "placedAt",
+    "dataType": "date",
+    "operators": ["BETWEEN"],
+    "sourceFields": { "order": "placedAt" },
+  }
+  assert_eq(
+    s(report_pick_time_filter([betweenAndGte, preferred], metric), "field"),
+    "placedAt",
+  )
+  // EQ/IN clauses only attach a capability filter that declares the operator.
+  let capabilityFilters : Array[Json] = [
+    { "field": "state", "operators": ["EQ"] },
+    { "field": "customerId", "operators": ["EQ", "IN"] },
+  ]
+  assert_eq(report_planner_filter_for(capabilityFilters, "state", "IN"), @json.null)
+  assert_eq(
+    s(report_planner_filter_for(capabilityFilters, "customerId", "EQ"), "field"),
+    "customerId",
+  )
+  assert_eq(report_planner_filter_for(capabilityFilters, "supplierId", "EQ"), @json.null)
+}
