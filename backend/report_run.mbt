@@ -974,7 +974,25 @@ fn report_assistant_generate(a : Json, b : Json) -> Json raise {
       }
     }
   }
-  report_assistant_generate_plan(a, b, report_plan_from_question(a, question))
+  report_assistant_generate_plan(
+    a,
+    b,
+    join(report_plan_from_question(a, question), { "plannerMode": "rules" }),
+  )
+}
+
+///|
+/// Keep dual-mode provenance consistent for queued, clarification, denied and
+/// failed outcomes. Clients must be able to tell a model plan from a degraded
+/// rules fallback even when no dataset is produced.
+fn report_assistant_plan_metadata(plan : Json) -> Json {
+  {
+    "plannerMessage": s(plan, "message"),
+    "plannerMode": s(plan, "plannerMode"),
+    "matchedAgents": get(plan, "matchedAgents"),
+    "degraded": flag(plan, "degraded"),
+    "degradationReason": s(plan, "degradationReason"),
+  }
 }
 
 ///|
@@ -986,46 +1004,52 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
     ignore(conversation_row(a, s(b, "conversationId")))
   }
   let planState = s(plan, "state")
+  let metadata = report_assistant_plan_metadata(plan)
   if planState != "READY" {
-    return report_terminal_run(
-      a,
-      planState,
-      s(plan, "errorCode"),
-      s(plan, "message"),
-      question~,
-      trigger="ASSISTANT",
+    return join(
+      report_terminal_run(
+        a,
+        planState,
+        s(plan, "errorCode"),
+        s(plan, "message"),
+        question~,
+        trigger="ASSISTANT",
+      ),
+      metadata,
     )
   }
   let spec = get(plan, "spec")
   try {
     let result = report_queue_run(a, spec, question~, trigger="ASSISTANT")
-    join(result, {
-      "plannerMessage": s(plan, "message"),
-      "plannerMode": s(plan, "plannerMode"),
-      "matchedAgents": get(plan, "matchedAgents"),
-    })
+    join(result, metadata)
   } catch {
     Reject(status, code) => {
       let errorState = report_safe_error_state(status, code)
-      report_terminal_run(
-        a,
-        errorState,
-        code,
-        report_error_message_for(code),
-        question~,
-        spec~,
-        trigger="ASSISTANT",
+      join(
+        report_terminal_run(
+          a,
+          errorState,
+          code,
+          report_error_message_for(code),
+          question~,
+          spec~,
+          trigger="ASSISTANT",
+        ),
+        metadata,
       )
     }
     _ => {
-      report_terminal_run(
-        a,
-        "FAILED",
-        "REPORT_EXECUTION_FAILED",
-        report_error_message_for("REPORT_EXECUTION_FAILED"),
-        question~,
-        spec~,
-        trigger="ASSISTANT",
+      join(
+        report_terminal_run(
+          a,
+          "FAILED",
+          "REPORT_EXECUTION_FAILED",
+          report_error_message_for("REPORT_EXECUTION_FAILED"),
+          question~,
+          spec~,
+          trigger="ASSISTANT",
+        ),
+        metadata,
       )
     }
   }

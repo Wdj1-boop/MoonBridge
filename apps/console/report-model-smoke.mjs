@@ -26,6 +26,7 @@ const reportSpec = {
   ],
 };
 let modelCalls = 0;
+let modelBehavior = "ready";
 const mock = createServer(async (req, res) => {
   if (req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -41,8 +42,16 @@ const mock = createServer(async (req, res) => {
   assert.ok(input.currentTime?.currentMonthEnd, "report planner time context must expose current month end");
   modelCalls += 1;
   await new Promise(resolve => setTimeout(resolve, 250));
+  if (modelBehavior === "failure") {
+    res.writeHead(503, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "model unavailable" }));
+    return;
+  }
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify({ state: "READY", spec: reportSpec }) } }] }));
+  const content = modelBehavior === "needs-input"
+    ? { state: "NEEDS_INPUT", errorCode: "REPORT_INPUT_MISSING", message: "请补充统计时间范围" }
+    : { state: "READY", spec: reportSpec };
+  res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(content) } }] }));
 });
 await new Promise(resolve => mock.listen(0, "127.0.0.1", resolve));
 const baseUrl = `http://127.0.0.1:${mock.address().port}/v1`;
@@ -98,7 +107,20 @@ try {
   assert.equal(replayed.status, 202);
   assert.equal(replayed.data.runId, queued.data.runId);
   assert.equal(modelCalls, 1, "completed replay must not call the model again");
-  console.log(JSON.stringify({ ok: true, plannerMode: queued.data.plannerMode, runId: queued.data.runId }, null, 2));
+  modelBehavior = "failure";
+  const degraded = await request(sales.token, sales.department, "POST", "reports/assistant:generate", generationBody);
+  assert.equal(degraded.data.plannerMode, "rules");
+  assert.equal(degraded.data.degraded, true);
+  assert.equal(degraded.data.degradationReason, "REPORT_MODEL_UNAVAILABLE");
+  assert.ok(degraded.data.runId);
+  modelBehavior = "needs-input";
+  const clarification = await request(sales.token, sales.department, "POST", "reports/assistant:generate", generationBody);
+  assert.equal(clarification.data.state, "NEEDS_INPUT");
+  assert.equal(clarification.data.plannerMode, "model");
+  assert.equal(clarification.data.degraded, false);
+  assert.equal(clarification.data.degradationReason, "");
+  assert.equal(clarification.data.plannerMessage, "请补充统计时间范围");
+  console.log(JSON.stringify({ ok: true, plannerMode: queued.data.plannerMode, degradedMode: degraded.data.plannerMode, clarificationMode: clarification.data.plannerMode, runId: queued.data.runId }, null, 2));
 } finally {
   mock.close();
   const dbpass = path.join(localRoot, "dbpass");

@@ -2117,6 +2117,33 @@ test "report assistant rechecks identity and authorization epoch after model pla
     ),
   )
 }
+
+///|
+test "report assistant metadata preserves dual mode and degradation outcomes" {
+  let degraded = report_assistant_plan_metadata({
+    "state": "NEEDS_INPUT",
+    "message": "请补充时间范围",
+    "plannerMode": "rules",
+    "matchedAgents": [],
+    "degraded": true,
+    "degradationReason": "REPORT_MODEL_UNAVAILABLE",
+  })
+  assert_eq(s(degraded, "plannerMessage"), "请补充时间范围")
+  assert_eq(s(degraded, "plannerMode"), "rules")
+  assert_true(flag(degraded, "degraded"))
+  assert_eq(s(degraded, "degradationReason"), "REPORT_MODEL_UNAVAILABLE")
+  let model = report_assistant_plan_metadata({
+    "state": "READY",
+    "message": "模型已生成",
+    "plannerMode": "model",
+    "matchedAgents": [{ "agentId": "agent-executor" }],
+  })
+  assert_eq(s(model, "plannerMode"), "model")
+  assert_false(flag(model, "degraded"))
+  assert_eq(s(model, "degradationReason"), "")
+  assert_eq(arr(get(model, "matchedAgents")).length(), 1)
+}
+
 ///|
 fn report_test_compare_metric(items : Array[Json], code : String) -> Json {
   for item in items {
