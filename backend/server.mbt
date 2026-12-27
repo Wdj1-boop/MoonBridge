@@ -150,20 +150,23 @@ async fn dispatch(
   }
   let key = header(req, "Idempotency-Key")
   let etag = header(req, "If-Match")
-  // A report run read that discovers a terminal job state persists it in its own
-  // committed transaction: those read paths reject with 409 right after syncing,
-  // and the request transaction would roll that durable write back. Resolve the
-  // caller read-only first so only an authenticated owner can persist the sync;
-  // auth failures and the rate limit still surface from the request transaction
-  // with the standard error contract.
+  // A report run read that discovers a terminal job state or an expired
+  // dataset persists it in its own committed transaction: those read paths
+  // reject with 409 right after syncing, and the request transaction would
+  // roll that durable write back. The same applies to an expired report export
+  // download that rejects with 410. Resolve the caller read-only first so only
+  // an authenticated owner can persist the transition; auth failures and the
+  // rate limit still surface from the request transaction with the standard
+  // error contract.
   let syncId = report_run_path_sync_id(path)
+  let exportId = report_export_download_path_id(path)
   let queryText = api_query(req)
   let compareBaseId = if syncId.is_empty() {
     ""
   } else {
     report_run_compare_base_id(path, queryText)
   }
-  if !syncId.is_empty() {
+  if !syncId.is_empty() || !exportId.is_empty() {
     let pre = try {
       Some(resolve_identity(req, delegation=external))
     } catch {
@@ -171,9 +174,14 @@ async fn dispatch(
     }
     match pre {
       Some(a) => {
-        report_run_sync_before_request(a, syncId)
-        if !compareBaseId.is_empty() && compareBaseId != syncId {
-          report_run_expire_before_request(a, compareBaseId)
+        if !syncId.is_empty() {
+          report_run_sync_before_request(a, syncId)
+          if !compareBaseId.is_empty() && compareBaseId != syncId {
+            report_run_expire_before_request(a, compareBaseId)
+          }
+        }
+        if !exportId.is_empty() {
+          report_export_expire_before_request(a, exportId)
         }
       }
       None => ()

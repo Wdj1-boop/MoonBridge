@@ -283,6 +283,77 @@ fn report_export_owner_matches(a : Json, row_ : Json) -> Bool {
 }
 
 ///|
+/// Whether an expired export should persist the EXPIRED state transition.
+/// Only the owner's READY export past its expiry is rewritten; non-owner reads
+/// and non-READY or unexpired exports are never mutated.
+fn report_export_should_persist_expired(
+  owner : Bool,
+  storedStatus : String,
+  expired : Bool,
+) -> Bool {
+  owner && storedStatus == "READY" && expired
+}
+
+///|
+/// Conditional expiry transition for a report export. Owner, status and expiry
+/// guards are inside the UPDATE so it is safe both inside the request
+/// transaction (GET view) and from the pre-request committed transaction used
+/// before a 410 download rejection rolls the request transaction back.
+fn report_export_expire_sql() -> String {
+  "update bridge.report_exports set file_status='EXPIRED' where id=($1::jsonb->>'id')::uuid and requested_by=$1::jsonb->>'subject' and department=$1::jsonb->>'department' and file_status='READY' and (expires_at is null or expires_at<=now())"
+}
+
+///|
+/// Persists the expired transition for one caller-owned export in its own
+/// committed transaction. Called before the request transaction opens so the
+/// download path's 410 rejection cannot roll the status update back. Missing,
+/// malformed, non-owner, non-READY and unexpired rows are a no-op.
+fn report_export_expire_state_committed(a : Json, id : String) -> Unit raise {
+  if a == @json.null || !valid_uuid(id) || s(a, "subject").is_empty() ||
+    s(a, "department").is_empty() {
+    return
+  }
+  ignore(transaction(() => {
+    ignore(db(report_export_expire_sql(), args={
+      "id": id,
+      "subject": s(a, "subject"),
+      "department": s(a, "department"),
+    }))
+    @json.null
+  }))
+}
+
+///|
+fn report_export_expire_before_request(a : Json, id : String) -> Unit {
+  if a == @json.null || !valid_uuid(id) || s(a, "subject").is_empty() ||
+    s(a, "department").is_empty() {
+    return
+  }
+  try {
+    report_export_expire_state_committed(a, id)
+  } catch {
+    _ => ()
+  }
+}
+
+///|
+/// Extracts the export id from `/api/v1/report-exports/{id}/download` so the
+/// expiry transition can be committed before the download request transaction
+/// opens.
+fn report_export_download_path_id(path : String) -> String {
+  let prefix = "/api/v1/report-exports/"
+  let suffix = "/download"
+  if !path.has_prefix(prefix) || !path.has_suffix(suffix) {
+    return ""
+  }
+  let middle = path[prefix.length():path.length() - suffix.length()].to_owned()
+  if middle.contains("/") || !valid_uuid(middle) {
+    return ""
+  }
+  middle
+}
+
+///|
 fn report_export_view(a : Json, id : String) -> Json raise {
   console_only(a)
   let row_ = report_export_row(id)
@@ -293,12 +364,16 @@ fn report_export_view(a : Json, id : String) -> Json raise {
     "REPORT_EXPORT_FORBIDDEN",
   )
   let view = report_export_public(row_)
-  if flag(view, "expired") && s(row_, "file_status") == "READY" &&
-    report_export_owner_matches(a, row_) {
-    ignore(db(
-      "update bridge.report_exports set file_status='EXPIRED' where id=($1::jsonb->>'id')::uuid",
-      args={ "id": id },
-    ))
+  if report_export_should_persist_expired(
+    report_export_owner_matches(a, row_),
+    s(row_, "file_status"),
+    flag(view, "expired"),
+  ) {
+    ignore(db(report_export_expire_sql(), args={
+      "id": id,
+      "subject": s(a, "subject"),
+      "department": s(a, "department"),
+    }))
   }
   view
 }
@@ -372,10 +447,9 @@ fn report_export_download(a : Json, id : String) -> Json raise {
     args={ "expires": s(row_, "expires_at") },
   ) == Json::boolean(true)
   if expired {
-    ignore(db(
-      "update bridge.report_exports set file_status='EXPIRED' where id=($1::jsonb->>'id')::uuid",
-      args={ "id": id },
-    ))
+    // The owner-only expiry transition is committed before this request
+    // transaction by report_export_expire_before_request; raising here rolls
+    // the request transaction back, so no UPDATE belongs in this branch.
     raise Reject(410, "REPORT_EXPORT_EXPIRED")
   }
   check(s(row_, "file_status") == "READY", 410, "REPORT_EXPORT_EXPIRED")

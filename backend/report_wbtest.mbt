@@ -3443,3 +3443,48 @@ test "report run expiry state persists owner-only before rejecting reads" {
     "",
   )
 }
+///|
+test "report export expiry persists owner-only before rejecting download" {
+  assert_true(report_export_should_persist_expired(true, "READY", true))
+  assert_false(report_export_should_persist_expired(false, "READY", true))
+  assert_false(report_export_should_persist_expired(true, "READY", false))
+  assert_false(report_export_should_persist_expired(true, "EXPIRED", true))
+  assert_false(report_export_should_persist_expired(true, "FAILED", true))
+  let sql = report_export_expire_sql()
+  assert_true(sql.contains("set file_status='EXPIRED'"))
+  assert_true(sql.contains("requested_by=$1::jsonb->>'subject'"))
+  assert_true(sql.contains("department=$1::jsonb->>'department'"))
+  assert_true(sql.contains("file_status='READY'"))
+  assert_true(sql.contains("expires_at is null or expires_at<=now()"))
+  // Null identities and malformed ids never touch the database.
+  let id = "11111111-1111-1111-1111-111111111111"
+  report_export_expire_before_request(@json.null, "not-a-uuid")
+  report_export_expire_before_request(@json.null, id)
+  assert_eq(
+    report_test_error_code(() => {
+      report_export_expire_state_committed(@json.null, id)
+    }),
+    "OK",
+  )
+  assert_eq(
+    report_export_download_path_id("/api/v1/report-exports/\{id}/download"),
+    id,
+  )
+  assert_eq(report_export_download_path_id("/api/v1/report-exports/\{id}"), "")
+  assert_eq(
+    report_export_download_path_id("/api/v1/report-exports/not-a-uuid/download"),
+    "",
+  )
+  assert_eq(
+    report_export_download_path_id("/api/v1/report-exports/\{id}/other"),
+    "",
+  )
+  assert_eq(
+    report_export_download_path_id("/api/v1/report-exports/\{id}/download/extra"),
+    "",
+  )
+  assert_eq(
+    report_export_download_path_id("/api/v1/report-exports/\{id}/x/download"),
+    "",
+  )
+}
