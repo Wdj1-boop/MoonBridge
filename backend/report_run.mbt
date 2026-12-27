@@ -352,6 +352,30 @@ fn report_dataset_row(runId : String) -> Json raise {
 }
 
 ///|
+/// Return only the requested page to the API process. Visibility projection
+/// preserves row order and cardinality, so it is still applied in MoonBit after
+/// this bounded SQL page instead of shipping every dataset row on each request.
+fn report_dataset_page_sql() -> String {
+  "select (to_jsonb(d)-'rows')||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false),'rows',coalesce((select jsonb_agg(page.item order by page.ord) from (select item,ord from jsonb_array_elements(d.rows) with ordinality as entries(item,ord) order by ord limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int) page),'[]'::jsonb),'totalRows',jsonb_array_length(d.rows)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1"
+}
+
+///|
+fn report_dataset_page_row(
+  runId : String,
+  page : Int32,
+  pageSize : Int32,
+) -> Json raise {
+  db(
+    report_dataset_page_sql(),
+    args={
+      "id": runId,
+      "pageSize": pageSize,
+      "offset": report_page_offset(page, pageSize),
+    },
+  )
+}
+
+///|
 /// Default retention window for generated report datasets (one hour).
 const REPORT_DATASET_TTL_DEFAULT_SECONDS : Int32 = 3600
 
@@ -1426,7 +1450,7 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
     409,
     report_run_not_ready_code(state),
   )
-  let dataset = report_dataset_row(id)
+  let dataset = report_dataset_page_row(id, page, pageSize)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
     // The owner-only expiry transition is committed before this request
@@ -1435,10 +1459,10 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
     raise Reject(409, "REPORT_EXPIRED")
   }
   let context = report_check_run_access(a, run_)
-  let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
-  let total = rows.length()
-  let pageRows = report_page_items(rows, page, pageSize)
+  let total = n(dataset, "totalRows")
+  let pageRows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
   let pageCount = report_page_count(total, pageSize)
+  let visibleSchema = report_dataset_schema_visible(get(dataset, "schema"), context)
   {
     "runId": id,
     "datasetId": s(dataset, "id"),
@@ -1448,8 +1472,8 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
     "totalPages": pageCount,
     "pageCount": pageCount,
     "rows": Json::array(pageRows),
-    "schema": report_dataset_schema_visible(get(dataset, "schema"), context),
-    "columns": report_dataset_schema_visible(get(dataset, "schema"), context),
+    "schema": visibleSchema,
+    "columns": visibleSchema,
     "unitMetadata": report_dataset_visible_unit_metadata(get(dataset, "unit_metadata"), context),
     "sourceExecutions": get(dataset, "source_executions"),
     "dataAsOf": s(dataset, "data_as_of"),

@@ -176,6 +176,11 @@ await expectError(sales.token, sales.department, "POST", "reports/preview", {
 const page = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${novRun.runId}/dataset?page=1&pageSize=1`)).data;
 assert.equal(page.rows.length, 1);
 assert.ok(page.totalRows >= 1);
+const secondDatasetPage = (await expectOk(sales.token, sales.department, "GET", `reports/runs/${novRun.runId}/dataset?page=2&pageSize=1`)).data;
+assert.equal(secondDatasetPage.rows.length, 1);
+assert.equal(secondDatasetPage.page, 2);
+assert.equal(secondDatasetPage.totalRows, page.totalRows);
+assert.notDeepEqual(secondDatasetPage.rows, page.rows, "SQL dataset pagination must advance to the next row");
 await expectError(sales.token, sales.department, "POST", `reports/runs/${novRun.runId}/drilldown`, {
   dimension: "", value: "", metric: "", page: 1, pageSize: 100, filters: {},
 }, 422, "REPORT_FIELD_DENIED");

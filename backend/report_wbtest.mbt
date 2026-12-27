@@ -3063,6 +3063,16 @@ test "report pagination offsets and page counts stay bounded for extreme values"
   assert_eq(n(envelope, "pageCount"), 1)
   assert_eq(arr(get(envelope, "items")).length(), 0)
 }
+
+///|
+test "report dataset SQL pages before returning rows without dropping total count" {
+  let sql = report_dataset_page_sql()
+  assert_true(sql.contains("to_jsonb(d)-'rows'"))
+  assert_true(sql.contains("jsonb_array_elements(d.rows) with ordinality"))
+  assert_true(sql.contains("limit ($1::jsonb->>'pageSize')::int"))
+  assert_true(sql.contains("offset ($1::jsonb->>'offset')::int"))
+  assert_true(sql.contains("'totalRows',jsonb_array_length(d.rows)"))
+}
 ///|
 test "report filters compare dates, decimal strings, numbers and text by value domain" {
   let descriptor : Json = { "field": "placedAt" }
