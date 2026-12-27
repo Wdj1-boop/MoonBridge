@@ -92,6 +92,23 @@ fn dynamic_tool_execution_guard(
 }
 
 ///|
+/// Conditional sandbox failure transition. A concurrent suspension, rejection
+/// or newer revalidation changes `status`/`version`, so a late job must not
+/// overwrite that governance decision with SANDBOX_FAILED.
+fn dynamic_tool_sandbox_failure_sql() -> String {
+  "update bridge.dynamic_tools set status='SANDBOX_FAILED',sandbox_report=$1::jsonb->'report',updated=now() where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and version=($1::jsonb->>'version')::int and status='SANDBOX_QUEUED'"
+}
+
+///|
+/// Conditional sandbox success transition. Only the queued generation that ran
+/// the sandbox may leave SANDBOX_QUEUED, and the stored contract hash is the
+/// one the execution actually verified rather than a definition read at
+/// completion time.
+fn dynamic_tool_sandbox_success_sql() -> String {
+  "update bridge.dynamic_tools set status=$1::jsonb->>'status',contract_hash=$1::jsonb->>'contract',sandbox_report=$1::jsonb->'report',updated=now() where id=($1::jsonb->>'id')::uuid and binding=($1::jsonb->>'binding')::uuid and department=$1::jsonb->>'department' and version=($1::jsonb->>'version')::int and status='SANDBOX_QUEUED' and contract_hash=$1::jsonb->>'expectedContract' returning to_jsonb(dynamic_tools)"
+}
+
+///|
 async fn execute_tool_code(
   a : Json,
   code : Json,
@@ -143,8 +160,9 @@ async fn execute_tool_code(
     }
     check(@utf8.encode(last.stringify()).length() <= 65536, 422, "TOOL_OUTPUT_LIMIT")
   }
+  dynamic_tool_execution_guard(toolId, toolDepartment, toolBinding, mode)
   check(tool_contract_hash(code) == contractBefore, 409, "TOOL_CONTRACT_CHANGED")
-  { "output": last, "results": Json::object(results), "trace": Json::array(trace) }
+  { "output": last, "results": Json::object(results), "trace": Json::array(trace), "contract": contractBefore }
 }
 
 ///|
@@ -507,7 +525,7 @@ async fn execute_dynamic_tool_job(r : Json) -> Json {
   } catch {
     Reject(_, reason) => {
       if mode == "sandbox" {
-        ignore(db("update bridge.dynamic_tools set status='SANDBOX_FAILED',sandbox_report=$1::jsonb->'report',updated=now() where id=($1::jsonb->>'id')::uuid", args={ "id": s(tool, "id"), "report": { "passed": false, "readOnly": true, "dependencies": [], "error": reason } }))
+        ignore(db(dynamic_tool_sandbox_failure_sql(), args={ "id": s(tool, "id"), "binding": s(r, "binding"), "department": s(tool, "department"), "version": n(tool, "version"), "report": { "passed": false, "readOnly": true, "dependencies": [], "error": reason } }))
       } else {
         ignore(record_dynamic_tool_usage(tool, a, s(input, "sessionId"), "failed", tool_elapsed_ms(started), reason))
       }
@@ -518,7 +536,22 @@ async fn execute_dynamic_tool_job(r : Json) -> Json {
   if mode == "sandbox" {
     let nextStatus = if ["PROJECT_ACTIVE", "PENDING_APPROVAL"].contains(s(tool, "previous_status")) { "PENDING_APPROVAL" } else { "TEMPORARY_ACTIVE" }
     let report : Json = { "passed": true, "readOnly": true, "dependencies": [], "limits": { "steps": 8, "interfaces": 3, "inputBytes": 16384, "outputBytes": 65536, "rows": 100 }, "trace": get(outcome, "trace"), "output": get(outcome, "output") }
-    ignore(db("update bridge.dynamic_tools set status=$1::jsonb->>'status',contract_hash=$1::jsonb->>'contract',sandbox_report=$1::jsonb->'report',updated=now() where id=($1::jsonb->>'id')::uuid and status='SANDBOX_QUEUED'", args={ "id": s(tool, "id"), "status": nextStatus, "contract": tool_contract_hash(get(tool, "code")), "report": report }))
+    let completed = db(
+      dynamic_tool_sandbox_success_sql(),
+      args={
+        "id": s(tool, "id"),
+        "binding": s(r, "binding"),
+        "department": s(tool, "department"),
+        "version": n(tool, "version"),
+        "status": nextStatus,
+        "contract": s(outcome, "contract"),
+        "expectedContract": s(tool, "contract_hash"),
+        "report": report,
+      },
+    )
+    if completed == @json.null {
+      return { "status": "FAILED", "error": "TOOL_SANDBOX_STATE", "toolId": s(tool, "id") }
+    }
     event(s(a, "subject"), s(tool, "id"), "tool.sandbox.passed")
     return { "status": "COMPLETED", "toolId": s(tool, "id"), "toolStatus": nextStatus, "sandbox": report }
   }
