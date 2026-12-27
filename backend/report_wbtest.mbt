@@ -2421,3 +2421,37 @@ test "report terminal failure runs keep trigger and schedule linkage" {
   )
   assert_eq(s(linked, "reportId"), "22222222-2222-2222-2222-222222222222")
 }
+///|
+test "report schedule failure notifications map task kind and reason" {
+  assert_eq(report_schedule_failure_kind("ANOMALY"), "ANOMALY")
+  assert_eq(report_schedule_failure_kind("SCHEDULE"), "SCHEDULE")
+  assert_eq(report_schedule_failure_kind(""), "SCHEDULE")
+  assert_eq(report_schedule_failure_code(""), "REPORT_EXECUTION_FAILED")
+  assert_eq(
+    report_schedule_failure_code("REPORT_TEMPLATE_FORBIDDEN"),
+    "REPORT_TEMPLATE_FORBIDDEN",
+  )
+  assert_eq(report_schedule_failure_title("ANOMALY"), "异常检查未完成")
+  assert_eq(report_schedule_failure_title("SCHEDULE"), "定时报表未完成")
+  let content = report_schedule_failure_content(
+    "销售月度异常检查",
+    "ANOMALY",
+    "REPORT_SCHEDULE_DENIED",
+  )
+  assert_true(content.contains("销售月度异常检查"))
+  assert_true(content.contains("异常检查"))
+  assert_true(
+    content.contains(report_error_message_for("REPORT_SCHEDULE_DENIED")),
+  )
+  let fallback = report_schedule_failure_content("销售定时月报", "SCHEDULE", "")
+  assert_true(fallback.contains("定时报表"))
+  assert_true(
+    fallback.contains(report_error_message_for("REPORT_EXECUTION_FAILED")),
+  )
+  let payload = report_schedule_failure_payload("sched-1", "run-1", "")
+  assert_eq(s(payload, "scheduleId"), "sched-1")
+  assert_eq(s(payload, "runId"), "run-1")
+  assert_eq(s(payload, "status"), "FAILED")
+  assert_eq(s(payload, "errorCode"), "REPORT_EXECUTION_FAILED")
+  assert_true(!s(payload, "errorMessage").is_empty())
+}

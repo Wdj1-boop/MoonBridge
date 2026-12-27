@@ -1752,15 +1752,20 @@ async fn execute_report_run_job(r : Json) -> Json {
       )
       if updated != @json.null {
         event("worker", runId, "report.run.permission_denied", details={ "error": code })
+        report_schedule_notify_failure(runId, s(run_, "schedule_id"), code)
       }
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
-      ignore(db(
+      let updated = db(
         "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-        report_run_active_sql_predicate(),
+        report_run_active_sql_predicate() + " returning to_jsonb(id)",
         args={ "id": runId, "message": report_error_message_for("REPORT_PERMISSION_DENIED") },
-      ))
+      )
+      if updated != @json.null {
+        event("worker", runId, "report.run.permission_denied", details={ "error": "REPORT_PERMISSION_DENIED" })
+        report_schedule_notify_failure(runId, s(run_, "schedule_id"), "REPORT_PERMISSION_DENIED")
+      }
       return { "status": "FAILED", "errorCode": "REPORT_PERMISSION_DENIED", "reportRunId": runId }
     }
   }
@@ -1782,6 +1787,7 @@ async fn execute_report_run_job(r : Json) -> Json {
         }
       }
       event("worker", runId, "report.run.failed", details={ "error": code })
+      report_schedule_notify_failure(runId, s(run_, "schedule_id"), code)
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
@@ -1798,6 +1804,7 @@ async fn execute_report_run_job(r : Json) -> Json {
         }
       }
       event("worker", runId, "report.run.failed", details={ "error": "REPORT_EXECUTION_FAILED" })
+      report_schedule_notify_failure(runId, s(run_, "schedule_id"), "REPORT_EXECUTION_FAILED")
       return { "status": "FAILED", "errorCode": "REPORT_EXECUTION_FAILED", "reportRunId": runId }
     }
   }
@@ -1824,6 +1831,7 @@ async fn execute_report_run_job(r : Json) -> Json {
       }
     }
     event("worker", runId, "report.run.failed", details={ "error": errorCode })
+    report_schedule_notify_failure(runId, s(run_, "schedule_id"), failedCode)
     return { "status": "FAILED", "errorCode": errorCode, "reportRunId": runId }
   }
   let dimensionsMeta : Array[Json] = []

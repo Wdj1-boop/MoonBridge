@@ -74,3 +74,98 @@ fn report_subscription_enabled(scheduleId : String, binding : String) -> Bool ra
     args={ "schedule": scheduleId, "binding": binding },
   ) == Json::boolean(true)
 }
+///|
+/// Failed scheduled/anomaly runs must stay visible to the recipient instead of
+/// only leaving an audit event row. The notification reuses the task kind so
+/// the existing subscription, dedupe key and console history keep working.
+fn report_schedule_failure_kind(scheduleKind : String) -> String {
+  if scheduleKind == "ANOMALY" {
+    "ANOMALY"
+  } else {
+    "SCHEDULE"
+  }
+}
+
+///|
+fn report_schedule_failure_code(errorCode : String) -> String {
+  if errorCode.is_empty() { "REPORT_EXECUTION_FAILED" } else { errorCode }
+}
+
+///|
+fn report_schedule_failure_title(kind : String) -> String {
+  if kind == "ANOMALY" { "异常检查未完成" } else { "定时报表未完成" }
+}
+
+///|
+fn report_schedule_failure_content(
+  name : String,
+  kind : String,
+  errorCode : String,
+) -> String {
+  let label = if kind == "ANOMALY" { "异常检查" } else { "定时报表" }
+  name +
+  " 本次" +
+  label +
+  "未完成：" +
+  report_error_message_for(report_schedule_failure_code(errorCode))
+}
+
+///|
+fn report_schedule_failure_payload(
+  scheduleId : String,
+  runId : String,
+  errorCode : String,
+) -> Json {
+  let code = report_schedule_failure_code(errorCode)
+  {
+    "scheduleId": scheduleId,
+    "runId": runId,
+    "status": "FAILED",
+    "errorCode": code,
+    "errorMessage": report_error_message_for(code),
+  }
+}
+
+///|
+fn report_schedule_failure_notification_create(
+  runId : String,
+  scheduleId : String,
+  errorCode : String,
+) -> Unit raise {
+  if scheduleId.is_empty() {
+    return
+  }
+  let schedule = db(
+    "select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid",
+    args={ "id": scheduleId },
+  )
+  if schedule == @json.null {
+    return
+  }
+  let kind = report_schedule_failure_kind(s(schedule, "kind"))
+  report_notification_create(
+    scheduleId,
+    runId,
+    kind,
+    report_schedule_failure_title(kind),
+    report_schedule_failure_content(s(schedule, "name"), kind, errorCode),
+    report_schedule_failure_payload(scheduleId, runId, errorCode),
+  )
+}
+
+///|
+/// Best-effort wrapper for failure paths: notification persistence must never
+/// mask the run failure that is already being persisted and reported.
+fn report_schedule_notify_failure(
+  runId : String,
+  scheduleId : String,
+  errorCode : String,
+) -> Unit {
+  if scheduleId.is_empty() {
+    return
+  }
+  report_schedule_failure_notification_create(runId, scheduleId, errorCode) catch {
+    Reject(_, code) => log_event("report.schedule.failure_notify.error", code)
+    _ => log_event("report.schedule.failure_notify.error", "INTERNAL")
+  }
+}

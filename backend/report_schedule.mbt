@@ -861,6 +861,7 @@ fn report_scheduler_tick() -> Unit raise {
             "runId": s(terminal, "runId"),
             "error": code,
           })
+          report_schedule_notify_failure(s(terminal, "runId"), scheduleId, code)
         }
         _ => {
           event("worker", scheduleId, "report.schedule.failed", details={
