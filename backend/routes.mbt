@@ -95,7 +95,7 @@ fn read_route(
     ["reports", "runs", id, "compare"] => report_run_compare(a, id, query)
     ["report-templates"] => report_template_list(a, query)
     ["report-templates", id] => report_template_view(a, id)
-    ["report-templates", id, "versions"] => report_template_versions_view(a, report_template_view_row(id))
+    ["report-templates", id, "versions"] => report_template_versions_view(a, id)
     ["report-exports"] => report_export_list(a, query)
     ["report-exports", id] => report_export_view(a, id)
     ["report-exports", id, "download"] => report_export_download(a, id)

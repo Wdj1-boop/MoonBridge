@@ -1207,7 +1207,7 @@ test "report read endpoints require an interactive console client" {
   )
   assert_eq(
     report_test_error_code(() => {
-      ignore(report_template_versions_view(agent, {}))
+      ignore(report_template_versions_view(agent, "not-a-uuid"))
     }),
     "INTERACTIVE_ONLY",
   )
@@ -3071,8 +3071,8 @@ test "report same-agent sibling entity fields stay out of primary detail project
     ],
     "metrics": [primary],
     "allowedFields": [
-      "orderId", "amount", "state", "customerSecret", "customerName",
-      "customerOwner", "customerDepartment",
+      "orderId", "amount", "state", "placedAt", "customerSecret",
+      "customerName", "customerOwner", "customerDepartment",
     ],
   }
   let spec : Json = {
@@ -4495,4 +4495,349 @@ test "report export list masks revoked owner download metadata" {
   assert_eq(s(expired, "downloadUrl"), "")
   assert_false(flag(expired, "canDownload"))
   assert_false(flag(expired, "sourceAccessDenied"))
+}
+
+///|
+test "report schedule management requires manager role in the same department" {
+  let owner : Json = {
+    "client": "console", "subject": "sales", "department": "sales-east",
+    "person_scopes": ["report.use"], "agent_scopes": ["report.use"],
+    "client_scopes": ["report.use"], "denied": [],
+  }
+  let manager : Json = {
+    "client": "console", "subject": "manager", "department": "sales-east",
+    "person_scopes": ["org.manage"], "agent_scopes": ["org.manage"],
+    "client_scopes": ["org.manage"], "denied": [],
+  }
+  let otherDepartmentManager : Json = {
+    "client": "console", "subject": "manager", "department": "finance-only",
+    "person_scopes": ["org.manage"], "agent_scopes": ["org.manage"],
+    "client_scopes": ["org.manage"], "denied": [],
+  }
+  let admin : Json = {
+    "client": "console", "subject": "admin", "department": "sales-east",
+    "person_scopes": [], "agent_scopes": [], "client_scopes": [], "denied": [],
+  }
+  let schedule : Json = { "department": "sales-east", "owner": "sales" }
+  assert_false(report_schedule_can_manage(owner))
+  assert_true(report_schedule_can_manage(manager))
+  assert_true(report_schedule_can_manage(admin))
+  assert_false(report_schedule_manage_allowed(owner, schedule))
+  assert_true(report_schedule_manage_allowed(manager, schedule))
+  assert_false(report_schedule_manage_allowed(otherDepartmentManager, schedule))
+  assert_true(report_schedule_manage_allowed(admin, schedule))
+}
+
+///|
+test "report schedule list predicate excludes owner-only rows for revoked managers" {
+  let predicate = report_schedule_list_predicate()
+  assert_true(predicate.contains("($1::jsonb->>'manager')::boolean"))
+  assert_false(predicate.contains("owner="))
+}
+///|
+test "report dimension projection fails closed for unmapped source field mapping" {
+  let descriptor : Json = {
+    "code": "customer_segment",
+    "sourceField": "customerName",
+    "sourceFields": { "customer": "customerName" },
+  }
+  let row : Json = { "customerName": "ACME" }
+  assert_eq(
+    report_dimension_value(row, descriptor, { "code": "order" }, "demo.orders"),
+    "",
+  )
+  assert_eq(
+    report_dimension_value(
+      row,
+      descriptor,
+      { "code": "customer" },
+      "demo.customers",
+    ),
+    "ACME",
+  )
+}
+
+///|
+test "report aggregate grouping ignores foreign agent and entity dimensions" {
+  let capability : Json = {
+    "enabled": true,
+    "fields": ["orderId"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId", "amount", "ownerId", "department", "placedAt"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+      {
+        "code": "customer",
+        "interfaceId": "demo.customers",
+        "fields": ["customerName"],
+        "ownerField": "customerOwner",
+        "departmentField": "customerDepartment",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [],
+  }
+  let metric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": metric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": capability,
+  }
+  let context : Json = {
+    "dimensions": [
+      {
+        "code": "order_month",
+        "dimension": {
+          "code": "order_month",
+          "label": "月份",
+          "sourceField": "placedAt",
+          "transform": "MONTH",
+          "agentId": "agent-orders",
+          "entityCode": "order",
+        },
+      },
+      {
+        "code": "customer_segment",
+        "dimension": {
+          "code": "customer_segment",
+          "label": "客户分层",
+          "sourceFields": { "customer": "customerName" },
+          "agentId": "agent-orders",
+          "entityCode": "customer",
+        },
+      },
+      {
+        "code": "foreign_agent_dim",
+        "dimension": {
+          "code": "foreign_agent_dim",
+          "label": "其他 Agent 维度",
+          "sourceField": "customerName",
+          "agentId": "agent-customers",
+        },
+      },
+      {
+        "code": "unmapped_dim",
+        "dimension": {
+          "code": "unmapped_dim",
+          "label": "未映射维度",
+          "sourceField": "customerName",
+          "sourceFields": { "customer": "customerName" },
+          "agentId": "agent-orders",
+        },
+      },
+    ],
+    "metrics": [primary],
+    "allowedFields": [
+      "orderId", "amount", "placedAt", "customerName",
+    ],
+  }
+  let rows : Array[Json] = [
+    {
+      "orderId": "O1",
+      "amount": 120,
+      "placedAt": "2026-11-03T10:00:00+08:00",
+      "ownerId": "sales",
+      "department": "sales-east",
+      "customerName": "ACME-undeclared",
+    },
+  ]
+  let grouped = report_metric_group_values(rows, primary, context)
+  let dimensionGroups = obj(get(grouped, "dimensions"))
+  assert_eq(dimensionGroups.length(), 1)
+  let groupKeys = dimensionGroups.keys().collect()
+  let dims = dimensionGroups[groupKeys[0]]
+  assert_eq(s(dims, "order_month"), "2026-11")
+  assert_eq(s(dims, "customer_segment"), "")
+  assert_eq(s(dims, "foreign_agent_dim"), "")
+  assert_eq(s(dims, "unmapped_dim"), "")
+  let values = obj(get(grouped, "values"))
+  let valueKeys = values.keys().collect()
+  assert_eq(valueKeys.length(), 1)
+  assert_eq(report_json_double(values[valueKeys[0]]), 1.0)
+}
+///|
+test "report filter matching keeps sourceFields scoped to the primary entity" {
+  let row : Json = {
+    "orderId": "O1",
+    "state": "CONFIRMED",
+    "customerSecret": "confidential",
+    "orderedAt": "2026-11-14",
+  }
+  let entity : Json = { "code": "order", "interfaceId": "demo.orders" }
+  // A filter mapped only to a sibling entity must not read the primary row.
+  assert_false(report_filter_matches(
+    row,
+    { "field": "customerSecret", "operator": "EQ", "value": "confidential" },
+    { "field": "customerSecret", "sourceFields": { "customer": "customerSecret" } },
+    entity,
+    "demo.orders",
+  ))
+  // The public request field name must not fall back as a row column.
+  assert_false(report_filter_matches(
+    row,
+    { "field": "orderedAt", "operator": "EQ", "value": "2026-11-14" },
+    { "field": "orderedAt", "sourceFields": { "customer": "customerSecret" } },
+    entity,
+    "demo.orders",
+  ))
+  // A mapping naming the primary entity still binds the real row column.
+  assert_true(report_filter_matches(
+    row,
+    { "field": "orderStatus", "operator": "EQ", "value": "CONFIRMED" },
+    { "field": "orderStatus", "sourceFields": { "order": "state" } },
+    entity,
+    "demo.orders",
+  ))
+  assert_true(report_filter_matches(
+    row,
+    { "field": "orderStatus", "operator": "EQ", "value": "CONFIRMED" },
+    { "field": "orderStatus", "sourceFields": { "demo.orders": "state" } },
+    entity,
+    "demo.orders",
+  ))
+  // Descriptors without sourceFields keep the direct field fallback.
+  assert_true(report_filter_matches(
+    row,
+    { "field": "state", "operator": "EQ", "value": "CONFIRMED" },
+    { "field": "state" },
+    {},
+    "",
+  ))
+  // An empty resolved field fails closed instead of matching every row.
+  assert_false(report_filter_matches(
+    row,
+    { "field": "", "operator": "EQ", "value": "x" },
+    { "field": "" },
+    {},
+    "",
+  ))
+}
+
+///|
+test "report filter definitions dedupe by field across bound agents" {
+  let defs : Array[Json] = []
+  let filter : Json = { "field": "state", "label": "状态" }
+  report_register_filter_def(defs, filter, "agent-a")
+  report_register_filter_def(defs, join(filter, { "label": "状态副本" }), "agent-b")
+  assert_eq(defs.length(), 1)
+  assert_eq(s(defs[0], "field"), "state")
+  assert_eq(s(defs[0], "agentId"), "agent-a")
+  assert_eq(s(get(defs[0], "definition"), "label"), "状态")
+  report_register_filter_def(defs, { "field": "amount", "label": "金额" }, "agent-b")
+  assert_eq(defs.length(), 2)
+  assert_eq(s(defs[1], "field"), "amount")
+}
+///|
+test "report detail projection excludes capability fields gated by denied descriptor scopes" {
+  let capability : Json = {
+    "enabled": true,
+    "fields": ["orderId"],
+    "entities": [
+      {
+        "code": "order",
+        "interfaceId": "demo.orders",
+        "fields": ["orderId"],
+        "ownerField": "ownerId",
+        "departmentField": "department",
+      },
+    ],
+    "metrics": [],
+    "dimensions": [],
+    "filters": [
+      {
+        "field": "profit_gt",
+        "sourceField": "grossProfit",
+        "permissionScope": "finance.gross_profit",
+      },
+    ],
+  }
+  let metric : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "field": "orderId",
+  }
+  let primary : Json = {
+    "code": "order_count",
+    "aggregation": "COUNT",
+    "metric": metric,
+    "agentId": "agent-orders",
+    "interfaceId": "demo.orders",
+    "entity": { "code": "order", "interfaceId": "demo.orders" },
+    "reportCapability": capability,
+  }
+  let context : Json = {
+    "dimensions": [],
+    "metrics": [primary],
+    "allowedFields": ["orderId"],
+  }
+  let spec : Json = {
+    "dimensions": [],
+    "visualizations": [
+      { "type": "TABLE", "columns": ["orderId", "grossProfit"] },
+    ],
+  }
+  let rows : Array[Json] = [{ "orderId": "O1", "grossProfit": 123 }]
+  let detailFields = report_detail_source_fields(primary, context, ["orderId"])
+  assert_false(detailFields.contains("grossProfit"))
+  let projected = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    primary,
+    ["orderId"],
+  )
+  assert_eq(s(projected[0], "orderId"), "O1")
+  assert_true(get(projected[0], "grossProfit") == @json.null)
+  let authorized = report_project_detail_rows(
+    rows,
+    spec,
+    context,
+    primary,
+    ["orderId", "grossProfit"],
+  )
+  assert_eq(n(authorized[0], "grossProfit"), 123)
+}
+
+///|
+test "report template department templates stay hidden from other departments in owner scope" {
+  assert_eq(
+    report_template_owner_visible_predicate(),
+    "((t.owner_type='PERSONAL' and (t.created_by=$1::jsonb->>'subject' or t.owner_id=$1::jsonb->>'subject')))",
+  )
+  let template : Json = {
+    "id": "template-dept",
+    "owner_type": "DEPARTMENT",
+    "owner_id": "sales-east",
+    "created_by": "sales",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  let otherDepartmentUser : Json = {
+    "client": "console",
+    "subject": "sales",
+    "department": "finance-only",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  for action in ["VIEW", "USE", "COPY", "EDIT", "PUBLISH"] {
+    assert_false(
+      report_template_decision(template, otherDepartmentUser, action, []),
+    )
+  }
 }

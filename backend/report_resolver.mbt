@@ -36,6 +36,34 @@ fn report_find_by_field(items : Array[Json], field : String) -> Json {
 }
 
 ///|
+/// Capability filters are keyed by their public `field`; duplicate fields across
+/// bound Agents keep the first definition so runtime lookups and validation see
+/// one canonical descriptor.
+fn report_register_filter_def(
+  filterDefs : Array[Json],
+  filter : Json,
+  agentId : String,
+) -> Unit {
+  let field = s(filter, "field")
+  if report_find_by_field(filterDefs, field) != @json.null {
+    return
+  }
+  filterDefs.push({
+    "field": field,
+    "definition": filter,
+    "agentId": agentId,
+  })
+}
+
+///|
+/// Optional descriptor permission scopes are fail-open only when absent; a
+/// configured scope must be held by the caller before the descriptor's source
+/// fields may enter the detail/export field whitelist.
+fn report_field_scope_allowed(a : Json, scope : String) -> Bool {
+  scope.is_empty() || allowed(a, scope)
+}
+
+///|
 fn report_metric_interface_id(metric : Json, capability : Json) -> String {
   let source = s(metric, "sourceAgentCapability")
   let entities = arr(get(capability, "entities"))
@@ -196,16 +224,22 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
           "reportCapability": capability,
         })
       }
-      for field in [s(metric, "field"), s(metric, "timeField")] {
-        report_add_allowed_field(allowedFields, field)
-      }
-      match get(metric, "expression") {
-        Object(_) => {
-          for key in ["left", "right"] {
-            report_add_allowed_field(allowedFields, s(get(metric, "expression"), key))
-          }
+      let metricScope = s(metric, "permissionScope")
+      let metricCode = s(metric, "code")
+      if !metricScope.is_empty() && allowed(a, metricScope) &&
+        metric_allowed(a, metricScope, metricCode) &&
+        metric_allowed(a, s(metric, "sourceAgentCapability"), metricCode) {
+        for field in [s(metric, "field"), s(metric, "timeField")] {
+          report_add_allowed_field(allowedFields, field)
         }
-        _ => ()
+        match get(metric, "expression") {
+          Object(_) => {
+            for key in ["left", "right"] {
+              report_add_allowed_field(allowedFields, s(get(metric, "expression"), key))
+            }
+          }
+          _ => ()
+        }
       }
     }
     for dimension in arr(get(capability, "dimensions")) {
@@ -215,34 +249,32 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
           "reportCapability": capability,
         }))
       }
-      report_add_allowed_field(allowedFields, s(dimension, "sourceField"))
-      match get(dimension, "sourceFields") {
-        Object(fields) => {
-          for _, value in fields {
-            report_add_allowed_field(allowedFields, str(value))
+      if report_field_scope_allowed(a, s(dimension, "permissionScope")) {
+        report_add_allowed_field(allowedFields, s(dimension, "sourceField"))
+        match get(dimension, "sourceFields") {
+          Object(fields) => {
+            for _, value in fields {
+              report_add_allowed_field(allowedFields, str(value))
+            }
           }
+          _ => ()
         }
-        _ => ()
       }
     }
     for filter in arr(get(capability, "filters")) {
-      if report_find_by_code(filterDefs, s(filter, "field")) == @json.null {
-        filterDefs.push({
-          "field": s(filter, "field"),
-          "definition": filter,
-          "agentId": agentId,
-        })
-      }
-      for key in [s(filter, "sourceField"), s(filter, "field")] {
-        report_add_allowed_field(allowedFields, key)
-      }
-      match get(filter, "sourceFields") {
-        Object(fields) => {
-          for _, value in fields {
-            report_add_allowed_field(allowedFields, str(value))
-          }
+      report_register_filter_def(filterDefs, filter, agentId)
+      if report_field_scope_allowed(a, s(filter, "permissionScope")) {
+        for key in [s(filter, "sourceField"), s(filter, "field")] {
+          report_add_allowed_field(allowedFields, key)
         }
-        _ => ()
+        match get(filter, "sourceFields") {
+          Object(fields) => {
+            for _, value in fields {
+              report_add_allowed_field(allowedFields, str(value))
+            }
+          }
+          _ => ()
+        }
       }
     }
   }
