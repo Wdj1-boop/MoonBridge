@@ -1445,6 +1445,22 @@ paths:
             schema:
               type: object
               additionalProperties: true
+  /api/v1/report-notifications/read-all:
+    post:
+      summary: 标记当前用户全部站内通知为已读
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 全部通知已读
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
   /api/v1/report-notifications/subscription:
     post:
       summary: 取消或恢复当前用户对某个定时任务的订阅
