@@ -297,6 +297,32 @@ fn report_run_cancel_body_id(b : Json) -> String {
 }
 
 ///|
+/// Report-run ids whose committed terminal-state and expiry sync must run
+/// before the request transaction opens. Covers the path/body-addressed run
+/// itself plus the optional compare baseline, so a compare rejection (409)
+/// cannot roll a baseline's terminal job-state sync or expiry update back.
+fn report_run_pre_request_sync_ids(
+  path : String,
+  query : String,
+  b : Json,
+) -> Array[String] {
+  let ids : Array[String] = []
+  let syncId = if path == "/api/v1/reports/cancel" {
+    report_run_cancel_body_id(b)
+  } else {
+    report_run_path_sync_id(path)
+  }
+  if !syncId.is_empty() {
+    ids.push(syncId)
+  }
+  let baseId = report_run_compare_base_id(path, query)
+  if !baseId.is_empty() && baseId != syncId {
+    ids.push(baseId)
+  }
+  ids
+}
+
+///|
 /// Batch job-state sync for list/summary endpoints. Updates every active run
 /// whose linked job already reached a terminal state in one statement, using
 /// the same state/code mapping and active-state guard as the single-run read

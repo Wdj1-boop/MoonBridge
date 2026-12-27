@@ -3580,3 +3580,73 @@ test "report run body cancel route syncs pending terminal job states" {
   assert_true(cancelSql.contains("job_id is null"))
   assert_true(cancelSql.contains("returning to_jsonb(id)"))
 }
+
+///|
+test "report run compare baseline shares pre-request committed sync" {
+  let current = "11111111-1111-4111-8111-111111111111"
+  let base = "22222222-2222-4222-8222-222222222222"
+  assert_eq(
+    report_run_pre_request_sync_ids(
+      "/api/v1/reports/runs/\{current}/compare",
+      "baseRunId=\{base}",
+      Json::empty_object(),
+    ),
+    [current, base],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids(
+      "/api/v1/reports/runs/\{current}/compare",
+      "baseRunId=\{current}",
+      Json::empty_object(),
+    ),
+    [current],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids(
+      "/api/v1/reports/runs/\{current}/compare",
+      "baseRunId=bad",
+      Json::empty_object(),
+    ),
+    [current],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids(
+      "/api/v1/reports/runs/\{current}/dataset",
+      "baseRunId=\{base}",
+      Json::empty_object(),
+    ),
+    [current],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids(
+      "/api/v1/reports/cancel",
+      "",
+      { "id": current, "runId": base },
+    ),
+    [current],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids(
+      "/api/v1/reports/cancel",
+      "",
+      { "runId": base },
+    ),
+    [base],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids(
+      "/api/v1/report-exports/\{current}/download",
+      "",
+      Json::empty_object(),
+    ),
+    [],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids("/api/v1/reports/runs", "", @json.null),
+    [],
+  )
+  assert_eq(
+    report_run_pre_request_sync_ids("/api/v1/reports", "", @json.null),
+    [],
+  )
+}
