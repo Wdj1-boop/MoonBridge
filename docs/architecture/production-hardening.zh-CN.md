@@ -157,6 +157,8 @@
 - 模型调用事务外接口的幂等预留、提交原子性与身份复核：`backend/async_idempotency.mbt` 为异步幂等预留记录增加一次性 `ticket` 令牌，`idempotency_finish`/`idempotency_abort` 均以票根守卫，过期抢占只删除读取到的旧票根且限定 5 分钟超时，避免并发恢复误删新预留或旧请求覆盖新响应；`tools/generate`、`integration/document-import` 与 `reports/assistant:generate` 将资源创建与 `idempotency_finish` 放入同一事务，完成失败时整体回滚而不留下孤儿资源；`backend/base.mbt`/`server.mbt` 新增 `identical_actor`/`identity_revalidate`，在模型调用后以只读身份解析复核绑定、授权 epoch 与部门（失败返回 `409 IDENTITY_CHANGED`，且不重复消耗限流配额）。`/api/v1/assistant/respond`、`/api/v1/assistant/intent:confirm` 与 `/api/v1/assistant/chat-stream` 接入同一幂等预留与身份复核：聊天提交与幂等完成同一事务，流式失败回滚并释放预留，同键重放返回已提交结果、并发重复返回 `409 REQUEST_IN_PROGRESS`。回归 2 项位于 `backend/async_idempotency_wbtest.mbt`。
 - 控制台聊天重试幂等复用：`apps/console/main.tsx` 为每次逻辑聊天发送（按身份、部门、会话、消息与附件指纹）缓存流式提交 `Idempotency-Key`、已创建的 `planningRunId`/计划和编排规划运行编号；`assistant/chat-stream` 失败后的“重试发送”复用同一幂等键与完全相同的请求体，不再每次随机生成键或重新创建规划任务，响应丢失后的重试由服务端幂等重放返回已提交结果，并发重复收到 `409 REQUEST_IN_PROGRESS` 时保留原键继续等待重放；仅在规划任务失效/不匹配/未就绪时轮换规划与提交键，完整成功后清除逻辑发送记录（上限 16 条，避免重复发送同一文本被错误重放）。`apps/console/model.ts` 补充 `REQUEST_IN_PROGRESS` 中文提示。浏览器回归位于 `apps/console/browser.mjs`（`verify.mjs` UI 流程）与 `apps/console/local-smoke.mjs`（断言重试复用同一 `Idempotency-Key` 与相同请求体/`planningRunId`，且仅创建一次规划任务）。
 
+- 报表模板角色授权遵循组织角色停用语义：`backend/report_template.mbt` 抽出共享角色继承 SQL `report_template_role_closure_sql`，模板可见性列表与显式授权动作判定统一改用仅包含有效角色的 `active_roles`（停用的已分配根角色不授予任何权限，继承链中停用角色自身授权不生效，有效祖先仍可继承，遍历深度与 `role_closure` 一致受 `ROLE_HIERARCHY_MAX_ROLES` 限制）；`report-template-grants/save` 对 `ROLE` 授权统一经过 `assignable_role` 校验，管理员也不能保存停用角色授权；避免角色停用后其模板授权仍可被成员用于查看、复制或再授权。回归 1 项位于 `backend/report_wbtest.mbt`。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

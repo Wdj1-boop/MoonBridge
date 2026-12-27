@@ -1064,6 +1064,17 @@ test "report system template management requires admin even with explicit grants
 }
 
 ///|
+test "report template role closure SQL excludes disabled roles" {
+  let sql = report_template_role_closure_sql()
+  assert_true(sql.contains("with recursive my_roles as"))
+  assert_true(sql.contains("(r.status='active') as root_active"))
+  assert_true(sql.contains("mr.depth < \{ROLE_HIERARCHY_MAX_ROLES - 1}"))
+  assert_true(sql.contains("active_roles as"))
+  assert_true(sql.contains("mr.root_active and r.status='active'"))
+  assert_true(sql.contains("oa.department=$1::jsonb->>'department'"))
+}
+
+///|
 test "report template role grants respect manager delegation ceiling" {
   let roles : Array[Json] = [
     { "id": "role-employee", "parent_id": "", "status": "active", "scopes": ["sales.customer_month"], "denied": [] },
