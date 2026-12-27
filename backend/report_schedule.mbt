@@ -50,6 +50,24 @@ fn report_schedule_can_manage(a : Json) -> Bool {
 }
 
 ///|
+/// Schedule management is restricted to department managers (`catalog` /
+/// `org.manage` or system administrators) of the schedule's department. Being
+/// the recorded owner does not grant read, update or delete access: a former
+/// manager loses access once the role is revoked, matching the manager-only
+/// console workbench.
+fn report_schedule_manage_allowed(a : Json, row_ : Json) -> Bool {
+  s(row_, "department") == s(a, "department") && report_schedule_can_manage(a)
+}
+
+///|
+/// SQL predicate for schedule listing: only department managers can read
+/// schedules in their department. Owner-only rows remain hidden after a
+/// manager role is revoked instead of leaking stored task configuration.
+fn report_schedule_list_predicate() -> String {
+  "department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean"
+}
+
+///|
 /// A schedule bound to a template must stop generating once the template is no
 /// longer ACTIVE (and fail closed if the referenced template row is missing),
 /// even when every recipient still holds the Agent and data permissions.
@@ -355,7 +373,7 @@ fn report_schedule_list(a : Json, query : String) -> Json raise {
     "department": s(a, "department"), "subject": s(a, "subject"),
     "manager": manager, "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
-  let predicate = "department=$1::jsonb->>'department' and (owner=$1::jsonb->>'subject' or ($1::jsonb->>'manager')::boolean)"
+  let predicate = report_schedule_list_predicate()
   let rows = arr(db(
     "select coalesce(jsonb_agg(to_jsonb(s) || jsonb_build_object('last_state',coalesce(st.last_state,'')) order by s.updated_at desc),'[]') from (select * from bridge.report_schedules where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)s left join bridge.report_schedule_states st on st.schedule_id=s.id and st.binding=($1::jsonb->>'binding')::uuid",
     args=join(args, { "binding": s(a, "id") }),
@@ -601,8 +619,7 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     check(valid_uuid(rawId), 404, "REPORT_SCHEDULE_NOT_FOUND")
     existing = report_schedule_row(rawId)
     check(
-      s(existing, "department") == s(a, "department") &&
-      (s(existing, "owner") == s(a, "subject") || report_schedule_can_manage(a)),
+      report_schedule_manage_allowed(a, existing),
       403,
       "REPORT_SCHEDULE_FORBIDDEN",
     )
@@ -872,8 +889,7 @@ fn report_schedule_delete(a : Json, b : Json, etag : String) -> Json raise {
   check(valid_uuid(id), 404, "REPORT_SCHEDULE_NOT_FOUND")
   let existing = report_schedule_row(id)
   check(
-    s(existing, "department") == s(a, "department") &&
-    (s(existing, "owner") == s(a, "subject") || report_schedule_can_manage(a)),
+    report_schedule_manage_allowed(a, existing),
     403,
     "REPORT_SCHEDULE_FORBIDDEN",
   )

@@ -4487,3 +4487,41 @@ test "report export list masks revoked owner download metadata" {
   assert_false(flag(expired, "canDownload"))
   assert_false(flag(expired, "sourceAccessDenied"))
 }
+
+///|
+test "report schedule management requires manager role in the same department" {
+  let owner : Json = {
+    "client": "console", "subject": "sales", "department": "sales-east",
+    "person_scopes": ["report.use"], "agent_scopes": ["report.use"],
+    "client_scopes": ["report.use"], "denied": [],
+  }
+  let manager : Json = {
+    "client": "console", "subject": "manager", "department": "sales-east",
+    "person_scopes": ["org.manage"], "agent_scopes": ["org.manage"],
+    "client_scopes": ["org.manage"], "denied": [],
+  }
+  let otherDepartmentManager : Json = {
+    "client": "console", "subject": "manager", "department": "finance-only",
+    "person_scopes": ["org.manage"], "agent_scopes": ["org.manage"],
+    "client_scopes": ["org.manage"], "denied": [],
+  }
+  let admin : Json = {
+    "client": "console", "subject": "admin", "department": "sales-east",
+    "person_scopes": [], "agent_scopes": [], "client_scopes": [], "denied": [],
+  }
+  let schedule : Json = { "department": "sales-east", "owner": "sales" }
+  assert_false(report_schedule_can_manage(owner))
+  assert_true(report_schedule_can_manage(manager))
+  assert_true(report_schedule_can_manage(admin))
+  assert_false(report_schedule_manage_allowed(owner, schedule))
+  assert_true(report_schedule_manage_allowed(manager, schedule))
+  assert_false(report_schedule_manage_allowed(otherDepartmentManager, schedule))
+  assert_true(report_schedule_manage_allowed(admin, schedule))
+}
+
+///|
+test "report schedule list predicate excludes owner-only rows for revoked managers" {
+  let predicate = report_schedule_list_predicate()
+  assert_true(predicate.contains("($1::jsonb->>'manager')::boolean"))
+  assert_false(predicate.contains("owner="))
+}
