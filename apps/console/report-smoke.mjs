@@ -592,6 +592,27 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
   id: "", scheduleId: "", name: "不存在的接收人任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
   recipients: ["missing-recipient"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 }, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID");
+// Wrong JSON field types must fail closed with 422 instead of being coerced
+// into defaults (for example a string `enabled` enabling a schedule).
+const scheduleTypePayload = {
+  id: "", scheduleId: "", name: "非法输入类型任务", kind: "SCHEDULE", templateId: systemTemplate.id, reportId: "", spec: novSpec,
+  recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+};
+for (const [field, value] of [
+  ["enabled", "false"],
+  ["enabled", 0],
+  ["hour", "8"],
+  ["hour", 8.5],
+  ["dayOfWeek", true],
+  ["dayOfMonth", "1"],
+  ["recipients", "admin"],
+  ["recipients", ["admin", 7]],
+  ["kind", 7],
+  ["spec", "invalid"],
+  ["anomaly", "invalid"],
+]) {
+  await expectError(admin.token, admin.department, "POST", "report-schedules/save", { ...scheduleTypePayload, [field]: value }, 422, "REPORT_SPEC_INVALID");
+}
 const schedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
   id: "",
   scheduleId: "",
@@ -664,6 +685,12 @@ await expectError(admin.token, admin.department, "POST", "report-schedules/save"
   ...scheduleUpdateBody,
   recipients: ["missing-recipient"],
 }, 422, "REPORT_SCHEDULE_RECIPIENT_INVALID", { "If-Match": `"${updatedSchedule.rev}"` });
+for (const [field, value] of [["enabled", "false"], ["hour", 8.5]]) {
+  await expectError(admin.token, admin.department, "POST", "report-schedules/save", {
+    ...scheduleUpdateBody,
+    [field]: value,
+  }, 422, "REPORT_SPEC_INVALID", { "If-Match": `"${updatedSchedule.rev}"` });
+}
 // Partial schedule updates preserve omitted options instead of resetting
 // creation defaults: explicit false disables, then an omitted field keeps it.
 const disabledSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
@@ -781,6 +808,7 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     assert.ok(allRead.items.every(item => item.status === "READ"));
     const readAllAgain = (await expectOk(sales.token, sales.department, "POST", "report-notifications/read-all", {})).data;
     assert.equal(readAllAgain.readCount, 0, "read-all must be a no-op when no unread rows remain");
+    await expectError(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: "false" }, 422, "REPORT_SUBSCRIPTION_INVALID");
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: false });
     await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id=$1", [schedule.id]);
     let adminFollowup;

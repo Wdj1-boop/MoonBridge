@@ -4832,3 +4832,110 @@ test "report template department templates stay hidden from other departments in
     )
   }
 }
+
+///|
+test "report schedule request parsers reject wrong JSON types" {
+  let body : Json = {
+    "id": "schedule-1",
+    "kind": "SCHEDULE",
+    "hour": 8,
+    "dayOfWeek": 1,
+    "dayOfMonth": 28,
+    "enabled": false,
+    "recipients": ["sales", "admin"],
+  }
+  assert_eq(report_schedule_request_text(body, "id"), "schedule-1")
+  assert_eq(report_schedule_request_text(body, "templateId"), "")
+  assert_eq(report_schedule_request_int(body, "hour"), 8)
+  assert_eq(report_schedule_request_int(body, "dayOfMonth"), 28)
+  assert_false(report_schedule_request_bool(body, "enabled"))
+  assert_eq(
+    report_schedule_request_recipients(body, "recipients"),
+    ["sales", "admin"],
+  )
+  let badKind : Json = { "kind": 7 }
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_schedule_request_text(badKind, "kind"))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badInts : Array[Json] = [
+    { "hour": "8" },
+    { "hour": true },
+    { "hour": null },
+    { "hour": 8.5 },
+    { "hour": [] },
+  ]
+  for badInt in badInts {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_request_int(badInt, "hour"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badBools : Array[Json] = [
+    { "enabled": "false" },
+    { "enabled": 0 },
+    { "enabled": 1 },
+    { "enabled": null },
+    { "enabled": [] },
+  ]
+  for badBool in badBools {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_request_bool(badBool, "enabled"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badRecipients : Array[Json] = [
+    { "recipients": "sales" },
+    { "recipients": null },
+    { "recipients": { "name": "sales" } },
+    { "recipients": ["sales", 7] },
+  ]
+  for badRecipient in badRecipients {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(report_schedule_request_recipients(badRecipient, "recipients"))
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  let badAnomalyText : Json = "invalid"
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_validate_anomaly(badAnomalyText))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badAnomalyArray : Json = []
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_validate_anomaly(badAnomalyArray))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  let badAnomalySeverity : Json = {
+    "metric": "order_count",
+    "comparator": "BELOW",
+    "threshold": 5,
+    "severity": 7,
+  }
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_validate_anomaly(badAnomalySeverity))
+    }),
+    "REPORT_SPEC_INVALID",
+  )
+  assert_eq(report_validate_anomaly(@json.null), @json.null)
+  let validAnomaly : Json = {
+    "metric": "order_count",
+    "comparator": "BELOW",
+    "threshold": 5,
+    "severity": "warning",
+  }
+  assert_true(report_validate_anomaly(validAnomaly) is Object(_))
+}

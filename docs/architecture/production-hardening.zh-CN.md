@@ -191,6 +191,8 @@
 
 - 报表筛选与字段白名单权限隔离：`backend/report_dataset.mbt` 的 `report_filter_matches` 与 `report_fetch_scoped_rows` 改用 `report_primary_desc_source_field` 解析筛选列，`sourceFields` 仅映射其他实体/接口时不再回退公开字段名读取主来源行，空解析结果失败关闭而不再匹配全部行；`report_detail_source_fields` 将能力推导的明细字段与已解析 `allowedFields` 求交，`backend/report_resolver.mbt` 新增 `report_field_scope_allowed` 并按指标 `permissionScope`/`metric_allowed`、维度与筛选 `permissionScope` 决定是否把描述符来源字段加入 `allowedFields`，防止缺少描述符权限的调用人通过 TABLE 列或导出读取被拒绝字段；`report_register_filter_def` 以 `field` 正确去重多 Agent 同名字段。`backend/report_template.mbt` 新增 `report_template_owner_visible_predicate`，模板列表与 AI 模板目录的 `created_by`/`owner_id` 可见性仅对 `owner_type='PERSONAL'` 生效，历史创建人不能跨部门看到已转为部门模板的元数据；`report_template_versions_view` 改为接收模板编号并先执行 `console_only` 再读取模板行，消除非交互式调用人的模板存在性探测。回归 4 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 454 项（backend 365），wasm 54 项。
 
+- 报表定时任务保存输入严格类型校验：`backend/report_schedule.mbt` 新增 `report_schedule_request_text`/`report_schedule_request_int`/`report_schedule_request_bool`/`report_schedule_request_recipients`，仅在实际传入字段时解析——`enabled` 必须是 JSON 布尔、`hour`/`dayOfWeek`/`dayOfMonth` 必须是整数、`recipients` 必须是字符串数组、文本字段必须是字符串、`spec`/`anomaly` 仅接受对象或 null，`report_validate_anomaly` 同时拒绝非对象与非字符串 `severity`；非法类型统一返回 `422 REPORT_SPEC_INVALID`，不再把字符串/数字/布尔/数组静默转换或回落为默认值/继承值，省略字段的局部更新继承与显式 `0`/`false`/`[]`/`null` 语义保持不变。回归 1 项位于 `backend/report_wbtest.mbt`（类型矩阵与异常规则校验），`apps/console/report-smoke.mjs` 补充创建/更新路径非法类型 422 与通知订阅非布尔 `enabled` 断言，MoonBit 自动化回归更新为 native 455 项（backend 366）。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。
