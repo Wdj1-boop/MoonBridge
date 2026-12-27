@@ -68,6 +68,19 @@ fn report_compare_text(left : String, right : String) -> Int32 {
 }
 
 ///|
+/// Aggregate rows follow the first dimension's default sort using plain
+/// code-point text order, matching report_compare_text instead of shortlex
+/// String.compare (which would place "b" before "aa").
+fn report_aggregate_sort_compare(left : String, right : String, descending : Bool) -> Int32 {
+  let cmp = report_compare_text(left, right)
+  if descending {
+    -cmp
+  } else {
+    cmp
+  }
+}
+
+///|
 /// Strict decimal number parser used only for filter comparison. Unlike
 /// `report_parse_double`, invalid text is rejected instead of becoming 0.0.
 fn report_try_parse_number(text : String) -> Double? {
@@ -1422,8 +1435,7 @@ async fn report_execute_context(
     let rightDims = mergedDimensions.get(right).unwrap_or(@json.null)
     let l = report_value_text(get(leftDims, firstDimension))
     let r = report_value_text(get(rightDims, firstDimension))
-    let cmp = l.compare(r)
-    if descending { -cmp } else { cmp }
+    report_aggregate_sort_compare(l, r, descending)
   })
   let aggregatedRows : Array[Json] = []
   for key in keys {
