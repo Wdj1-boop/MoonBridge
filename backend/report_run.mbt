@@ -1370,7 +1370,34 @@ fn report_my_report_public(row_ : Json) -> Json {
 /// owns the saved report row. The ownership predicate is re-checked in SQL so a
 /// stale or tampered `last_run_id` cannot surface another user's run summary.
 fn report_my_last_run_predicate() -> String {
-  "r.id=($1::jsonb->>'id')::uuid and r.requested_by=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'"
+  "r.id=p.last_run_id and r.requested_by=p.owner and r.department=p.department"
+}
+
+///|
+/// Keep saved-report list reads bounded to the summary contract. In particular,
+/// resolved specs, policy snapshots and execution payloads can be large and are
+/// not needed by `report_run_summary`.
+fn report_my_last_run_projection() -> String {
+  "jsonb_build_object(" +
+  "'id',r.id,'template_id',r.template_id,'template_version',r.template_version," +
+  "'template_name',r.template_name,'report_id',r.report_id,'schedule_id',r.schedule_id," +
+  "'trigger',r.trigger,'requested_by',r.requested_by,'department',r.department," +
+  "'question',r.question,'state',r.state,'error_code',r.error_code," +
+  "'error_message',r.error_message,'message',r.message,'created_at',r.created_at," +
+  "'completed_at',r.completed_at,'updated_at',r.updated_at,'expires_at',r.expires_at," +
+  "'agent_execution_ids',r.agent_execution_ids,'dataset_id',r.dataset_id)"
+}
+
+///|
+/// Fetch the page and every owner-scoped last-run summary in one round trip.
+/// The join is on the report primary key, so it cannot multiply page rows.
+fn report_my_list_page_sql(predicate : String) -> String {
+  "select coalesce(jsonb_agg(jsonb_build_object('report',to_jsonb(p),'lastRun',case when r.id is null then null else " +
+  report_my_last_run_projection() +
+  " end) order by p.updated_at desc),'[]') from (select * from bridge.reports where " +
+  predicate +
+  " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int) p left join bridge.report_runs r on " +
+  report_my_last_run_predicate()
 }
 
 ///|
@@ -1394,24 +1421,14 @@ fn report_my_list(a : Json, query : String) -> Json raise {
     args=join(args, report_run_batch_sync_messages()),
   ))
   let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(r) order by updated_at desc),'[]') from (select * from bridge.reports where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
+    report_my_list_page_sql(predicate),
     args=args,
   ))
   let total = n(db("select jsonb_build_object('count',count(*)) from bridge.reports where " + predicate, args=args), "count")
   let items : Array[Json] = []
   for row_ in rows {
-    let item = report_my_report_public(row_)
-    let lastRun = if s(row_, "last_run_id").is_empty() { @json.null } else {
-      db(
-        "select to_jsonb(r) from bridge.report_runs r where " +
-        report_my_last_run_predicate(),
-        args={
-          "id": s(row_, "last_run_id"),
-          "owner": s(row_, "owner"),
-          "department": s(row_, "department"),
-        },
-      )
-    }
+    let item = report_my_report_public(get(row_, "report"))
+    let lastRun = get(row_, "lastRun")
     let lastSummary = if lastRun == @json.null { @json.null } else { report_run_summary(lastRun) }
     items.push(join(item, { "lastRun": lastSummary }))
   }

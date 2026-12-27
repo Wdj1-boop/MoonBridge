@@ -1957,9 +1957,32 @@ test "report run spec view restricts non-owner runs in every state" {
 ///|
 test "report saved report last run summary stays scoped to its owner" {
   let predicate = report_my_last_run_predicate()
-  assert_true(predicate.contains("r.id=($1::jsonb->>'id')::uuid"))
-  assert_true(predicate.contains("r.requested_by=$1::jsonb->>'owner'"))
-  assert_true(predicate.contains("r.department=$1::jsonb->>'department'"))
+  assert_true(predicate.contains("r.id=p.last_run_id"))
+  assert_true(predicate.contains("r.requested_by=p.owner"))
+  assert_true(predicate.contains("r.department=p.department"))
+  let pageSql = report_my_list_page_sql("p.owner=$1::jsonb->>'owner'")
+  assert_true(pageSql.contains("left join bridge.report_runs r on"))
+  assert_true(pageSql.contains("case when r.id is null then null else"))
+}
+
+///|
+test "report saved report list projects only last run summary fields" {
+  let projection = report_my_last_run_projection()
+  for field in [
+    "id", "template_id", "template_version", "template_name", "report_id",
+    "schedule_id", "trigger", "requested_by", "department", "question",
+    "state", "error_code", "error_message", "message", "created_at",
+    "completed_at", "updated_at", "expires_at", "agent_execution_ids",
+    "dataset_id",
+  ] {
+    assert_true(projection.contains("r." + field))
+  }
+  for field in [
+    "resolved_spec", "data_scope_snapshot", "policy_snapshot", "binding",
+    "cache_key", "job_id",
+  ] {
+    assert_false(projection.contains("r." + field))
+  }
 }
 
 ///|
