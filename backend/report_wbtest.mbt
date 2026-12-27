@@ -1963,6 +1963,7 @@ test "report saved report last run summary stays scoped to its owner" {
   let pageSql = report_my_list_page_sql("p.owner=$1::jsonb->>'owner'")
   assert_true(pageSql.contains("left join bridge.report_runs r on"))
   assert_true(pageSql.contains("case when r.id is null then null else"))
+  assert_true(pageSql.contains("'__effective_state'"))
 }
 
 ///|
@@ -3190,4 +3191,206 @@ test "report capability rejects sensitive source fields and runtime guards never
     { "field": "api_key", "operator": "EQ", "value": "abc" },
     { "field": "api_key" }, {}, "",
   ))
+}
+///|
+test "report schedule save keeps frozen template snapshot on metadata-only edits" {
+  let template : Json = {
+    "id": "tpl-a",
+    "status": "ACTIVE",
+    "name": "monthly-analysis-v2",
+    "version": 2,
+    "spec": { "name": "v2-spec" },
+  }
+  let existing : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+    "spec": { "name": "v1-spec" },
+  }
+  let saved : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+  }
+  let frozenSpec : Json = { "name": "v1-spec" }
+  // Creating a new schedule snapshots the current template metadata.
+  let (createVersion, createName) = report_schedule_save_template_meta(
+    false, existing, "tpl-a", frozenSpec, @json.null, template,
+  )
+  assert_eq(createVersion, 2)
+  assert_eq(createName, "monthly-analysis-v2")
+  // Creating from a saved report keeps that report's frozen snapshot.
+  let (savedVersion, savedName) = report_schedule_save_template_meta(
+    false, @json.null, "tpl-a", frozenSpec, saved, template,
+  )
+  assert_eq(savedVersion, 1)
+  assert_eq(savedName, "monthly-analysis-v1")
+  // A metadata-only edit keeps the schedule's own frozen snapshot so the stored
+  // template metadata never drifts from the frozen spec it was paired with.
+  let (editVersion, editName) = report_schedule_save_template_meta(
+    true, existing, "tpl-a", frozenSpec, @json.null, template,
+  )
+  assert_eq(editVersion, 1)
+  assert_eq(editName, "monthly-analysis-v1")
+  // Rewriting the spec refreshes metadata to the current template.
+  let rewrittenSpec : Json = { "name": "v2-spec" }
+  let (rewriteVersion, rewriteName) = report_schedule_save_template_meta(
+    true, existing, "tpl-a", rewrittenSpec, @json.null, template,
+  )
+  assert_eq(rewriteVersion, 2)
+  assert_eq(rewriteName, "monthly-analysis-v2")
+  // Rebinding to another template also refreshes to that template's metadata.
+  let other : Json = { "status": "ACTIVE", "name": "finance-v3", "version": 3 }
+  let (rebindVersion, rebindName) = report_schedule_save_template_meta(
+    true, existing, "tpl-b", frozenSpec, @json.null, other,
+  )
+  assert_eq(rebindVersion, 3)
+  assert_eq(rebindName, "finance-v3")
+  // Legacy rows without a stored snapshot fall back to the current template.
+  let legacy : Json = {
+    "template_id": "tpl-a",
+    "template_version": 0,
+    "template_name": "",
+    "spec": frozenSpec,
+  }
+  let (legacyVersion, legacyName) = report_schedule_save_template_meta(
+    true, legacy, "tpl-a", frozenSpec, @json.null, template,
+  )
+  assert_eq(legacyVersion, 2)
+  assert_eq(legacyName, "monthly-analysis-v2")
+  // Unbound schedules never carry template metadata.
+  let (unboundVersion, unboundName) = report_schedule_save_template_meta(
+    true, existing, "", frozenSpec, @json.null, @json.null,
+  )
+  assert_eq(unboundVersion, 0)
+  assert_eq(unboundName, "")
+}
+
+///|
+test "report run owner check gates cross-owner job sync writes" {
+  let owner : Json = { "subject": "sales", "department": "sales-east" }
+  let peer : Json = { "subject": "admin", "department": "sales-east" }
+  let otherDept : Json = { "subject": "sales", "department": "finance-only" }
+  let run_ : Json = { "requested_by": "sales", "department": "sales-east" }
+  assert_true(report_run_owner_matches(owner, run_))
+  assert_false(report_run_owner_matches(peer, run_))
+  assert_false(report_run_owner_matches(otherDept, run_))
+  let anonymousRun : Json = { "requested_by": "", "department": "" }
+  assert_false(report_run_owner_matches(owner, anonymousRun))
+}
+
+///|
+test "report template summary hides spec unless the caller can view" {
+  assert_true(report_template_summary_exposes_spec(["VIEW", "USE"]))
+  assert_true(report_template_summary_exposes_spec(["VIEW"]))
+  assert_false(report_template_summary_exposes_spec(["USE"]))
+  assert_false(report_template_summary_exposes_spec(["USE", "COPY"]))
+  assert_false(report_template_summary_exposes_spec([]))
+}
+
+///|
+test "report notification subscription requires an explicit boolean state" {
+  assert_true(report_notification_subscription_enabled({ "enabled": true }))
+  assert_false(report_notification_subscription_enabled({ "enabled": false }))
+  let missing : Json = { "scheduleId": "x" }
+  assert_eq(
+    report_test_error_code(() => ignore(report_notification_subscription_enabled(missing))),
+    "REPORT_SUBSCRIPTION_INVALID",
+  )
+  assert_eq(
+    report_test_error_code(() => ignore(report_notification_subscription_enabled({ "enabled": "false" }))),
+    "REPORT_SUBSCRIPTION_INVALID",
+  )
+  assert_eq(
+    report_test_error_code(() => ignore(report_notification_subscription_enabled({ "enabled": @json.null }))),
+    "REPORT_SUBSCRIPTION_INVALID",
+  )
+}
+///|
+test "report schedule metadata edits keep working after template becomes unusable" {
+  let spec : Json = { "metrics": [] }
+  let existing : Json = {
+    "template_id": "tpl-a",
+    "spec": spec,
+    "enabled": true,
+  }
+  // Creating or changing the execution configuration still requires a usable
+  // template (ACTIVE + USE performed by the caller after this helper returns).
+  assert_true(
+    report_schedule_requires_template_usable(false, @json.null, "tpl-a", spec, true),
+  )
+  assert_true(
+    report_schedule_requires_template_usable(true, existing, "tpl-b", spec, true),
+  )
+  assert_true(
+    report_schedule_requires_template_usable(
+      true,
+      existing,
+      "tpl-a",
+      { "metrics": [{ "code": "order_count" }] },
+      true,
+    ),
+  )
+  // Metadata-only edits (rename, recipients, cadence) keep working while the
+  // schedule stays enabled and the frozen spec/template binding is unchanged.
+  assert_false(
+    report_schedule_requires_template_usable(true, existing, "tpl-a", spec, true),
+  )
+  // Disabling is always allowed; turning a disabled schedule back on is gated.
+  let disabled = join(existing, { "enabled": false })
+  assert_false(
+    report_schedule_requires_template_usable(true, disabled, "tpl-a", spec, false),
+  )
+  assert_true(
+    report_schedule_requires_template_usable(true, disabled, "tpl-a", spec, true),
+  )
+}
+
+///|
+test "report read paths persist expiry transitions only for the owner" {
+  let caller : Json = { "subject": "sales", "department": "sales-east" }
+  let owned : Json = {
+    "requested_by": "sales",
+    "department": "sales-east",
+  }
+  assert_true(report_run_owner_matches(caller, owned))
+  assert_false(
+    report_run_owner_matches(caller, join(owned, { "requested_by": "admin" })),
+  )
+  assert_false(
+    report_run_owner_matches(caller, join(owned, { "department": "finance-only" })),
+  )
+  assert_true(report_export_owner_matches(caller, owned))
+  assert_false(
+    report_export_owner_matches(caller, join(owned, { "requested_by": "admin" })),
+  )
+  assert_false(
+    report_export_owner_matches(caller, join(owned, { "department": "finance-only" })),
+  )
+}
+
+///|
+test "report run list reports effective expired state like run detail" {
+  assert_eq(report_run_effective_state("COMPLETED", true), "EXPIRED")
+  assert_eq(report_run_effective_state("PARTIAL", true), "EXPIRED")
+  assert_eq(report_run_effective_state("COMPLETED", false), "COMPLETED")
+  assert_eq(report_run_effective_state("PARTIAL", false), "PARTIAL")
+  assert_eq(report_run_effective_state("EXPIRED", false), "EXPIRED")
+  assert_eq(report_run_effective_state("FAILED", true), "FAILED")
+  assert_eq(report_run_effective_state("RUNNING", true), "RUNNING")
+  let stateSql = report_run_effective_state_sql()
+  assert_true(stateSql.contains("r.state='EXPIRED'"))
+  assert_true(stateSql.contains("r.state in ('COMPLETED','PARTIAL')"))
+  assert_true(stateSql.contains("expires_at<=now()"))
+  assert_true(stateSql.contains("from bridge.report_datasets"))
+  let predicate = report_run_list_predicate()
+  assert_true(predicate.contains(stateSql))
+  assert_true(predicate.contains("($1::jsonb->>'state'='' or ("))
+  assert_true(predicate.contains(")=$1::jsonb->>'state')"))
+  let stored : Json = { "id": "run-1", "state": "COMPLETED" }
+  assert_eq(s(report_run_summary(stored), "state"), "COMPLETED")
+  let effective = join(stored, { "__effective_state": "EXPIRED" })
+  let summary = report_run_summary(effective)
+  assert_eq(s(summary, "state"), "EXPIRED")
+  assert_eq(s(summary, "status"), "EXPIRED")
 }

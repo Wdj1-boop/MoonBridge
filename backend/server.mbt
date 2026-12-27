@@ -11,7 +11,12 @@ fn json_request(req : @http.RequestHeader) -> Bool {
   header(req, "Content-Type").split(";").to_array()[0].trim().to_lower() == "application/json"
 }
 
-fn authenticate(
+///|
+/// Resolves the caller's active binding from request credentials without any
+/// write. Used both by the request transaction's `authenticate` (which adds
+/// rate limiting) and by the read-only pre-request check that decides whether
+/// a report-run terminal-state sync may persist before the transaction opens.
+fn resolve_identity(
   req : @http.RequestHeader,
   delegation~ : Json = @json.null,
 ) -> Json raise {
@@ -73,6 +78,16 @@ fn authenticate(
       department=header(req, "X-MoonBridge-Department"),
     )
   }
+  a
+}
+
+///|
+/// Resolves the caller identity and applies the per-binding rate limit.
+fn authenticate(
+  req : @http.RequestHeader,
+  delegation~ : Json = @json.null,
+) -> Json raise {
+  let a = resolve_identity(req, delegation=delegation)
   let limited = db(
     (
       #|insert into bridge.limits as l(binding,window_start,calls) values(($1::jsonb->>'id')::uuid,date_trunc('minute',now()),1)
@@ -137,8 +152,22 @@ async fn dispatch(
   let etag = header(req, "If-Match")
   // A report run read that discovers a terminal job state persists it in its own
   // committed transaction: those read paths reject with 409 right after syncing,
-  // and the request transaction would roll that durable write back.
-  report_run_sync_before_request(report_run_path_sync_id(path))
+  // and the request transaction would roll that durable write back. Resolve the
+  // caller read-only first so only an authenticated owner can persist the sync;
+  // auth failures and the rate limit still surface from the request transaction
+  // with the standard error contract.
+  let syncId = report_run_path_sync_id(path)
+  if !syncId.is_empty() {
+    let pre = try {
+      Some(resolve_identity(req, delegation=external))
+    } catch {
+      _ => None
+    }
+    match pre {
+      Some(a) => report_run_sync_before_request(a, syncId)
+      None => ()
+    }
+  }
   let result = transaction(() => {
     let a = authenticate(req, delegation=external)
     let out = if path == "/mcp" && post_request {

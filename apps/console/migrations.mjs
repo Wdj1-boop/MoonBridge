@@ -75,6 +75,8 @@ async function verifySurface(db) {
     "bridge.reports",
     "bridge.report_schedules",
     "bridge.report_runs",
+    "bridge.report_runs_template_usage",
+    "bridge.report_runs_dataset_retention",
     "bridge.report_datasets",
     "bridge.report_exports",
     "bridge.report_notifications",
