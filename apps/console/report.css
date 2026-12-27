@@ -303,6 +303,33 @@ dialog:has(.template-creation-workspace) :is(button, a, input, select, textarea,
   color: var(--soft);
   font-size: 12px;
 }
+/* Template grants */
+.report-grant-form {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.report-grant-legend {
+  font-size: 12px;
+  color: var(--soft);
+}
+.report-grant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.report-grant-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--soft);
+}
+.report-grant-action input {
+  width: auto;
+}
 /* Viewer */
 .report-viewer {
   display: flex;

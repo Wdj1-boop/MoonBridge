@@ -283,8 +283,8 @@ export function ReportHistory({
                 <td><span className={"badge " + (notification.status === "UNREAD" ? "amber" : "grey")}>{notification.status === "UNREAD" ? "未读" : "已读"}</span></td>
                 <td><div className="report-row-actions">
                   {notification.runId && <button type="button" onClick={() => onOpenRun(notification.runId)}><Eye />查看报表</button>}
-                  {notification.status === "UNREAD" && onReadNotification && <button type="button" onClick={() => onReadNotification(notification)}><Check />标记已读</button>}
-                  {onToggleNotificationSubscription && <button type="button" onClick={() => onToggleNotificationSubscription(notification)}>{notification.subscribed === false ? <Bell /> : <BellOff />}{notification.subscribed === false ? "恢复订阅" : "取消订阅"}</button>}
+                  {notification.status === "UNREAD" && onReadNotification && <button type="button" disabled={busy} onClick={() => onReadNotification(notification)}><Check />标记已读</button>}
+                  {onToggleNotificationSubscription && notification.scheduleId && <button type="button" disabled={busy} onClick={() => onToggleNotificationSubscription(notification)}>{notification.subscribed === false ? <Bell /> : <BellOff />}{notification.subscribed === false ? "恢复订阅" : "取消订阅"}</button>}
                 </div></td>
               </tr>)}
               {!(notifications || []).length && <tr><td colSpan={5} className="report-table-empty">暂无报表通知。定时报表或异常任务完成或执行未完成时，通知会显示在这里。</td></tr>}

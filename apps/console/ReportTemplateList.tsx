@@ -15,6 +15,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { Empty } from "./elements";
@@ -41,6 +42,7 @@ type TemplateListProps = {
   onReview: (template: ReportTemplateSummary, decision: "approve" | "reject") => void;
   onLoadVersions?: (template: ReportTemplateSummary) => Promise<ReportTemplateSummary>;
   onRefresh?: () => void;
+  onManageGrants?: (template: ReportTemplateSummary) => void;
 };
 
 const ownerOrder: Record<string, number> = { PERSONAL: 0, DEPARTMENT: 1, SYSTEM: 2 };
@@ -66,6 +68,7 @@ export function ReportTemplateList({
   onReview,
   onLoadVersions,
   onRefresh,
+  onManageGrants,
 }: TemplateListProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
@@ -179,6 +182,7 @@ export function ReportTemplateList({
                 {canCopy && <button type="button" disabled={busy} onClick={() => onCopy(template)}><Copy />复制</button>}
                 {canEdit && !["PENDING_REVIEW", "ARCHIVED"].includes(template.status) && <button type="button" disabled={busy} onClick={() => onEdit(template)}><Pencil />编辑</button>}
                 {onLoadVersions && <button type="button" disabled={busy} onClick={() => void loadVersions(template)}><FileClock />版本</button>}
+                {onManageGrants && canPublish && <button type="button" disabled={busy} onClick={() => onManageGrants(template)}><Users />授权</button>}
                 {template.ownerType === "PERSONAL" && template.status === "ACTIVE" && canEdit && (
                   <button type="button" disabled={busy} onClick={() => onPublish(template, "submit")}><Send />提交部门发布</button>
                 )}
