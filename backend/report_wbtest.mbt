@@ -3657,3 +3657,18 @@ test "report notification event only emits when the row was inserted" {
   assert_true(report_notification_should_emit_event(inserted))
   assert_false(report_notification_should_emit_event(@json.null))
 }
+///|
+test "report run terminal failure transition shares active guard and execution ids" {
+  let plain = report_run_failure_update_sql(false)
+  assert_true(plain.contains(report_run_active_sql_predicate()))
+  assert_true(plain.contains("completed_at=now()"))
+  assert_false(plain.contains("agent_execution_ids"))
+  let withExec = report_run_failure_update_sql(true)
+  assert_true(withExec.contains(report_run_active_sql_predicate()))
+  assert_true(withExec.contains("agent_execution_ids=$1::jsonb->'executionIds'"))
+  assert_true(withExec.contains("returning to_jsonb(id)"))
+  // Both forms keep the update guarded by the shared active-state predicate
+  // so a stale Worker cannot overwrite a cancelled or terminal run when the
+  // failure transition and its audit event commit in one transaction.
+  assert_true(plain.contains("state in ('QUEUED','RUNNING')"))
+}

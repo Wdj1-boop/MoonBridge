@@ -2098,6 +2098,54 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
 }
 
 ///|
+/// Terminal failure update SQL for a Worker-executed report run. Every
+/// transition stays guarded by the active-state predicate so a stale Worker
+/// can never overwrite a cancelled or already-terminal run. The optional
+/// execution-id projection is only included by the final-result failure path.
+fn report_run_failure_update_sql(includeExecutionIds : Bool) -> String {
+  "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now()" +
+  (if includeExecutionIds {
+    ",agent_execution_ids=$1::jsonb->'executionIds'"
+  } else {
+    ""
+  }) +
+  " where id=($1::jsonb->>'id')::uuid and " +
+  report_run_active_sql_predicate() +
+  " returning to_jsonb(id)"
+}
+
+///|
+/// Record a terminal failure for a Worker-executed run atomically with its
+/// audit event. A mid-write event failure rolls the state update back instead
+/// of leaving a failed run without `report.run.failed`/`permission_denied`
+/// evidence, and a lost race (run already terminal) returns false without
+/// emitting an event.
+fn report_run_record_failure(
+  runId : String,
+  state : String,
+  code : String,
+  message : String,
+  eventAction : String,
+  includeExecutionIds~ : Bool = false,
+  executionIds~ : Json = @json.null,
+) -> Bool raise {
+  transaction(() => {
+    let updated = db(report_run_failure_update_sql(includeExecutionIds), args={
+      "id": runId,
+      "state": state,
+      "code": code,
+      "message": message,
+      "executionIds": executionIds,
+    })
+    if updated == @json.null {
+      return Json::boolean(false)
+    }
+    event("worker", runId, eventAction, details={ "error": code })
+    Json::boolean(true)
+  }) == Json::boolean(true)
+}
+
+///|
 async fn execute_report_run_job(r : Json) -> Json {
   let input = get(get(r, "data"), "input")
   let runId = if !s(input, "reportRunId").is_empty() {
@@ -2132,25 +2180,27 @@ async fn execute_report_run_job(r : Json) -> Json {
     report_check_run_access(a, run_)
   } catch {
     Reject(_, code) => {
-      let updated = db(
-        "update bridge.report_runs set state='PERMISSION_DENIED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-        report_run_active_sql_predicate() + " returning to_jsonb(id)",
-        args={ "id": runId, "code": code, "message": report_error_message_for(code) },
+      let updated = report_run_record_failure(
+        runId,
+        "PERMISSION_DENIED",
+        code,
+        report_error_message_for(code),
+        "report.run.permission_denied",
       )
-      if updated != @json.null {
-        event("worker", runId, "report.run.permission_denied", details={ "error": code })
+      if updated {
         report_schedule_notify_failure(runId, s(run_, "schedule_id"), code)
       }
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
-      let updated = db(
-        "update bridge.report_runs set state='FAILED',error_code='REPORT_PERMISSION_DENIED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-        report_run_active_sql_predicate() + " returning to_jsonb(id)",
-        args={ "id": runId, "message": report_error_message_for("REPORT_PERMISSION_DENIED") },
+      let updated = report_run_record_failure(
+        runId,
+        "PERMISSION_DENIED",
+        "REPORT_PERMISSION_DENIED",
+        report_error_message_for("REPORT_PERMISSION_DENIED"),
+        "report.run.permission_denied",
       )
-      if updated != @json.null {
-        event("worker", runId, "report.run.permission_denied", details={ "error": "REPORT_PERMISSION_DENIED" })
+      if updated {
         report_schedule_notify_failure(runId, s(run_, "schedule_id"), "REPORT_PERMISSION_DENIED")
       }
       return { "status": "FAILED", "errorCode": "REPORT_PERMISSION_DENIED", "reportRunId": runId }
@@ -2161,36 +2211,38 @@ async fn execute_report_run_job(r : Json) -> Json {
     report_execute_context(a, context, spec)
   } catch {
     Reject(_, code) => {
-      let updated = db(
-        "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-        report_run_active_sql_predicate() + " returning to_jsonb(id)",
-        args={ "id": runId, "code": code, "message": report_error_message_for(code) },
+      let updated = report_run_record_failure(
+        runId,
+        "FAILED",
+        code,
+        report_error_message_for(code),
+        "report.run.failed",
       )
-      if updated == @json.null {
+      if !updated {
         return {
           "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
           "errorCode": code,
           "reportRunId": runId,
         }
       }
-      event("worker", runId, "report.run.failed", details={ "error": code })
       report_schedule_notify_failure(runId, s(run_, "schedule_id"), code)
       return { "status": "FAILED", "errorCode": code, "reportRunId": runId }
     }
     _ => {
-      let updated = db(
-        "update bridge.report_runs set state='FAILED',error_code='REPORT_EXECUTION_FAILED',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-        report_run_active_sql_predicate() + " returning to_jsonb(id)",
-        args={ "id": runId, "message": report_error_message_for("REPORT_EXECUTION_FAILED") },
+      let updated = report_run_record_failure(
+        runId,
+        "FAILED",
+        "REPORT_EXECUTION_FAILED",
+        report_error_message_for("REPORT_EXECUTION_FAILED"),
+        "report.run.failed",
       )
-      if updated == @json.null {
+      if !updated {
         return {
           "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
           "errorCode": "REPORT_EXECUTION_FAILED",
           "reportRunId": runId,
         }
       }
-      event("worker", runId, "report.run.failed", details={ "error": "REPORT_EXECUTION_FAILED" })
       report_schedule_notify_failure(runId, s(run_, "schedule_id"), "REPORT_EXECUTION_FAILED")
       return { "status": "FAILED", "errorCode": "REPORT_EXECUTION_FAILED", "reportRunId": runId }
     }
@@ -2200,24 +2252,22 @@ async fn execute_report_run_job(r : Json) -> Json {
   let errorMessage = s(result, "errorMessage")
   if state == "FAILED" {
     let failedCode = if errorCode.is_empty() { "REPORT_SOURCE_UNAVAILABLE" } else { errorCode }
-    let updated = db(
-      "update bridge.report_runs set state='FAILED',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',agent_execution_ids=$1::jsonb->'executionIds',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-      report_run_active_sql_predicate() + " returning to_jsonb(id)",
-      args={
-        "id": runId,
-        "code": failedCode,
-        "message": if errorMessage.is_empty() { report_error_message_for(errorCode) } else { errorMessage },
-        "executionIds": get(result, "executionIds"),
-      },
+    let updated = report_run_record_failure(
+      runId,
+      "FAILED",
+      failedCode,
+      if errorMessage.is_empty() { report_error_message_for(errorCode) } else { errorMessage },
+      "report.run.failed",
+      includeExecutionIds=true,
+      executionIds=get(result, "executionIds"),
     )
-    if updated == @json.null {
+    if !updated {
       return {
         "status": report_run_current_state(runId) catch { _ => "CANCELLED" },
         "errorCode": failedCode,
         "reportRunId": runId,
       }
     }
-    event("worker", runId, "report.run.failed", details={ "error": errorCode })
     report_schedule_notify_failure(runId, s(run_, "schedule_id"), failedCode)
     return { "status": "FAILED", "errorCode": errorCode, "reportRunId": runId }
   }
@@ -2321,25 +2371,31 @@ async fn execute_report_run_job(r : Json) -> Json {
         "expiresAt": expiresAt,
       },
     ))
+    // The completion audit event shares the dataset/state transaction: if the
+    // event insert fails, the terminal transition and dataset roll back
+    // together instead of persisting a completed run with no audit evidence.
+    event("worker", runId, "report.run.complete", details={
+      "state": state,
+      "datasetId": datasetId,
+      "metrics": arr(get(result, "kpiList")).length(),
+      "executionIds": get(result, "executionIds"),
+      "completeness": s(result, "completeness"),
+    })
     { "state": state, "committed": true, "datasetId": datasetId }
   })
   if !flag(committed, "committed") {
     event("worker", runId, "report.run.complete_skipped", details={
       "state": s(committed, "state"),
       "resultState": state,
-    })
+    }) catch {
+      Reject(_, code) => log_event("report.run.complete_skipped.error", code)
+      _ => log_event("report.run.complete_skipped.error", "INTERNAL")
+    }
     return {
       "status": s(committed, "state"),
       "reportRunId": runId,
     }
   }
-  event("worker", runId, "report.run.complete", details={
-    "state": state,
-    "datasetId": datasetId,
-    "metrics": arr(get(result, "kpiList")).length(),
-    "executionIds": get(result, "executionIds"),
-    "completeness": s(result, "completeness"),
-  })
   if !s(run_, "schedule_id").is_empty() {
     report_schedule_after_run(runId, s(run_, "schedule_id"), result) catch {
       Reject(_, code) => log_event("report.schedule.after.error", code)
