@@ -4072,3 +4072,29 @@ test "report schedule relink adopts new saved report spec and snapshot" {
   assert_eq(refreshVersion, 2)
   assert_eq(refreshName, "monthly-analysis-v2")
 }
+///|
+test "report schedule triggered runs carry saved report linkage" {
+  let scheduleId = "11111111-1111-1111-1111-111111111111"
+  let savedId = "22222222-2222-2222-2222-222222222222"
+  let overrideId = "33333333-3333-3333-3333-333333333333"
+  assert_eq(
+    report_schedule_report_link({ "report_id": savedId, "id": scheduleId }),
+    savedId,
+  )
+  assert_eq(report_schedule_report_link({ "report_id": "" }), "")
+  assert_eq(report_schedule_report_link({ "report_id": "not-a-uuid" }), "")
+  assert_eq(report_schedule_report_link(@json.null), "")
+  // A schedule-triggered run persists the schedule's saved-report link while
+  // explicit request-level report references still take precedence.
+  assert_eq(report_run_report_link("", savedId), savedId)
+  assert_eq(report_run_report_link(savedId, ""), savedId)
+  assert_eq(report_run_report_link(overrideId, savedId), overrideId)
+  assert_eq(report_run_report_link("", ""), "")
+  assert_eq(report_run_report_link("", "not-a-uuid"), "")
+  // Terminal failure runs from the same schedule carry both schedule and
+  // saved-report provenance.
+  let links = report_terminal_run_links("SCHEDULE", scheduleId, savedId)
+  assert_eq(s(links, "trigger"), "SCHEDULE")
+  assert_eq(s(links, "scheduleId"), scheduleId)
+  assert_eq(s(links, "reportId"), savedId)
+}

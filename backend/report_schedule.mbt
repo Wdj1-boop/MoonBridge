@@ -413,6 +413,19 @@ fn report_schedule_effective_report_id(
 }
 
 ///|
+/// A schedule-triggered run keeps the saved report linkage frozen on the
+/// schedule as provenance. Values are restricted to valid UUIDs so corrupt
+/// legacy rows cannot break scheduled run creation on the UUID column.
+fn report_schedule_report_link(schedule : Json) -> String {
+  let reportId = s(schedule, "report_id")
+  if valid_uuid(reportId) {
+    reportId
+  } else {
+    ""
+  }
+}
+
+///|
 /// True when a save request explicitly carries `key`. Partial schedule updates
 /// rely on presence rather than value, so `0` (midnight / Sunday), `false`,
 /// `[]` and `null` are treated as explicit values while omitted keys inherit.
@@ -899,6 +912,7 @@ fn report_scheduler_tick() -> Unit raise {
         args={ "id": s(schedule, "id"), "next": nextEpoch.to_string() },
       ))
       let scheduleId = s(schedule, "id")
+    let scheduleReportId = report_schedule_report_link(schedule)
     let spec = get(schedule, "spec")
     let recipients = strings(get(schedule, "recipients"))
     if recipients.is_empty() {
@@ -980,6 +994,7 @@ fn report_scheduler_tick() -> Unit raise {
           template_id=templateId,
           template_version=templateVersion,
           template_name=templateName,
+          report_link=scheduleReportId,
           schedule_id=scheduleId,
           trigger="SCHEDULE",
         )
@@ -1000,6 +1015,7 @@ fn report_scheduler_tick() -> Unit raise {
             templateId=templateId,
             templateVersion=templateVersion,
             templateName=templateName,
+            report_id=scheduleReportId,
             trigger="SCHEDULE",
             schedule_id=scheduleId,
           )

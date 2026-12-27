@@ -735,6 +735,24 @@ fn report_terminal_run_links(
 }
 
 ///|
+/// A schedule-triggered run records the saved report its schedule was linked
+/// to as provenance. The schedule owner already validated the saved-report
+/// reference and template binding at save time, and every recipient is checked
+/// against the frozen schedule/template, so the recipient does not need to own
+/// the saved report. An explicit request-level saved report reference still
+/// wins, and malformed legacy links are dropped instead of breaking run
+/// creation on the UUID column.
+fn report_run_report_link(report_id : String, report_link : String) -> String {
+  if !report_id.is_empty() {
+    report_id
+  } else if report_link.is_empty() || !valid_uuid(report_link) {
+    ""
+  } else {
+    report_link
+  }
+}
+
+///|
 fn report_terminal_run(
   a : Json,
   state : String,
@@ -841,6 +859,7 @@ fn report_queue_run(
   template_version~ : Int32 = 0,
   template_name~ : String = "",
   report_id~ : String = "",
+  report_link~ : String = "",
   schedule_id~ : String = "",
   trigger~ : String = "USER",
 ) -> Json raise {
@@ -910,12 +929,13 @@ fn report_queue_run(
       report_queue_run_cancel_job(s(job, "id"))
     }
   )
+  let persistedReportId = report_run_report_link(report_id, report_link)
   let run_ = report_insert_run(a, {
     "id": runId,
     "templateId": runTemplateId,
     "templateVersion": runTemplateVersion,
     "templateName": runTemplateName,
-    "reportId": report_id,
+    "reportId": persistedReportId,
     "scheduleId": schedule_id,
     "trigger": trigger,
     "question": question,

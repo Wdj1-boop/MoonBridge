@@ -604,6 +604,12 @@ const restrictedSchedule = (await expectOk(admin.token, admin.department, "POST"
   recipients: ["sales"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 })).data;
 assert.ok(restrictedSchedule.id);
+const linkedSchedule = (await expectOk(admin.token, admin.department, "POST", "report-schedules/save", {
+  id: "", scheduleId: "", name: "关联保存报表的定时任务", kind: "SCHEDULE",
+  templateId: "", reportId: adminSaved.id, spec: novSpec,
+  recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
+})).data;
+assert.equal(linkedSchedule.reportId, adminSaved.id);
 // Updating an existing schedule requires a matching If-Match revision.
 const scheduleUpdateBody = {
   id: inheritedSchedule.id,
@@ -686,8 +692,8 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
   });
   await db.connect();
   try {
-    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id in ($1,$2,$3)", [schedule.id, secondSchedule.id, restrictedSchedule.id]);
-    let scheduledRun, secondScheduledRun, adminScheduledRun;
+    await db.query("update bridge.report_schedules set next_run_at=now(), enabled=true where id in ($1,$2,$3,$4)", [schedule.id, secondSchedule.id, restrictedSchedule.id, linkedSchedule.id]);
+    let scheduledRun, secondScheduledRun, adminScheduledRun, linkedScheduledRun;
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
       const list = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50")).data.items || [];
@@ -695,15 +701,21 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
       secondScheduledRun = list.find(item => item.scheduleId === secondSchedule.id);
       const adminRuns = (await expectOk(admin.token, admin.department, "GET", "reports/runs?page=1&pageSize=50")).data.items || [];
       adminScheduledRun = adminRuns.find(item => item.scheduleId === schedule.id && item.requestedBy === "admin");
-      if (scheduledRun && secondScheduledRun && adminScheduledRun) break;
+      linkedScheduledRun = adminRuns.find(item => item.scheduleId === linkedSchedule.id);
+      if (scheduledRun && secondScheduledRun && adminScheduledRun && linkedScheduledRun) break;
       await new Promise(resolve => setTimeout(resolve, 500));
     }
     assert.ok(scheduledRun, "worker should trigger the due scheduled report within the maintenance window");
     assert.ok(secondScheduledRun, "a second schedule due in the same batch must not be skipped");
     assert.ok(adminScheduledRun, "the second recipient must run under their own binding");
+    assert.ok(linkedScheduledRun, "a schedule linked to a saved report must trigger");
+    assert.equal(linkedScheduledRun.reportId, adminSaved.id, "scheduled runs must keep the schedule's saved report linkage");
+    assert.equal(linkedScheduledRun.templateId, systemTemplate.id);
+    assert.equal(linkedScheduledRun.templateVersion, systemTemplate.version);
     assert.equal(scheduledRun.requestedBy, "sales");
     assert.equal(scheduledRun.trigger, "SCHEDULE");
     const completed = await waitRun(sales, scheduledRun.runId);
+    await waitRun(admin, linkedScheduledRun.runId);
     assert.equal(completed.state, "COMPLETED", JSON.stringify(completed));
     assert.equal(Number(completed.result.kpi.order_count.value), 2);
     assertOwnerRows(completed, "sales");
