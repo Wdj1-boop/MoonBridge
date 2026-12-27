@@ -555,3 +555,52 @@ test "runtime mcp dynamic tool arguments accept optional fields and stay closed"
   }
   assert_true(unexpected)
 }
+
+///|
+test "runtime mcp dynamic tool schemas close nested objects and reject impossible requirements" {
+  let schema = dynamic_tool_mcp_input_schema({
+    "requestSchema": {
+      "type": "object",
+      "properties": {
+        "filter": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "name": { "type": "string", "pattern": "^C-" },
+          },
+          "required": ["name"],
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": { "id": { "type": "integer" } },
+          },
+        },
+      },
+      "required": ["filter"],
+    },
+  })
+  let filter = get(get(schema, "properties"), "filter")
+  assert_true(obj(filter).contains("additionalProperties"))
+  assert_false(flag(filter, "additionalProperties"))
+  assert_false(obj(get(get(filter, "properties"), "name")).contains("pattern"))
+  let items = get(get(get(schema, "properties"), "rows"), "items")
+  assert_true(obj(items).contains("additionalProperties"))
+  assert_false(flag(items, "additionalProperties"))
+  let rejected = try {
+    ignore(dynamic_tool_mcp_input_schema({
+      "requestSchema": {
+        "type": "object",
+        "properties": {},
+        "required": ["missing"],
+      },
+    }))
+    false
+  } catch {
+    Reject(409, "TOOL_SCHEMA_INVALID") => true
+    _ => false
+  }
+  assert_true(rejected)
+}

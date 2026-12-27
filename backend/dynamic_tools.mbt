@@ -163,12 +163,44 @@ fn dynamic_tool_mcp_name(row : Json) -> String raise {
 }
 
 ///|
+fn dynamic_tool_mcp_schema(schema : Json, depth : Int32) -> Json raise {
+  check(depth <= 12, 409, "TOOL_SCHEMA_DEPTH_LIMIT")
+  let projected = select_fields(schema, [
+    "type", "description", "enum", "minLength", "maxLength", "minimum",
+    "maximum", "minItems", "maxItems",
+  ])
+  if s(schema, "type") == "object" {
+    let rawProperties = get(schema, "properties")
+    check(rawProperties is Object(_), 409, "TOOL_SCHEMA_INVALID")
+    let rawRequired = arr(get(schema, "required"))
+    let required = strings(get(schema, "required"))
+    check(rawRequired.length() == required.length(), 409, "TOOL_SCHEMA_INVALID")
+    let properties : Map[String, Json] = Map([])
+    for key, item in obj(rawProperties) {
+      properties[key] = dynamic_tool_mcp_schema(item, depth + 1)
+    }
+    for key in required {
+      check(obj(rawProperties).contains(key), 409, "TOOL_SCHEMA_INVALID")
+    }
+    join(projected, {
+      "properties": Json::object(properties),
+      "required": Json::array(required.map(Json::string)),
+      "additionalProperties": Json::boolean(false),
+    })
+  } else if s(schema, "type") == "array" && get(schema, "items") is Object(_) {
+    join(projected, {
+      "items": dynamic_tool_mcp_schema(get(schema, "items"), depth + 1),
+    })
+  } else {
+    projected
+  }
+}
+
+///|
 fn dynamic_tool_mcp_input_schema(code : Json) -> Json raise {
   let schema = get(code, "requestSchema")
   check(s(schema, "type") == "object", 409, "TOOL_SCHEMA_INVALID")
-  let projected = select_fields(schema, ["type", "properties", "required"])
-  check(projected is Object(_) && get(projected, "properties") is Object(_), 409, "TOOL_SCHEMA_INVALID")
-  join(projected, { "additionalProperties": Json::boolean(false) })
+  dynamic_tool_mcp_schema(schema, 0)
 }
 
 ///|
