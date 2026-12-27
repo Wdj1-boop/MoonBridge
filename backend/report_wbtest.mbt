@@ -455,6 +455,24 @@ test "report template action lists reuse one grant snapshot across decisions" {
 }
 
 ///|
+test "report template summaries reuse action snapshots without changing exposure" {
+  let template : Json = {
+    "id": "template-summary",
+    "owner_type": "PERSONAL",
+    "owner_id": "owner",
+    "department": "sales-east",
+    "status": "ACTIVE",
+    "spec": { "metrics": [{ "code": "order_count" }] },
+  }
+  let useOnly = report_template_summary_actions(template, ["USE"])
+  assert_eq(get(useOnly, "spec"), @json.null)
+  assert_eq(arr(get(useOnly, "actions")).length(), 1)
+  let withView = report_template_summary_actions(template, ["VIEW", "USE"])
+  assert_eq(get(withView, "spec"), get(template, "spec"))
+  assert_eq(arr(get(withView, "actions")).length(), 2)
+}
+
+///|
 test "report field whitelist fails closed when no fields are declared" {
   assert_true(report_field_allowed(["amount", "orderId"], "amount"))
   assert_false(report_field_allowed([], "amount"))

@@ -390,8 +390,10 @@ fn report_template_summary_exposes_spec(actions : Array[String]) -> Bool {
 }
 
 ///|
-fn report_template_summary(row_ : Json, a : Json) -> Json raise {
-  let actions = report_template_actions(row_, a)
+fn report_template_summary_actions(
+  row_ : Json,
+  actions : Array[String],
+) -> Json {
   {
     "id": s(row_, "id"),
     "templateId": s(row_, "id"),
@@ -418,6 +420,12 @@ fn report_template_summary(row_ : Json, a : Json) -> Json raise {
 }
 
 ///|
+fn report_template_summary(row_ : Json, a : Json) -> Json raise {
+  let actions = report_template_actions(row_, a)
+  report_template_summary_actions(row_, actions)
+}
+
+///|
 fn report_template_all_rows(a : Json) -> Array[Json] raise {
   arr(
     db(
@@ -428,12 +436,15 @@ fn report_template_all_rows(a : Json) -> Array[Json] raise {
 }
 
 ///|
-fn report_accessible_template_rows(a : Json) -> Array[Json] raise {
+fn report_accessible_template_action_rows(
+  a : Json,
+) -> Array[(Json, Array[String])] raise {
   let rows = report_template_all_rows(a)
-  let output : Array[Json] = []
+  let output : Array[(Json, Array[String])] = []
   for row_ in rows {
-    if report_template_actions(row_, a).length() > 0 {
-      output.push(row_)
+    let actions = report_template_actions(row_, a)
+    if actions.length() > 0 {
+      output.push((row_, actions))
     }
   }
   output
@@ -441,11 +452,12 @@ fn report_accessible_template_rows(a : Json) -> Array[Json] raise {
 
 ///|
 fn report_template_summary_list(a : Json) -> Json raise {
-  let rows = report_accessible_template_rows(a)
+  let rows = report_accessible_template_action_rows(a)
   let summaries : Array[Json] = []
-  for row_ in rows {
+  for pair in rows {
+    let (row_, actions) = pair
     if s(row_, "status") == "ACTIVE" || s(row_, "status") == "PENDING_REVIEW" {
-      summaries.push(report_template_summary(row_, a))
+      summaries.push(report_template_summary_actions(row_, actions))
     }
   }
   Json::array(summaries)
