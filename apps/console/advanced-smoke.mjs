@@ -280,6 +280,13 @@ export async function advancedSmoke(origin) {
     t100Draft.interfaces = t100Draft.interfaces.map(item => ({ ...item, roles: ["employee", "manager"] }));
     const t100Applied = await api("integration/document-import/apply", adminToken, { id: t100View.data.job.draft_import_id, draft: t100Draft });
     assert.equal(t100Applied.status, 200);
+    const semanticDocuments = (await api("rag/documents", adminToken)).data;
+    const scannedSemantics = semanticDocuments.filter(item => item.sourceRef?.startsWith("remote-scan:") && item.title.includes("T100"));
+    assert.equal(scannedSemantics.length, t100Draft.interfaces.length, "each published scan interface must have a scoped semantic document");
+    assert.ok(scannedSemantics.every(item => item.status === "ready" && item.chunkCount === 1));
+    const semanticSearch = await api("rag/search", adminToken, { query: "客户订单", scope: "t100.customer.orders.read" });
+    assert.equal(semanticSearch.status, 200);
+    assert.ok(semanticSearch.data.items.some(item => item.scope === "t100.customer.orders.read" && item.content.includes("queryCustomerOrders") && !item.content.includes("projectScan")), "scan search must return normalized interface semantics");
     const t100ServiceId = t100Applied.data.serviceId;
     assert.equal((await api("integration/services/save", adminToken, { id: t100ServiceId, name: "高级验收 T100 适配器", baseUrl: t100Origin, authType: "bearer", credential: "demo-t100-adapter-token-1234567890", status: "active" })).status, 200);
     assert.equal((await api("org/assignments/save", adminToken, { subject: "sales", department: "sales-east", roleId: t100ServiceId + ".employee" })).status, 200);

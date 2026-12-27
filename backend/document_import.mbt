@@ -298,6 +298,82 @@ async fn analyze_import_document(a : Json, document : String) -> Json {
 }
 
 ///|
+/// A stable knowledge source for a scanned interface across import revisions.
+/// Legacy scan rows without a service key fall back to their normalized service
+/// id; current remote scans always carry the source-config service key.
+fn remote_scan_semantic_prefix(record : Json, service : Json) -> String {
+  let serviceKey = s(record, "service_key")
+  "remote-scan:" +
+  (if serviceKey.is_empty() { s(service, "id") } else { serviceKey }) +
+  ":"
+}
+
+///|
+/// Only reviewed, normalized metadata enters the knowledge base. Raw source
+/// snapshots, code evidence, service URLs and credentials are deliberately not
+/// part of this projection.
+fn remote_scan_semantic_content(service : Json, row : Json) -> String {
+  [
+    "服务名称：" + s(service, "name"),
+    "服务说明：" + s(service, "description"),
+    "接口标识：" + s(row, "sourceId"),
+    "业务模块：" + s(row, "module"),
+    "业务能力：" + s(row, "capability"),
+    "接口名称：" + s(row, "name"),
+    "接口说明：" + s(row, "description"),
+    "操作类型：" + s(row, "action"),
+    "权限范围：" + s(row, "scope"),
+    "请求方法：" + s(row, "method"),
+    "接口路径：" + s(row, "path"),
+    "请求语义：" + get(row, "requestSchema").stringify(),
+    "响应与跨实体语义：" + get(row, "responseMapping").stringify(),
+  ].join("\n")
+}
+
+///|
+/// Publish scanned semantics atomically with the reviewed service import. Each
+/// interface keeps its own scope, replacement invalidates prior vectors, and
+/// interfaces removed by a newer scan are archived instead of remaining
+/// searchable. Raw project documents never enter this path.
+fn index_remote_scan_semantics(
+  a : Json,
+  record : Json,
+  draft : Json,
+) -> Unit raise {
+  if s(record, "source_type") != "ssh_scan" {
+    return
+  }
+  let service = get(draft, "service")
+  let prefix = remote_scan_semantic_prefix(record, service)
+  let sourceRefs : Array[Json] = []
+  for row in arr(get(draft, "interfaces")) {
+    let sourceRef = prefix + s(row, "sourceId")
+    let content = remote_scan_semantic_content(service, row)
+    sourceRefs.push(Json::string(sourceRef))
+    ignore(db(
+      "with d as (insert into bridge.rag_documents(department,scope,title,file_name,split_method,embedding_model,source_ref,status) select $1::jsonb->>'department',$1::jsonb->>'scope',$1::jsonb->>'title',$1::jsonb->>'fileName','semantic','local-keywords-v1',$1::jsonb->>'sourceRef','ready' on conflict(department,source_ref) where source_ref is not null do update set scope=excluded.scope,title=excluded.title,file_name=excluded.file_name,split_method='semantic',embedding_model='local-keywords-v1',status='ready',revision=rag_documents.revision+1,index_version=gen_random_uuid(),error='' returning id), removed as (delete from bridge.rag_chunks where document_id=(select id from d)), inserted as (insert into bridge.rag_chunks(document_id,seq,content,embedding) select id,0,$1::jsonb->>'content',$1::jsonb->'embedding' from d returning document_id) select jsonb_build_object('documentId',(select id from d))",
+      args={
+        "department": s(a, "department"),
+        "scope": s(row, "scope"),
+        "title": s(service, "name") + " / " + s(row, "name"),
+        "fileName": s(record, "file_name"),
+        "sourceRef": sourceRef,
+        "content": content,
+        "embedding": keyword_embedding(content),
+      },
+    ))
+  }
+  ignore(db(
+    "update bridge.rag_documents set status='archived',revision=revision+1,index_version=gen_random_uuid(),error='' where department=$1::jsonb->>'department' and left(source_ref,char_length($1::jsonb->>'prefix'))=$1::jsonb->>'prefix' and not (source_ref in (select jsonb_array_elements_text($1::jsonb->'sourceRefs'))) and status<>'archived'",
+    args={
+      "department": s(a, "department"),
+      "prefix": prefix,
+      "sourceRefs": Json::array(sourceRefs),
+    },
+  ))
+}
+
+///|
 async fn integration_document_import(req : @http.RequestHeader, input : Json) -> Json {
   exact(input, ["fileName", "content"])
   let a = transaction(() => {
@@ -392,6 +468,7 @@ fn apply_integration_import(a : Json, input : Json) -> Json raise {
     "insert into bridge.orchestration_apps(id,department,service_id,coordinator_agent_id,name,description,steps,permission_scopes,status,source_import) select $1::jsonb->>'id',$1::jsonb->>'department',$1::jsonb->>'serviceId',$1::jsonb->>'coordinatorAgentId',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'steps',array(select jsonb_array_elements_text($1::jsonb->'permissionScopes')),'active',($1::jsonb->>'importId')::uuid on conflict(id) do update set name=excluded.name,description=excluded.description,steps=excluded.steps,permission_scopes=excluded.permission_scopes,status='active',updated=now()",
     args=join(application, { "department": s(a, "department"), "importId": importId }),
   ))
+  index_remote_scan_semantics(a, record, draft)
   let scopeArgs : Json = { "scopes": get(application, "permissionScopes"), "department": s(a, "department"), "binding": s(a, "id") }
   ignore(db("with expanded as (select bridge.expand_application_scopes($1::jsonb->'scopes',$1::jsonb->>'department',($1::jsonb->>'binding')::uuid)) select jsonb_build_object('expanded',true) from expanded", args=scopeArgs))
   ignore(db("update bridge.integration_imports set status='applied',draft=$1::jsonb->'draft',applied=now(),updated=now() where id=($1::jsonb->>'id')::uuid", args={ "id": importId, "draft": draft }))

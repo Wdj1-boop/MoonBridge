@@ -67,3 +67,43 @@ test "scaffolded connector manifest normalizes into backend import draft" {
   assert_eq(arr(get(application, "steps")).length(), 0)
   assert_eq(arr(get(application, "permissionScopes")).length(), 2)
 }
+
+///|
+test "remote scan semantics use stable scoped metadata without source snapshots" {
+  let record : Json = {
+    "service_key": "ssh://git.example/erp:root:default",
+    "document": "raw source and credentials must not be indexed",
+  }
+  let service : Json = {
+    "id": "service-import-revision-1",
+    "name": "客户经营服务",
+    "description": "订单查询能力",
+    "baseUrl": "https://internal.example",
+  }
+  let row : Json = {
+    "sourceId": "erp.customer.orders",
+    "module": "客户",
+    "capability": "客户经营",
+    "name": "客户订单查询",
+    "description": "按客户查询订单",
+    "action": "read",
+    "scope": "erp.customer.orders.read",
+    "method": "POST",
+    "path": "/orders/query",
+    "requestSchema": { "type": "object" },
+    "responseMapping": {
+      "departmentField": "department",
+      "semantic": { "entity": "order" },
+    },
+    "codeEvidence": "raw source and credentials must not be indexed",
+  }
+  let prefix = remote_scan_semantic_prefix(record, service)
+  assert_eq(prefix, "remote-scan:ssh://git.example/erp:root:default:")
+  let content = remote_scan_semantic_content(service, row)
+  assert_true(content.contains("客户订单查询"))
+  assert_true(content.contains("erp.customer.orders.read"))
+  assert_true(content.contains("\"entity\":\"order\""))
+  assert_false(content.contains("raw source"))
+  assert_false(content.contains("internal.example"))
+  assert_false(content.contains("codeEvidence"))
+}
