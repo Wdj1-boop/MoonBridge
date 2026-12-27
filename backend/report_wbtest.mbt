@@ -485,6 +485,26 @@ test "report template grant batch SQL scopes ids and reuses active role closure"
 }
 
 ///|
+test "report template grant visibility keeps the outer predicate open" {
+  let sql = report_template_grant_visible_sql()
+  assert_true(sql.has_prefix("exists("))
+  assert_true(sql.has_suffix("))))"))
+  assert_false(sql.has_suffix(")))))"))
+}
+
+///|
+test "report template grant actions are canonical and deduplicated" {
+  assert_eq(
+    report_template_grant_actions(["USE", "VIEW", "USE", "COPY", "VIEW"]),
+    ["VIEW", "USE", "COPY"],
+  )
+  assert_eq(
+    report_test_error_code(() => ignore(report_template_grant_actions(["UNKNOWN"]))),
+    "REPORT_SPEC_INVALID",
+  )
+}
+
+///|
 test "report field whitelist fails closed when no fields are declared" {
   assert_true(report_field_allowed(["amount", "orderId"], "amount"))
   assert_false(report_field_allowed([], "amount"))

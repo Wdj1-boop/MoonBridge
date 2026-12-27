@@ -505,11 +505,20 @@ fn report_template_owner_visible_predicate() -> String {
 }
 
 ///|
+/// Explicit-grant visibility shared by the catalog and management list. The
+/// final four parentheses close the department IN expression, ROLE branch,
+/// subject disjunction and EXISTS subquery, respectively; the surrounding
+/// template predicate remains open for its own filters.
+fn report_template_grant_visible_sql() -> String {
+  "exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
+}
+
+///|
 fn report_template_all_rows(a : Json) -> Array[Json] raise {
   let sql = report_template_role_closure_sql() +
     " select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or " +
     report_template_owner_visible_predicate() +
-    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
+    " or " + report_template_grant_visible_sql()
   arr(
     db(
       sql,
@@ -555,7 +564,7 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
     " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
     " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
-    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department')))))" +
+    " or " + report_template_grant_visible_sql() +
     " and ($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword'))"
   )
   let rows = arr(db(
@@ -981,11 +990,7 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   let subjectType = s(b, "subjectType")
   check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
   let subjectId = required(b, "subjectId", limit=120)
-  let actions = strings(get(b, "actions"))
-  check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
-  for action in actions {
-    check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
-  }
+  let actions = report_template_grant_actions(get(b, "actions"))
   let row_ = report_template_row(templateId)
   if !report_template_can(row_, a, "PUBLISH") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
@@ -1040,6 +1045,24 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
     "actions": Json::array(actions.map(x => Json::string(x))),
   })
   report_template_view(a, templateId)
+}
+
+///|
+/// Canonical action order keeps repeated writes idempotent and prevents
+/// duplicate grant arrays from growing across API submissions.
+fn report_template_grant_actions(input : Json) -> Array[String] raise {
+  let requested = strings(input)
+  check(!requested.is_empty(), 422, "REPORT_SPEC_INVALID")
+  for action in requested {
+    check(["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].contains(action), 422, "REPORT_SPEC_INVALID")
+  }
+  let output : Array[String] = []
+  for action in ["VIEW", "USE", "COPY", "EDIT", "PUBLISH"] {
+    if requested.contains(action) {
+      output.push(action)
+    }
+  }
+  output
 }
 
 ///|

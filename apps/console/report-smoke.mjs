@@ -340,13 +340,14 @@ assertOwnerRows(templateRun, "sales");
 // Disabled templates must not be usable through explicit grants or administrator
 // status, and an inactive template must fail closed on every generation path.
 const adminGrantBody = {
-  templateId: personal.id, subjectType: "USER", subjectId: "admin", department: sales.department, actions: ["VIEW", "USE"],
+  templateId: personal.id, subjectType: "USER", subjectId: "admin", department: sales.department, actions: ["USE", "VIEW", "USE"],
 };
 await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, 428, "IF_MATCH_REQUIRED");
 await expectError(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, 412, "REVISION_CHANGED", { "If-Match": `"${edited.rev + 1}"` });
 const grantSaved = (await expectOk(sales.token, sales.department, "POST", "report-templates/grants/save", adminGrantBody, { "If-Match": `"${edited.rev}"` })).data;
 assert.equal(grantSaved.rev, edited.rev + 1, "grant save must advance the template revision");
 assert.ok((grantSaved.grants || []).some(grant => grant.subjectId === "admin"), "saved grant must be listed");
+assert.deepEqual((grantSaved.grants || []).find(grant => grant.subjectId === "admin").actions, ["VIEW", "USE"], "duplicate grant actions must be canonical and deduplicated");
 if (fs.existsSync(localDbPassword)) {
   const { default: pg } = await import("pg");
   const db = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(localDbPassword, "utf8").trim(), ssl: false });
