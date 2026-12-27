@@ -483,6 +483,7 @@ const titles: Record<string, string> = {
   REPORT_TEMPLATE_INVALID: "模板内容或类型无效，请检查后重试",
   REPORT_TEMPLATE_STATE_CONFLICT: "模板当前状态不支持该操作，请刷新后重试",
   REPORT_TEMPLATE_IN_USE: "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档",
+  REPORT_IN_USE: "该保存报表仍被定时任务引用，请先解除定时任务关联或删除定时任务",
   REPORT_SUBSCRIPTION_INVALID: "订阅设置缺少有效的启用状态，请刷新后重试",
   REPORT_TEMPLATE_MISMATCH: "保存报表与所选模板不一致，请重新选择对应模板或保存后再试",
   REPORT_TEMPLATE_REVIEW_REQUIRED: "个人模板需提交部门发布申请并由负责人审核后才能发布",
