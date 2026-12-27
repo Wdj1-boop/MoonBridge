@@ -159,6 +159,8 @@
 
 - 报表模板角色授权遵循组织角色停用语义：`backend/report_template.mbt` 抽出共享角色继承 SQL `report_template_role_closure_sql`，模板可见性列表与显式授权动作判定统一改用仅包含有效角色的 `active_roles`（停用的已分配根角色不授予任何权限，继承链中停用角色自身授权不生效，有效祖先仍可继承，遍历深度与 `role_closure` 一致受 `ROLE_HIERARCHY_MAX_ROLES` 限制）；`report-template-grants/save` 对 `ROLE` 授权统一经过 `assignable_role` 校验，管理员也不能保存停用角色授权；避免角色停用后其模板授权仍可被成员用于查看、复制或再授权。回归 1 项位于 `backend/report_wbtest.mbt`。
 
+- 动态工具执行期生命周期复核：`backend/dynamic_tools.mbt` 抽出 `dynamic_tool_invocable` 并让队列准入与 Worker 执行共用同一判定（`PROJECT_ACTIVE` 部门通用，或创建者 binding 下的 `TEMPORARY_ACTIVE`/`PENDING_APPROVAL`）；`execute_dynamic_tool_job` 在 `invoke` 执行前重新读取并校验工具状态与归属，拒绝在排队后被停用、复核驳回或已离开可调用状态的工具（`409 TOOL_NOT_ACTIVE`），并在 `execute_tool_code` 的每个下游接口步骤前通过 `dynamic_tool_execution_guard` 再次校验工具生命周期与契约归属（沙箱模式校验 `SANDBOX_QUEUED`），避免运行中停用后继续发起后续 ERP 调用。回归 1 项位于 `backend/domain_wbtest.mbt`。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。
