@@ -1101,3 +1101,18 @@ test "dynamic tool invocation re-checks lifecycle at execution time" {
     }
   }
 }
+
+///|
+test "dynamic tool sandbox completion stays conditional on queued generation" {
+  let success = dynamic_tool_sandbox_success_sql()
+  assert_true(success.contains("status='SANDBOX_QUEUED'"))
+  assert_true(success.contains("version=($1::jsonb->>'version')::int"))
+  assert_true(success.contains("contract_hash=$1::jsonb->>'expectedContract'"))
+  assert_true(success.contains("binding=($1::jsonb->>'binding')::uuid"))
+  assert_true(success.contains("returning to_jsonb(dynamic_tools)"))
+  let failure = dynamic_tool_sandbox_failure_sql()
+  assert_true(failure.contains("status='SANDBOX_QUEUED'"))
+  assert_true(failure.contains("version=($1::jsonb->>'version')::int"))
+  assert_true(failure.contains("binding=($1::jsonb->>'binding')::uuid"))
+  assert_true(failure.contains("department=$1::jsonb->>'department'"))
+}
