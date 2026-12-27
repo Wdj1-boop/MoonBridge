@@ -189,12 +189,7 @@ fn validate_tool_contracts(a : Json, code : Json, input : Json) -> Unit raise {
 }
 
 ///|
-fn tool_public(a : Json, row : Json) -> Json raise {
-  let stats = db("select jsonb_build_object('calls',count(*),'successfulCalls',count(*) filter(where status='succeeded'),'users',count(distinct binding) filter(where status='succeeded'),'sessions',count(distinct session_id) filter(where status='succeeded')) from bridge.dynamic_tool_events where tool_id=($1::jsonb->>'id')::uuid", args={ "id": s(row, "id") })
-  let permitted = try {
-    need_dynamic_tool_scopes(a, get(row, "code"))
-    true
-  } catch { _ => false }
+fn tool_public_view(row : Json, stats : Json, permitted : Bool) -> Json {
   if permitted {
     join(select_fields(row, ["id", "binding", "department", "owner_name", "name", "description", "language", "code", "input", "status", "sandbox_report", "reviewer", "review_comment", "version", "created", "updated"]), { "stats": stats })
   } else {
@@ -203,10 +198,60 @@ fn tool_public(a : Json, row : Json) -> Json raise {
 }
 
 ///|
+fn tool_public(a : Json, row : Json) -> Json raise {
+  let stats = db("select jsonb_build_object('calls',count(*),'successfulCalls',count(*) filter(where status='succeeded'),'users',count(distinct binding) filter(where status='succeeded'),'sessions',count(distinct session_id) filter(where status='succeeded')) from bridge.dynamic_tool_events where tool_id=($1::jsonb->>'id')::uuid", args={ "id": s(row, "id") })
+  let permitted = try {
+    need_dynamic_tool_scopes(a, get(row, "code"))
+    true
+  } catch { _ => false }
+  tool_public_view(row, stats, permitted)
+}
+
+///|
+fn dynamic_tool_stats_empty() -> Json {
+  { "calls": 0, "successfulCalls": 0, "users": 0, "sessions": 0 }
+}
+
+///|
+fn dynamic_tool_stats_map_sql() -> String {
+  "select coalesce(jsonb_object_agg(e.tool_id,e.stats),'{}') from (select e.tool_id::text as tool_id,jsonb_build_object('calls',count(*),'successfulCalls',count(*) filter(where status='succeeded'),'users',count(distinct binding) filter(where status='succeeded'),'sessions',count(distinct session_id) filter(where status='succeeded')) as stats from bridge.dynamic_tool_events e where e.tool_id::text in (select jsonb_array_elements_text($1::jsonb->'toolIds')) group by e.tool_id) e"
+}
+
+///|
+fn dynamic_tool_stats_map(rows : Array[Json]) -> Map[String, Json] raise {
+  let output : Map[String, Json] = Map([])
+  if rows.is_empty() {
+    return output
+  }
+  let ids = rows.map(row_ => Json::string(s(row_, "id")))
+  let result = db(
+    dynamic_tool_stats_map_sql(),
+    args={ "toolIds": Json::array(ids) },
+  )
+  for id, stats in obj(result) {
+    output[id] = stats
+  }
+  output
+}
+
+///|
 fn dynamic_tool_list(a : Json) -> Json raise {
   console_only(a)
   let rows = db("select coalesce(jsonb_agg(to_jsonb(t) order by created desc),'[]') from (select * from bridge.dynamic_tools where department=$1::jsonb->>'department' and (binding=($1::jsonb->>'binding')::uuid or status='PROJECT_ACTIVE' or (($1::jsonb->>'reviewer')::boolean and status in ('PENDING_APPROVAL','SANDBOX_FAILED'))) order by created desc limit 100)t", args={ "department": s(a, "department"), "binding": s(a, "id"), "reviewer": allowed(a, "publish") })
-  Json::array(arr(rows).map(row => tool_public(a, row)))
+  let toolRows = arr(rows)
+  let interfaces = dynamic_tool_interface_map(toolRows)
+  let stats = dynamic_tool_stats_map(toolRows)
+  Json::array(toolRows.map(row_ => {
+    let permitted = try {
+      need_dynamic_tool_scopes_with_map(a, get(row_, "code"), interfaces)
+      true
+    } catch { _ => false }
+    tool_public_view(
+      row_,
+      stats.get(s(row_, "id")).unwrap_or(dynamic_tool_stats_empty()),
+      permitted,
+    )
+  }))
 }
 
 ///|

@@ -640,6 +640,20 @@ test "runtime mcp interface snapshots deduplicate dependencies and preserve cont
 }
 
 ///|
+test "dynamic tool batch stats keep zero defaults and aggregate by tool" {
+  assert_eq(dynamic_tool_stats_empty(), {
+    "calls": 0,
+    "successfulCalls": 0,
+    "users": 0,
+    "sessions": 0,
+  })
+  let sql = dynamic_tool_stats_map_sql()
+  assert_true(sql.contains("group by e.tool_id"))
+  assert_true(sql.contains("count(distinct session_id)"))
+  assert_true(sql.contains("e.tool_id::text in (select jsonb_array_elements_text($1::jsonb->'toolIds'))"))
+}
+
+///|
 test "mcp built-in tool arguments require every declared field" {
   let builtIn : Json = {
     "name": "sales_customer_month",
