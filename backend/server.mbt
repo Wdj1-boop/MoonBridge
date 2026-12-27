@@ -193,7 +193,7 @@ async fn dispatch(
   let result = transaction(() => {
     let a = authenticate(req, delegation=external)
     let out = if path == "/mcp" && post_request {
-      mcp(a, b)
+      mcp(a, b, idempotencyKey=key)
     } else {
       check(
         path.has_prefix("/api/v1/") && path.length() <= 250,

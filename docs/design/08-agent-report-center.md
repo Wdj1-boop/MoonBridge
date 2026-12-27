@@ -998,6 +998,7 @@ DRAFT
 - 模板删除/授权增删、保存报表删除与定时任务删除必须携带与当前 `rev` 一致的 `If-Match` 版本头，缺失返回 428、版本不一致返回 412；模板授权增删与删除在事务内锁定模板行并复核版本与权限，授权变更递增模板 `rev`，删除在持有行锁时复核引用约束，避免并发授权覆盖与陈旧页面误删。
 - 创建或修改定时/异常任务显式传入 `recipients` 时，每个接收人必须是当前部门内存在有效控制台（`client='console'`、无 Agent、未过期、启用）绑定的账号，否则返回 `422 REPORT_SCHEDULE_RECIPIENT_INVALID`，避免拼写错误或跨部门用户名在每次触发时被静默跳过；局部更新省略 `recipients` 时保留既有列表，不因接收人后续离职或停用而阻断任务改名、停用或删除。
 - 历史运行永久保留生成时的模板编号证据：删除模板不得清空 `report_runs.template_id`（迁移 `053` 移除外键，保存报表与定时任务引用仍由 `ON DELETE RESTRICT` 保护，已删除模板的执行期门禁继续失败关闭）；模板被停用、归档或调用人 `USE` 授权被撤销后，绑定该模板的既有任务仍可修改名称/接收人/周期或停用，仅新建、更换模板绑定、重写冻结 `spec` 或从停用重新启用时要求模板 `ACTIVE` 且调用人具备 `USE`。
+- 报表列表关键字按字面匹配：用户输入中的 `%`、`_` 与反斜杠均转义后参与 LIKE，尾部反斜杠不再导致数据库模式错误（`report_keyword_pattern`）；查询串超过 1024 字符时列表接口显式返回 `414 QUERY_TOO_LONG`，不再静默丢弃分页与筛选条件（`report_query_checked`）；导出下载按有效状态返回 `410 REPORT_EXPORT_EXPIRED`、`409 REPORT_EXPORT_NOT_READY` 或 `409 REPORT_EXPORT_FAILED`，不把待生成或失败的导出误报为过期；`once` 幂等重放遇到已删除资源时返回 `404 NOT_FOUND`，不再回放陈旧成功响应。
 - 审计员或同部门非所有者读取他人过期运行详情/导出记录时只返回计算的 `EXPIRED` 视图状态，不持久化写入他人行；所有者读路径（详情、数据集分页、下钻、对比（含 `baseRunId` 基准运行）、导出创建/查看）在请求事务前以独立已提交事务持久化过期转换与关联任务终态同步，随后因 `409 REPORT_EXPIRED`/`409 REPORT_EXECUTION_FAILED` 等回滚请求事务时仍保留同步结果；导出下载在返回 `410 REPORT_EXPORT_EXPIRED` 前同样以独立已提交事务按所有者限定把 `READY` 且已过期的导出标为 `EXPIRED`，回滚请求事务不撤销该状态；运行与导出的更新语句分别按 `COMPLETED`/`PARTIAL`、最新数据集过期条件与 `file_status='READY'`、`expires_at` 过期及 `requested_by`/`department` 所有者条件守卫，Worker 过期清理继续兜底。
 
 ### 18.4 体验验收

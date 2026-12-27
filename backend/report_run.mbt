@@ -1437,7 +1437,7 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
     "REPORT_RUN_FORBIDDEN",
   )
   let run_ = report_run_sync_job_state(id, initial)
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
   let requestedSize = report_query_int(params, "pageSize", 100)
   let pageSize = if requestedSize > 100 { 100 } else { requestedSize }
@@ -1596,11 +1596,11 @@ fn report_run_cancel(a : Json, b : Json, routeId~ : String = "") -> Json raise {
 ///|
 fn report_run_list(a : Json, query : String) -> Json raise {
   console_only(a)
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
   let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
   let stateFilter = params.get("state").unwrap_or("")
-  let keyword = "%" + params.get("q").unwrap_or("").trim().to_lower().to_owned() + "%"
+  let keyword = report_keyword_pattern(params.get("q").unwrap_or(""))
   let args : Json = {
     "department": s(a, "department"), "subject": s(a, "subject"),
     "auditor": report_auditor(a), "state": stateFilter, "keyword": keyword,
@@ -1746,10 +1746,10 @@ fn report_my_list_page_sql(predicate : String) -> String {
 ///|
 fn report_my_list(a : Json, query : String) -> Json raise {
   console_only(a)
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
   let pageSize = if report_query_int(params, "pageSize", 12) > 100 { 100 } else { report_query_int(params, "pageSize", 12) }
-  let keyword = "%" + params.get("q").unwrap_or("").trim().to_lower().to_owned() + "%"
+  let keyword = report_keyword_pattern(params.get("q").unwrap_or(""))
   let businessType = params.get("businessType").unwrap_or("")
   let status = params.get("status").unwrap_or("")
   let args : Json = {
@@ -2074,7 +2074,7 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   if !report_run_visible(a, current) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let baseId = params.get("baseRunId").unwrap_or("")
   check(valid_uuid(baseId), 422, "REPORT_SPEC_INVALID")
   let base = report_run_view_row(baseId)

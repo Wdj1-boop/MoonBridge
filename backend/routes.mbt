@@ -393,6 +393,14 @@ fn command(
 }
 
 ///|
+/// A stored create response that carries a resource id must resolve to a live
+/// accessible resource on replay; otherwise a deleted resource would replay
+/// as a phantom success to the same binding.
+fn once_replay_resource_missing(res : Json, resource : Json) -> Bool {
+  s(res, "id") != "" && resource == @json.null
+}
+
+///|
 fn once(
   a : Json,
   route : String,
@@ -429,18 +437,19 @@ fn once(
         "select to_jsonb(r) from bridge.resources r where r.id::text=$1::jsonb->>'id'",
         args={ "id": s(res, "id") },
       )
-      if maybe != @json.null {
-        let current = row(s(res, "id"))
-        accessible(a, current)
-        let replay = join(
-          select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable", "retryOf", "operationId", "interfaceId", "executed"]),
-          public_resource(current),
-        )
-        if s(res, "operationId") != "" {
-          return join(replay, { "operationState": s(current, "state") })
-        }
-        return replay
+      if once_replay_resource_missing(res, maybe) {
+        raise Reject(404, "NOT_FOUND")
       }
+      let current = row(s(res, "id"))
+      accessible(a, current)
+      let replay = join(
+        select_fields(res, ["jobId", "runId", "planningRunId", "planId", "documentId", "uploadId", "orchestrationId", "executionRunId", "issue", "executable", "retryOf", "operationId", "interfaceId", "executed"]),
+        public_resource(current),
+      )
+      if s(res, "operationId") != "" {
+        return join(replay, { "operationState": s(current, "state") })
+      }
+      return replay
     }
     if res is Array(_) { return res }
     check(n(res, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED")
@@ -549,7 +558,16 @@ fn validate_mcp_tool_arguments(name : String, tool : Json, args : Json) -> Unit 
 }
 
 ///|
-fn mcp(a : Json, b : Json) -> Json raise {
+fn mcp_dynamic_tool_route(name : String) -> String {
+  "mcp/tool/" + name
+}
+
+///|
+fn mcp(
+  a : Json,
+  b : Json,
+  idempotencyKey~ : String = "",
+) -> Json raise {
   check(s(b, "jsonrpc") == "2.0", 400, "BAD_RPC")
   let rpcMethod = match get(b, "method") {
     Json::String(value) => value
@@ -579,7 +597,18 @@ fn mcp(a : Json, b : Json) -> Json raise {
         check(mcp_string_array_ok(get(args, "metrics"), 12, 80), 422, "INVALID_TOOL_CALL")
       }
       let out = match name {
-        name if name.has_prefix("tool_") => dynamic_tool_mcp_call(a, name, args)
+        name if name.has_prefix("tool_") =>
+          if idempotencyKey.is_empty() {
+            dynamic_tool_mcp_call(a, name, args)
+          } else {
+            once(
+              a,
+              mcp_dynamic_tool_route(name),
+              idempotencyKey,
+              args,
+              () => dynamic_tool_mcp_call(a, name, args),
+            )
+          }
         "run_status" => read_route(a, ["runs", required(args, "runId")])
         "operation_status" =>
           read_route(a, ["operations", required(args, "operationId")])

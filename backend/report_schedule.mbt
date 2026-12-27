@@ -329,7 +329,7 @@ fn report_validate_anomaly(input : Json) -> Json raise {
 ///|
 fn report_schedule_list(a : Json, query : String) -> Json raise {
   console_only(a)
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
   let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
   let manager = report_schedule_can_manage(a)
