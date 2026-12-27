@@ -62,7 +62,45 @@ fn limited_items(output : Json, count : Int) -> Json raise {
 }
 
 ///|
-async fn execute_tool_code(a : Json, code : Json, input : Json) -> Json {
+/// Re-read the archived tool before each downstream interface step. A
+/// suspension, rejection or ownership change that lands after the run was
+/// queued (or while the job is already executing) must stop further calls
+/// instead of completing on the authorization captured at queue time.
+fn dynamic_tool_execution_guard(
+  toolId : String,
+  department : String,
+  binding : String,
+  mode : String,
+) -> Unit raise {
+  if toolId.is_empty() {
+    return
+  }
+  let tool = db(
+    "select to_jsonb(t) from bridge.dynamic_tools t where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'",
+    args={ "id": toolId, "department": department },
+  )
+  check(tool != @json.null, 404, "TOOL_NOT_FOUND")
+  if mode == "invoke" {
+    check(dynamic_tool_invocable(tool, binding), 409, "TOOL_NOT_ACTIVE")
+  } else {
+    check(
+      s(tool, "binding") == binding && s(tool, "status") == "SANDBOX_QUEUED",
+      409,
+      "TOOL_SANDBOX_STATE",
+    )
+  }
+}
+
+///|
+async fn execute_tool_code(
+  a : Json,
+  code : Json,
+  input : Json,
+  toolId : String,
+  toolDepartment : String,
+  toolBinding : String,
+  mode : String,
+) -> Json {
   validate_tool_code(code)
   validate_tool_contracts(a, code, input)
   let contractBefore = tool_contract_hash(code)
@@ -75,6 +113,7 @@ async fn execute_tool_code(a : Json, code : Json, input : Json) -> Json {
   for step in arr(get(code, "steps")) {
     match s(step, "op") {
       "interface" => {
+        dynamic_tool_execution_guard(toolId, toolDepartment, toolBinding, mode)
         let interfaceId = s(step, "interfaceId")
         let row = db("select to_jsonb(i) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active' and i.action='read'", args={ "id": interfaceId })
         check(row != @json.null, 403, "TOOL_INTERFACE_NOT_READABLE")
@@ -372,14 +411,26 @@ async fn generate_dynamic_tool(req : @http.RequestHeader, input : Json) -> Json 
 }
 
 ///|
+/// Whether an archived tool may run an invocation under a caller binding.
+/// Queue admission and worker execution share this predicate so a tool that
+/// was suspended, rejected or otherwise left the invocable states after the
+/// run was queued fails closed at execution time instead of running stale
+/// authorization.
+fn dynamic_tool_invocable(tool : Json, binding : String) -> Bool {
+  let status = s(tool, "status")
+  status == "PROJECT_ACTIVE" ||
+  (s(tool, "binding") == binding &&
+    ["TEMPORARY_ACTIVE", "PENDING_APPROVAL"].contains(status))
+}
+
+///|
 fn invoke_dynamic_tool(a : Json, input : Json) -> Json raise {
   exact(input, ["toolId", "input", "sessionId"])
   console_only(a)
   let id = required(input, "toolId")
   let tool = db("select to_jsonb(t) from bridge.dynamic_tools t where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") })
   check(tool != @json.null, 404, "TOOL_NOT_FOUND")
-  let status = s(tool, "status")
-  check((status == "PROJECT_ACTIVE") || (s(tool, "binding") == s(a, "id") && ["TEMPORARY_ACTIVE", "PENDING_APPROVAL"].contains(status)), 403, "TOOL_NOT_ACTIVE")
+  check(dynamic_tool_invocable(tool, s(a, "id")), 403, "TOOL_NOT_ACTIVE")
   check(tool_contract_hash(get(tool, "code")) == s(tool, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
   let scope = dynamic_tool_scope(get(tool, "code"))
   need_dynamic_tool_scopes(a, get(tool, "code"))
@@ -444,12 +495,15 @@ async fn execute_dynamic_tool_job(r : Json) -> Json {
   let mode = s(input, "mode")
   let tool = db("select to_jsonb(t) from bridge.dynamic_tools t where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": s(input, "toolId"), "department": s(r, "department") })
   check(tool != @json.null, 404, "TOOL_NOT_FOUND")
-  if mode == "invoke" { check(tool_contract_hash(get(tool, "code")) == s(tool, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED") }
+  if mode == "invoke" {
+    check(dynamic_tool_invocable(tool, s(r, "binding")), 409, "TOOL_NOT_ACTIVE")
+    check(tool_contract_hash(get(tool, "code")) == s(tool, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
+  }
   if mode == "sandbox" { check(s(tool, "binding") == s(r, "binding") && s(tool, "status") == "SANDBOX_QUEUED", 409, "TOOL_SANDBOX_STATE") }
   let actualInput = if mode == "sandbox" { get(tool, "input") } else { get(input, "input") }
   let started = @env.now()
   let outcome = try {
-    execute_tool_code(a, get(tool, "code"), actualInput)
+    execute_tool_code(a, get(tool, "code"), actualInput, s(tool, "id"), s(tool, "department"), s(r, "binding"), mode)
   } catch {
     Reject(_, reason) => {
       if mode == "sandbox" {

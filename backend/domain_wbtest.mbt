@@ -1079,3 +1079,25 @@ test "dynamic tool promotion threshold is validated at startup" {
     assert_eq(code, "TOOL_CONFIG_INVALID")
   }
 }
+
+///|
+test "dynamic tool invocation re-checks lifecycle at execution time" {
+  let owner : Json = { "status": "TEMPORARY_ACTIVE", "binding": "binding-owner" }
+  assert_true(dynamic_tool_invocable(owner, "binding-owner"))
+  assert_false(dynamic_tool_invocable(owner, "binding-other"))
+  let pending : Json = { "status": "PENDING_APPROVAL", "binding": "binding-owner" }
+  assert_true(dynamic_tool_invocable(pending, "binding-owner"))
+  assert_false(dynamic_tool_invocable(pending, "binding-other"))
+  let archived : Json = { "status": "PROJECT_ACTIVE", "binding": "binding-owner" }
+  assert_true(dynamic_tool_invocable(archived, "binding-owner"))
+  assert_true(dynamic_tool_invocable(archived, "binding-other"))
+  for status in [
+    "SUSPENDED", "REJECTED", "SANDBOX_QUEUED", "SANDBOX_FAILED", "UNKNOWN", "",
+  ] {
+    for binding in ["binding-owner", "binding-other"] {
+      assert_false(
+        dynamic_tool_invocable({ "status": status, "binding": "binding-owner" }, binding),
+      )
+    }
+  }
+}
