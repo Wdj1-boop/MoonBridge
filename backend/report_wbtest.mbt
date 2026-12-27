@@ -4434,11 +4434,10 @@ test "report export viewer metadata hides download address from non-owners" {
     join(readyView, {
       "fileStatus": "EXPIRED",
       "status": "EXPIRED",
-      "downloadUrl": "",
-      "fileRef": "",
       "expired": true,
     }),
   )
   assert_eq(s(expiredView, "downloadUrl"), "")
+  assert_eq(s(expiredView, "fileRef"), "")
   assert_false(flag(expiredView, "canDownload"))
 }

@@ -87,7 +87,7 @@ fn report_export_public_with_expired(row_ : Json, expired : Bool) -> Json {
     "fileType": s(row_, "file_type"),
     "fileStatus": status,
     "status": status,
-    "fileRef": s(row_, "file_ref"),
+    "fileRef": if status == "READY" { s(row_, "file_ref") } else { "" },
     "filename": s(row_, "filename"),
     "rowCount": n(row_, "row_count"),
     "mimeType": report_export_mime(s(row_, "file_type")),
@@ -356,17 +356,19 @@ fn report_export_download_path_id(path : String) -> String {
 ///|
 /// Export metadata must not advertise a download address the viewer cannot
 /// use. Only the owner of a READY export receives `downloadUrl`/`fileRef`; a
-/// same-department auditor stays on the restricted metadata branch, and every
-/// viewer gets an explicit `canDownload` flag matching the download gate.
+/// same-department auditor stays on the restricted metadata branch, and an
+/// owner's expired or non-READY view also clears the stale file reference.
+/// Every viewer gets an explicit `canDownload` flag matching the download gate.
 fn report_export_viewer_view(a : Json, row_ : Json, view : Json) -> Json {
   let owner = report_export_owner_matches(a, row_)
   let ready = s(view, "fileStatus") == "READY"
-  let base = if owner {
+  let downloadable = owner && ready
+  let base = if downloadable {
     view
   } else {
     join(view, { "downloadUrl": "", "fileRef": "" })
   }
-  join(base, { "canDownload": Json::boolean(owner && ready) })
+  join(base, { "canDownload": Json::boolean(downloadable) })
 }
 
 ///|
