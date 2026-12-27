@@ -363,6 +363,9 @@ fn report_export_view(a : Json, id : String) -> Json raise {
     403,
     "REPORT_EXPORT_FORBIDDEN",
   )
+  if report_export_view_needs_source_check(a, row_) {
+    ignore(report_export_source_context(a, row_))
+  }
   let view = report_export_public(row_)
   if report_export_should_persist_expired(
     report_export_owner_matches(a, row_),
@@ -414,10 +417,53 @@ fn report_export_list(a : Json, query : String) -> Json raise {
 /// Preserve the documented `REPORT_SCOPE_CHANGED` contract when the source
 /// run's data scope no longer covers its saved snapshot. Other access or
 /// export-permission failures remain export-specific denials.
-fn report_export_download_scope_error(code : String) -> Unit raise {
+fn report_export_source_error_code(code : String) -> String {
   if code == "REPORT_SCOPE_CHANGED" {
-    raise Reject(403, "REPORT_SCOPE_CHANGED")
+    "REPORT_SCOPE_CHANGED"
+  } else {
+    "REPORT_EXPORT_DENIED"
   }
+}
+
+///|
+/// Owners must pass the source-run re-authorization before the export view
+/// exposes metadata or a download address; auditors reading other users'
+/// records stay on the restricted metadata branch without triggering it.
+fn report_export_view_needs_source_check(a : Json, row_ : Json) -> Bool {
+  report_export_owner_matches(a, row_)
+}
+
+///|
+/// Re-evaluates the source run's current authorization for the owner: run
+/// access, export permission and the recorded column boundary (or legacy
+/// dataset column boundary). Raises `REPORT_SCOPE_CHANGED` for a narrowed data
+/// scope and `REPORT_EXPORT_DENIED` for every other denial.
+fn report_export_source_context(a : Json, row_ : Json) -> Json raise {
+  let run_ = report_run_view_row(s(row_, "run_id"))
+  let mut context : Json = @json.null
+  try {
+    context = report_check_run_access(a, run_)
+  } catch {
+    Reject(_, code) => raise Reject(403, report_export_source_error_code(code))
+    _ => raise Reject(403, "REPORT_EXPORT_DENIED")
+  }
+  check(report_context_export_allowed(context), 403, "REPORT_EXPORT_DENIED")
+  let exportedColumns = strings(get(row_, "column_keys"))
+  if !exportedColumns.is_empty() {
+    check(
+      report_columns_within_context(exportedColumns, context),
+      403,
+      "REPORT_EXPORT_DENIED",
+    )
+  } else {
+    let dataset = report_dataset_row(s(row_, "run_id"))
+    check(
+      report_export_legacy_columns_within_context(dataset, context),
+      403,
+      "REPORT_EXPORT_DENIED",
+    )
+  }
+  context
 }
 
 ///|
@@ -474,44 +520,7 @@ fn report_export_download(a : Json, id : String) -> Json raise {
     raise Reject(denyStatus, denyCode)
   }
   // Re-check the source run's current permission before releasing content.
-  let run_ = report_run_view_row(s(row_, "run_id"))
-  let mut allowedNow = true
-  let mut currentContext : Json = @json.null
-  try {
-    currentContext = report_check_run_access(a, run_)
-  } catch {
-    Reject(_, code) => {
-      report_export_download_scope_error(code)
-      allowedNow = false
-    }
-    _ => {
-      allowedNow = false
-    }
-  }
-  if allowedNow && !report_context_export_allowed(currentContext) {
-    allowedNow = false
-  }
-  if allowedNow {
-    let exportedColumns = strings(get(row_, "column_keys"))
-    if !exportedColumns.is_empty() {
-      // New exports record the exact columns written into the file. They stay
-      // downloadable only while every exported column remains authorized.
-      if !report_columns_within_context(exportedColumns, currentContext) {
-        allowedNow = false
-      }
-    } else {
-      // Exports created before column snapshots existed: fail closed when the
-      // source dataset is gone or now carries columns outside the current
-      // permissions.
-      let dataset = report_dataset_row(s(row_, "run_id"))
-      if !report_export_legacy_columns_within_context(dataset, currentContext) {
-        allowedNow = false
-      }
-    }
-  }
-  if !allowedNow {
-    raise Reject(403, "REPORT_EXPORT_DENIED")
-  }
+  ignore(report_export_source_context(a, row_))
   {
     "csv": if s(row_, "file_type") == "CSV" { s(row_, "content") } else { "" },
     "contentBase64": if s(row_, "file_type") == "CSV" { "" } else { s(row_, "content") },

@@ -1473,18 +1473,14 @@ test "scheduled report update requires matching If-Match revision" {
 }
 
 ///|
-test "report export download preserves scope-changed error contract" {
+test "report export scope-changed error contract preserves scope code" {
   assert_eq(
-    report_test_error_code(() => {
-      report_export_download_scope_error("REPORT_SCOPE_CHANGED")
-    }),
+    report_export_source_error_code("REPORT_SCOPE_CHANGED"),
     "REPORT_SCOPE_CHANGED",
   )
   assert_eq(
-    report_test_error_code(() => {
-      report_export_download_scope_error("REPORT_RUN_FORBIDDEN")
-    }),
-    "OK",
+    report_export_source_error_code("REPORT_RUN_FORBIDDEN"),
+    "REPORT_EXPORT_DENIED",
   )
 }
 ///|
@@ -4343,4 +4339,40 @@ test "report schedule run snapshot freezes definition for late side effects" {
   assert_true(report_schedule_snapshot_matches(@json.null, changedRule))
   let fallback = report_schedule_effective_definition(legacyRun, renamed)
   assert_eq(s(fallback, "name"), "月度异常检查（改名）")
+}
+
+///|
+test "report export view re-checks source run access for owners" {
+  let owner : Json = { "subject": "sales", "department": "sales-east" }
+  let auditor : Json = { "subject": "admin", "department": "sales-east" }
+  let row_ : Json = {
+    "requested_by": "sales",
+    "department": "sales-east",
+  }
+  assert_true(report_export_view_needs_source_check(owner, row_))
+  assert_false(report_export_view_needs_source_check(auditor, row_))
+  assert_false(
+    report_export_view_needs_source_check(
+      owner,
+      join(row_, { "requested_by": "admin" }),
+    ),
+  )
+  assert_false(
+    report_export_view_needs_source_check(
+      owner,
+      join(row_, { "department": "finance-only" }),
+    ),
+  )
+  assert_eq(
+    report_export_source_error_code("REPORT_SCOPE_CHANGED"),
+    "REPORT_SCOPE_CHANGED",
+  )
+  assert_eq(
+    report_export_source_error_code("REPORT_RUN_FORBIDDEN"),
+    "REPORT_EXPORT_DENIED",
+  )
+  assert_eq(
+    report_export_source_error_code("REPORT_EXPORT_DENIED"),
+    "REPORT_EXPORT_DENIED",
+  )
 }
