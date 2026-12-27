@@ -143,6 +143,8 @@
 - 报表中心历史模板证据、只读边界与任务元数据编辑：迁移 `053_report_run_template_snapshot.sql` 移除 `bridge.report_runs.template_id` 外键（保留 `ON DELETE RESTRICT` 的保存报表/定时任务引用守卫仍由迁移 `052` 保护），删除模板不再通过 `ON DELETE SET NULL` 清空历史运行的模板编号，运行摘要与证据的 `templateId` 持续可追溯，执行期模板门禁对已删除模板继续失败关闭；`report_run_view` 与 `report_export_view` 的过期状态持久化改为仅所有者执行，审计员/同部门非所有者读取他人过期运行或导出时只返回计算的 `EXPIRED` 视图而不写入他人行（与终态同步的所有者门禁一致，过期清理仍由 Worker 维护任务兜底）；定时任务保存新增 `report_schedule_requires_template_usable`：仅新建、更换模板绑定、重写冻结 `spec` 或从停用重新启用时要求绑定模板 `ACTIVE` 且调用人具备 `USE`，模板停用/归档或撤权后仍可改名、改接收人、改周期或停用任务（执行期仍按接收人重新复核）；回归 2 项位于 `backend/report_wbtest.mbt`（定时任务元数据编辑模板门禁矩阵、运行/导出所有者判定）。
 - 报表运行列表与保存报表摘要按有效过期状态统一：`backend/report_run.mbt` 新增 `report_run_effective_state`、`report_run_effective_state_sql` 与 `report_run_list_predicate`，`report_run_list` 与保存报表列表的 `lastRun` 摘要按与运行详情/导出列表一致的规则把“最新数据集已过期”的 `COMPLETED`/`PARTIAL` 运行计算为 `EXPIRED`，状态筛选、分页计数与返回项使用同一有效状态，维护任务清理前不再显示陈旧完成状态或漏掉 `EXPIRED` 筛选；`report_run_view` 在运行已为 `EXPIRED` 但数据集已被清理时仍保持 `expired=true` 且不重复解析权限上下文；回归 1 项位于 `backend/report_wbtest.mbt`。
 
+- 报表运行质量指标按有效运行状态统计：`backend/report_metrics.mbt` 新增 `report_metrics_summary_sql`，`GET /api/v1/reports/metrics` 的 `totalRuns`/`completedRuns`/`partialRuns`/`failedRuns`/`permissionDeniedRuns` 改为在复用 `report_run_effective_state_sql` 的结果集上聚合，并新增 `expiredRuns` 字段——最新数据集已过期的 `COMPLETED`/`PARTIAL` 运行与运行列表、详情、导出列表一致地按 `EXPIRED` 计数，不再因维护任务落库过期转换前后的时序差异导致成功率自行变化。回归 1 项位于 `backend/report_wbtest.mbt`。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

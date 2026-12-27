@@ -983,6 +983,7 @@ DRAFT
 - 历史 ReportRun 不受模板后续修改影响。
 - 部分成功结果不得标记为完整结果。
 - 导出记录按有效状态（含到期转换）筛选与分页时，列表条目数与 `total` 使用同一状态定义，不因先分页后过滤产生偏移。
+- 管理员运行质量指标（`GET /api/v1/reports/metrics`）按有效运行状态聚合：最新数据集已过期的 `COMPLETED`/`PARTIAL` 运行计入 `expiredRuns`，不再计入 `completedRuns`/`partialRuns`，成功率与运行列表、详情、导出列表口径一致，维护清理前后数值稳定。
 - 已取消或已进入其他终态的报表运行不会被后完成的 Worker 结果覆盖，也不会写入孤儿数据集或发送定时通知。
 - 定时与异常任务触发或执行失败（排队前拒绝、权限拒绝、模板失效、来源执行失败或汇总失败）时，为对应接收人生成一条“未完成”站内通知，正文包含中文失败原因，`payload` 保留 `scheduleId`/`runId`/`status=FAILED`/`errorCode`/`errorMessage`，同一运行按 `(run_id, recipient, kind)` 去重；通知写入失败不影响运行失败状态落库。
 - 排队前失败而落库的终态运行保留真实触发来源（`TEMPLATE`/`ASSISTANT`/`PREVIEW`/`SCHEDULE`）与定时任务 `scheduleId`，定时任务失败运行可在该任务的历史运行中追溯，不再误记为手动 `USER` 运行。

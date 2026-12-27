@@ -1,11 +1,23 @@
 ///| Report quality and usage metrics for administrators.
 
 ///|
+/// Run-quality metrics aggregate by effective run state instead of the stored
+/// column: a COMPLETED/PARTIAL run whose latest dataset expired is counted as
+/// EXPIRED, matching the run list and detail view. Without this, the summary
+/// changes on its own when the maintenance sweep persists the expiry
+/// transition, because expired runs suddenly stop being counted as completed.
+fn report_metrics_summary_sql() -> String {
+  "with scored as (select r.*," +
+  report_run_effective_state_sql() +
+  " as effective_state from bridge.report_runs r where r.department=$1::jsonb->>'department'),stats as (select count(*) as total,count(*) filter(where effective_state='COMPLETED') as completed,count(*) filter(where effective_state='PARTIAL') as partial,count(*) filter(where effective_state='EXPIRED') as expired,count(*) filter(where effective_state='FAILED') as failed,count(*) filter(where effective_state='PERMISSION_DENIED') as denied,coalesce(avg(extract(epoch from (completed_at-created_at))) filter(where completed_at is not null),0) as avg_seconds,coalesce(percentile_cont(0.95) within group(order by extract(epoch from (completed_at-created_at))) filter(where completed_at is not null),0) as p95_seconds from scored) select to_jsonb(stats) from stats"
+}
+
+///|
 fn report_metrics_view(a : Json) -> Json raise {
   console_only(a)
   check(system_admin(a) || allowed(a, "catalog") || allowed(a, "org.manage"), 403, "REPORT_FORBIDDEN")
   let summary = db(
-    "with stats as (select count(*) as total,count(*) filter(where state='COMPLETED') as completed,count(*) filter(where state='PARTIAL') as partial,count(*) filter(where state='FAILED') as failed,count(*) filter(where state='PERMISSION_DENIED') as denied,coalesce(avg(extract(epoch from (completed_at-created_at))) filter(where completed_at is not null),0) as avg_seconds,coalesce(percentile_cont(0.95) within group(order by extract(epoch from (completed_at-created_at))) filter(where completed_at is not null),0) as p95_seconds from bridge.report_runs where department=$1::jsonb->>'department') select to_jsonb(stats) from stats",
+    report_metrics_summary_sql(),
     args={ "department": s(a, "department") },
   )
   let templates = db(
@@ -21,6 +33,7 @@ fn report_metrics_view(a : Json) -> Json raise {
     "totalRuns": total,
     "completedRuns": completed,
     "partialRuns": n(summary, "partial"),
+    "expiredRuns": n(summary, "expired"),
     "failedRuns": n(summary, "failed"),
     "permissionDeniedRuns": n(summary, "denied"),
     "successRate": if total == 0 { 0 } else { completed * 100 / total },

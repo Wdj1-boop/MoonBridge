@@ -3370,3 +3370,19 @@ test "report run list reports effective expired state like run detail" {
   assert_eq(s(summary, "state"), "EXPIRED")
   assert_eq(s(summary, "status"), "EXPIRED")
 }
+
+///|
+test "report metrics aggregate effective run state" {
+  let sql = report_metrics_summary_sql()
+  // The summary must reuse the same effective-state expression as the run list
+  // and detail view so expired-but-unswept runs are never counted as completed.
+  assert_true(sql.contains(report_run_effective_state_sql()))
+  assert_true(sql.contains("as effective_state"))
+  assert_true(sql.contains("filter(where effective_state='COMPLETED') as completed"))
+  assert_true(sql.contains("filter(where effective_state='PARTIAL') as partial"))
+  assert_true(sql.contains("filter(where effective_state='EXPIRED') as expired"))
+  assert_true(sql.contains("filter(where effective_state='FAILED') as failed"))
+  assert_true(sql.contains("filter(where effective_state='PERMISSION_DENIED') as denied"))
+  assert_false(sql.contains("filter(where state='COMPLETED')"))
+  assert_true(sql.contains("from bridge.report_runs r where r.department=$1::jsonb->>'department'"))
+}
