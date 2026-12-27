@@ -715,8 +715,14 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     assert.equal(scheduledRun.requestedBy, "sales");
     assert.equal(scheduledRun.trigger, "SCHEDULE");
     const completed = await waitRun(sales, scheduledRun.runId);
-    await waitRun(admin, linkedScheduledRun.runId);
+    const linkedCompleted = await waitRun(admin, linkedScheduledRun.runId);
     assert.equal(completed.state, "COMPLETED", JSON.stringify(completed));
+    assert.equal(linkedCompleted.state, "COMPLETED", JSON.stringify(linkedCompleted));
+    const linkedSaved = (await expectOk(admin.token, admin.department, "GET", "reports?page=1&pageSize=50")).data.items.find(item => item.id === adminSaved.id);
+    assert.ok(linkedSaved, "admin saved report must remain listed after the schedule run");
+    assert.equal(linkedSaved.lastRunId, linkedScheduledRun.runId, "owner-recipient scheduled run must become the saved report lastRun");
+    assert.equal(linkedSaved.lastRun?.runId, linkedScheduledRun.runId);
+    assert.equal(linkedSaved.lastRun?.state, "COMPLETED");
     assert.equal(Number(completed.result.kpi.order_count.value), 2);
     assertOwnerRows(completed, "sales");
     await waitRun(sales, secondScheduledRun.runId);

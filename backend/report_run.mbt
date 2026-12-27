@@ -1301,10 +1301,7 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
     trigger="USER",
   )
   if !reportId.is_empty() {
-    ignore(db(
-      "update bridge.reports set last_run_id=($1::jsonb->>'run')::uuid,updated_at=now() where id=($1::jsonb->>'report')::uuid",
-      args={ "run": s(result, "runId"), "report": reportId },
-    ))
+    report_saved_last_run_link(reportId, a, s(result, "runId"))
   }
   result
 }
@@ -1775,6 +1772,36 @@ fn report_my_last_run_predicate() -> String {
 }
 
 ///|
+/// A saved report's `last_run_id` pointer is written only for a run requested
+/// by the report owner in the same department. Schedule recipients other than
+/// the owner may keep the saved-report link as run provenance, but must never
+/// replace the owner's `lastRun` pointer with their own run, and malformed
+/// legacy links stay a no-op instead of corrupting the UUID column.
+fn report_saved_last_run_update_sql() -> String {
+  "update bridge.reports set last_run_id=($1::jsonb->>'run')::uuid,updated_at=now() where id=($1::jsonb->>'id')::uuid and owner=$1::jsonb->>'owner' and department=$1::jsonb->>'department'"
+}
+
+///|
+/// Record a run as the saved report's latest run only when the caller is the
+/// saved report owner in the same department. Invalid or missing ids are a
+/// no-op; a non-owner schedule recipient updates zero rows by design.
+fn report_saved_last_run_link(
+  reportId : String,
+  actor : Json,
+  runId : String,
+) -> Unit raise {
+  if reportId.is_empty() || !valid_uuid(reportId) || !valid_uuid(runId) {
+    return
+  }
+  ignore(db(report_saved_last_run_update_sql(), args={
+    "id": reportId,
+    "owner": s(actor, "subject"),
+    "department": s(actor, "department"),
+    "run": runId,
+  }))
+}
+
+///|
 /// Keep saved-report list reads bounded to the summary contract. In particular,
 /// resolved specs, policy snapshots and execution payloads can be large and are
 /// not needed by `report_run_summary`. The caller's own active runs are batch
@@ -2006,10 +2033,7 @@ fn report_my_refresh(a : Json, b : Json) -> Json raise {
     report_id=id,
     trigger="REFRESH",
   )
-  ignore(db(
-    "update bridge.reports set last_run_id=($1::jsonb->>'run')::uuid,updated_at=now() where id=($1::jsonb->>'id')::uuid",
-    args={ "run": s(result, "runId"), "id": id },
-  ))
+  report_saved_last_run_link(id, a, s(result, "runId"))
   result
 }
 

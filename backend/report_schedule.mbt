@@ -106,17 +106,20 @@ fn report_schedule_template_recipient_skip_reason(
 /// A schedule freezes the template version/name it was saved against together
 /// with its spec snapshot. Runs reuse that stored metadata even after the
 /// template changes, so a historical run never pairs an old spec snapshot with
-/// a newer template version. Schedules created before the snapshot columns
-/// (version 0) fall back to the current active template metadata.
+/// a newer template version. Legacy rows created before the snapshot columns
+/// fall back per field to the current active template metadata, so a partial
+/// row missing only the name (or only the version) keeps the stored field.
 fn report_schedule_run_template_meta(
   storedVersion : Int32,
   storedName : String,
   template : Json,
 ) -> (Int32, String) {
-  if template == @json.null || storedVersion > 0 {
+  if template == @json.null {
     (storedVersion, storedName)
   } else {
-    (n(template, "version"), s(template, "name"))
+    let version = if storedVersion > 0 { storedVersion } else { n(template, "version") }
+    let name = if storedName.is_empty() { s(template, "name") } else { storedName }
+    (version, name)
   }
 }
 
@@ -1003,6 +1006,11 @@ fn report_scheduler_tick() -> Unit raise {
           "runId": s(runResult, "runId"),
           "kind": s(schedule, "kind"),
         })
+        report_saved_last_run_link(
+          scheduleReportId,
+          bound,
+          s(runResult, "runId"),
+        )
       } catch {
         Reject(status, code) => {
           let terminal = report_terminal_run(
@@ -1024,6 +1032,11 @@ fn report_scheduler_tick() -> Unit raise {
             "runId": s(terminal, "runId"),
             "error": code,
           })
+          report_saved_last_run_link(
+            scheduleReportId,
+            bound,
+            s(terminal, "runId"),
+          )
           pendingFailureNotifications.push({
             "runId": s(terminal, "runId"),
             "scheduleId": scheduleId,

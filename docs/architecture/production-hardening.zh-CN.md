@@ -176,6 +176,8 @@
 
 - 报表定时任务触发运行保留保存报表关联：`backend/report_schedule.mbt` 新增 `report_schedule_report_link`，调度器为每个接收人创建运行以及排队前拒绝产生的终态失败运行都透传定时任务冻结的 `report_id`；`backend/report_run.mbt` 新增 `report_link`/`report_run_report_link`，调度运行只把该关联写入来源列，不额外要求接收人拥有保存报表，显式请求级保存报表引用仍优先且非法历史关联会被丢弃，避免定时及失败运行丢失保存报表来源链路或损坏 UUID 写入；`apps/console/report-smoke.mjs` 补充关联保存报表的定时任务触发运行 `reportId` 与模板快照断言。回归 1 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 431 项（backend 342）。
 
+- 报表定时运行回写保存报表最近运行与旧版模板元数据回退：`backend/report_run.mbt` 新增 `report_saved_last_run_update_sql` 与 `report_saved_last_run_link`，所有保存报表 `last_run_id` 写入统一要求 `owner` 与 `department` 同时匹配，`report_create_run`、`report_my_refresh` 与调度器共用该守卫；`backend/report_schedule.mbt` 的 `report_scheduler_tick` 在队列创建成功或排队前拒绝落终态失败运行后，仅当接收人正是所关联保存报表的所有者且同部门时回写 `last_run_id`，使所有者的保存报表列表 `lastRun` 摘要反映其定时运行，其他接收人的运行只保留 `reportId` 来源关联而不覆盖或暴露所有者指针；`report_schedule_run_template_meta` 改为与保存报表/运行一致的按字段回退，旧版定时任务仅缺失版本或名称时保留已有字段并仅回退缺失字段，避免部分快照行抛出空模板名称或配错版本。回归 2 项位于 `backend/report_wbtest.mbt`（定时任务模板快照按字段回退、保存报表最近运行更新归属守卫），`apps/console/report-smoke.mjs` 补充关联保存报表的定时任务完成运行成为所有者保存报表 `lastRun` 且状态一致的断言，MoonBit 自动化回归更新为 native 432 项（backend 343）。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。
