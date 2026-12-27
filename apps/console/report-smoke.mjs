@@ -752,6 +752,77 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
     scheduleDeleteRev = ruleChangedSchedule.rev;
     await expectOk(sales.token, sales.department, "POST", "report-notifications/subscription", { scheduleId: schedule.id, enabled: true });
     results.scheduleRun = { runId: scheduledRun.runId, secondRunId: secondScheduledRun.runId, requestedBy: scheduledRun.requestedBy, anomalySeverity: anomaly.severity, notificationId: anomalyNotification.id, adminFollowupRunId: adminFollowup.id };
+    // The due claim, next_run_at advance and queued runs must commit in one
+    // transaction. Inject a failure while inserting the fixture schedule's run
+    // and verify the whole pass rolls back: the occurrence stays due and is
+    // retried after the fault clears instead of being skipped without a run.
+    const atomicFixture = (await db.query(
+      "insert into bridge.report_schedules(name,kind,template_id,template_version,template_name,report_id,spec,owner,department,recipients,cadence,hour,day_of_week,day_of_month,enabled,next_run_at,anomaly,created_by) " +
+      "select '调度器事务原子性回归', 'SCHEDULE', template_id, template_version, template_name, report_id, spec, owner, department, '[\"admin\"]'::jsonb, cadence, hour, day_of_week, day_of_month, false, now(), '{}'::jsonb, owner " +
+      "from bridge.report_schedules where id=$1 returning id",
+      [secondSchedule.id],
+    )).rows[0]?.id;
+    assert.ok(atomicFixture, "atomic scheduler fixture must be inserted");
+    try {
+      await db.query("drop trigger if exists report_schedule_tick_fault_trigger on bridge.report_runs");
+      await db.query("drop function if exists bridge.report_schedule_tick_fault()");
+      await db.query("drop sequence if exists bridge.report_schedule_tick_fault_seq");
+      await db.query("create sequence bridge.report_schedule_tick_fault_seq");
+      await db.query("grant usage, select, update on sequence bridge.report_schedule_tick_fault_seq to public");
+      await db.query(
+        "create or replace function bridge.report_schedule_tick_fault() returns trigger language plpgsql as $$ " +
+        "begin if NEW.schedule_id = '" + atomicFixture + "'::uuid then " +
+        "perform nextval('bridge.report_schedule_tick_fault_seq'); " +
+        "raise exception 'injected scheduler tick failure'; end if; return NEW; end $$",
+      );
+      await db.query("create trigger report_schedule_tick_fault_trigger before insert on bridge.report_runs for each row execute function bridge.report_schedule_tick_fault()");
+      await db.query("update bridge.report_schedules set enabled=true, next_run_at=now() where id=$1", [atomicFixture]);
+      let faultFired = false;
+      const faultDeadline = Date.now() + 20000;
+      while (Date.now() < faultDeadline && !faultFired) {
+        const probe = (await db.query("select last_value, is_called from bridge.report_schedule_tick_fault_seq")).rows[0];
+        faultFired = Boolean(probe?.is_called);
+        if (!faultFired) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.ok(faultFired, "worker scheduler must attempt the due fixture and hit the injected failure");
+      await new Promise(resolve => setTimeout(resolve, 400));
+      const afterFailure = (await db.query("select next_run_at <= now() as still_due, last_run_at, enabled from bridge.report_schedules where id=$1", [atomicFixture])).rows[0];
+      assert.equal(afterFailure?.enabled, true);
+      assert.equal(afterFailure?.still_due, true, "a failed scheduler pass must roll back next_run_at so the occurrence remains due");
+      assert.equal(afterFailure?.last_run_at, null, "a failed scheduler pass must not persist last_run_at");
+      const partialRuns = (await db.query("select count(*)::int as count from bridge.report_runs where schedule_id=$1", [atomicFixture])).rows[0].count;
+      assert.equal(partialRuns, 0, "a failed scheduler pass must not leave partial run rows behind");
+      await db.query("drop trigger if exists report_schedule_tick_fault_trigger on bridge.report_runs");
+      await db.query("drop function if exists bridge.report_schedule_tick_fault()");
+      let atomicRun;
+      const retryDeadline = Date.now() + 20000;
+      while (Date.now() < retryDeadline && !atomicRun) {
+        atomicRun = (await db.query("select id from bridge.report_runs where schedule_id=$1", [atomicFixture])).rows[0];
+        if (!atomicRun) await new Promise(resolve => setTimeout(resolve, 300));
+      }
+      assert.ok(atomicRun, "the rolled back schedule must be retried on a later tick");
+      const advanced = (await db.query("select next_run_at > now() as advanced from bridge.report_schedules where id=$1", [atomicFixture])).rows[0];
+      assert.equal(advanced?.advanced, true, "a successful retry must advance next_run_at with the queued run");
+      await db.query("update bridge.report_schedules set enabled=false where id=$1", [atomicFixture]);
+      const settleDeadline = Date.now() + 15000;
+      while (Date.now() < settleDeadline) {
+        const state = (await db.query("select state from bridge.report_runs where id=$1", [atomicRun.id])).rows[0]?.state;
+        if (state && !["QUEUED", "RUNNING", "DRAFT", "VALIDATING"].includes(state)) break;
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+      results.scheduleAtomic = { faultFired, retriedRunId: atomicRun.id };
+    } finally {
+      await db.query("drop trigger if exists report_schedule_tick_fault_trigger on bridge.report_runs").catch(() => {});
+      await db.query("drop function if exists bridge.report_schedule_tick_fault()").catch(() => {});
+      await db.query("drop sequence if exists bridge.report_schedule_tick_fault_seq").catch(() => {});
+      const fixtureRuns = (await db.query("select id from bridge.report_runs where schedule_id=$1", [atomicFixture]).catch(() => ({ rows: [] }))).rows;
+      const fixtureRunIds = fixtureRuns.map(row => row.id);
+      if (fixtureRunIds.length > 0) {
+        await db.query("delete from bridge.resources where kind='jobs' and target = any($1::text[])", [fixtureRunIds]).catch(() => {});
+        await db.query("delete from bridge.report_runs where id = any($1::uuid[])", [fixtureRunIds]).catch(() => {});
+      }
+      await db.query("delete from bridge.report_schedules where id=$1", [atomicFixture]).catch(() => {});
+    }
   } finally {
     await db.end();
   }
