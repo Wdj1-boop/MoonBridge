@@ -2455,3 +2455,68 @@ test "report schedule failure notifications map task kind and reason" {
   assert_eq(s(payload, "errorCode"), "REPORT_EXECUTION_FAILED")
   assert_true(!s(payload, "errorMessage").is_empty())
 }
+
+///|
+test "report planner ranking uses explicit dimension and keeps axes declared" {
+  let month : Json = {
+    "code": "order_month",
+    "label": "月份",
+    "transform": "MONTH",
+  }
+  let owner : Json = { "code": "owner", "label": "业务员", "transform": "" }
+  let supplier : Json = { "code": "supplier", "label": "供应商", "transform": "" }
+  let ranked = report_planner_rank_dimension(
+    [month, supplier],
+    ["order_month"],
+    "customer",
+    "owner",
+    "supplier",
+  )
+  assert_eq(ranked, "supplier")
+  let dimensions = ["order_month"]
+  report_planner_include_dimension(dimensions, ranked)
+  assert_eq(dimensions, ["order_month", "supplier"])
+  let ownerRanked = report_planner_rank_dimension(
+    [month, owner],
+    ["order_month"],
+    "customer",
+    "owner",
+    "supplier",
+  )
+  assert_eq(ownerRanked, "owner")
+  // Explicit non-month dimension wins over the implicit customer fallback.
+  assert_eq(
+    report_planner_rank_dimension(
+      [owner],
+      ["owner"],
+      "customer",
+      "owner",
+      "supplier",
+    ),
+    "owner",
+  )
+  // Trend-only requests fall back to the Agent's customer dimension and add it
+  // to the declared dimensions so the BAR axis is valid.
+  let trendOnlyDimensions = ["order_month"]
+  let fallback = report_planner_rank_dimension(
+    [month],
+    trendOnlyDimensions,
+    "customer",
+    "owner",
+    "supplier",
+  )
+  assert_eq(fallback, "customer")
+  report_planner_include_dimension(trendOnlyDimensions, fallback)
+  assert_eq(trendOnlyDimensions, ["order_month", "customer"])
+  // Without any candidate dimension no axis is emitted and inclusion is a no-op.
+  let emptyDimensions : Array[String] = []
+  let none = report_planner_rank_dimension([], emptyDimensions, "", "", "")
+  assert_eq(none, "")
+  report_planner_include_dimension(emptyDimensions, none)
+  assert_eq(emptyDimensions, [])
+  // A month-only Agent still gets a valid axis from the resolved dimensions.
+  assert_eq(
+    report_planner_rank_dimension([month], ["order_month"], "", "", ""),
+    "order_month",
+  )
+}

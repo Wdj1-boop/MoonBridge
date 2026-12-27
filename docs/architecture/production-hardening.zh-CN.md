@@ -126,6 +126,7 @@
 
 - 报表终态失败运行保留触发来源与定时任务关联：`backend/report_run.mbt` 新增 `report_terminal_run_links`，`report_terminal_run` 支持 `trigger`/`schedule_id`/`report_id` 并在排队前失败的终态运行中保留；助手模板生成失败记为 `TEMPLATE`、助手规划失败记为 `ASSISTANT`、预览规划失败记为 `PREVIEW`、定时任务触发失败记为 `SCHEDULE` 且写入 `scheduleId`，不再把所有失败运行误记为手动 `USER` 或丢失定时任务来源。回归 1 项位于 `backend/report_wbtest.mbt`。
 - 定时与异常任务执行失败站内通知：`backend/report_notification.mbt` 新增 `report_schedule_failure_notification_create` 与 `report_schedule_notify_failure`，在调度器排队前拒绝（`report_schedule.mbt` 触发期调用 `report_terminal_run`）及 Worker 执行期权限拒绝/模板失效/来源失败/汇总失败等全部终态失败路径，为对应接收人创建站内通知（沿用任务类型 `SCHEDULE`/`ANOMALY` 复用既有订阅与 `(run_id,recipient,kind)` 去重约束，标题区分“定时报表未完成/异常检查未完成”，正文使用中文错误说明，`payload` 保留 `scheduleId`/`runId`/`status=FAILED`/`errorCode`/`errorMessage`）；失败通知为最佳努力，写入异常仅记录 `report.schedule.failure_notify.error` 事件，不掩盖已落库的运行失败。控制台通知列表对带 `errorCode` 的通知标注“未完成”。回归 1 项位于 `backend/report_wbtest.mbt`。
+- 报表规则规划排行图维度与声明维度一致：`backend/report_planner.mbt` 新增 `report_planner_rank_dimension` 与 `report_planner_include_dimension`，规则规划器生成排行图时优先使用问题中明确匹配的非月份维度（如“按业务员排名”“按供应商排名”），不再固定优先客户维度；仅请求趋势与排名时把回退维度补入 `ReportSpec.dimensions`，确保 BAR 的 `x` 轴始终属于已声明维度并通过 `report_validate_spec_shape` 校验，避免常见自然语言请求在规划后以 `422 REPORT_SPEC_INVALID` 失败或按错误维度排行。回归 1 项位于 `backend/report_wbtest.mbt`。
 
 ### 尚未完成，不得视为生产能力
 
