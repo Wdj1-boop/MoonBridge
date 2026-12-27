@@ -649,7 +649,12 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
     "changeNote",
   ])
   let rawId = report_request_id(b, "id", "templateId", "REPORT_TEMPLATE_INVALID")
-  let name = required(b, "name", limit=120)
+  let name = report_request_required_text(
+    b,
+    "name",
+    120,
+    "REPORT_TEMPLATE_INVALID",
+  )
   report_validate_text(name, 120)
   let description = report_request_text(
     b,
@@ -1004,10 +1009,20 @@ fn report_template_review(a : Json, b : Json) -> Json raise {
 fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "subjectType", "subjectId", "department", "actions"])
-  let templateId = required(b, "templateId")
+  let templateId = report_request_required_text(
+    b,
+    "templateId",
+    128,
+    "REPORT_SPEC_INVALID",
+  )
   let subjectType = report_request_text(b, "subjectType", "REPORT_SPEC_INVALID")
   check(["USER", "ROLE", "DEPARTMENT"].contains(subjectType), 422, "REPORT_SPEC_INVALID")
-  let subjectId = required(b, "subjectId", limit=120)
+  let subjectId = report_request_required_text(
+    b,
+    "subjectId",
+    120,
+    "REPORT_SPEC_INVALID",
+  )
   let actions = report_request_texts(b, "actions", "REPORT_SPEC_INVALID")
   check(!actions.is_empty() && actions.length() <= 5, 422, "REPORT_SPEC_INVALID")
   for action in actions {
@@ -1025,7 +1040,7 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   let department = if requestedDepartment.is_empty() {
     s(row_, "department")
   } else {
-    required(b, "department", limit=120)
+    report_request_required_text(b, "department", 120, "REPORT_SPEC_INVALID")
   }
   if !system_admin(a) {
     check(department == s(a, "department"), 403, "REPORT_TEMPLATE_FORBIDDEN")
@@ -1078,8 +1093,18 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
 fn report_template_grant_delete(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, ["templateId", "grantId"])
-  let templateId = required(b, "templateId")
-  let grantId = required(b, "grantId")
+  let templateId = report_request_required_text(
+    b,
+    "templateId",
+    128,
+    "REPORT_SPEC_INVALID",
+  )
+  let grantId = report_request_required_text(
+    b,
+    "grantId",
+    128,
+    "REPORT_SPEC_INVALID",
+  )
   let row_ = report_template_row(templateId)
   if !report_template_can(row_, a, "PUBLISH") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")

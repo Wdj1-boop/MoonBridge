@@ -683,7 +683,12 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     report_schedule_request_text(b, "scheduleId")
   }
   let updating = !rawId.is_empty()
-  let name = required(b, "name", limit=120)
+  let name = report_request_required_text(
+    b,
+    "name",
+    120,
+    "REPORT_SPEC_INVALID",
+  )
   report_validate_text(name, 120)
   let mut existing : Json = @json.null
   let mut existingTemplateId = ""

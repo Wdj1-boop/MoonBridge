@@ -1021,6 +1021,7 @@ DRAFT
 - 指标、维度、筛选及明细/导出字段白名单统一以当前调用人已授权的解析结果为准：未通过 `permissionScope` 或 `metric_allowed` 的能力描述符不得把其 `field`/`sourceField`/`sourceFields` 放入 `allowedFields` 或明细投影白名单；筛选匹配与运行时字段检查仅解析主来源实体/接口映射，未映射时失败关闭而不是回退到公开字段名或匹配全部行；多 Agent 声明同名字段时保留首个筛选定义。
 
 - 钻取与分页请求严格类型校验：`reports/runs/{id}/drilldown` 的 `dimension`/`value`/`metric` 必须是 JSON 字符串，`filters` 仅接受对象或 `null`，`page`/`pageSize` 必须是整数（字符串、布尔、数组、对象、小数与超出 Int32 范围均拒绝），`null` 与缺省沿用默认值；列表与数据集分页查询参数 `page`/`pageSize` 只接受 1–10 位十进制正整数，空值、非数字、0/负数、小数与溢出值一律返回 `422 REPORT_SPEC_INVALID`，不再静默回落默认页或把非字符串钻取值折叠为空串。
+- 保存与草稿字段严格类型校验：`reports/save` 的 `spec` 仅接受对象或 `null`、`filters` 仅接受对象或 `null`、`templateVersion` 必须是整数、`name` 必须是非空字符串；`reports/preview` 与 `reports/runs` 的 `spec`/`filters`/`dataScope` 仅接受对象或 `null`，`metrics`/`dimensions`/`visualizations` 仅接受数组或 `null`，`name` 必须是字符串；`reports/refresh` 的 `filters`、模板授权与通知订阅的必填文本字段同样按严格 JSON 类型校验，非法类型一律返回 `422`，不再把非对象定义静默替换为模板定义或空筛选对象。
 
 ### 18.4 体验验收
 

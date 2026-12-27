@@ -197,6 +197,8 @@
 
 - 报表钻取与分页请求严格类型校验：`backend/report_request.mbt` 新增 `report_request_int`/`report_request_object_or_null`；`backend/report_run.mbt` 的 `reports/runs/{id}/drilldown` 要求 `dimension`/`value`/`metric` 为 JSON 字符串、`filters` 仅接受对象或 `null`、`page`/`pageSize` 为整数（拒绝字符串/布尔/数组/对象/小数与超出 Int32 范围的值，`null` 与缺省沿用默认值），非法类型返回 `422 REPORT_SPEC_INVALID`，不再把非字符串折叠为 `""` 或把非法页码静默回落默认页；`backend/report_template.mbt` 的 `report_query_int` 对列表与数据集分页参数（`page`/`pageSize`，覆盖 `reports/runs`、`reports`、`report-templates`、`report-exports`、`report-schedules`、`report-notifications` 与 `reports/runs/{id}/dataset`）只接受 1–10 位十进制正整数，空值、非数字、0/负数、小数与溢出值返回 `422 REPORT_SPEC_INVALID`，不再静默回落默认值；既有分页上限截断（50/100）保持不变。回归 1 项位于 `backend/report_wbtest.mbt`（类型矩阵与查询参数矩阵），MoonBit 自动化回归更新为 native 457 项（backend 368）。
 
+- 报表草稿与保存字段严格类型校验：`backend/report_request.mbt` 新增 `report_request_object`/`report_request_array_or_null`/`report_request_required_text`；`backend/report_run.mbt` 的 `reports/save` 要求 `spec` 仅对象或 `null`、`filters` 仅对象或 `null`、`templateVersion` 为整数、`name` 为非空字符串且长度受限，`reports/preview` 与 `reports/runs` 要求 `spec`、`filters`、`dataScope` 仅对象或 `null`，`metrics`/`dimensions`/`visualizations` 仅数组或 `null`，`name` 为字符串，`reports/refresh` 校验 `filters` 类型，`reports/assistant:generate` 在模型调用前校验 `templateId`/`conversationId`/`question` 类型；`report-templates/grants/*`、`report-schedules/save` 与通知订阅的必填文本字段统一走共享严格解析器并返回端点错误码。修复非对象 `spec` 在带模板时被静默替换为模板定义、非对象 `filters` 被静默替换为空对象、`assistant:generate` 非字符串 `templateId` 绕过模板分支、以及必填字段 `required()` 对非字符串返回 `INVALID_*` 错误码的问题。回归 1 项位于 `backend/report_wbtest.mbt`（对象/数组/必填文本类型矩阵），MoonBit 自动化回归更新为 native 458 项（backend 369）。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

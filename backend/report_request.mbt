@@ -104,3 +104,58 @@ fn report_request_object_or_null(
     _ => check(false, 422, code)
   }
 }
+
+///|
+/// Optional object field: absent or `null` returns `fallback`; an object is
+/// returned as-is; any other JSON type fails closed instead of being silently
+/// replaced by an empty object or another fallback definition.
+fn report_request_object(
+  b : Json,
+  key : String,
+  fallback : Json,
+  code : String,
+) -> Json raise {
+  match get(b, key) {
+    Json::Null => fallback
+    Object(_) => get(b, key)
+    _ => {
+      check(false, 422, code)
+      fallback
+    }
+  }
+}
+
+///|
+/// Optional array field (legacy top-level report draft fields): absent, `null`
+/// and an array are accepted; scalar and object values fail closed.
+fn report_request_array_or_null(
+  b : Json,
+  key : String,
+  code : String,
+) -> Unit raise {
+  match get(b, key) {
+    Json::Null => ()
+    Array(_) => ()
+    _ => check(false, 422, code)
+  }
+}
+
+///|
+/// Required text field with the endpoint's own error code: wrong JSON types,
+/// blank values, embedded NUL and over-length values all fail closed.
+fn report_request_required_text(
+  b : Json,
+  key : String,
+  limit : Int32,
+  code : String,
+) -> String raise {
+  let value = report_request_text(b, key, code)
+  check(
+    !value.trim().is_empty() &&
+    value.length() <= limit &&
+    !value.contains("\u0000"),
+    422,
+    code,
+  )
+  value
+}

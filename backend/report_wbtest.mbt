@@ -5160,3 +5160,138 @@ test "report drilldown and pagination request values reject wrong types" {
     )
   }
 }
+
+///|
+/// Object, array and required-text request parsers must fail closed on wrong
+/// JSON types: a non-object `spec`/`filters` used to be silently replaced by a
+/// template fallback or an empty object, and non-string required fields used to
+/// report unrelated field errors.
+test "report request object array and required parsers reject wrong types" {
+  let fallback : Json = { "fallback": true }
+  let object : Json = { "field": "customerId" }
+  assert_eq(
+    report_request_object(
+      {},
+      "spec",
+      fallback,
+      "REPORT_SPEC_INVALID",
+    ),
+    fallback,
+  )
+  assert_eq(
+    report_request_object(
+      { "spec": null },
+      "spec",
+      fallback,
+      "REPORT_SPEC_INVALID",
+    ),
+    fallback,
+  )
+  assert_eq(
+    report_request_object(
+      { "spec": object },
+      "spec",
+      fallback,
+      "REPORT_SPEC_INVALID",
+    ),
+    object,
+  )
+  let badObjects : Array[Json] = [
+    { "spec": "report" },
+    { "spec": 7 },
+    { "spec": [] },
+    { "spec": true },
+  ]
+  for badObject in badObjects {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(
+          report_request_object(
+            badObject,
+            "spec",
+            fallback,
+            "REPORT_SPEC_INVALID",
+          ),
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  report_request_array_or_null({}, "metrics", "REPORT_SPEC_INVALID")
+  report_request_array_or_null(
+    { "metrics": null },
+    "metrics",
+    "REPORT_SPEC_INVALID",
+  )
+  report_request_array_or_null(
+    { "metrics": [] },
+    "metrics",
+    "REPORT_SPEC_INVALID",
+  )
+  let badArrays : Array[Json] = [
+    { "metrics": "order_count" },
+    { "metrics": 1 },
+    { "metrics": {} },
+    { "metrics": false },
+  ]
+  for badArray in badArrays {
+    assert_eq(
+      report_test_error_code(() => {
+        report_request_array_or_null(
+          badArray,
+          "metrics",
+          "REPORT_SPEC_INVALID",
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  assert_eq(
+    report_request_required_text(
+      { "name": "我的报表" },
+      "name",
+      120,
+      "REPORT_SPEC_INVALID",
+    ),
+    "我的报表",
+  )
+  let badNames : Array[Json] = [
+    {},
+    { "name": null },
+    { "name": "" },
+    { "name": "   " },
+    { "name": 7 },
+    { "name": ["我的报表"] },
+    { "name": true },
+    { "name": "a\u0000b" },
+    { "name": "12345678901" },
+  ]
+  for badName in badNames {
+    assert_eq(
+      report_test_error_code(() => {
+        ignore(
+          report_request_required_text(
+            badName,
+            "name",
+            10,
+            "REPORT_SPEC_INVALID",
+          ),
+        )
+      }),
+      "REPORT_SPEC_INVALID",
+    )
+  }
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(
+        report_request_required_text(
+          { "name": 7 },
+          "name",
+          120,
+          "REPORT_TEMPLATE_INVALID",
+        ),
+      )
+    }),
+    "REPORT_TEMPLATE_INVALID",
+  )
+}
