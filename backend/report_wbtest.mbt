@@ -2097,21 +2097,21 @@ test "report assistant rechecks identity and authorization epoch after model pla
     "department": "sales-east",
     "subject": "sales",
   }
-  assert_true(report_assistant_identity_matches(before, before))
+  assert_true(identical_actor(before, before))
   assert_false(
-    report_assistant_identity_matches(
+    identical_actor(
       before,
       join(before, { "epoch": 4 }),
     ),
   )
   assert_false(
-    report_assistant_identity_matches(
+    identical_actor(
       before,
       join(before, { "id": "binding-2" }),
     ),
   )
   assert_false(
-    report_assistant_identity_matches(
+    identical_actor(
       before,
       join(before, { "department": "finance-only" }),
     ),

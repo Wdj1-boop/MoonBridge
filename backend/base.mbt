@@ -307,6 +307,17 @@ fn uuid() -> String raise {
 }
 
 ///|
+/// The actor captured before an external model call must still resolve to the
+/// same binding, authorization epoch and department before any state is
+/// committed. Permission, delegation or binding changes fail closed instead of
+/// committing under stale pre-call authorization.
+fn identical_actor(before : Json, after : Json) -> Bool {
+  s(before, "id") == s(after, "id") &&
+  n(before, "epoch") == n(after, "epoch") &&
+  s(before, "department") == s(after, "department")
+}
+
+///|
 fn hash(v : Json) -> String raise {
   str(
     db(

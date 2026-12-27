@@ -898,8 +898,11 @@ async fn assistant_intent_analyze_api(req : @http.RequestHeader, input : Json) -
 ///|
 async fn assistant_respond_api(req : @http.RequestHeader, input : Json) -> Json {
   exact(input, ["message", "conversationId", "attachments"])
-  let a = transaction(() => authenticate(req))
-  console_only(a)
+  let a = transaction(() => {
+    let actor = authenticate(req)
+    console_only(actor)
+    actor
+  })
   let message = required(input, "message", limit=3000)
   let attachments = chat_attachments(input)
   let conversation = s(input, "conversationId")
@@ -912,22 +915,41 @@ async fn assistant_respond_api(req : @http.RequestHeader, input : Json) -> Json 
       args={ "conversation": conversation },
     ))
   }
+  let key = header(req, "Idempotency-Key")
+  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  if !flag(ticket, "accepted") {
+    let cached = get(ticket, "response")
+    check(s(cached, "state") != "IN_PROGRESS", 409, "REQUEST_IN_PROGRESS")
+    return cached
+  }
+  let reservation = s(ticket, "ticket")
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
   let plan = model_chat_plan(a, message, arr(catalog(a)), history, attachments)
-  transaction(() => chat(a, "", {
-    "message": message,
-    "conversationId": conversation,
-    "attachments": Json::array(attachments),
-    "plan": plan,
-    "planningRunId": "",
-    "answerOverride": "",
-  }, trustedPlan=true))
+  assistant_commit_chat(
+    req,
+    a,
+    key,
+    input,
+    reservation,
+    {
+      "message": message,
+      "conversationId": conversation,
+      "attachments": Json::array(attachments),
+      "plan": plan,
+      "planningRunId": "",
+      "answerOverride": "",
+    },
+  )
 }
 
 ///|
 async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -> Json {
   exact(input, ["turnId", "answer", "attachments"])
-  let a = transaction(() => authenticate(req))
-  console_only(a)
+  let a = transaction(() => {
+    let actor = authenticate(req)
+    console_only(actor)
+    actor
+  })
   let turnId = required(input, "turnId")
   let answer = required(input, "answer", limit=2000)
   let turn = assistant_turn_row(a, turnId)
@@ -940,14 +962,25 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
     "select coalesce(jsonb_agg(jsonb_build_object('role',role,'content',content) order by id),'[]') from (select id,role,content from bridge.assistant_messages where conversation=($1::jsonb->>'conversation')::uuid order by id desc limit 12)h",
     args={ "conversation": conversation },
   ))
+  let key = header(req, "Idempotency-Key")
+  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  if !flag(ticket, "accepted") {
+    let cached = get(ticket, "response")
+    check(s(cached, "state") != "IN_PROGRESS", 409, "REQUEST_IN_PROGRESS")
+    return cached
+  }
+  let reservation = s(ticket, "ticket")
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
   let plan = model_chat_plan(a, message, arr(catalog(a)), history, attachments)
-  let result = transaction(() => {
+  transaction(() => {
+    let current = identity_revalidate(req, a)
+    console_only(current)
     let claimed = db(
       assistant_turn_confirm_sql(),
-      args={ "turnId": turnId, "binding": s(a, "id"), "department": s(a, "department") },
+      args={ "turnId": turnId, "binding": s(current, "id"), "department": s(current, "department") },
     )
     check(claimed != @json.null, 409, "INTENT_CONFIRMATION_NOT_REQUIRED")
-    chat(a, conversation, {
+    let result = chat(current, conversation, {
       "message": message,
       "conversationId": conversation,
       "attachments": Json::array(attachments),
@@ -955,8 +988,9 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
       "planningRunId": "",
       "answerOverride": "",
     }, trustedPlan=true)
+    let created = join(result, { "confirmedTurnId": turnId })
+    idempotency_finish(a, req.path, key, input, reservation, created)
   })
-  join(result, { "confirmedTurnId": turnId })
 }
 
 ///|

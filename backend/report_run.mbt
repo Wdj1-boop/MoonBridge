@@ -1032,16 +1032,6 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
 }
 
 ///|
-/// The assistant planning request keeps one identity and authorization epoch
-/// across the external model call. A permission, binding or department change
-/// while planning must not queue a run under the stale pre-call actor.
-fn report_assistant_identity_matches(before : Json, after : Json) -> Bool {
-  s(before, "id") == s(after, "id") &&
-  n(before, "epoch") == n(after, "epoch") &&
-  s(before, "department") == s(after, "department")
-}
-
-///|
 async fn report_assistant_generate_api(req : @http.RequestHeader, input : Json) -> Json {
   exact(input, ["question", "templateId", "conversationId"])
   let a = transaction(() => {
@@ -1061,19 +1051,15 @@ async fn report_assistant_generate_api(req : @http.RequestHeader, input : Json) 
   if !flag(ticket, "accepted") {
     return get(ticket, "response")
   }
-  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key)))
+  let reservation = s(ticket, "ticket")
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
   let plan = report_plan_with_model(a, question)
-  let created = transaction(() => {
-    let current = authenticate(req)
+  transaction(() => {
+    let current = identity_revalidate(req, a)
     console_only(current)
-    check(
-      report_assistant_identity_matches(a, current),
-      409,
-      "IDENTITY_CHANGED",
-    )
-    report_assistant_generate_plan(current, input, plan)
+    let created = report_assistant_generate_plan(current, input, plan)
+    idempotency_finish(a, req.path, key, input, reservation, created)
   })
-  transaction(() => idempotency_finish(a, req.path, key, input, created))
 }
 
 ///|

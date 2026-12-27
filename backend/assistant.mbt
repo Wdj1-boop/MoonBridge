@@ -1019,6 +1019,46 @@ async fn assistant_stream_text(conn : @http.ServerConnection, text : String) -> 
 }
 
 ///|
+/// Commit one assistant chat turn together with its idempotent response. The
+/// actor captured before an external model call is re-resolved against the
+/// request so permission, binding or department changes fail closed instead
+/// of committing under stale authorization.
+fn assistant_commit_chat(
+  req : @http.RequestHeader,
+  a : Json,
+  key : String,
+  input : Json,
+  reservation : String,
+  body : Json,
+) -> Json raise {
+  transaction(() => {
+    let current = identity_revalidate(req, a)
+    console_only(current)
+    let result = chat(current, "", body)
+    idempotency_finish(a, req.path, key, input, reservation, result)
+  })
+}
+
+///|
+async fn assistant_chat_stream_cached(
+  conn : @http.ServerConnection,
+  headers : Map[@http.CaseInsensitiveString, String],
+  cached : Json,
+) -> Unit {
+  conn.send_response(200, "OK", extra_headers=headers)
+  assistant_stream_event(conn, { "type": "start", "conversationId": s(cached, "conversationId") })
+  assistant_stream_event(conn, { "type": "messages", "messages": get(cached, "messages") })
+  assistant_stream_event(conn, {
+    "type": "done",
+    "conversationId": s(cached, "conversationId"),
+    "state": s(cached, "state"),
+    "runId": s(cached, "runId"),
+    "operationId": s(cached, "operationId"),
+  })
+  conn.end_response()
+}
+
+///|
 async fn assistant_chat_stream(
   req : @http.RequestHeader,
   conn : @http.ServerConnection,
@@ -1037,6 +1077,26 @@ async fn assistant_chat_stream(
     "X-Accel-Buffering": "no",
     "traceparent": traceparent_next(header(req, "traceparent"), @env.rand(24), @env.now()),
   }
+  let key = header(req, "Idempotency-Key")
+  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  if !flag(ticket, "accepted") {
+    let cached = get(ticket, "response")
+    check(s(cached, "state") != "IN_PROGRESS", 409, "REQUEST_IN_PROGRESS")
+    assistant_chat_stream_cached(conn, headers, cached)
+    return
+  }
+  let reservation = s(ticket, "ticket")
+  let mut completed = false
+  let abort = () => {
+    if !completed {
+      try {
+        ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
+      } catch {
+        _ => ()
+      }
+    }
+  }
+  errdefer abort()
   conn.send_response(200, "OK", extra_headers=headers)
   try {
     assistant_stream_event(conn, { "type": "start", "conversationId": s(input, "conversationId") })
@@ -1050,7 +1110,7 @@ async fn assistant_chat_stream(
     let result = if canStream {
       assistant_stream_event(conn, { "type": "stage", "stage": "正在生成回答", "state": "STREAMING" })
       let mut deltas = 0
-      try {
+      let streamed : String? = try {
         let answer = post_model_stream(a, config, {
           "model": s(config, "defaultModel"), "temperature": 0.2, "max_tokens": 1800,
           "messages": [
@@ -1062,28 +1122,46 @@ async fn assistant_chat_stream(
           assistant_stream_event(conn, { "type": "delta", "content": content })
         }, kind="stream")
         check(!answer.trim().is_empty(), 502, "MODEL_RESPONSE")
-        chat(a, "", join(input, { "answerOverride": answer }))
+        Some(answer)
       } catch {
         Reject(_, reason) => {
           if deltas > 0 { raise Reject(502, reason) }
-          assistant_stream_event(conn, { "type": "stage", "stage": "流式模型暂不可用，正在切换为普通回答", "state": "FALLBACK" })
-          let fallback = chat(a, "", input)
-          if s(fallback, "state") != "ORCHESTRATE_REQUIRED" { assistant_stream_text(conn, s(fallback, "answer")) }
-          fallback
+          None
         }
         e => raise e
       }
+      match streamed {
+        Some(answer) => {
+          let result = assistant_commit_chat(req, a, key, input, reservation, join(input, { "answerOverride": answer }))
+          completed = true
+          result
+        }
+        None => {
+          assistant_stream_event(conn, { "type": "stage", "stage": "流式模型暂不可用，正在切换为普通回答", "state": "FALLBACK" })
+          let fallback = assistant_commit_chat(req, a, key, input, reservation, input)
+          completed = true
+          if s(fallback, "state") != "ORCHESTRATE_REQUIRED" { assistant_stream_text(conn, s(fallback, "answer")) }
+          fallback
+        }
+      }
     } else {
       assistant_stream_event(conn, { "type": "stage", "stage": "正在校验权限并准备任务", "state": "PREPARING" })
-      let output = chat(a, "", input)
+      let output = assistant_commit_chat(req, a, key, input, reservation, input)
+      completed = true
       if s(output, "state") != "ORCHESTRATE_REQUIRED" { assistant_stream_text(conn, s(output, "answer")) }
       output
     }
     assistant_stream_event(conn, { "type": "messages", "messages": get(result, "messages") })
     assistant_stream_event(conn, { "type": "done", "conversationId": s(result, "conversationId"), "state": s(result, "state"), "runId": s(result, "runId"), "operationId": s(result, "operationId") })
   } catch {
-    Reject(_, reason) => assistant_stream_event(conn, { "type": "error", "code": reason })
-    _ => assistant_stream_event(conn, { "type": "error", "code": "INTERNAL" })
+    Reject(_, reason) => {
+      abort()
+      assistant_stream_event(conn, { "type": "error", "code": reason })
+    }
+    _ => {
+      abort()
+      assistant_stream_event(conn, { "type": "error", "code": "INTERNAL" })
+    }
   }
   conn.end_response()
 }
