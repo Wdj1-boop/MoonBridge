@@ -232,6 +232,12 @@ try {
         [seededSchedule, runRow.run_id, runRow.recipient, runRow.binding, runRow.department,
          JSON.stringify({ browserSmokeSeeded: true })],
       );
+      await seedDb.query(
+        "insert into bridge.report_notifications(schedule_id,run_id,recipient,binding,department,kind,title,content,payload,status) " +
+        "values ($1::uuid,$2::uuid,$3,$4::uuid,$5,'ANOMALY','browser smoke notification batch','verifies read-all action',$6::jsonb,'UNREAD')",
+        [seededSchedule, runRow.run_id, runRow.recipient, runRow.binding, runRow.department,
+         JSON.stringify({ browserSmokeSeeded: true })],
+      );
       try {
         await page.getByRole("tab", { name: /报表工作台/ }).click();
         await page.getByRole("tab", { name: /生成与导出记录/ }).click();
@@ -258,6 +264,11 @@ try {
           0,
           "a read notification must stop offering mark-read",
         );
+        const batchRow = page.locator("tr", { hasText: "browser smoke notification batch" }).first();
+        await page.getByRole("button", { name: "全部已读", exact: true }).click();
+        await page.getByText(/条通知标记为已读/).waitFor({ timeout: 20000 });
+        assert.equal(await batchRow.getByRole("button", { name: "标记已读" }).count(), 0, "read-all must mark the remaining row");
+        assert.ok((await batchRow.innerText()).includes("已读"));
       } finally {
         await seedDb.query("delete from bridge.report_notifications where payload->>'browserSmokeSeeded'='true'");
         await seedDb.query("delete from bridge.report_schedules where id=$1::uuid", [seededSchedule]);

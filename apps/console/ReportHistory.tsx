@@ -34,6 +34,7 @@ type HistoryProps = {
   schedules?: ReportSchedule[];
   metrics?: any;
   notifications?: any[];
+  notificationUnread?: number;
   busy?: boolean;
   loading?: boolean;
   error?: string;
@@ -50,6 +51,7 @@ type HistoryProps = {
   onDeleteSchedule?: (schedule: ReportSchedule) => void;
   onToggleSchedule?: (schedule: ReportSchedule) => void;
   onReadNotification?: (notification: any) => void;
+  onReadAllNotifications?: () => void;
   onToggleNotificationSubscription?: (notification: any) => void;
 };
 
@@ -88,6 +90,7 @@ export function ReportHistory({
   schedules,
   metrics,
   notifications,
+  notificationUnread,
   busy,
   loading,
   error,
@@ -104,6 +107,7 @@ export function ReportHistory({
   onDeleteSchedule,
   onToggleSchedule,
   onReadNotification,
+  onReadAllNotifications,
   onToggleNotificationSubscription,
 }: HistoryProps) {
   const [section, setSection] = useState<"runs" | "exports" | "schedules" | "notifications">("runs");
@@ -128,6 +132,9 @@ export function ReportHistory({
           {canManageSchedules && section === "schedules" && onCreateSchedule && (
             <button type="button" className="primary" onClick={onCreateSchedule}><Plus />新建定时 / 异常任务</button>
           )}
+          {section === "notifications" && onReadAllNotifications && (notificationUnread || 0) > 0 && (
+            <button type="button" disabled={busy} onClick={onReadAllNotifications}><Check />全部已读</button>
+          )}
         </div>
       </div>
       {metrics && <div className="report-metrics-strip" aria-label="报表运行质量指标">
@@ -143,7 +150,7 @@ export function ReportHistory({
         <button type="button" role="tab" aria-selected={section === "runs"} className={section === "runs" ? "active" : ""} onClick={() => setSection("runs")}><Activity />生成记录 <span>{pagination.total}</span></button>
         <button type="button" role="tab" aria-selected={section === "exports"} className={section === "exports" ? "active" : ""} onClick={() => setSection("exports")}><FileSpreadsheet />导出记录 <span>{exports.length}</span></button>
         <button type="button" role="tab" aria-selected={section === "schedules"} className={section === "schedules" ? "active" : ""} onClick={() => setSection("schedules")}><AlarmClock />定时与异常任务 <span>{schedules?.length || 0}</span></button>
-        <button type="button" role="tab" aria-selected={section === "notifications"} className={section === "notifications" ? "active" : ""} onClick={() => setSection("notifications")}><Bell />通知 <span>{(notifications || []).filter(item => item.status === "UNREAD").length}</span></button>
+        <button type="button" role="tab" aria-selected={section === "notifications"} className={section === "notifications" ? "active" : ""} onClick={() => setSection("notifications")}><Bell />通知 <span>{notificationUnread ?? (notifications || []).filter(item => item.status === "UNREAD").length}</span></button>
       </div>
       {error && <PanelError title="记录加载失败" message={error} onRetry={onRefresh} />}
       {section === "runs" && (

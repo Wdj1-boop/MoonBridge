@@ -6,9 +6,11 @@ export async function documentText(file: File) {
     return new DOMParser().parseFromString(await file.text(), "text/html").body.textContent || "";
   }
   if (extension === "pdf") {
-    const pdfjs: any = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.mjs", import.meta.url).toString();
-    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useSystemFonts: true, isEvalSupported: false, disableWorker: true }).promise;
+    const pdfjs: any = await import("pdfjs-dist/legacy/build/pdf.min.mjs");
+    // PDF.js v6 always creates a real worker; use the minified entrypoints
+    // rather than relying on the unsupported disableWorker option.
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useSystemFonts: true, isEvalSupported: false }).promise;
     if (pdf.numPages > 200) throw Error("PDF 不能超过 200 页");
     const pages: string[] = [];
     for (let index = 1; index <= pdf.numPages; index++) {

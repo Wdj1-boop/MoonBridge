@@ -170,17 +170,30 @@ fn report_template_grants_actions(templateId : String, a : Json) -> Array[String
 }
 
 ///|
-fn report_template_actions(row_ : Json, a : Json) -> Array[String] raise {
+fn report_template_actions_from_grants(
+  row_ : Json,
+  a : Json,
+  grants : Array[String],
+) -> Array[String] {
   let actions : Array[String] = []
   for action in ["VIEW", "USE", "COPY", "EDIT", "PUBLISH"] {
     if action == "EDIT" && report_template_content_locked(s(row_, "status")) {
       continue
     }
-    if report_template_can(row_, a, action) {
+    if report_template_decision(row_, a, action, grants) {
       actions.push(action)
     }
   }
   actions
+}
+
+///|
+/// Load explicit grants once for the whole action list. Calling
+/// `report_template_can` for each action would repeat the same recursive role
+/// and grant query up to five times for every template row.
+fn report_template_actions(row_ : Json, a : Json) -> Array[String] raise {
+  let grants = report_template_grants_actions(s(row_, "id"), a)
+  report_template_actions_from_grants(row_, a, grants)
 }
 
 ///|

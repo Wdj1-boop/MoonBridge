@@ -423,6 +423,38 @@ test "report template lifecycle gates explicit grants and admin use" {
 }
 
 ///|
+test "report template action lists reuse one grant snapshot across decisions" {
+  let template : Json = {
+    "id": "template-actions",
+    "owner_type": "PERSONAL",
+    "owner_id": "owner",
+    "created_by": "owner",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  let viewer : Json = {
+    "subject": "viewer",
+    "department": "sales-east",
+    "person_scopes": [],
+    "client_scopes": [],
+    "agent_scopes": [],
+    "denied": [],
+  }
+  assert_eq(
+    report_template_actions_from_grants(template, viewer, ["VIEW", "USE"]),
+    ["VIEW", "USE"],
+  )
+  assert_eq(
+    report_template_actions_from_grants(
+      join(template, { "status": "DISABLED" }),
+      viewer,
+      ["VIEW", "USE", "COPY"],
+    ),
+    ["VIEW"],
+  )
+}
+
+///|
 test "report field whitelist fails closed when no fields are declared" {
   assert_true(report_field_allowed(["amount", "orderId"], "amount"))
   assert_false(report_field_allowed([], "amount"))
@@ -3063,6 +3095,16 @@ test "report pagination offsets and page counts stay bounded for extreme values"
   assert_eq(n(envelope, "pageCount"), 1)
   assert_eq(arr(get(envelope, "items")).length(), 0)
 }
+
+///|
+test "report dataset SQL pages before returning rows without dropping total count" {
+  let sql = report_dataset_page_sql()
+  assert_true(sql.contains("to_jsonb(d)-'rows'"))
+  assert_true(sql.contains("jsonb_array_elements(d.rows) with ordinality"))
+  assert_true(sql.contains("limit ($1::jsonb->>'pageSize')::int"))
+  assert_true(sql.contains("offset ($1::jsonb->>'offset')::int"))
+  assert_true(sql.contains("'totalRows',jsonb_array_length(d.rows)"))
+}
 ///|
 test "report filters compare dates, decimal strings, numbers and text by value domain" {
   let descriptor : Json = { "field": "placedAt" }
@@ -3362,6 +3404,15 @@ test "report notification subscription requires an explicit boolean state" {
     report_test_error_code(() => ignore(report_notification_subscription_enabled({ "enabled": @json.null }))),
     "REPORT_SUBSCRIPTION_INVALID",
   )
+}
+
+///|
+test "report notification read all stays scoped to the current recipient" {
+  let sql = report_notification_read_all_sql()
+  assert_true(sql.contains("binding=($1::jsonb->>'binding')::uuid"))
+  assert_true(sql.contains("department=$1::jsonb->>'department'"))
+  assert_true(sql.contains("status='UNREAD'"))
+  assert_true(sql.contains("read_at=coalesce(read_at,now())"))
 }
 ///|
 test "report schedule metadata edits keep working after template becomes unusable" {

@@ -271,6 +271,7 @@ fn command(
     ["report-schedules", "save"] => report_schedule_save(a, b, etag)
     ["report-schedules", "delete"] => report_schedule_delete(a, b, etag)
     ["report-notifications", "read"] => report_notification_read(a, b)
+    ["report-notifications", "read-all"] => report_notification_read_all(a, b)
     ["report-notifications", "subscription"] => report_notification_subscription(a, b)
     ["outbox", id, "retry"] => retry_outbox(a, id, b)
     ["alerts", "deliveries", id, "retry"] => retry_alert_delivery(a, id, b)
