@@ -143,6 +143,12 @@ results.preview = { runId: novRun.runId, orderCount: 2, grossProfit: 650 };
 
 // 3.1 Cancelling a completed run must not overwrite its terminal state.
 await expectError(sales.token, sales.department, "POST", "reports/runs/" + novRun.runId + "/cancel", {}, 409, "REPORT_RUN_STATE_CONFLICT");
+// The console cancels by id in the request body (draft stop + run history action),
+// so that form must resolve to the same report handler rather than the generic
+// resource lookup, which would answer a bare NOT_FOUND.
+await expectError(sales.token, sales.department, "POST", "reports/cancel", { id: novRun.runId, runId: novRun.runId }, 409, "REPORT_RUN_STATE_CONFLICT");
+await expectError(sales.token, sales.department, "POST", "reports/cancel", { id: "", runId: "" }, 404, "REPORT_RUN_NOT_FOUND");
+await expectError(sales.token, sales.department, "POST", "reports/cancel", { id: "not-a-uuid", runId: "not-a-uuid" }, 404, "REPORT_RUN_NOT_FOUND");
 const afterCancel = (await expectOk(sales.token, sales.department, "GET", "reports/runs/" + novRun.runId)).data;
 assert.equal(afterCancel.state, "COMPLETED", "terminal report runs must not be overwritten by a late cancel");
 assert.ok((afterCancel.dataset.rows || []).length >= 1);

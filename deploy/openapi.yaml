@@ -1061,6 +1061,29 @@ paths:
             schema:
               type: object
               additionalProperties: true
+  /api/v1/reports/cancel:
+    post:
+      summary: 按请求体中的运行编号取消当前用户的报表执行
+      description: 与 /api/v1/reports/runs/{id}/cancel 等价，供控制台以运行编号在请求体中提交取消请求时使用。
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      responses:
+        "200":
+          description: 已取消
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
   /api/v1/reports/runs/{id}/cancel:
     post:
       summary: 取消当前用户的报表执行

@@ -255,6 +255,9 @@ fn command(
     ["reports", "runs", id, "export"] => report_export_create(a, id, b)
     ["reports", "runs", id, "drilldown"] => report_run_drilldown(a, id, b)
     ["reports", "runs", id, "cancel"] => report_run_cancel(a, b, routeId=id)
+    // Console cancels a run by id in the request body (draft stop and the run
+    // history action), so the id-in-body form is a first-class route too.
+    ["reports", "cancel"] => report_run_cancel(a, b)
     ["reports", "save"] => report_my_save(a, b, etag)
     ["reports", "delete"] => report_my_delete(a, b, etag)
     ["reports", "refresh"] => report_my_refresh(a, b)
