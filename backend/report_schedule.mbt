@@ -534,7 +534,15 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     s(b, "reportId"),
     existingReportId,
   )
-  let mut spec = get(b, "spec")
+  // An update that omits `spec` keeps the schedule's own frozen spec. This must
+  // happen before the template and saved-report fallbacks: otherwise a
+  // metadata-only rename re-resolves to the current template spec, silently
+  // rewriting the schedule and resetting every recipient anomaly baseline.
+  let mut spec = report_schedule_effective_spec(
+    updating,
+    get(b, "spec"),
+    if updating { existing } else { @json.null },
+  )
   let mut saved : Json = @json.null
   if !reportId.is_empty() {
     check(valid_uuid(reportId), 404, "REPORT_NOT_FOUND")
@@ -579,9 +587,6 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     if !(spec is Object(_)) {
       spec = get(saved, "spec")
     }
-  }
-  if templateId.is_empty() && saved == @json.null {
-    spec = report_schedule_effective_spec(updating, spec, existing)
   }
   check(spec is Object(_), 422, "REPORT_SPEC_INVALID")
   report_validate_spec_shape(spec)
@@ -713,7 +718,7 @@ fn report_schedule_delete(a : Json, b : Json, etag : String) -> Json raise {
   let deleted = db(
     "delete from bridge.report_schedules where id=($1::jsonb->>'id')::uuid and " +
     report_revision_guard_predicate() +
-    " returning id",
+    " returning to_jsonb(id)",
     args={ "id": id, "expectedRev": expectedRev },
   )
   if deleted == @json.null {

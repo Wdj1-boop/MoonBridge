@@ -132,6 +132,10 @@ async fn dispatch(
   }
   let key = header(req, "Idempotency-Key")
   let etag = header(req, "If-Match")
+  // A report run read that discovers a terminal job state persists it in its own
+  // committed transaction: those read paths reject with 409 right after syncing,
+  // and the request transaction would roll that durable write back.
+  report_run_sync_before_request(report_run_path_sync_id(path))
   let result = transaction(() => {
     let a = authenticate(req, delegation=external)
     let out = if path == "/mcp" && post_request {

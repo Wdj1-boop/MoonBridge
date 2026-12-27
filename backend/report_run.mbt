@@ -159,6 +159,64 @@ fn report_run_sync_job_state(id : String, run_ : Json) -> Json raise {
 }
 
 ///|
+/// Persists a terminal job state for one run in its own transaction. Read paths
+/// that raise a 409 after syncing must still leave the persisted terminal row
+/// behind, and a request transaction rolls that write back, so the sync is run
+/// through a separate committed transaction instead.
+fn report_run_sync_job_state_committed(id : String) -> Unit raise {
+  let run_ = db(
+    "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  )
+  if run_ == @json.null || !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
+    return
+  }
+  let job = db(
+    "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": s(run_, "job_id") },
+  )
+  if job == @json.null { return }
+  match report_run_job_sync_transition(s(job, "state")) {
+    Some((nextState, errorCode)) => {
+      ignore(transaction(() => {
+        ignore(db(report_run_job_sync_sql(), args={
+          "id": id,
+          "state": nextState,
+          "code": errorCode,
+          "message": report_error_message_for(errorCode),
+        }))
+        @json.null
+      }))
+    }
+    None => ()
+  }
+}
+
+///|
+/// Terminal job-state sync for a report run path. Safe to call before the request
+/// transaction opens so a later rejection cannot roll the persisted row back.
+fn report_run_sync_before_request(id : String) -> Unit {
+  if !valid_uuid(id) { return }
+  try {
+    report_run_sync_job_state_committed(id)
+  } catch {
+    _ => ()
+  }
+}
+
+///|
+/// Extracts a report run id from a report run subresource path so the terminal
+/// job sync can be persisted before the request transaction opens.
+fn report_run_path_sync_id(path : String) -> String {
+  let prefix = "/api/v1/reports/runs/"
+  if !path.has_prefix(prefix) { return "" }
+  let id = path[prefix.length():path.length()].to_owned()
+  let rest = id.split("/").to_array()
+  if rest.is_empty() || !valid_uuid(rest[0].to_owned()) { return "" }
+  rest[0].to_owned()
+}
+
+///|
 /// Batch job-state sync for list/summary endpoints. Updates every active run
 /// whose linked job already reached a terminal state in one statement, using
 /// the same state/code mapping and active-state guard as the single-run read
@@ -1480,7 +1538,7 @@ fn report_my_delete(a : Json, b : Json, etag : String) -> Json raise {
   let deleted = db(
     "delete from bridge.reports where id=($1::jsonb->>'id')::uuid and " +
     report_revision_guard_predicate() +
-    " returning id",
+    " returning to_jsonb(id)",
     args={ "id": id, "expectedRev": expectedRev },
   )
   if deleted == @json.null {

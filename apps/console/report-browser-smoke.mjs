@@ -84,11 +84,18 @@ try {
   await page.locator("#report-question").fill("统计我今年每月开了多少单，按客户排名，展示趋势图和明细表");
   await page.getByRole("button", { name: "生成报表", exact: true }).click();
   await withTimeout(firstSeen, "first report generation request was not issued");
+  // The in-flight guard legitimately disables this button, and React drops clicks
+  // dispatched at a disabled element, so a raw DOM click cannot exercise the
+  // duplicate-submit path. Invoke the handler React attached to the button instead:
+  // that is the same callback a second real submit would run, and it keeps the
+  // regression honest about both the client guard and server-side idempotency.
   await page.evaluate(() => {
     const button = document.querySelector(".report-generate-button");
     if (!(button instanceof HTMLButtonElement)) throw Error("generate button not found");
-    button.removeAttribute("disabled");
-    button.click();
+    const propsKey = Object.keys(button).find(key => key.startsWith("__reactProps$"));
+    const props = propsKey ? button[propsKey] : undefined;
+    if (!props || typeof props.onClick !== "function") throw Error("generate button exposes no click handler");
+    props.onClick();
   });
   await withTimeout(secondSeen, "duplicate report generation request was not issued");
   await withTimeout(Promise.all(completions), "report generation requests did not complete", 45000);

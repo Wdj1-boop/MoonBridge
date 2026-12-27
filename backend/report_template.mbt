@@ -623,7 +623,7 @@ fn report_template_delete(a : Json, b : Json, etag : String) -> Json raise {
   let deleted = db(
     "delete from bridge.report_templates where id=($1::jsonb->>'id')::uuid and " +
     report_revision_guard_predicate() +
-    " returning id",
+    " returning to_jsonb(id)",
     args={ "id": id, "expectedRev": expectedRev },
   )
   if deleted == @json.null {
@@ -665,7 +665,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
     check(ownerType == "PERSONAL", 409, "REPORT_TEMPLATE_STATE_CONFLICT")
     let submitted = db(
       "update bridge.report_templates set status='PENDING_REVIEW',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where " +
-      report_template_transition_predicate(),
+      report_template_transition_predicate() + " returning to_jsonb(id)",
       args={ "id": id, "note": note, "expectedStatus": status },
     )
     if submitted == @json.null {
@@ -684,7 +684,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
     }
     let transitioned = db(
       "update bridge.report_templates set status=$1::jsonb->>'status',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where " +
-      report_template_transition_predicate(),
+      report_template_transition_predicate() + " returning to_jsonb(id)",
       args={ "id": id, "status": next, "note": note, "expectedStatus": status },
     )
     if transitioned == @json.null {
@@ -706,7 +706,7 @@ fn report_template_publish(a : Json, b : Json) -> Json raise {
   }
   let published = db(
     "update bridge.report_templates set status='ACTIVE',reviewed_by=$1::jsonb->>'who',review_note=$1::jsonb->>'note',rev=rev+1,updated_at=now() where " +
-    report_template_transition_predicate(),
+    report_template_transition_predicate() + " returning to_jsonb(id)",
     args={ "id": id, "who": who, "note": note, "expectedStatus": status },
   )
   if published == @json.null {
@@ -830,7 +830,7 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
   let bumped = db(
     "update bridge.report_templates set rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
     report_revision_guard_predicate() +
-    " returning id",
+    " returning to_jsonb(id)",
     args={ "id": templateId, "expectedRev": expectedRev },
   )
   if bumped == @json.null {
@@ -857,7 +857,7 @@ fn report_template_grant_delete(a : Json, b : Json, etag : String) -> Json raise
   check(valid_uuid(grantId), 404, "REPORT_TEMPLATE_NOT_FOUND")
   let expectedRev = report_write_expected_rev(etag, n(row_, "rev"))
   let removed = db(
-    "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid returning id",
+    "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid returning to_jsonb(id)",
     args={ "id": grantId, "templateId": templateId },
   )
   if removed == @json.null {
@@ -866,7 +866,7 @@ fn report_template_grant_delete(a : Json, b : Json, etag : String) -> Json raise
   let bumped = db(
     "update bridge.report_templates set rev=rev+1,updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
     report_revision_guard_predicate() +
-    " returning id",
+    " returning to_jsonb(id)",
     args={ "id": templateId, "expectedRev": expectedRev },
   )
   if bumped == @json.null {
