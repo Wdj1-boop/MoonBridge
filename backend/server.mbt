@@ -101,6 +101,17 @@ fn authenticate(
 }
 
 ///|
+/// Re-resolve the caller after an external model call and require the exact
+/// same binding, authorization epoch and department before committing. The
+/// read-only resolver is used so the post-call recheck does not consume a
+/// second rate-limit slot.
+fn identity_revalidate(req : @http.RequestHeader, before : Json) -> Json raise {
+  let current = resolve_identity(req)
+  check(identical_actor(before, current), 409, "IDENTITY_CHANGED")
+  current
+}
+
+///|
 async fn dispatch(
   req : @http.RequestHeader,
   b : Json,

@@ -359,14 +359,16 @@ async fn generate_dynamic_tool(req : @http.RequestHeader, input : Json) -> Json 
   let key = header(req, "Idempotency-Key")
   let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
   if !flag(ticket, "accepted") { return get(ticket, "response") }
-  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key)))
+  let reservation = s(ticket, "ticket")
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
   let proposed = propose_dynamic_tool(a, required(input, "goal", limit=3000))
-  let created = transaction(() => {
-    let current = authenticate(req)
-    check(s(current, "id") == s(a, "id") && n(current, "epoch") == n(a, "epoch"), 409, "IDENTITY_CHANGED")
-    queue_dynamic_tool(current, get(proposed, "code"), get(proposed, "input"))
+  transaction(() => {
+    let current = identity_revalidate(req, a)
+    console_only(current)
+    need(current, "model")
+    let created = queue_dynamic_tool(current, get(proposed, "code"), get(proposed, "input"))
+    idempotency_finish(a, req.path, key, input, reservation, created)
   })
-  transaction(() => idempotency_finish(a, req.path, key, input, created))
 }
 
 ///|

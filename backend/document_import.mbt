@@ -386,22 +386,22 @@ async fn integration_document_import(req : @http.RequestHeader, input : Json) ->
   let key = header(req, "Idempotency-Key")
   let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
   if !flag(ticket, "accepted") { return get(ticket, "response") }
-  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key)))
+  let reservation = s(ticket, "ticket")
+  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
   let analyzed = analyze_import_document(a, document)
   let importId = s(analyzed, "importId")
   let draft = get(analyzed, "draft")
-  let created = transaction(() => {
-    let current = authenticate(req)
+  transaction(() => {
+    let current = identity_revalidate(req, a)
     enterprise_admin(current)
-    check(s(current, "id") == s(a, "id"), 409, "IDENTITY_CHANGED")
     ignore(db(
       "insert into bridge.integration_imports(id,binding,department,file_name,status,document,draft) select ($1::jsonb->>'id')::uuid,($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'fileName','parsed',$1::jsonb->>'document',$1::jsonb->'draft'",
-      args={ "id": importId, "binding": s(a, "id"), "department": s(a, "department"), "fileName": fileName, "document": document, "draft": draft },
+      args={ "id": importId, "binding": s(current, "id"), "department": s(current, "department"), "fileName": fileName, "document": document, "draft": draft },
     ))
-    event(s(a, "subject"), importId, "integration.document.parsed", details={ "fileName": fileName, "interfaces": arr(get(draft, "interfaces")).length() })
-    { "importId": importId, "status": "parsed", "draft": draft }
+    event(s(current, "subject"), importId, "integration.document.parsed", details={ "fileName": fileName, "interfaces": arr(get(draft, "interfaces")).length() })
+    let created : Json = { "importId": importId, "status": "parsed", "draft": draft }
+    idempotency_finish(a, req.path, key, input, reservation, created)
   })
-  transaction(() => idempotency_finish(a, req.path, key, input, created))
 }
 
 ///|
