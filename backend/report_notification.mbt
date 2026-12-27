@@ -1,18 +1,29 @@
 ///| Report notification persistence and recipient-owned subscription controls.
 
 ///|
+/// Only emit the notification audit event when the insert actually created a
+/// row. The `(run_id, recipient, kind)` dedupe constraint makes repeated or
+/// retried completion/failure callbacks a no-op for the notification row, so
+/// they must not append duplicate `report.notification.created` events either.
+fn report_notification_should_emit_event(inserted : Json) -> Bool {
+  inserted != @json.null
+}
+
+///|
 fn report_notification_create(scheduleId : String, runId : String, kind : String, title : String, content : String, payload : Json) -> Unit raise {
   let run_ = db("select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid", args={ "id": runId })
   check(run_ != @json.null, 404, "REPORT_RUN_NOT_FOUND")
-  ignore(db(
-    "insert into bridge.report_notifications(schedule_id,run_id,recipient,binding,department,kind,title,content,payload) select ($1::jsonb->>'schedule')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'recipient',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'kind',$1::jsonb->>'title',$1::jsonb->>'content',$1::jsonb->'payload' on conflict(run_id,recipient,kind) do nothing",
+  let inserted = db(
+    "insert into bridge.report_notifications(schedule_id,run_id,recipient,binding,department,kind,title,content,payload) select ($1::jsonb->>'schedule')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'recipient',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'kind',$1::jsonb->>'title',$1::jsonb->>'content',$1::jsonb->'payload' on conflict(run_id,recipient,kind) do nothing returning to_jsonb(id)",
     args={
       "schedule": scheduleId, "run": runId, "recipient": s(run_, "requested_by"),
       "binding": s(run_, "binding"), "department": s(run_, "department"),
       "kind": kind, "title": title, "content": content, "payload": payload,
     },
-  ))
-  event("worker", runId, "report.notification.created", details={ "scheduleId": scheduleId, "kind": kind, "recipient": s(run_, "requested_by") })
+  )
+  if report_notification_should_emit_event(inserted) {
+    event("worker", runId, "report.notification.created", details={ "scheduleId": scheduleId, "kind": kind, "recipient": s(run_, "requested_by") })
+  }
 }
 
 ///|
@@ -140,6 +151,11 @@ fn report_schedule_failure_payload(
 }
 
 ///|
+/// Failure notifications persist the in-app notification row and its audit
+/// event in one transaction: a mid-write failure rolls both back instead of
+/// leaving a notification without its `report.notification.created` event.
+/// The schedule and run lookups run in the same transaction so the row is
+/// validated against the same snapshot that inserts it.
 fn report_schedule_failure_notification_create(
   runId : String,
   scheduleId : String,
@@ -148,22 +164,25 @@ fn report_schedule_failure_notification_create(
   if scheduleId.is_empty() {
     return
   }
-  let schedule = db(
-    "select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid",
-    args={ "id": scheduleId },
-  )
-  if schedule == @json.null {
-    return
-  }
-  let kind = report_schedule_failure_kind(s(schedule, "kind"))
-  report_notification_create(
-    scheduleId,
-    runId,
-    kind,
-    report_schedule_failure_title(kind),
-    report_schedule_failure_content(s(schedule, "name"), kind, errorCode),
-    report_schedule_failure_payload(scheduleId, runId, errorCode),
-  )
+  ignore(transaction(() => {
+    let schedule = db(
+      "select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid",
+      args={ "id": scheduleId },
+    )
+    if schedule == @json.null {
+      return @json.null
+    }
+    let kind = report_schedule_failure_kind(s(schedule, "kind"))
+    report_notification_create(
+      scheduleId,
+      runId,
+      kind,
+      report_schedule_failure_title(kind),
+      report_schedule_failure_content(s(schedule, "name"), kind, errorCode),
+      report_schedule_failure_payload(scheduleId, runId, errorCode),
+    )
+    @json.null
+  }))
 }
 
 ///|

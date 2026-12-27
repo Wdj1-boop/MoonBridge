@@ -890,6 +890,92 @@ if (fs.existsSync(localDbPassword) && process.env.MB_REPORT_SKIP_SCHEDULE_RUN !=
       }
       await db.query("delete from bridge.report_schedules where id=$1", [afterFixture]).catch(() => {});
     }
+    // Failure notifications must persist the notification row and its audit
+    // event in one transaction. Queue a schedule whose recipient is denied the
+    // department data scope, inject a failure while inserting the notification
+    // audit event, and verify the notification row rolls back while the failed
+    // run stays committed. Clearing the fault and retrying must persist the
+    // notification together with exactly one run failure event.
+    const failureFixture = (await db.query(
+      "insert into bridge.report_schedules(name,kind,template_id,template_version,template_name,report_id,spec,owner,department,recipients,cadence,hour,day_of_week,day_of_month,enabled,next_run_at,anomaly,created_by) " +
+      "select '失败通知事务原子性回归', 'SCHEDULE', template_id, template_version, template_name, null, " +
+      "jsonb_set(spec, '{dataScope}', '{\"type\":\"CURRENT_DEPARTMENT\"}'::jsonb), owner, department, '[\"sales\"]'::jsonb, cadence, hour, day_of_week, day_of_month, false, now(), '{}'::jsonb, owner " +
+      "from bridge.report_schedules where id=$1 returning id",
+      [secondSchedule.id],
+    )).rows[0]?.id;
+    assert.ok(failureFixture, "failure notification fixture must be inserted");
+    try {
+      await db.query("drop trigger if exists report_failure_notify_fault_trigger on bridge.events");
+      await db.query("drop function if exists bridge.report_failure_notify_fault()");
+      await db.query("drop sequence if exists bridge.report_failure_notify_fault_seq");
+      await db.query("create sequence bridge.report_failure_notify_fault_seq");
+      await db.query("grant usage, select, update on sequence bridge.report_failure_notify_fault_seq to public");
+      await db.query(
+        "create or replace function bridge.report_failure_notify_fault() returns trigger language plpgsql as $$ " +
+        "begin if NEW.action = 'report.notification.created' and NEW.details->>'scheduleId' = '" + failureFixture + "' then " +
+        "perform nextval('bridge.report_failure_notify_fault_seq'); " +
+        "raise exception 'injected failure notification event failure'; end if; return NEW; end $$",
+      );
+      await db.query("create trigger report_failure_notify_fault_trigger before insert on bridge.events for each row execute function bridge.report_failure_notify_fault()");
+      await db.query("update bridge.report_schedules set enabled=true, next_run_at=now() where id=$1", [failureFixture]);
+      let notifyFaultFired = false;
+      const notifyFaultDeadline = Date.now() + 20000;
+      while (Date.now() < notifyFaultDeadline && !notifyFaultFired) {
+        const probe = (await db.query("select last_value, is_called from bridge.report_failure_notify_fault_seq")).rows[0];
+        notifyFaultFired = Boolean(probe?.is_called);
+        if (!notifyFaultFired) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.ok(notifyFaultFired, "worker tick must attempt the failed schedule notification and hit the injected event failure");
+      let failedRun;
+      const failedRunDeadline = Date.now() + 20000;
+      while (Date.now() < failedRunDeadline && !failedRun) {
+        failedRun = (await db.query("select id, state from bridge.report_runs where schedule_id=$1 order by created_at desc limit 1", [failureFixture])).rows[0];
+        if (!failedRun) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.ok(failedRun, "queue rejection must persist a terminal failed run");
+      assert.equal(failedRun.state, "PERMISSION_DENIED", "department-scope denial must persist as a permission-denied run");
+      await new Promise(resolve => setTimeout(resolve, 400));
+      const rolledBackNotices = (await db.query("select count(*)::int as count from bridge.report_notifications where run_id=$1 and kind='SCHEDULE'", [failedRun.id])).rows[0].count;
+      assert.equal(rolledBackNotices, 0, "event insert failure must roll back the failure notification row");
+      const failedEvents = (await db.query("select count(*)::int as count from bridge.events where ref=$1 and action='report.notification.created'", [failedRun.id])).rows[0].count;
+      assert.equal(failedEvents, 0, "event insert failure must not leave a notification event behind");
+      await db.query("drop trigger if exists report_failure_notify_fault_trigger on bridge.events");
+      await db.query("drop function if exists bridge.report_failure_notify_fault()");
+      await db.query("update bridge.report_schedules set enabled=true, next_run_at=now() where id=$1", [failureFixture]);
+      let retryRun;
+      const retryDeadline = Date.now() + 20000;
+      while (Date.now() < retryDeadline && !retryRun) {
+        retryRun = (await db.query("select id, state from bridge.report_runs where schedule_id=$1 and id<>$2 order by created_at desc limit 1", [failureFixture, failedRun.id])).rows[0];
+        if (!retryRun) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.ok(retryRun, "clearing the fault must allow the failed schedule to retry");
+      await db.query("update bridge.report_schedules set enabled=false where id=$1", [failureFixture]);
+      let retryNotices = 0;
+      let retryEvents = 0;
+      const notifyDeadline = Date.now() + 15000;
+      while (Date.now() < notifyDeadline) {
+        retryNotices = (await db.query("select count(*)::int as count from bridge.report_notifications where run_id=$1 and kind='SCHEDULE'", [retryRun.id])).rows[0].count;
+        retryEvents = (await db.query("select count(*)::int as count from bridge.events where ref=$1 and action='report.notification.created'", [retryRun.id])).rows[0].count;
+        if (retryNotices === 1 && retryEvents === 1) break;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.equal(retryNotices, 1, "retry must persist the failure notification");
+      assert.equal(retryEvents, 1, "retry must persist exactly one notification event");
+      results.scheduleNotifyAtomic = { faultFired: notifyFaultFired, failedRunId: failedRun.id, retryRunId: retryRun.id };
+    } finally {
+      await db.query("drop trigger if exists report_failure_notify_fault_trigger on bridge.events").catch(() => {});
+      await db.query("drop function if exists bridge.report_failure_notify_fault()").catch(() => {});
+      await db.query("drop sequence if exists bridge.report_failure_notify_fault_seq").catch(() => {});
+      const fixtureRuns = (await db.query("select id from bridge.report_runs where schedule_id=$1", [failureFixture]).catch(() => ({ rows: [] }))).rows;
+      const fixtureRunIds = fixtureRuns.map(row => row.id);
+      await db.query("delete from bridge.report_notifications where schedule_id=$1", [failureFixture]).catch(() => {});
+      await db.query("delete from bridge.events where ref = any($1::text[])", [[failureFixture, ...fixtureRunIds]]).catch(() => {});
+      if (fixtureRunIds.length > 0) {
+        await db.query("delete from bridge.resources where kind='jobs' and target = any($1::text[])", [fixtureRunIds]).catch(() => {});
+        await db.query("delete from bridge.report_runs where id = any($1::uuid[])", [fixtureRunIds]).catch(() => {});
+      }
+      await db.query("delete from bridge.report_schedules where id=$1", [failureFixture]).catch(() => {});
+    }
   } finally {
     await db.end();
   }
