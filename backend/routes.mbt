@@ -478,6 +478,15 @@ fn tool(name : String, keys : Array[String]) -> Json {
 }
 
 ///|
+/// Full machine-facing tool directory: built-in capabilities plus any archived
+/// dynamic tools that survive current scope and contract checks.
+fn tool_catalog(a : Json) -> Array[Json] raise {
+  let list = tools(a)
+  for item in dynamic_tool_mcp_catalog(a) { list.push(item) }
+  list
+}
+
+///|
 fn tools(a : Json) -> Array[Json] {
   let list : Array[Json] = []
   if allowed(a, "sales.customer_month") {
@@ -537,19 +546,21 @@ fn mcp(a : Json, b : Json) -> Json raise {
         "serverInfo": { "name": "MoonBridge", "version": "1.0.0" },
       }
     "notifications/initialized" | "ping" => Json::empty_object()
-    "tools/list" => { "tools": tools(a) }
+    "tools/list" => { "tools": Json::array(tool_catalog(a)) }
     "tools/call" => {
       check(get(params, "name") is Json::String(_), 422, "INVALID_TOOL_CALL")
       let name = required(params, "name")
       let args = get(params, "arguments")
       check(args is Json::Object(_), 422, "INVALID_TOOL_CALL")
-      let t = tools(a).filter(item => s(item, "name") == name)
+      let directory = tool_catalog(a)
+      let t = directory.filter(item => s(item, "name") == name)
       check(t.length() == 1, 403, "TOOL_NOT_ALLOWED")
       exact(args, strings(get(get(t[0], "inputSchema"), "required")))
       if name == "sales_customer_month" {
         check(mcp_string_array_ok(get(args, "metrics"), 12, 80), 422, "INVALID_TOOL_CALL")
       }
       let out = match name {
+        name if name.has_prefix("tool_") => dynamic_tool_mcp_call(a, name, args)
         "run_status" => read_route(a, ["runs", required(args, "runId")])
         "operation_status" =>
           read_route(a, ["operations", required(args, "operationId")])

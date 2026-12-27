@@ -62,6 +62,20 @@ DSL 示例：
 
 `interface` 只能引用 active 服务和 active 只读接口；`project` 只能投影返回字段；`limit` 只接受 1～100。沙箱失败不会进入临时可用状态。调用失败、拒绝和成功均写入 `bridge.dynamic_tool_events`。
 
+### 2.1 运行时 Agent 调度（MCP 工具目录）
+
+`POST /mcp` 的 `tools/list` 与 `tools/call` 现在共用同一份权限目录：内置能力（`sales_customer_month`、`run_status`、`preview_status`、`operation_status`、`customer_note_preview`）加上通过全部校验的已归档动态工具。动态工具在机器目录中的名称为 `tool_<uuid>`，其中 uuid 即工具主键，因此不需要客户端额外传递可伪造的工具标识。
+
+只有 `PROJECT_ACTIVE` 的部门通用工具才会出现在运行时目录中：
+
+- 沙箱草稿、沙箱失败、`TEMPORARY_ACTIVE` 和 `PENDING_APPROVAL` 工具仍只在控制台可见。
+- 已停用工具会被移出目录，调用直接拒绝。
+- 每次列出和调用都会重新校验接口契约哈希、全部依赖接口的只读状态、当前调用者的 scope 上限，以及 `requestSchema` 闭合对象结构。授权撤销或契约漂移会把工具从目录中移除，而不是暴露过期定义。
+- `tools/call` 要求参数与 `requestSchema.required` 完全一致，再通过既有的 `dynamic.tool` 执行链路入队，复用同一 Worker 沙箱、用量统计、审计事件与 `tool.mcp.invoke.queued` 审计标记；不存在绕过控制台的第二条执行路径。
+- 生成、审核、停用和重新验证仍仅限控制台治理接口，MCP 不能触达。
+
+内置目录保持为不依赖存储的纯函数；运行时目录仅在进程配置了 `PGHOST` 与 `PGDATABASE` 时才合并查询（无存储的单元测试因此不会触达存储），无存储时目录只返回内置能力。
+
 ## 3. 与双模报表中心的关系
 
 主分支的 `backend/report_*.mbt` 与 `apps/console/Report*.tsx` 是唯一报表实现，提供模板库、手动设计、AI 对话生成、真实数据预览、定时与异常任务、导出和通知。委派与动态工具能力复用同一 Binding 和权限体系，但不引入第二套 `report_templates` 表或简易报表路由。

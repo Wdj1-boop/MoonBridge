@@ -260,6 +260,9 @@ pub async fn serve() -> Unit {
   let server = @http.Server(@socket.Addr::parse(listen))
   defer server.close()
   log_event("api.start", s(settings(), "installation"))
+  // The settings read above is the first successful query, so the store is known
+  // usable from here on and optional runtime enrichment may query it.
+  store_ready_mark()
   @async.with_task_group(group => {
     if !otel.endpoint.is_empty() {
       let otelConfig = otel

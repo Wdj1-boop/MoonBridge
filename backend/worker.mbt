@@ -250,6 +250,7 @@ pub async fn worker() -> Unit {
   let otel = otel_config()
   erp_worker_config_validate()
   log_event("worker.start", s(settings(), "installation"))
+  store_ready_mark()
   let workerId = match env("MB_WORKER_ID").trim() {
     "" => "worker-" + uuid()
     value => value.to_owned()

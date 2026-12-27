@@ -210,10 +210,40 @@ export async function advancedSmoke(origin) {
     assert.equal(reapproved.status, 200);
     const resumed = await api("tools/invoke", salesToken, { toolId, input: { customerId: "C-102", month: "2026-11" }, sessionId: "revalidated-contract" });
     assert.equal((await waitRun(resumed.data.runId)).state, "COMPLETED");
+
+    // Runtime Agent scheduling: an archived tool joins the MCP directory, reuses
+    // the same contract/scope checks, and only ever runs its reviewed read-only DSL.
+    const rpc = async (body, token) => {
+      const response = await fetch(origin + "/mcp", { method: "POST", headers: { "Content-Type": "application/json", Origin: origin, ...(token ? { Authorization: "Bearer " + token } : {}), "X-MoonBridge-Department": "sales-east" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }) });
+      return { status: response.status, data: await response.json() };
+    };
+    const mcpArgs = { customerId: "C-102", month: "2026-11" };
+    const listed = await rpc({ method: "tools/list" }, salesToken);
+    assert.equal(listed.status, 200);
+    const mcpTool = listed.data.result.tools.find(item => item.name === "tool_" + toolId);
+    assert.ok(mcpTool, "an archived tool must appear in the runtime tool directory");
+    assert.equal(mcpTool.inputSchema.type, "object");
+    const forged = await rpc({ method: "tools/call", params: { name: "tool_" + toolId + "/../../etc/passwd", arguments: mcpArgs } }, salesToken);
+    assert.ok(forged.data.error, "a forged tool name must never be callable");
+    const wrongArgs = await rpc({ method: "tools/call", params: { name: "tool_" + toolId, arguments: { customerId: "C-102" } } }, salesToken);
+    assert.ok(wrongArgs.data.error, "arguments must match the archived request schema");
+    const notArchived = await rpc({ method: "tools/call", params: { name: "tool_11111111-1111-4111-8111-111111111111", arguments: mcpArgs } }, salesToken);
+    assert.ok(notArchived.data.error, "an unknown tool id must not resolve to a run");
+    const mcpInvoked = await rpc({ method: "tools/call", params: { name: "tool_" + toolId, arguments: mcpArgs } }, salesToken);
+    assert.equal(mcpInvoked.status, 200);
+    assert.ok(mcpInvoked.data.result.structuredContent.runId);
+    const mcpRun = await waitRun(mcpInvoked.data.result.structuredContent.runId);
+    assert.equal(mcpRun.state, "COMPLETED");
+    assert.equal(mcpRun.result.output.items.length, 2);
+
     const suspended = await api("tools/suspend", salesToken, { toolId, comment: "停用生命周期验收" });
     assert.equal(suspended.status, 200);
     assert.equal(suspended.data.status, "SUSPENDED");
     assert.equal((await api("tools/invoke", salesToken, { toolId, input: { customerId: "C-102", month: "2026-11" }, sessionId: "suspended-tool" })).status, 403);
+    const suspendedList = await rpc({ method: "tools/list" }, salesToken);
+    assert.equal(suspendedList.data.result.tools.some(item => item.name === "tool_" + toolId), false, "a suspended tool must leave the runtime directory");
+    const suspendedCall = await rpc({ method: "tools/call", params: { name: "tool_" + toolId, arguments: mcpArgs } }, salesToken);
+    assert.ok(suspendedCall.data.error, "a suspended tool must reject runtime calls");
     assert.equal((await api("integration/interfaces/save", adminToken, interfaceBody)).status, 200);
 
     const automatic = await api("orchestrations", salesToken, { goal: "为 C-102 在 2026-11 制作只读摘要", conversationId: "" });
@@ -279,7 +309,7 @@ export async function advancedSmoke(origin) {
     await page.getByRole("button", { name: "动态工具", exact: true }).click();
     await page.getByRole("heading", { name: "动态工具池" }).waitFor();
     await page.close();
-    console.log("Delegation exchange/revoke, downstream interceptor, AI DSL sandbox/revalidation, async idempotency, independent tool archive/suspend, verified Genero SOAP/MTOM and real T100 authorization passed");
+    console.log("Delegation exchange/revoke, downstream interceptor, AI DSL sandbox/revalidation, async idempotency, independent tool archive/suspend, MCP runtime tool directory, verified Genero SOAP/MTOM and real T100 authorization passed");
   } finally {
     await api("org/assignments/save", adminToken, { subject: "sales", department: "sales-east", roleId: "role-employee" });
     await api("org/roles/delete", adminToken, { id: "advanced-revoke-role" });

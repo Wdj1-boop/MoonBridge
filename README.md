@@ -54,6 +54,8 @@ Every ERP, registered-interface, SOAP, and dynamic-tool business call uses the M
 
 When no authorized capability matches a task, the model can propose only the restricted `moonbridge-tool/v1` DSL. It cannot execute shell commands, access files, install dependencies, or call arbitrary URLs. A real bounded read-only sandbox run is required before temporary use. Frequently used tools enter an independent human-review flow before joining the shared tool pool. Owners or authorized administrators can suspend tools; interface contract drift requires another sandbox run and, for archived tools, another independent approval.
 
+`POST /mcp` `tools/list` and `tools/call` share one permission directory with the built-in capabilities, and archived (`PROJECT_ACTIVE`) tools appear as `tool_<uuid>`. Every listing and call revalidates the contract hash, read-only status of every dependent interface, the caller's scope ceiling, and the closed `requestSchema`, so revoked grants or drifted contracts remove the tool from the directory. Tool calls reuse the existing `dynamic.tool` execution path, usage accounting, and audit events; generation, review, suspension, and revalidation stay console-only.
+
 Genero SOAP supports reviewed flat or bounded nested rows, dot-path department checks, XML escaping, and MTOM binary attachments with size limits and SHA-256 evidence. All outbound calls retain the repository's DNS pinning and outbound protection. Reports continue to use the dedicated report center below; there is no second report-template API.
 
 ## Report center and Agent report capabilities

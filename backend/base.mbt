@@ -132,6 +132,23 @@ fn db(sql : String, args? : Json) -> Json raise {
 }
 
 ///|
+/// Set once a process has passed its startup configuration and is guaranteed a
+/// working PostgreSQL connection. Optional runtime enrichment checks this flag
+/// instead of ambient environment variables, because unit tests run with the same
+/// process environment and the C bridge aborts the process when libpq is missing.
+let store_ready : Array[Bool] = [false]
+
+///|
+fn store_ready_mark() -> Unit {
+  store_ready[0] = true
+}
+
+///|
+fn store_ready_flag() -> Bool {
+  store_ready[0]
+}
+
+///|
 /// Guards against nested transactions on the process-wide connection.
 let transaction_active : Array[Bool] = [false]
 

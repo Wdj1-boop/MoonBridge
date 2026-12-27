@@ -153,6 +153,98 @@ fn dynamic_tool_list(a : Json) -> Json raise {
 }
 
 ///|
+/// Machine-facing MCP name for an archived tool. The tool id is embedded so a
+/// call can be resolved back without trusting a client-supplied identifier, and
+/// the prefix keeps archived tools in one namespace beside built-in capabilities.
+fn dynamic_tool_mcp_name(row : Json) -> String raise {
+  let id = s(row, "id")
+  check(valid_uuid(id), 409, "TOOL_MCP_NAME_INVALID")
+  "tool_" + id
+}
+
+///|
+fn dynamic_tool_mcp_input_schema(code : Json) -> Json raise {
+  let schema = get(code, "requestSchema")
+  check(s(schema, "type") == "object", 409, "TOOL_SCHEMA_INVALID")
+  let projected = select_fields(schema, ["type", "properties", "required"])
+  check(projected is Object(_) && get(projected, "properties") is Object(_), 409, "TOOL_SCHEMA_INVALID")
+  projected
+}
+
+///|
+fn dynamic_tool_mcp_tool_id(name : String) -> String raise {
+  check(name.has_prefix("tool_"), 403, "TOOL_NOT_ALLOWED")
+  let id = name[5:].to_owned()
+  check(valid_uuid(id), 403, "TOOL_NOT_ALLOWED")
+  id
+}
+
+///|
+/// Runtime tool directory for Agent clients. Only department-wide archived tools
+/// appear: sandbox drafts, failed reports, temporary tools and suspended entries
+/// stay out of the machine catalog. Every entry is re-checked against the caller's
+/// current scopes and the live interface contracts, so a revoked grant or a
+/// drifted contract removes the tool from the list instead of exposing a stale
+/// definition.
+fn dynamic_tool_mcp_catalog(a : Json) -> Array[Json] raise {
+  if !store_ready_flag() { return [] }
+  let rows = arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(t) order by updated desc),'[]') from (select * from bridge.dynamic_tools where department=$1::jsonb->>'department' and status='PROJECT_ACTIVE' order by updated desc limit 50)t",
+    args={ "department": s(a, "department") },
+  ))
+  let list : Array[Json] = []
+  for row in rows {
+    let code = get(row, "code")
+    let usable = try {
+      check(tool_contract_hash(code) == s(row, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
+      need_dynamic_tool_scopes(a, code)
+      ignore(dynamic_tool_mcp_input_schema(code))
+      ignore(dynamic_tool_mcp_name(row))
+      true
+    } catch { _ => false }
+    if !usable { continue }
+    list.push({
+      "name": dynamic_tool_mcp_name(row),
+      "description": s(code, "description"),
+      "inputSchema": dynamic_tool_mcp_input_schema(code),
+    })
+  }
+  list
+}
+
+///|
+/// Queues an archived tool for an Agent client. Generation, review and suspension
+/// remain console-only governance; this path reuses the same contract hash, scope
+/// ceiling, resource creation and usage accounting as the console invocation.
+fn dynamic_tool_mcp_call(a : Json, name : String, args : Json) -> Json raise {
+  check(store_ready_flag(), 503, "TOOL_RUNTIME_UNAVAILABLE")
+  let toolId = dynamic_tool_mcp_tool_id(name)
+  let tool = db(
+    "select to_jsonb(t) from bridge.dynamic_tools t where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'",
+    args={ "id": toolId, "department": s(a, "department") },
+  )
+  check(tool != @json.null, 404, "TOOL_NOT_FOUND")
+  check(s(tool, "status") == "PROJECT_ACTIVE", 403, "TOOL_NOT_ACTIVE")
+  let code = get(tool, "code")
+  check(tool_contract_hash(code) == s(tool, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
+  exact(args, strings(get(get(code, "requestSchema"), "required")))
+  validate_interface_input(dynamic_tool_mcp_input_schema(code), args)
+  need_dynamic_tool_scopes(a, code)
+  let scope = dynamic_tool_scope(code)
+  let execution = create_resource(
+    a,
+    definition("dynamic.tool"),
+    "runs",
+    "QUEUED",
+    toolId,
+    { "input": { "toolId": toolId, "mode": "invoke", "input": args, "sessionId": "mcp" } },
+    scope~,
+  )
+  event(s(a, "subject"), toolId, "tool.mcp.invoke.queued", details={ "toolName": name })
+  join(public_resource(execution), { "toolId": toolId, "runId": s(execution, "id") })
+}
+
+///|
 fn dynamic_tool_scope(code : Json) -> String raise {
   let interfaces = arr(get(code, "steps")).filter(step => s(step, "op") == "interface")
   check(!interfaces.is_empty(), 422, "TOOL_INTERFACE_REQUIRED")

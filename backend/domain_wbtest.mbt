@@ -948,6 +948,63 @@ test "assignable roles reject disabled or missing roots and skip disabled parent
 }
 
 ///|
+test "runtime tool catalog exposes archived tools and rejects forged ids" {
+  let id = "11111111-2222-3333-4444-555555555555"
+  let row : Json = { "id": id, "version": 2 }
+  assert_eq(dynamic_tool_mcp_name(row), "tool_" + id)
+  assert_eq(dynamic_tool_mcp_tool_id("tool_" + id), id)
+  for name in ["", "tool", "sales_customer_month", "tool_sales_customer_month", "tool_" + id + "x"] {
+    let code = try {
+      ignore(dynamic_tool_mcp_tool_id(name))
+      ""
+    } catch {
+      Reject(_, reason) => reason
+      _ => "OTHER"
+    }
+    assert_eq(code, "TOOL_NOT_ALLOWED")
+  }
+  // A name is built from a uuid, so a caller cannot smuggle a path separator or
+  // any other character through the machine-facing catalog.
+  let rejectedName = try {
+    ignore(dynamic_tool_mcp_name({ "id": id + "/../../etc/passwd" }))
+    false
+  } catch { _ => true }
+  assert_true(rejectedName)
+  // An empty or non-uuid id must never yield a usable machine tool name.
+  for badId in ["", "not-a-uuid", "tool_00000000-0000-0000-0000-000000000000", "x"] {
+    let rejected = try {
+      ignore(dynamic_tool_mcp_name({ "id": badId }))
+      false
+    } catch { _ => true }
+    assert_true(rejected)
+  }
+}
+
+///|
+test "runtime tool schema stays a closed plain object contract" {
+  let code : Json = {
+    "requestSchema": {
+      "type": "object",
+      "properties": { "customerId": { "type": "string" } },
+      "required": ["customerId"],
+    },
+  }
+  let projected = dynamic_tool_mcp_input_schema(code)
+  assert_eq(obj(projected).contains("type"), true)
+  assert_eq(obj(projected).contains("properties"), true)
+  assert_eq(obj(projected).contains("required"), true)
+  assert_eq(obj(get(projected, "properties")).contains("customerId"), true)
+  let badSchemas : Array[Json] = [{ "type": "array", "items": {} }, { "type": "object", "properties": [] }, { "type": "string" }]
+  for bad in badSchemas {
+    let rejected = try {
+      ignore(dynamic_tool_mcp_input_schema({ "requestSchema": bad }))
+      false
+    } catch { _ => true }
+    assert_true(rejected)
+  }
+}
+
+///|
 test "dynamic tool DSL is data-only and bounded" {
   let code : Json = {
     "language": "moonbridge-tool/v1", "name": "客户订单摘要", "description": "只读摘要",
