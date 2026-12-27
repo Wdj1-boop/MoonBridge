@@ -683,7 +683,7 @@ fn report_insert_run(a : Json, fields : Json) -> Json raise {
   db(
     (
       #|insert into bridge.report_runs(
-      #| id,template_id,template_version,template_name,report_id,schedule_id,
+      #| id,template_id,template_version,template_name,report_id,schedule_id,schedule_snapshot,
       #| trigger,requested_by,binding,department,question,resolved_spec,
       #| data_scope_snapshot,policy_snapshot,agent_execution_ids,dataset_id,
       #| state,error_code,error_message,message,cache_key,job_id,completed_at,expires_at
@@ -694,6 +694,7 @@ fn report_insert_run(a : Json, fields : Json) -> Json raise {
       #| coalesce($1::jsonb->>'templateName',''),
       #| nullif($1::jsonb->>'reportId','')::uuid,
       #| nullif($1::jsonb->>'scheduleId','')::uuid,
+      #| coalesce($1::jsonb->'scheduleSnapshot','{}'::jsonb),
       #| coalesce(nullif($1::jsonb->>'trigger',''),'USER'),
       #| $1::jsonb->>'requestedBy',
       #| ($1::jsonb->>'binding')::uuid,
@@ -765,6 +766,7 @@ fn report_terminal_run(
   templateName~ : String = "",
   report_id~ : String = "",
   schedule_id~ : String = "",
+  schedule_snapshot~ : Json = @json.null,
   trigger~ : String = "USER",
 ) -> Json raise {
   let safeSpec = if spec is Object(_) {
@@ -782,10 +784,16 @@ fn report_terminal_run(
       "visualizations": [],
     }
   }
+  let (boundVersion, boundName) = report_template_meta_for_binding(
+    templateId,
+    templateVersion,
+    templateName,
+  )
   let row_ = report_insert_run(a, join(report_terminal_run_links(trigger, schedule_id, report_id), {
     "templateId": templateId,
-    "templateVersion": templateVersion,
-    "templateName": templateName,
+    "templateVersion": boundVersion,
+    "templateName": boundName,
+    "scheduleSnapshot": schedule_snapshot,
     "question": question,
     "resolvedSpec": safeSpec,
     "dataScopeSnapshot": {},
@@ -861,6 +869,7 @@ fn report_queue_run(
   report_id~ : String = "",
   report_link~ : String = "",
   schedule_id~ : String = "",
+  schedule_snapshot~ : Json = @json.null,
   trigger~ : String = "USER",
 ) -> Json raise {
   let mut runTemplateId = template_id
@@ -890,6 +899,14 @@ fn report_queue_run(
     check(valid_uuid(runTemplateId), 404, "REPORT_TEMPLATE_NOT_FOUND")
     report_template_require_usable(report_template_view_row(runTemplateId), a)
   }
+  let (normalizedTemplateVersion, normalizedTemplateName) =
+    report_template_meta_for_binding(
+      runTemplateId,
+      runTemplateVersion,
+      runTemplateName,
+    )
+  runTemplateVersion = normalizedTemplateVersion
+  runTemplateName = normalizedTemplateName
   if !schedule_id.is_empty() {
     check(valid_uuid(schedule_id), 404, "REPORT_SCHEDULE_NOT_FOUND")
   }
@@ -937,6 +954,7 @@ fn report_queue_run(
     "templateName": runTemplateName,
     "reportId": persistedReportId,
     "scheduleId": schedule_id,
+    "scheduleSnapshot": schedule_snapshot,
     "trigger": trigger,
     "question": question,
     "resolvedSpec": resolvedSpec,
@@ -987,6 +1005,7 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_TEMPLATE_INACTIVE" => "该报表模板已停用或归档，无法继续生成。"
     "REPORT_TEMPLATE_FORBIDDEN" => "当前账号无权使用该报表模板，请联系部门负责人确认授权。"
     "REPORT_TEMPLATE_IN_USE" => "该模板仍被保存报表或定时任务引用，请先解除引用或改为归档。"
+    "REPORT_IN_USE" => "该保存报表仍被定时任务引用，请先解除定时任务关联或删除定时任务。"
     "REPORT_SUBSCRIPTION_INVALID" => "订阅设置缺少有效的启用状态，请刷新后重试。"
     "REPORT_TEMPLATE_MISMATCH" => "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。"
     "REPORT_SCOPE_CHANGED" => "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。"
@@ -1696,17 +1715,34 @@ fn report_my_report_row(id : String) -> Json raise {
 /// together with its own spec snapshot. Refreshes keep that stored metadata so
 /// a historical spec is never paired with a newer template name; rows saved
 /// before the name snapshot (empty name or version 0) fall back to the current
-/// active template metadata.
+/// active template metadata. A report without a template binding has no
+/// template metadata: legacy stale columns are normalized to 0 / empty instead
+/// of leaking into new runs.
 fn report_saved_report_template_meta(
   storedVersion : Int32,
   storedName : String,
   template : Json,
 ) -> (Int32, String) {
   if template == @json.null {
-    (storedVersion, storedName)
+    (0, "")
   } else {
     let version = if storedVersion > 0 { storedVersion } else { n(template, "version") }
     let name = if storedName.is_empty() { s(template, "name") } else { storedName }
+    (version, name)
+  }
+}
+
+///|
+/// Template metadata on a run must be empty when there is no template binding;
+/// normalizes stale legacy values carried by saved reports or schedules.
+fn report_template_meta_for_binding(
+  templateId : String,
+  version : Int32,
+  name : String,
+) -> (Int32, String) {
+  if templateId.is_empty() {
+    (0, "")
+  } else {
     (version, name)
   }
 }
@@ -1983,6 +2019,11 @@ fn report_my_delete(a : Json, b : Json, etag : String) -> Json raise {
     "REPORT_NOT_FOUND",
   )
   let expectedRev = report_write_expected_rev(etag, n(existing, "rev"))
+  let refs = db(
+    "select jsonb_build_object('schedules',(select count(*) from bridge.report_schedules where report_id=($1::jsonb->>'id')::uuid))",
+    args={ "id": id },
+  )
+  report_saved_report_delete_guard(n(refs, "schedules"))
   let deleted = db(
     "delete from bridge.reports where id=($1::jsonb->>'id')::uuid and " +
     report_revision_guard_predicate() +
@@ -1994,6 +2035,14 @@ fn report_my_delete(a : Json, b : Json, etag : String) -> Json raise {
   }
   event(s(a, "subject"), id, "report.delete", details={ "name": s(existing, "name") })
   { "deleted": true, "id": id, "reportId": id }
+}
+
+///|
+/// Deleting a saved report referenced by a schedule would silently clear the
+/// schedule's frozen provenance via the old ON DELETE SET NULL foreign key, so
+/// deletion fails closed with a conflict instead.
+fn report_saved_report_delete_guard(scheduleRefs : Int32) -> Unit raise {
+  check(scheduleRefs == 0, 409, "REPORT_IN_USE")
 }
 
 ///|

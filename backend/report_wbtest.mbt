@@ -395,7 +395,10 @@ test "report template lifecycle gates explicit grants and admin use" {
     }
   }
   assert_true(report_template_decision(personal("ACTIVE"), operator, "USE", ["USE"]))
-  assert_true(report_template_decision(personal("ACTIVE"), operator, "COPY", ["COPY"]))
+  assert_false(report_template_decision(personal("ACTIVE"), operator, "COPY", ["COPY"]))
+  assert_true(
+    report_template_decision(personal("ACTIVE"), operator, "COPY", ["VIEW", "COPY"]),
+  )
   assert_false(report_template_decision(personal("ACTIVE"), operator, "USE", []))
   for status in ["PENDING_REVIEW", "DISABLED", "ARCHIVED"] {
     assert_false(report_template_decision(personal(status), operator, "USE", ["USE"]))
@@ -593,7 +596,7 @@ test "report schedule snapshots template metadata and fails closed on inactive t
   )
   assert_eq(legacyNamedVersion, 2)
   assert_eq(legacyNamedName, "monthly-analysis-legacy")
-  // No template means no metadata override.
+  // No template binding normalizes stale legacy metadata instead of keeping it.
   let (noneVersion, noneName) = report_schedule_run_template_meta(0, "", @json.null)
   assert_eq(noneVersion, 0)
   assert_eq(noneName, "")
@@ -602,8 +605,8 @@ test "report schedule snapshots template metadata and fails closed on inactive t
     "kept-name",
     @json.null,
   )
-  assert_eq(storedVersion0, 3)
-  assert_eq(storedName0, "kept-name")
+  assert_eq(storedVersion0, 0)
+  assert_eq(storedName0, "")
   assert_eq(n(template, "version"), 2)
 }
 
@@ -754,13 +757,14 @@ test "report saved report refresh keeps template metadata snapshot" {
   )
   assert_eq(partialVersion, 1)
   assert_eq(partialName, "monthly-analysis-v2")
+  // An unbound saved report has no template metadata: stale legacy columns normalize.
   let (noTemplateVersion, noTemplateName) = report_saved_report_template_meta(
     3,
     "frozen",
     @json.null,
   )
-  assert_eq(noTemplateVersion, 3)
-  assert_eq(noTemplateName, "frozen")
+  assert_eq(noTemplateVersion, 0)
+  assert_eq(noTemplateName, "")
 }
 ///|
 test "report schedule recipient template gate enforces USE and ACTIVE" {
@@ -4214,4 +4218,129 @@ test "report schedule relink refreshes snapshot when saved spec matches existing
   )
   assert_eq(keepVersion, 1)
   assert_eq(keepName, "monthly-analysis-v1")
+}
+
+///|
+test "report template copy requires view and grant deletion is department scoped" {
+  let operator : Json = {
+    "client": "console",
+    "subject": "operator",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "sales-east",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  let template : Json = {
+    "owner_type": "PERSONAL",
+    "owner_id": "sales",
+    "created_by": "sales",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  assert_false(report_template_decision(template, operator, "COPY", ["COPY"]))
+  assert_true(
+    report_template_decision(template, operator, "COPY", ["VIEW", "COPY"]),
+  )
+  assert_false(
+    report_template_decision(template, operator, "COPY", ["USE", "COPY"]),
+  )
+  assert_true(report_template_grant_delete_allowed(operator, "sales-east"))
+  assert_false(report_template_grant_delete_allowed(operator, "finance-only"))
+  assert_false(report_template_grant_delete_allowed(operator, ""))
+  assert_true(report_template_grant_delete_allowed(admin, "finance-only"))
+  assert_true(report_template_grant_delete_allowed(admin, ""))
+}
+
+///|
+test "report template metadata normalizes when no template is bound" {
+  let (savedVersion, savedName) = report_saved_report_template_meta(
+    4,
+    "deleted-template",
+    @json.null,
+  )
+  assert_eq(savedVersion, 0)
+  assert_eq(savedName, "")
+  let (scheduleVersion, scheduleName) = report_schedule_run_template_meta(
+    4,
+    "stale",
+    @json.null,
+  )
+  assert_eq(scheduleVersion, 0)
+  assert_eq(scheduleName, "")
+  let (emptyVersion, emptyName) = report_template_meta_for_binding("", 9, "stale")
+  assert_eq(emptyVersion, 0)
+  assert_eq(emptyName, "")
+  let (boundVersion, boundName) = report_template_meta_for_binding("tpl-a", 9, "v9")
+  assert_eq(boundVersion, 9)
+  assert_eq(boundName, "v9")
+}
+
+///|
+test "report saved report deletion fails while a schedule references it" {
+  assert_eq(
+    report_test_error_code(() => report_saved_report_delete_guard(1)),
+    "REPORT_IN_USE",
+  )
+  report_saved_report_delete_guard(0)
+  assert_eq(
+    report_error_message_for("REPORT_IN_USE"),
+    "该保存报表仍被定时任务引用，请先解除定时任务关联或删除定时任务。",
+  )
+}
+
+///|
+test "report schedule run snapshot freezes definition for late side effects" {
+  let schedule : Json = {
+    "name": "月度异常检查",
+    "kind": "ANOMALY",
+    "template_id": "tpl-a",
+    "spec": { "name": "spec-v1" },
+    "anomaly": {
+      "metric": "order_count",
+      "comparator": "ABOVE",
+      "threshold": 10,
+      "severity": "warning",
+    },
+  }
+  let snapshot = report_schedule_definition_snapshot(schedule)
+  assert_eq(s(snapshot, "kind"), "ANOMALY")
+  assert_eq(s(snapshot, "name"), "月度异常检查")
+  assert_eq(s(snapshot, "templateId"), "tpl-a")
+  assert_eq(s(get(snapshot, "spec"), "name"), "spec-v1")
+  assert_true(report_schedule_snapshot_matches(snapshot, schedule))
+  let renamed = join(schedule, { "name": "月度异常检查（改名）" })
+  assert_true(report_schedule_snapshot_matches(snapshot, renamed))
+  let changedRule = join(schedule, {
+    "anomaly": {
+      "metric": "order_count",
+      "comparator": "ABOVE",
+      "threshold": 20,
+      "severity": "warning",
+    },
+  })
+  assert_false(report_schedule_snapshot_matches(snapshot, changedRule))
+  let changedSpec = join(schedule, { "spec": { "name": "spec-v2" } })
+  assert_false(report_schedule_snapshot_matches(snapshot, changedSpec))
+  let changedTemplate = join(schedule, { "template_id": "tpl-b" })
+  assert_false(report_schedule_snapshot_matches(snapshot, changedTemplate))
+  let run_ : Json = { "schedule_snapshot": snapshot }
+  let definition = report_schedule_effective_definition(run_, changedRule)
+  assert_eq(s(definition, "name"), "月度异常检查")
+  assert_eq(n(get(definition, "anomaly"), "threshold"), 10)
+  // Legacy runs without a snapshot fall back to the current schedule.
+  let legacyRun : Json = Json::empty_object()
+  assert_true(report_run_schedule_snapshot(legacyRun) == @json.null)
+  assert_true(report_schedule_snapshot_matches(@json.null, changedRule))
+  let fallback = report_schedule_effective_definition(legacyRun, renamed)
+  assert_eq(s(fallback, "name"), "月度异常检查（改名）")
 }

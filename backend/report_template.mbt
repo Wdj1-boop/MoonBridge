@@ -242,6 +242,12 @@ fn report_template_decision(
   if (action == "USE" || action == "COPY") && !active {
     return false
   }
+  // Copying transfers the full template definition to a new personal template,
+  // so COPY without VIEW must fail closed instead of disclosing the spec that
+  // summaries already withhold from callers without VIEW.
+  if action == "COPY" && !report_template_decision(row_, a, "VIEW", grants) {
+    return false
+  }
   // System templates are managed only by administrators; explicit EDIT or
   // PUBLISH grants cannot let a non-admin rewrite or republish them.
   if ownerType == "SYSTEM" && !isAdmin &&
@@ -419,9 +425,11 @@ fn report_template_summary(row_ : Json, a : Json) -> Json raise {
 
 ///|
 fn report_template_all_rows(a : Json) -> Array[Json] raise {
+  let sql = report_template_role_closure_sql() +
+    " select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or t.created_by=$1::jsonb->>'subject' or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department'))))"
   arr(
     db(
-      "select coalesce(jsonb_agg(to_jsonb(t)||jsonb_build_object('usage_count',(select count(*) from bridge.report_runs r where r.template_id=t.id)) order by t.updated_at desc),'[]') from bridge.report_templates t where t.department=$1::jsonb->>'department' or t.owner_type='SYSTEM' or t.created_by=$1::jsonb->>'subject'",
+      sql,
       args={ "department": s(a, "department"), "subject": s(a, "subject") },
     ),
   )
@@ -658,8 +666,12 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
   exact(b, ["id", "templateId", "name", "description"])
   let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "templateId") }
   check(!id.is_empty(), 422, "REPORT_TEMPLATE_INVALID")
-  let source = report_template_view_row(id)
-  if !report_template_can(source, a, "COPY") {
+  // Lock the source row so sourceVersion and the copied spec come from the
+  // same template revision, and require VIEW in addition to COPY so a
+  // COPY-only grant cannot disclose the spec that VIEW withholds.
+  let source = report_template_row(id)
+  if !report_template_can(source, a, "COPY") ||
+    !report_template_can(source, a, "VIEW") {
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
   check(s(source, "status") == "ACTIVE", 409, "REPORT_TEMPLATE_INACTIVE")
@@ -969,6 +981,16 @@ fn report_template_grant_delete(a : Json, b : Json, etag : String) -> Json raise
     raise Reject(403, "REPORT_TEMPLATE_FORBIDDEN")
   }
   check(valid_uuid(grantId), 404, "REPORT_TEMPLATE_NOT_FOUND")
+  let grant = db(
+    "select to_jsonb(g) from bridge.report_template_grants g where g.id=($1::jsonb->>'id')::uuid and g.template_id=($1::jsonb->>'templateId')::uuid for update",
+    args={ "id": grantId, "templateId": templateId },
+  )
+  check(grant != @json.null, 404, "REPORT_TEMPLATE_NOT_FOUND")
+  check(
+    report_template_grant_delete_allowed(a, s(grant, "department")),
+    403,
+    "REPORT_TEMPLATE_FORBIDDEN",
+  )
   let expectedRev = report_write_expected_rev(etag, n(row_, "rev"))
   let removed = db(
     "delete from bridge.report_template_grants where id=($1::jsonb->>'id')::uuid and template_id=($1::jsonb->>'templateId')::uuid returning to_jsonb(id)",
@@ -1078,4 +1100,15 @@ fn report_write_expected_rev(etag : String, existingRev : Int32) -> Int32 raise 
 /// must still carry the caller's observed revision at write time.
 fn report_revision_guard_predicate() -> String {
   "rev=($1::jsonb->>'expectedRev')::int"
+}
+
+///|
+/// Grant deletion mirrors grant creation authority: only a system administrator
+/// may remove a grant outside their own department (including global grants),
+/// while department managers may only remove grants scoped to their department.
+fn report_template_grant_delete_allowed(
+  a : Json,
+  grantDepartment : String,
+) -> Bool {
+  system_admin(a) || grantDepartment == s(a, "department")
 }
