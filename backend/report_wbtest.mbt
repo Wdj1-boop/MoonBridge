@@ -3488,3 +3488,29 @@ test "report export expiry persists owner-only before rejecting download" {
     "",
   )
 }
+
+///|
+test "report run body cancel route syncs pending terminal job states" {
+  let runId = "11111111-1111-4111-8111-111111111111"
+  let otherId = "22222222-2222-4222-8222-222222222222"
+  assert_eq(
+    report_run_cancel_body_id({ "id": runId, "runId": otherId }),
+    runId,
+  )
+  assert_eq(report_run_cancel_body_id({ "id": "", "runId": otherId }), otherId)
+  assert_eq(report_run_cancel_body_id({ "runId": otherId }), otherId)
+  assert_eq(report_run_cancel_body_id({ "id": "not-a-uuid" }), "")
+  assert_eq(report_run_cancel_body_id({ "id": "", "runId": "" }), "")
+  assert_eq(report_run_cancel_body_id(Json::empty_object()), "")
+  assert_eq(report_run_cancel_body_id(@json.null), "")
+  let cancelSql = report_run_cancel_sql()
+  assert_true(cancelSql.contains(report_run_cancelable_sql_predicate()))
+  assert_true(cancelSql.contains("j.id=report_runs.job_id"))
+  assert_true(
+    cancelSql.contains(
+      "j.state in ('INVALIDATED','EXPIRED','CANCELLED','FAILED')",
+    ),
+  )
+  assert_true(cancelSql.contains("job_id is null"))
+  assert_true(cancelSql.contains("returning to_jsonb(id)"))
+}

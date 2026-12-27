@@ -978,6 +978,30 @@ if (fs.existsSync(localDbPassword)) {
     await assertTerminalSyncError(exportSync, id =>
       expectError(sales.token, sales.department, "POST", `reports/runs/${id}/export`, { fileType: "CSV", note: "" }, 409, "REPORT_EXECUTION_FAILED"),
     );
+    // Both cancel routes must sync a linked terminal job before checking the
+    // cancellable state, so a queued run whose job already failed is rejected
+    // with 409 instead of being overwritten as CANCELLED.
+    const assertCancelConflict = async (fixture, request) => {
+      try {
+        await request(fixture.runId);
+        const stored = await db.query("select state,error_code,completed_at from bridge.report_runs where id=$1", [fixture.runId]);
+        assert.equal(stored.rows[0]?.state, "FAILED");
+        assert.equal(stored.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+        assert.ok(stored.rows[0]?.completed_at, "cancel sync must persist completed_at");
+        const job = await db.query("select state from bridge.resources where id=$1", [fixture.jobId]);
+        assert.equal(job.rows[0]?.state, "FAILED", "cancel conflict must leave the terminal job unchanged");
+      } finally {
+        await cleanupQueuedFailedRun(fixture);
+      }
+    };
+    const bodyCancelSync = await insertQueuedFailedRun();
+    await assertCancelConflict(bodyCancelSync, id =>
+      expectError(sales.token, sales.department, "POST", "reports/cancel", { id, runId: id }, 409, "REPORT_RUN_STATE_CONFLICT"),
+    );
+    const pathCancelSync = await insertQueuedFailedRun();
+    await assertCancelConflict(pathCancelSync, id =>
+      expectError(sales.token, sales.department, "POST", `reports/runs/${id}/cancel`, {}, 409, "REPORT_RUN_STATE_CONFLICT"),
+    );
     const originalLastRun = (await db.query("select last_run_id from bridge.reports where id=$1", [adminSaved.id])).rows[0]?.last_run_id ?? null;
     await db.query("update bridge.reports set last_run_id=$1 where id=$2", [run.runId, adminSaved.id]);
     try {

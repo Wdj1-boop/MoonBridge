@@ -158,7 +158,11 @@ async fn dispatch(
   // an authenticated owner can persist the transition; auth failures and the
   // rate limit still surface from the request transaction with the standard
   // error contract.
-  let syncId = report_run_path_sync_id(path)
+  let syncId = if path == "/api/v1/reports/cancel" {
+    report_run_cancel_body_id(b)
+  } else {
+    report_run_path_sync_id(path)
+  }
   let exportId = report_export_download_path_id(path)
   let queryText = api_query(req)
   let compareBaseId = if syncId.is_empty() {

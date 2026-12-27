@@ -69,7 +69,8 @@ fn report_run_cancelable_sql_predicate() -> String {
 /// run that reached a terminal state concurrently.
 fn report_run_cancel_sql() -> String {
   "update bridge.report_runs set state='CANCELLED',error_code='REPORT_CANCELLED',error_message='报表生成已取消',completed_at=now(),updated_at=now() where id=($1::jsonb->>'id')::uuid and " +
-  report_run_cancelable_sql_predicate() + " returning to_jsonb(id)"
+  report_run_cancelable_sql_predicate() +
+  " and (job_id is null or not exists(select 1 from bridge.resources j where j.id=report_runs.job_id and j.state in ('INVALIDATED','EXPIRED','CANCELLED','FAILED'))) returning to_jsonb(id)"
 }
 
 ///|
@@ -236,6 +237,18 @@ fn report_run_path_sync_id(path : String) -> String {
   let rest = id.split("/").to_array()
   if rest.is_empty() || !valid_uuid(rest[0].to_owned()) { return "" }
   rest[0].to_owned()
+}
+
+///|
+/// Extracts the run id from the `POST /api/v1/reports/cancel` body so the
+/// body-identified cancel form shares the same committed terminal-state and
+/// expiry sync as `/api/v1/reports/runs/{id}/cancel` before its request
+/// transaction opens. Mirrors `report_run_cancel` id precedence (`id` then
+/// `runId`) and returns an empty string for malformed or missing identifiers.
+fn report_run_cancel_body_id(b : Json) -> String {
+  if !(b is Object(_)) { return "" }
+  let id = if !s(b, "id").is_empty() { s(b, "id") } else { s(b, "runId") }
+  if valid_uuid(id) { id } else { "" }
 }
 
 ///|
