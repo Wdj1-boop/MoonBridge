@@ -84,6 +84,16 @@ try {
   await page.locator("#report-question").fill("统计我今年每月开了多少单，按客户排名，展示趋势图和明细表");
   await page.getByRole("button", { name: "生成报表", exact: true }).click();
   await withTimeout(firstSeen, "first report generation request was not issued");
+  // Pin the client-side guard itself: while a submission is in flight the button
+  // must be disabled, otherwise duplicate submits would reach the network at all.
+  assert.equal(
+    await page.evaluate(() => {
+      const button = document.querySelector(".report-generate-button");
+      return button instanceof HTMLButtonElement ? button.disabled : null;
+    }),
+    true,
+    "the generate button must be disabled while a report submission is in flight",
+  );
   // The in-flight guard legitimately disables this button, and React drops clicks
   // dispatched at a disabled element, so a raw DOM click cannot exercise the
   // duplicate-submit path. Invoke the handler React attached to the button instead:
