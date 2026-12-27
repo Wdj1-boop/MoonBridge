@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { Empty, LoadingPanel, Modal, PanelError, PanelWarning } from "./elements";
@@ -246,6 +247,23 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const actionCount = useRef(0);
   const mounted = useRef(true);
   const canManage = me.rights.includes("catalog") || me.rights.includes("org.manage");
+  // Template-level grants (design 08 §9.4). Only a publisher may manage them, which
+  // is exactly the right the backend re-checks before reading or writing grants.
+  const [grantEditor, setGrantEditor] = useState<
+    | {
+        templateId: string;
+        templateName: string;
+        grantId: string;
+        rev: number;
+        subjectType: "USER" | "ROLE" | "DEPARTMENT";
+        subjectId: string;
+        department: string;
+        actions: string[];
+        grants: any[];
+      }
+    | undefined
+  >();
+  const [orgSubjects, setOrgSubjects] = useState<{ members: any[]; roles: any[] }>({ members: [], roles: [] });
   const canReview = me.rights.includes("catalog") || me.rights.includes("approve");
 
   useEffect(() => {
@@ -800,6 +818,90 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     await loadCatalog();
     setNotice(decision === "approve" ? "已审核通过并发布为部门模板" : "已退回该模板发布申请");
   });
+  // Subjects come from org/roles so the picker never relies on free text; the same
+  // catalogue/org.manage predicate that gates this endpoint also gates canManage.
+  const loadOrgSubjects = async () => {
+    if (!canManage) return;
+    try {
+      const org = await api<any>("org/roles");
+      setOrgSubjects({ members: org.members || [], roles: org.roles || [] });
+    } catch {
+      // Falling back to an empty picker is safe: the backend still validates the
+      // subject against the same department and active-binding rules.
+    }
+  };
+  const openGrantEditor = (template: ReportTemplateSummary) => runAction(async () => {
+    await loadOrgSubjects();
+    const detail = await api<ReportTemplateSummary>(`report-templates/${template.id}/versions`);
+    setGrantEditor({
+      templateId: template.id,
+      templateName: template.name,
+      grantId: "",
+      rev: detail.rev ?? template.rev,
+      subjectType: "USER",
+      subjectId: "",
+      department: template.department,
+      actions: ["VIEW", "USE"],
+      grants: detail.grants || [],
+    });
+  });
+  const editGrant = (grant: any) => {
+    if (!grantEditor) return;
+    setGrantEditor({
+      ...grantEditor,
+      grantId: grant.id,
+      subjectType: grant.subjectType,
+      subjectId: grant.subjectId,
+      department: grant.department,
+      actions: grant.actions || [],
+    });
+  };
+  const submitGrant = () => runAction(async () => {
+    if (!grantEditor) return;
+    if (!grantEditor.subjectId.trim()) throw Error("请选择授权对象");
+    if (!grantEditor.actions.length) throw Error("请至少选择一项操作");
+    const saved = await api<ReportTemplateSummary>(
+      "report-templates/grants/save",
+      {
+        templateId: grantEditor.templateId,
+        subjectType: grantEditor.subjectType,
+        subjectId: grantEditor.subjectId.trim(),
+        department: grantEditor.department.trim(),
+        actions: grantEditor.actions,
+      },
+      grantEditor.rev,
+    );
+    await loadTemplates();
+    await loadCatalog();
+    // Keep the panel open with the refreshed list: grants advance the template rev,
+    // so the next save/delete must carry the new one instead of a stale If-Match.
+    setGrantEditor({
+      ...grantEditor,
+      grantId: "",
+      subjectId: "",
+      rev: saved.rev ?? grantEditor.rev + 1,
+      grants: saved.grants || [],
+    });
+    setNotice("模板授权已保存");
+  });
+  // Revocation always happens from the open panel, which already tracks the current
+  // template rev (refreshed from every save/delete response), so no separate rev
+  // plumbing is needed here.
+  const deleteGrant = (grant: any) => {
+    if (!grantEditor) return;
+    if (!window.confirm(`确定撤销对“${grant.subjectId}”的模板授权吗？`)) return;
+    const { templateId, rev } = grantEditor;
+    void runAction(async () => {
+      const saved = await api<ReportTemplateSummary>("report-templates/grants/delete", { templateId, grantId: grant.id }, rev);
+      await loadTemplates();
+      await loadCatalog();
+      setGrantEditor(current => current && current.templateId === templateId
+        ? { ...current, grantId: "", subjectId: "", rev: saved.rev ?? rev + 1, grants: saved.grants || [] }
+        : current);
+      setNotice("模板授权已撤销");
+    });
+  };
+
   const loadTemplateVersions = async (template: ReportTemplateSummary) => {
     const detail = await api<ReportTemplateSummary>(`report-templates/${template.id}/versions`);
     setVersionDetail(current => ({ ...current, [template.id]: detail.versions || [] }));
@@ -1112,6 +1214,10 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     onReview: reviewTemplate,
     onLoadVersions: loadTemplateVersions,
     onRefresh: () => void runAction(loadTemplates),
+    // Gated per-template on canPublish inside ReportTemplateList, mirroring the
+    // backend check (report_template_can(row, a, "PUBLISH")) rather than the coarser
+    // console-wide canManage, so a department publisher keeps access without org.manage.
+    onManageGrants: openGrantEditor,
   };
 
   return (
@@ -1425,6 +1531,81 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
               </table>
             </div>
             <div className="actions end"><button type="button" className="primary" onClick={() => setCompareResult(undefined)}>关闭</button></div>
+          </div>
+        </Modal>
+      )}
+
+      {grantEditor && (
+        <Modal title={`模板授权 · ${grantEditor.templateName}`} close={() => setGrantEditor(undefined)}>
+          <div className="enterprise-form">
+            <p>授权只控制该模板本身的查看、使用、复制、编辑与发布，不会授予 Agent 或数据权限；数据范围仍由组织授权与行列权限决定。</p>
+            <div className="report-table-scroll">
+              <table className="report-table">
+                <caption>已授予的对象</caption>
+                <thead><tr><th>对象类型</th><th>授权对象</th><th>部门</th><th>操作</th><th>授权人</th><th>操作</th></tr></thead>
+                <tbody>
+                  {(grantEditor.grants || []).map((grant: any) => (
+                    <tr key={grant.id}>
+                      <td>{grant.subjectType === "USER" ? "人员" : grant.subjectType === "ROLE" ? "角色" : "部门"}</td>
+                      <td><code>{grant.subjectId}</code></td>
+                      <td>{grant.department || "—"}</td>
+                      <td>{(grant.actions || []).join("、") || "—"}</td>
+                      <td>{grant.grantedBy || "—"}</td>
+                      <td><div className="report-row-actions">
+                        <button type="button" disabled={busy} onClick={() => editGrant(grant)}><Pencil />编辑</button>
+                        <button type="button" className="danger" disabled={busy} onClick={() => deleteGrant(grant)}><Trash2 />撤销</button>
+                      </div></td>
+                    </tr>
+                  ))}
+                  {!(grantEditor.grants || []).length && <tr><td colSpan={6} className="report-table-empty">暂无显式授权，仅模板归属与管理员可管理。</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <form className="report-grant-form" onSubmit={event => { event.preventDefault(); void submitGrant(); }}>
+              <label>对象类型
+                <select aria-label="授权对象类型" disabled={!!grantEditor.grantId} value={grantEditor.subjectType} onChange={event => setGrantEditor({ ...grantEditor, subjectType: event.target.value as any, subjectId: "" })}>
+                  <option value="USER">人员</option>
+                  <option value="ROLE">角色</option>
+                  <option value="DEPARTMENT">部门</option>
+                </select>
+              </label>
+              <label>授权对象
+                {grantEditor.subjectType === "USER" && orgSubjects.members.length ? (
+                  <select aria-label="授权人员" disabled={!!grantEditor.grantId} value={grantEditor.subjectId} onChange={event => setGrantEditor({ ...grantEditor, subjectId: event.target.value })}>
+                    <option value="">请选择人员</option>
+                    {orgSubjects.members.map((member: any) => <option key={`${member.subject}-${member.department}`} value={member.subject}>{member.subject}（{member.department}）</option>)}
+                  </select>
+                ) : grantEditor.subjectType === "ROLE" && orgSubjects.roles.length ? (
+                  <select aria-label="授权角色" disabled={!!grantEditor.grantId} value={grantEditor.subjectId} onChange={event => setGrantEditor({ ...grantEditor, subjectId: event.target.value })}>
+                    <option value="">请选择角色</option>
+                    {orgSubjects.roles.map((role: any) => <option key={role.id} value={role.id}>{role.name || role.id}</option>)}
+                  </select>
+                ) : grantEditor.subjectType === "DEPARTMENT" ? (
+                  <input aria-label="授权部门" required disabled={!!grantEditor.grantId} maxLength={120} value={grantEditor.subjectId} onChange={event => setGrantEditor({ ...grantEditor, subjectId: event.target.value })} placeholder="部门标识" />
+                ) : (
+                  <input aria-label="授权对象" required disabled={!!grantEditor.grantId} maxLength={120} value={grantEditor.subjectId} onChange={event => setGrantEditor({ ...grantEditor, subjectId: event.target.value })} placeholder="授权对象" />
+                )}
+              </label>
+              <span className="report-grant-legend">允许操作</span>
+                <div className="report-grant-actions">
+                  {["VIEW", "USE", "COPY", "EDIT", "PUBLISH"].map(action => (
+                    <label key={action} className="report-grant-action">
+                      <input type="checkbox" aria-label={`授权操作 ${action}`} checked={grantEditor.actions.includes(action)} onChange={event => setGrantEditor({
+                        ...grantEditor,
+                        actions: event.target.checked
+                          ? [...grantEditor.actions, action]
+                          : grantEditor.actions.filter(item => item !== action),
+                      })} />
+                      {{ VIEW: "查看", USE: "使用", COPY: "复制", EDIT: "编辑", PUBLISH: "发布" }[action]}
+                    </label>
+                  ))}
+                </div>
+              <small>非管理员只能在本部门内授权，且授权对象必须是本部门的有效人员或角色。编辑既有授权时对象不可更改，如需换对象请先撤销再新增。</small>
+              <div className="actions end">
+                <button type="button" onClick={() => setGrantEditor(undefined)}>关闭</button>
+                <button type="submit" className="primary" disabled={busy}><Users />{busy ? "保存中…" : grantEditor.grantId ? "更新授权" : "保存授权"}</button>
+              </div>
+            </form>
           </div>
         </Modal>
       )}

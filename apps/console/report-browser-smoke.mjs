@@ -463,6 +463,13 @@ try {
   try {
     const adminPage = await adminContext.newPage();
     adminPage.on("pageerror", error => pageErrors.push(error.message));
+    // Native confirm() blocks the page and stalls Playwright's click unless a dialog
+    // listener is already installed, so capture the prompt and accept it here.
+    const confirmPrompts = [];
+    adminPage.on("dialog", async dialog => {
+      confirmPrompts.push(dialog.message());
+      await dialog.accept();
+    });
     await adminPage.goto(base, { waitUntil: "networkidle" });
     await adminPage.locator('input[name="username"]').fill("admin");
     await adminPage.locator("#password").fill(password);
@@ -476,6 +483,32 @@ try {
     assert.ok((await adminPage.locator(".report-table").count()) >= 1, "empty admin preview must keep detail headers");
     assert.ok((await adminPage.locator(".report-kpi-grid").innerText()).includes("0"), "empty KPI values must be real zeroes");
     await shot(adminPage, "report-empty-preview-admin.png", { fullPage: false });
+
+    // Template grants (design 08 §9.4) are enforced by the backend but previously had
+    // no console surface at all, so drive the panel end to end: open it from a card,
+    // save a grant for a real department member, then revoke it.
+    await adminPage.getByRole("tab", { name: /模板管理/ }).click();
+    await adminPage.getByRole("heading", { name: "模板管理" }).waitFor();
+    const grantCard = adminPage.locator(".report-template-card").filter({ has: adminPage.getByRole("button", { name: "授权", exact: true }) }).first();
+    await grantCard.waitFor({ timeout: 20000 });
+    await grantCard.getByRole("button", { name: "授权", exact: true }).click();
+    const grantDialog = adminPage.locator("dialog").filter({ hasText: "模板授权" }).first();
+    await grantDialog.waitFor({ timeout: 20000 });
+    await grantDialog.getByLabel("授权对象类型").selectOption("USER");
+    await grantDialog.getByLabel("授权人员").selectOption({ label: "sales（sales-east）" });
+    await grantDialog.getByLabel("授权操作 USE").check();
+    await grantDialog.getByRole("button", { name: "保存授权" }).click();
+    await adminPage.getByText("模板授权已保存", { exact: true }).waitFor({ timeout: 30000 });
+    await grantDialog.getByText("sales", { exact: false }).first().waitFor({ timeout: 20000 });
+
+    // Revocation must ask for confirmation rather than delete silently.
+    await grantDialog.getByRole("button", { name: "撤销" }).first().click();
+    await adminPage.getByText("模板授权已撤销", { exact: true }).waitFor({ timeout: 30000 });
+    assert.ok(
+      confirmPrompts.some(message => message.includes("撤销")),
+      "revocation must confirm before deleting the grant: " + confirmPrompts.join(" | "),
+    );
+    await shot(adminPage, "report-template-grants.png", { fullPage: false });
   } finally {
     await adminContext.close();
   }
