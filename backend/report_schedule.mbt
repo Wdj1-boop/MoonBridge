@@ -123,10 +123,11 @@ fn report_schedule_run_template_meta(
 ///|
 /// Template metadata written by a schedule save must describe the frozen spec
 /// snapshot it is stored with. Creating a schedule from a saved report keeps
-/// that report's frozen template version/name, a metadata-only edit (same
-/// template binding and unchanged frozen spec) keeps the schedule's own
-/// snapshot, and a new schedule, a rewritten spec or a new binding refreshes
-/// to the current template metadata.
+/// that report's frozen template version/name only while the stored spec is
+/// still the report's saved spec; an explicit different spec refreshes to the
+/// current template metadata. A metadata-only edit (same template binding and
+/// unchanged frozen spec) keeps the schedule's own snapshot, and a rewritten
+/// spec or a new binding refreshes to the current template metadata.
 fn report_schedule_save_template_meta(
   updating : Bool,
   existing : Json,
@@ -139,7 +140,8 @@ fn report_schedule_save_template_meta(
     return (0, "")
   }
   if !updating {
-    if saved != @json.null && s(saved, "template_id") == templateId {
+    if saved != @json.null && s(saved, "template_id") == templateId &&
+      get(saved, "spec") == spec {
       return report_saved_report_template_meta(
         n(saved, "template_version"),
         s(saved, "template_name"),
@@ -329,7 +331,7 @@ fn report_validate_anomaly(input : Json) -> Json raise {
 ///|
 fn report_schedule_list(a : Json, query : String) -> Json raise {
   console_only(a)
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
   let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
   let manager = report_schedule_can_manage(a)
@@ -502,6 +504,35 @@ fn report_schedule_effective_spec(
 }
 
 ///|
+/// Resolve the frozen spec a schedule save stores: an explicit request spec
+/// wins, otherwise a referenced saved report keeps its saved spec snapshot
+/// ahead of the template's current spec. Mirrors run preview/create so a
+/// template-bound saved report schedule never silently swaps the report's
+/// definition for the template's newer one.
+fn report_schedule_fallback_spec(
+  current : Json,
+  saved : Json,
+  template : Json,
+) -> Json {
+  if current is Object(_) {
+    return current
+  }
+  if saved != @json.null {
+    let savedSpec = get(saved, "spec")
+    if savedSpec is Object(_) {
+      return savedSpec
+    }
+  }
+  if template != @json.null {
+    let templateSpec = get(template, "spec")
+    if templateSpec is Object(_) {
+      return templateSpec
+    }
+  }
+  current
+}
+
+///|
 fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   console_only(a)
   exact(b, [
@@ -645,8 +676,15 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
   )
   let mut templateVersion : Int32 = 0
   let mut templateName = ""
+  let mut template : Json = @json.null
   if !templateId.is_empty() {
-    let template = report_template_view_row(templateId)
+    template = report_template_view_row(templateId)
+  }
+  // A saved report's frozen spec takes precedence over the bound template's
+  // current spec, matching report preview/create. Resolve it before metadata
+  // selection so templateVersion/templateName stay paired with the stored spec.
+  spec = report_schedule_fallback_spec(spec, saved, template)
+  if !templateId.is_empty() {
     if report_schedule_requires_template_usable(
       updating,
       existing,
@@ -666,14 +704,6 @@ fn report_schedule_save(a : Json, b : Json, etag : String) -> Json raise {
     )
     templateVersion = version
     templateName = name_
-    if !(spec is Object(_)) {
-      spec = get(template, "spec")
-    }
-  }
-  if saved != @json.null {
-    if !(spec is Object(_)) {
-      spec = get(saved, "spec")
-    }
   }
   check(spec is Object(_), 422, "REPORT_SPEC_INVALID")
   report_validate_spec_shape(spec)

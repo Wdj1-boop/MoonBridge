@@ -3306,12 +3306,13 @@ test "report schedule save keeps frozen template snapshot on metadata-only edits
     "template_name": "monthly-analysis-v1",
     "spec": { "name": "v1-spec" },
   }
+  let frozenSpec : Json = { "name": "v1-spec" }
   let saved : Json = {
     "template_id": "tpl-a",
     "template_version": 1,
     "template_name": "monthly-analysis-v1",
+    "spec": { "name": "v1-spec" },
   }
-  let frozenSpec : Json = { "name": "v1-spec" }
   // Creating a new schedule snapshots the current template metadata.
   let (createVersion, createName) = report_schedule_save_template_meta(
     false, existing, "tpl-a", frozenSpec, @json.null, template,
@@ -3324,6 +3325,24 @@ test "report schedule save keeps frozen template snapshot on metadata-only edits
   )
   assert_eq(savedVersion, 1)
   assert_eq(savedName, "monthly-analysis-v1")
+  // An explicit spec that differs from the saved report's spec pairs with the
+  // current template metadata instead of the saved report's frozen version.
+  let (overrideVersion, overrideName) = report_schedule_save_template_meta(
+    false, @json.null, "tpl-a", { "name": "v2-spec" }, saved, template,
+  )
+  assert_eq(overrideVersion, 2)
+  assert_eq(overrideName, "monthly-analysis-v2")
+  // A legacy saved report without a stored spec cannot claim the frozen meta.
+  let savedWithoutSpec : Json = {
+    "template_id": "tpl-a",
+    "template_version": 1,
+    "template_name": "monthly-analysis-v1",
+  }
+  let (legacySavedVersion, legacySavedName) = report_schedule_save_template_meta(
+    false, @json.null, "tpl-a", frozenSpec, savedWithoutSpec, template,
+  )
+  assert_eq(legacySavedVersion, 2)
+  assert_eq(legacySavedName, "monthly-analysis-v2")
   // A metadata-only edit keeps the schedule's own frozen snapshot so the stored
   // template metadata never drifts from the frozen spec it was paired with.
   let (editVersion, editName) = report_schedule_save_template_meta(
@@ -3819,5 +3838,79 @@ test "report notifications and subscriptions enforce schedule ownership boundari
       { "schedule_id": "" },
       "11111111-1111-1111-1111-111111111111",
     ),
+  )
+}
+///|
+test "report keyword patterns escape LIKE wildcards and query length is bounded" {
+  assert_eq(report_keyword_pattern(""), "%%")
+  assert_eq(report_keyword_pattern("   "), "%%")
+  assert_eq(report_keyword_pattern("Order_50%"), "%order\\_50\\%%")
+  assert_eq(report_keyword_pattern("a\\b"), "%a\\\\b%")
+  assert_eq(report_keyword_pattern("abc\\"), "%abc\\\\%")
+  let chars : Array[Char] = []
+  for i in 0..<1025 {
+    ignore(i)
+    chars.push('a')
+  }
+  let tooLong = "q=" + String::from_array(chars)
+  assert_eq(
+    report_test_error_code(() => {
+      ignore(report_query_checked(tooLong))
+    }),
+    "QUERY_TOO_LONG",
+  )
+  let params = report_query_checked("q=a=b&page=2")
+  assert_eq(params.get("q").unwrap_or(""), "a=b")
+  assert_eq(params.get("page").unwrap_or(""), "2")
+}
+
+///|
+test "report export download distinguishes expired, pending and failed states" {
+  let (readyHttp, readyCode) = report_export_download_rejection("READY", false)
+  assert_eq(readyHttp, 0)
+  assert_eq(readyCode, "")
+  let (expiredHttp, expiredCode) = report_export_download_rejection("READY", true)
+  assert_eq(expiredHttp, 410)
+  assert_eq(expiredCode, "REPORT_EXPORT_EXPIRED")
+  let (storedHttp, storedCode) = report_export_download_rejection("EXPIRED", false)
+  assert_eq(storedHttp, 410)
+  assert_eq(storedCode, "REPORT_EXPORT_EXPIRED")
+  let (pendingHttp, pendingCode) = report_export_download_rejection("PENDING", false)
+  assert_eq(pendingHttp, 409)
+  assert_eq(pendingCode, "REPORT_EXPORT_NOT_READY")
+  let (failedHttp, failedCode) = report_export_download_rejection("FAILED", true)
+  assert_eq(failedHttp, 409)
+  assert_eq(failedCode, "REPORT_EXPORT_FAILED")
+  let (unknownHttp, unknownCode) = report_export_download_rejection("UNKNOWN", false)
+  assert_eq(unknownHttp, 409)
+  assert_eq(unknownCode, "REPORT_EXPORT_NOT_READY")
+}
+///|
+test "report schedule spec fallback prefers saved report over template" {
+  let savedSpec : Json = { "name": "saved-v1" }
+  let templateSpec : Json = { "name": "template-v2" }
+  let requestedSpec : Json = { "name": "requested" }
+  let saved : Json = { "spec": savedSpec }
+  let template : Json = { "spec": templateSpec }
+  assert_eq(
+    report_schedule_fallback_spec(requestedSpec, saved, template),
+    requestedSpec,
+  )
+  assert_eq(
+    report_schedule_fallback_spec(@json.null, saved, template),
+    savedSpec,
+  )
+  assert_eq(
+    report_schedule_fallback_spec(@json.null, @json.null, template),
+    templateSpec,
+  )
+  let savedWithoutSpec : Json = { "name": "legacy" }
+  assert_eq(
+    report_schedule_fallback_spec(@json.null, savedWithoutSpec, template),
+    templateSpec,
+  )
+  assert_eq(
+    report_schedule_fallback_spec(@json.null, @json.null, @json.null),
+    @json.null,
   )
 }

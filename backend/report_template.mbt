@@ -3,9 +3,12 @@
 /// version snapshots, publish/review and template-level grants. Grants only
 /// control template actions; Agent/data permissions are always re-checked.
 
+const REPORT_QUERY_MAX_LENGTH : Int32 = 1024
+
+///|
 fn report_query_map(query : String) -> Map[String, String] {
   let map : Map[String, String] = Map([])
-  if query.is_empty() || query.length() > 1024 {
+  if query.is_empty() || query.length() > REPORT_QUERY_MAX_LENGTH {
     return map
   }
   for pair in query.split("&") {
@@ -23,6 +26,29 @@ fn report_query_map(query : String) -> Map[String, String] {
     }
   }
   map
+}
+
+///|
+/// Reject oversized query strings instead of silently discarding pagination
+/// and filter parameters.
+fn report_query_checked(query : String) -> Map[String, String] raise {
+  check(query.length() <= REPORT_QUERY_MAX_LENGTH, 414, "QUERY_TOO_LONG")
+  report_query_map(query)
+}
+
+///|
+/// Escape LIKE wildcards so a user keyword matches literally. A trailing
+/// backslash would otherwise make PostgreSQL reject the pattern.
+fn report_keyword_pattern(raw : String) -> String {
+  let text = raw.trim().to_lower()
+  if text.is_empty() {
+    return "%%"
+  }
+  let escaped = text
+    .replace(old="\\", new="\\\\")
+    .replace(old="%", new="\\%")
+    .replace(old="_", new="\\_")
+  "%" + escaped.to_owned() + "%"
 }
 
 ///|
@@ -428,12 +454,12 @@ fn report_template_summary_list(a : Json) -> Json raise {
 ///|
 fn report_template_list(a : Json, query : String) -> Json raise {
   console_only(a)
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
   let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
   let ownerType = params.get("ownerType").unwrap_or("")
   let status = params.get("status").unwrap_or("")
-  let keyword = "%" + params.get("q").unwrap_or("").trim().to_lower().to_owned() + "%"
+  let keyword = report_keyword_pattern(params.get("q").unwrap_or(""))
   let isAdmin = system_admin(a) || allowed(a, "catalog")
   let isManager = allowed(a, "org.manage") || isAdmin
   let args : Json = {

@@ -381,7 +381,7 @@ fn report_export_view(a : Json, id : String) -> Json raise {
 ///|
 fn report_export_list(a : Json, query : String) -> Json raise {
   console_only(a)
-  let params = report_query_map(query)
+  let params = report_query_checked(query)
   let page = report_query_int(params, "page", 1)
   let pageSize = if report_query_int(params, "pageSize", 20) > 50 { 50 } else { report_query_int(params, "pageSize", 20) }
   let stateFilter = params.get("status").unwrap_or("")
@@ -421,6 +421,23 @@ fn report_export_download_scope_error(code : String) -> Unit raise {
 }
 
 ///|
+/// Map the export's effective status to a download rejection. Only READY is
+/// downloadable; an expired export keeps the 410 contract while pending and
+/// failed exports report their own state instead of being mislabelled expired.
+fn report_export_download_rejection(
+  storedStatus : String,
+  expired : Bool,
+) -> (Int32, String) {
+  match report_export_effective_status(storedStatus, expired) {
+    "READY" => (0, "")
+    "EXPIRED" => (410, "REPORT_EXPORT_EXPIRED")
+    "FAILED" => (409, "REPORT_EXPORT_FAILED")
+    "PENDING" => (409, "REPORT_EXPORT_NOT_READY")
+    _ => (409, "REPORT_EXPORT_NOT_READY")
+  }
+}
+
+///|
 /// Exports created before column snapshots existed can only be released after
 /// checking the source dataset still carries only currently allowed columns.
 /// A missing/purged dataset cannot prove that, so it fails closed instead of
@@ -446,13 +463,16 @@ fn report_export_download(a : Json, id : String) -> Json raise {
     "select to_jsonb(coalesce(($1::jsonb->>'expires')::timestamptz<=now(),true))",
     args={ "expires": s(row_, "expires_at") },
   ) == Json::boolean(true)
-  if expired {
+  let (denyStatus, denyCode) = report_export_download_rejection(
+    s(row_, "file_status"),
+    expired,
+  )
+  if denyStatus != 0 {
     // The owner-only expiry transition is committed before this request
     // transaction by report_export_expire_before_request; raising here rolls
     // the request transaction back, so no UPDATE belongs in this branch.
-    raise Reject(410, "REPORT_EXPORT_EXPIRED")
+    raise Reject(denyStatus, denyCode)
   }
-  check(s(row_, "file_status") == "READY", 410, "REPORT_EXPORT_EXPIRED")
   // Re-check the source run's current permission before releasing content.
   let run_ = report_run_view_row(s(row_, "run_id"))
   let mut allowedNow = true

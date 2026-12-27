@@ -647,3 +647,23 @@ test "mcp built-in tool arguments require every declared field" {
     },
   )
 }
+///|
+test "idempotent resource replay requires live resource and MCP dynamic routes are scoped" {
+  let id = "11111111-1111-1111-1111-111111111111"
+  assert_true(once_replay_resource_missing({ "id": id }, @json.null))
+  assert_false(once_replay_resource_missing({ "id": id }, { "id": id }))
+  assert_false(once_replay_resource_missing({ "id": "" }, @json.null))
+  assert_eq(mcp_dynamic_tool_route("tool_abc"), "mcp/tool/tool_abc")
+  let empty : Json = {
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+    "denied": [],
+  }
+  let pong = mcp(
+    empty,
+    { "jsonrpc": "2.0", "id": 1, "method": "ping" },
+    idempotencyKey="k-1",
+  )
+  assert_eq(s(pong, "jsonrpc"), "2.0")
+}
