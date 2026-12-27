@@ -359,6 +359,22 @@ fn report_insert_run(a : Json, fields : Json) -> Json raise {
 }
 
 ///|
+/// Terminal failure runs still need to carry why they were created: the
+/// trigger source and, for scheduled failures, the originating schedule so the
+/// run stays traceable in schedule history instead of looking like a manual run.
+fn report_terminal_run_links(
+  trigger : String,
+  scheduleId : String,
+  reportId : String,
+) -> Json {
+  {
+    "trigger": if trigger.is_empty() { "USER" } else { trigger },
+    "scheduleId": scheduleId,
+    "reportId": reportId,
+  }
+}
+
+///|
 fn report_terminal_run(
   a : Json,
   state : String,
@@ -369,6 +385,9 @@ fn report_terminal_run(
   templateId~ : String = "",
   templateVersion~ : Int32 = 0,
   templateName~ : String = "",
+  report_id~ : String = "",
+  schedule_id~ : String = "",
+  trigger~ : String = "USER",
 ) -> Json raise {
   let safeSpec = if spec is Object(_) {
     spec
@@ -385,7 +404,7 @@ fn report_terminal_run(
       "visualizations": [],
     }
   }
-  let row_ = report_insert_run(a, {
+  let row_ = report_insert_run(a, join(report_terminal_run_links(trigger, schedule_id, report_id), {
     "templateId": templateId,
     "templateVersion": templateVersion,
     "templateName": templateName,
@@ -398,7 +417,7 @@ fn report_terminal_run(
     "errorMessage": message,
     "message": message,
     "completedAt": str(db("select to_jsonb(now())")),
-  })
+  }))
   event(s(a, "subject"), s(row_, "id"), "report.run." + state, details={
     "errorCode": errorCode,
   })
@@ -583,6 +602,7 @@ fn report_assistant_generate(a : Json, b : Json) -> Json raise {
           templateId=templateId,
           templateVersion=n(template, "version"),
           templateName=s(template, "name"),
+          trigger="TEMPLATE",
         )
       }
       _ => {
@@ -596,6 +616,7 @@ fn report_assistant_generate(a : Json, b : Json) -> Json raise {
           templateId=templateId,
           templateVersion=n(template, "version"),
           templateName=s(template, "name"),
+          trigger="TEMPLATE",
         )
       }
     }
@@ -619,6 +640,7 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
       s(plan, "errorCode"),
       s(plan, "message"),
       question~,
+      trigger="ASSISTANT",
     )
   }
   let spec = get(plan, "spec")
@@ -639,6 +661,7 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
         report_error_message_for(code),
         question~,
         spec~,
+        trigger="ASSISTANT",
       )
     }
     _ => {
@@ -649,6 +672,7 @@ fn report_assistant_generate_plan(a : Json, b : Json, plan : Json) -> Json raise
         report_error_message_for("REPORT_EXECUTION_FAILED"),
         question~,
         spec~,
+        trigger="ASSISTANT",
       )
     }
   }
@@ -733,6 +757,7 @@ fn report_preview_run(a : Json, b : Json) -> Json raise {
           s(plan, "errorCode"),
           s(plan, "message"),
           question=s(b, "question"),
+          trigger="PREVIEW",
         )
       }
       spec = get(plan, "spec")

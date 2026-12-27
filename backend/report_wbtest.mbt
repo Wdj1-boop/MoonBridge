@@ -2396,3 +2396,28 @@ test "report run list paths batch sync terminal job states" {
   )
   assert_true(!s(messages, "syncFailedMessage").is_empty())
 }
+
+///|
+test "report terminal failure runs keep trigger and schedule linkage" {
+  let scheduled = report_terminal_run_links(
+    "SCHEDULE",
+    "11111111-1111-1111-1111-111111111111",
+    "",
+  )
+  assert_eq(s(scheduled, "trigger"), "SCHEDULE")
+  assert_eq(
+    s(scheduled, "scheduleId"),
+    "11111111-1111-1111-1111-111111111111",
+  )
+  assert_eq(s(scheduled, "reportId"), "")
+  assert_eq(s(report_terminal_run_links("TEMPLATE", "", ""), "trigger"), "TEMPLATE")
+  assert_eq(s(report_terminal_run_links("ASSISTANT", "", ""), "trigger"), "ASSISTANT")
+  assert_eq(s(report_terminal_run_links("PREVIEW", "", ""), "trigger"), "PREVIEW")
+  assert_eq(s(report_terminal_run_links("", "", ""), "trigger"), "USER")
+  let linked = report_terminal_run_links(
+    "USER",
+    "",
+    "22222222-2222-2222-2222-222222222222",
+  )
+  assert_eq(s(linked, "reportId"), "22222222-2222-2222-2222-222222222222")
+}

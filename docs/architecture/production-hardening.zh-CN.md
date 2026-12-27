@@ -124,6 +124,8 @@
 - 报表运行读取与导出路径统一任务终态同步：`backend/report_run.mbt` 新增 `report_run_sync_required`、`report_run_not_ready_code` 与共享的 `report_run_sync_job_state`，`report_run_view`、`report_run_dataset_page`、`report_run_drilldown`、`report_run_compare` 与 `report_export_create` 在确认可见性与归属后统一同步关联任务的终态并回读运行行，避免任务已失败/取消/失效时详情显示终态而数据集分页、下钻、对比或导出仍返回误导性的 `409 REPORT_RUN_NOT_READY`；未就绪响应按持久化状态返回 `REPORT_EXECUTION_FAILED`/`REPORT_CANCELLED`/`REPORT_PERMISSION_CHANGED`/`REPORT_EXPIRED`，且非所有者读取不会触发跨用户状态写入。回归 1 项位于 `backend/report_wbtest.mbt`（同步条件与未就绪错误码矩阵），`apps/console/report-smoke.mjs` 补充数据集分页、下钻、对比与导出在排队运行关联失败任务时返回稳定终态错误码并落库终态与完成时间的断言。
 - 报表运行列表与保存报表摘要统一任务终态同步：`backend/report_run.mbt` 新增 `report_run_batch_sync_sql` 与 `report_run_batch_sync_messages`，`report_run_list` 在按当前身份可见范围（部门 + 本人或审计）查询前、`report_my_list` 在读取保存报表 `lastRun` 前，以单条 `update ... from bridge.resources` 批量把活动运行关联的终态任务同步为 `PERMISSION_DENIED`/`CANCELLED`/`FAILED` 并写入稳定错误码、中文错误消息与 `completed_at`，沿用 `r.state in ('QUEUED','RUNNING')` 活动守卫避免陈旧任务行降级已完成结果，且只更新调用人可见/拥有的运行。回归 1 项位于 `backend/report_wbtest.mbt`（批量同步终态映射、活动守卫与消息映射），`apps/console/report-smoke.mjs` 补充运行列表与保存报表 `lastRun` 在排队运行关联失败任务时同步返回 `FAILED`/`REPORT_EXECUTION_FAILED` 并落库完成时间的断言。
 
+- 报表终态失败运行保留触发来源与定时任务关联：`backend/report_run.mbt` 新增 `report_terminal_run_links`，`report_terminal_run` 支持 `trigger`/`schedule_id`/`report_id` 并在排队前失败的终态运行中保留；助手模板生成失败记为 `TEMPLATE`、助手规划失败记为 `ASSISTANT`、预览规划失败记为 `PREVIEW`、定时任务触发失败记为 `SCHEDULE` 且写入 `scheduleId`，不再把所有失败运行误记为手动 `USER` 或丢失定时任务来源。回归 1 项位于 `backend/report_wbtest.mbt`。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。

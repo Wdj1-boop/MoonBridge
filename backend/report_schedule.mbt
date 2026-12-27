@@ -853,6 +853,8 @@ fn report_scheduler_tick() -> Unit raise {
             templateId=templateId,
             templateVersion=templateVersion,
             templateName=templateName,
+            trigger="SCHEDULE",
+            schedule_id=scheduleId,
           )
           event("worker", scheduleId, "report.schedule.denied", details={
             "recipient": recipient,
