@@ -2365,3 +2365,34 @@ test "report run read and export paths map terminal job sync states" {
     assert_true(!report_error_message_for(code).is_empty())
   }
 }
+///|
+test "report run list paths batch sync terminal job states" {
+  let sql = report_run_batch_sync_sql()
+  assert_true(sql.contains("r.state in ('QUEUED','RUNNING')"))
+  assert_true(
+    sql.contains("j.state in ('INVALIDATED','EXPIRED','CANCELLED','FAILED')"),
+  )
+  assert_true(sql.contains("r.job_id=j.id"))
+  assert_true(sql.contains("when 'INVALIDATED' then 'PERMISSION_DENIED'"))
+  assert_true(sql.contains("when 'EXPIRED' then 'PERMISSION_DENIED'"))
+  assert_true(sql.contains("when 'CANCELLED' then 'CANCELLED'"))
+  assert_true(sql.contains("when 'FAILED' then 'FAILED'"))
+  assert_true(sql.contains("'REPORT_PERMISSION_CHANGED'"))
+  assert_true(sql.contains("'REPORT_CANCELLED'"))
+  assert_true(sql.contains("'REPORT_EXECUTION_FAILED'"))
+  assert_true(sql.contains("completed_at=coalesce(r.completed_at,now())"))
+  let messages = report_run_batch_sync_messages()
+  assert_eq(
+    s(messages, "syncPermissionDeniedMessage"),
+    report_error_message_for("REPORT_PERMISSION_CHANGED"),
+  )
+  assert_eq(
+    s(messages, "syncCancelledMessage"),
+    report_error_message_for("REPORT_CANCELLED"),
+  )
+  assert_eq(
+    s(messages, "syncFailedMessage"),
+    report_error_message_for("REPORT_EXECUTION_FAILED"),
+  )
+  assert_true(!s(messages, "syncFailedMessage").is_empty())
+}

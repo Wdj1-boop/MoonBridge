@@ -818,6 +818,42 @@ if (fs.existsSync(localDbPassword)) {
     } finally {
       await cleanupQueuedFailedRun(detailSync);
     }
+    // Run lists and saved-report lastRun summaries must apply the same
+    // terminal job sync instead of returning a stale queued snapshot until a
+    // detail or export read happens.
+    const listSync = await insertQueuedFailedRun();
+    try {
+      const listed = (await expectOk(sales.token, sales.department, "GET", "reports/runs?page=1&pageSize=50&q=" + listSync.runId)).data;
+      const listedItem = listed.items.find(item => item.runId === listSync.runId);
+      assert.ok(listedItem, "queued fixture run must be listed");
+      assert.equal(listedItem.state, "FAILED", JSON.stringify(listedItem));
+      assert.equal(listedItem.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.ok(listedItem.completedAt, "list sync must expose completedAt");
+      const listedStored = await db.query("select state,error_code,completed_at from bridge.report_runs where id=$1", [listSync.runId]);
+      assert.equal(listedStored.rows[0]?.state, "FAILED");
+      assert.equal(listedStored.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+      assert.ok(listedStored.rows[0]?.completed_at, "list sync must persist completed_at");
+    } finally {
+      await cleanupQueuedFailedRun(listSync);
+    }
+    const originalSalesLastRun = (await db.query("select last_run_id from bridge.reports where id=$1", [resaved.id])).rows[0]?.last_run_id ?? null;
+    const lastRunSync = await insertQueuedFailedRun();
+    await db.query("update bridge.reports set last_run_id=$1 where id=$2", [lastRunSync.runId, resaved.id]);
+    try {
+      const myReports = (await expectOk(sales.token, sales.department, "GET", "reports?page=1&pageSize=50")).data;
+      const mySaved = myReports.items.find(item => item.id === resaved.id);
+      assert.ok(mySaved, "sales saved report must be listed");
+      assert.equal(mySaved.lastRun?.state, "FAILED", JSON.stringify(mySaved.lastRun));
+      assert.equal(mySaved.lastRun?.errorCode, "REPORT_EXECUTION_FAILED");
+      assert.ok(mySaved.lastRun?.completedAt, "lastRun sync must expose completedAt");
+      const lastRunStored = await db.query("select state,error_code,completed_at from bridge.report_runs where id=$1", [lastRunSync.runId]);
+      assert.equal(lastRunStored.rows[0]?.state, "FAILED");
+      assert.equal(lastRunStored.rows[0]?.error_code, "REPORT_EXECUTION_FAILED");
+      assert.ok(lastRunStored.rows[0]?.completed_at, "lastRun sync must persist completed_at");
+    } finally {
+      await db.query("update bridge.reports set last_run_id=$1 where id=$2", [originalSalesLastRun, resaved.id]);
+      await cleanupQueuedFailedRun(lastRunSync);
+    }
     // Dataset pagination, drilldown, comparison and export creation must apply
     // the same terminal job sync and surface the persisted cause instead of a
     // misleading "still generating" response.

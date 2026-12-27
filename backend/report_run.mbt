@@ -159,6 +159,27 @@ fn report_run_sync_job_state(id : String, run_ : Json) -> Json raise {
 }
 
 ///|
+/// Batch job-state sync for list/summary endpoints. Updates every active run
+/// whose linked job already reached a terminal state in one statement, using
+/// the same state/code mapping and active-state guard as the single-run read
+/// path. Callers append a visibility predicate qualified with `r.` and pass
+/// `report_run_batch_sync_messages()` merged into the query args.
+fn report_run_batch_sync_sql() -> String {
+  "update bridge.report_runs r set state=case j.state when 'INVALIDATED' then 'PERMISSION_DENIED' when 'EXPIRED' then 'PERMISSION_DENIED' when 'CANCELLED' then 'CANCELLED' when 'FAILED' then 'FAILED' else r.state end,error_code=case j.state when 'INVALIDATED' then 'REPORT_PERMISSION_CHANGED' when 'EXPIRED' then 'REPORT_PERMISSION_CHANGED' when 'CANCELLED' then 'REPORT_CANCELLED' when 'FAILED' then 'REPORT_EXECUTION_FAILED' else r.error_code end,error_message=coalesce(nullif(r.error_message,''),case j.state when 'INVALIDATED' then $1::jsonb->>'syncPermissionDeniedMessage' when 'EXPIRED' then $1::jsonb->>'syncPermissionDeniedMessage' when 'CANCELLED' then $1::jsonb->>'syncCancelledMessage' when 'FAILED' then $1::jsonb->>'syncFailedMessage' else r.error_message end),completed_at=coalesce(r.completed_at,now()),updated_at=now() from bridge.resources j where r.job_id=j.id and r.state in ('QUEUED','RUNNING') and j.state in ('INVALIDATED','EXPIRED','CANCELLED','FAILED')"
+}
+
+///|
+fn report_run_batch_sync_messages() -> Json {
+  {
+    "syncPermissionDeniedMessage": report_error_message_for(
+      "REPORT_PERMISSION_CHANGED",
+    ),
+    "syncCancelledMessage": report_error_message_for("REPORT_CANCELLED"),
+    "syncFailedMessage": report_error_message_for("REPORT_EXECUTION_FAILED"),
+  }
+}
+
+///|
 fn report_dataset_row(runId : String) -> Json raise {
   db(
     "select to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1",
@@ -1164,6 +1185,11 @@ fn report_run_list(a : Json, query : String) -> Json raise {
     "pageSize": pageSize, "offset": (page - 1) * pageSize,
   }
   let predicate = "department=$1::jsonb->>'department' and (requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean) and ($1::jsonb->>'state'='' or state=$1::jsonb->>'state') and ($1::jsonb->>'keyword'='%%' or lower(question) like $1::jsonb->>'keyword' or lower(template_name) like $1::jsonb->>'keyword' or lower(id::text) like $1::jsonb->>'keyword')"
+  ignore(db(
+    report_run_batch_sync_sql() +
+    " and r.department=$1::jsonb->>'department' and (r.requested_by=$1::jsonb->>'subject' or ($1::jsonb->>'auditor')::boolean)",
+    args=join(args, report_run_batch_sync_messages()),
+  ))
   let rows = arr(db(
     "select coalesce(jsonb_agg(to_jsonb(r) order by created_at desc),'[]') from (select * from bridge.report_runs where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
     args=args,
@@ -1279,6 +1305,11 @@ fn report_my_list(a : Json, query : String) -> Json raise {
     "pageSize": pageSize, "offset": (page - 1) * pageSize,
   }
   let predicate = "owner=$1::jsonb->>'owner' and department=$1::jsonb->>'department' and ($1::jsonb->>'businessType'='' or business_type=$1::jsonb->>'businessType') and ($1::jsonb->>'status'='' or status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(name) like $1::jsonb->>'keyword' or lower(description) like $1::jsonb->>'keyword')"
+  ignore(db(
+    report_run_batch_sync_sql() +
+    " and r.requested_by=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
+    args=join(args, report_run_batch_sync_messages()),
+  ))
   let rows = arr(db(
     "select coalesce(jsonb_agg(to_jsonb(r) order by updated_at desc),'[]') from (select * from bridge.reports where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
     args=args,
