@@ -376,6 +376,18 @@ fn report_dataset_page_row(
 }
 
 ///|
+/// Comparison needs KPI metadata and expiry only, never detail rows. Avoid
+/// detaching and decoding both full datasets for this read-only operation.
+fn report_dataset_metadata_sql() -> String {
+  "select (to_jsonb(d)-'rows')||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) from bridge.report_datasets d where d.run_id=($1::jsonb->>'id')::uuid order by d.created_at desc limit 1"
+}
+
+///|
+fn report_dataset_metadata_row(runId : String) -> Json raise {
+  db(report_dataset_metadata_sql(), args={ "id": runId })
+}
+
+///|
 /// Default retention window for generated report datasets (one hour).
 const REPORT_DATASET_TTL_DEFAULT_SECONDS : Int32 = 3600
 
@@ -2108,8 +2120,8 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
   )
   ignore(report_check_run_access(a, currentRun))
   ignore(report_check_run_access(a, baseRun))
-  let currentDataset = report_dataset_row(id)
-  let baseDataset = report_dataset_row(baseId)
+  let currentDataset = report_dataset_metadata_row(id)
+  let baseDataset = report_dataset_metadata_row(baseId)
   check(currentDataset != @json.null && baseDataset != @json.null, 409, "REPORT_RUN_NOT_READY")
   if flag(currentDataset, "expired") || flag(baseDataset, "expired") {
     raise Reject(409, "REPORT_EXPIRED")

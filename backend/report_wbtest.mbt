@@ -3105,6 +3105,14 @@ test "report dataset SQL pages before returning rows without dropping total coun
   assert_true(sql.contains("offset ($1::jsonb->>'offset')::int"))
   assert_true(sql.contains("'totalRows',jsonb_array_length(d.rows)"))
 }
+
+///|
+test "report comparison metadata SQL excludes detail rows" {
+  let sql = report_dataset_metadata_sql()
+  assert_true(sql.contains("to_jsonb(d)-'rows'"))
+  assert_true(sql.contains("'expired'"))
+  assert_false(sql.contains("jsonb_array_elements"))
+}
 ///|
 test "report filters compare dates, decimal strings, numbers and text by value domain" {
   let descriptor : Json = { "field": "placedAt" }
