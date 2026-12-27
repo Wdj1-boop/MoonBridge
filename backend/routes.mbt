@@ -500,6 +500,28 @@ fn tool_catalog(a : Json) -> Array[Json] raise {
 }
 
 ///|
+fn tool_catalog_page(a : Json, params : Json) -> Json raise {
+  let cursor = dynamic_tool_mcp_cursor(params)
+  let page = dynamic_tool_mcp_catalog_page(a, cursor)
+  let dynamicTools = arr(get(page, "tools"))
+  let items = if cursor.is_empty() {
+    let list = tools(a)
+    for item in dynamicTools {
+      list.push(item)
+    }
+    list
+  } else {
+    dynamicTools
+  }
+  let nextCursor = s(page, "nextCursor")
+  if nextCursor.is_empty() {
+    { "tools": Json::array(items) }
+  } else {
+    { "tools": Json::array(items), "nextCursor": nextCursor }
+  }
+}
+
+///|
 fn tools(a : Json) -> Array[Json] {
   let list : Array[Json] = []
   if allowed(a, "sales.customer_month") {
@@ -583,14 +605,17 @@ fn mcp(
         "serverInfo": { "name": "MoonBridge", "version": "1.0.0" },
       }
     "notifications/initialized" | "ping" => Json::empty_object()
-    "tools/list" => { "tools": Json::array(tool_catalog(a)) }
+    "tools/list" => tool_catalog_page(a, params)
     "tools/call" => {
       check(get(params, "name") is Json::String(_), 422, "INVALID_TOOL_CALL")
       let name = required(params, "name")
       let args = get(params, "arguments")
       check(args is Json::Object(_), 422, "INVALID_TOOL_CALL")
-      let directory = tool_catalog(a)
-      let t = directory.filter(item => s(item, "name") == name)
+      let t = if name.has_prefix("tool_") {
+        [dynamic_tool_mcp_descriptor(a, name)]
+      } else {
+        tool_catalog(a).filter(item => s(item, "name") == name)
+      }
       check(t.length() == 1, 403, "TOOL_NOT_ALLOWED")
       validate_mcp_tool_arguments(name, t[0], args)
       if name == "sales_customer_month" {

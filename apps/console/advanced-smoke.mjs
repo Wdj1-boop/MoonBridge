@@ -254,6 +254,36 @@ export async function advancedSmoke(origin) {
     assert.ok(suspendedCall.data.error, "a suspended tool must reject runtime calls");
     assert.equal((await api("integration/interfaces/save", adminToken, interfaceBody)).status, 200);
 
+    const localRoot = process.env.MB_LOCAL_ROOT || "";
+    const dbpass = localRoot ? localRoot + "/dbpass" : "";
+    if (dbpass && fs.existsSync(dbpass)) {
+      const { default: pg } = await import("pg");
+      const db = new pg.Client({ host: "127.0.0.1", port: Number(process.env.MB_LOCAL_PG_PORT || 55439), database: "moonbridge_local", user: "mbtest", password: fs.readFileSync(dbpass, "utf8").trim(), ssl: false });
+      await db.connect();
+      let pageIds = [];
+      try {
+        const inserted = await db.query(
+          "insert into bridge.dynamic_tools(id,binding,department,owner_name,name,description,language,code,input,code_hash,contract_hash,status,version) select gen_random_uuid(),binding,department,owner_name,name,description,language,code,input,code_hash,contract_hash,'PROJECT_ACTIVE',1 from bridge.dynamic_tools where id=$1 cross join generate_series(1,55) returning id",
+          [toolId],
+        );
+        pageIds = inserted.rows.map(row => row.id);
+        const firstPage = await rpc({ method: "tools/list" }, salesToken);
+        assert.equal(firstPage.status, 200);
+        assert.equal(firstPage.data.result.tools.filter(item => item.name.startsWith("tool_")).length, 50);
+        assert.ok(firstPage.data.result.nextCursor, "more than 50 active tools must expose nextCursor");
+        const secondPage = await rpc({ method: "tools/list", params: { cursor: firstPage.data.result.nextCursor } }, salesToken);
+        assert.equal(secondPage.status, 200);
+        assert.equal(secondPage.data.result.tools.filter(item => item.name.startsWith("tool_")).length, 5);
+        assert.equal(secondPage.data.result.nextCursor || "", "");
+        const secondCall = await rpc({ method: "tools/call", params: { name: secondPage.data.result.tools[0].name, arguments: mcpArgs } }, salesToken);
+        assert.equal(secondCall.status, 200, "a tool outside the first page must remain callable");
+        assert.equal((await waitRun(secondCall.data.result.structuredContent.runId)).state, "COMPLETED");
+      } finally {
+        if (pageIds.length) await db.query("delete from bridge.dynamic_tools where id=any($1::uuid[])", [pageIds]);
+        await db.end();
+      }
+    }
+
     const automatic = await api("orchestrations", salesToken, { goal: "为 C-102 在 2026-11 制作只读摘要", conversationId: "" });
     assert.equal(automatic.status, 202);
     const automaticPlan = await waitRun(automatic.data.planningRunId);

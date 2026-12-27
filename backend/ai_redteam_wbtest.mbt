@@ -654,6 +654,32 @@ test "dynamic tool batch stats keep zero defaults and aggregate by tool" {
 }
 
 ///|
+test "runtime mcp catalog cursor is uuid bound and keyset paginated" {
+  let id = "11111111-2222-3333-4444-555555555555"
+  assert_eq(dynamic_tool_mcp_cursor({ "cursor": id }), id)
+  assert_eq(dynamic_tool_mcp_cursor({}), "")
+  assert_eq(dynamic_tool_mcp_cursor({ "cursor": "" }), "")
+  let invalidInputs : Array[Json] = [
+    { "cursor": "not-a-uuid" },
+    { "cursor": 42 },
+  ]
+  for invalid in invalidInputs {
+    let rejected = try {
+      ignore(dynamic_tool_mcp_cursor(invalid))
+      false
+    } catch {
+      Reject(422, "TOOL_CURSOR_INVALID") => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+  let sql = dynamic_tool_mcp_catalog_page_sql()
+  assert_true(sql.contains("(t.updated,t.id) <"))
+  assert_true(sql.contains("order by t.updated desc,t.id desc"))
+  assert_true(sql.contains("limit 51"))
+}
+
+///|
 test "mcp built-in tool arguments require every declared field" {
   let builtIn : Json = {
     "name": "sales_customer_month",

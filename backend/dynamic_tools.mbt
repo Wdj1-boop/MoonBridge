@@ -419,12 +419,30 @@ fn tool_contract_hash_with_map(
 }
 
 ///|
-fn dynamic_tool_mcp_catalog(a : Json) -> Array[Json] raise {
-  if !store_ready_flag() { return [] }
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(t) order by updated desc),'[]') from (select * from bridge.dynamic_tools where department=$1::jsonb->>'department' and status='PROJECT_ACTIVE' order by updated desc limit 50)t",
-    args={ "department": s(a, "department") },
-  ))
+fn dynamic_tool_mcp_cursor(params : Json) -> String raise {
+  let value = get(params, "cursor")
+  if value == @json.null {
+    return ""
+  }
+  check(value is String(_), 422, "TOOL_CURSOR_INVALID")
+  let cursor = str(value)
+  if cursor.is_empty() {
+    return ""
+  }
+  check(valid_uuid(cursor), 422, "TOOL_CURSOR_INVALID")
+  cursor
+}
+
+///|
+fn dynamic_tool_mcp_catalog_page_sql() -> String {
+  "select coalesce(jsonb_agg(to_jsonb(t) order by t.updated desc,t.id desc),'[]') from (select * from bridge.dynamic_tools t where t.department=$1::jsonb->>'department' and t.status='PROJECT_ACTIVE' and ($1::jsonb->>'cursor'='' or (t.updated,t.id) < (select c.updated,c.id from bridge.dynamic_tools c where c.id=($1::jsonb->>'cursor')::uuid)) order by t.updated desc,t.id desc limit 51)t"
+}
+
+///|
+fn dynamic_tool_mcp_catalog_entries(
+  rows : Array[Json],
+  a : Json,
+) -> Array[Json] raise {
   let interfaces = dynamic_tool_interface_map(rows)
   let list : Array[Json] = []
   for row in rows {
@@ -444,6 +462,61 @@ fn dynamic_tool_mcp_catalog(a : Json) -> Array[Json] raise {
     })
   }
   list
+}
+
+///|
+fn dynamic_tool_mcp_catalog_page(a : Json, cursor : String) -> Json raise {
+  if !store_ready_flag() {
+    return { "tools": [], "nextCursor": "" }
+  }
+  let rows = arr(db(
+    dynamic_tool_mcp_catalog_page_sql(),
+    args={ "department": s(a, "department"), "cursor": cursor },
+  ))
+  let hasNext = rows.length() > 50
+  let pageRows : Array[Json] = []
+  for index in 0..<50 {
+    if index < rows.length() {
+      pageRows.push(rows[index])
+    }
+  }
+  let nextCursor = if hasNext && !pageRows.is_empty() {
+    s(pageRows[pageRows.length() - 1], "id")
+  } else {
+    ""
+  }
+  {
+    "tools": Json::array(dynamic_tool_mcp_catalog_entries(pageRows, a)),
+    "nextCursor": nextCursor,
+  }
+}
+
+///|
+fn dynamic_tool_mcp_catalog(a : Json) -> Array[Json] raise {
+  arr(get(dynamic_tool_mcp_catalog_page(a, ""), "tools"))
+}
+
+///|
+/// Resolve a call target independently of directory pagination. This repeats
+/// the same active, contract and scope checks used by the catalog entry.
+fn dynamic_tool_mcp_descriptor(a : Json, name : String) -> Json raise {
+  check(store_ready_flag(), 503, "TOOL_RUNTIME_UNAVAILABLE")
+  let toolId = dynamic_tool_mcp_tool_id(name)
+  let tool = db(
+    "select to_jsonb(t) from bridge.dynamic_tools t where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'",
+    args={ "id": toolId, "department": s(a, "department") },
+  )
+  check(tool != @json.null, 404, "TOOL_NOT_FOUND")
+  check(s(tool, "status") == "PROJECT_ACTIVE", 403, "TOOL_NOT_ACTIVE")
+  let code = get(tool, "code")
+  let interfaces = dynamic_tool_interface_map([tool])
+  check(tool_contract_hash_with_map(code, interfaces) == s(tool, "contract_hash"), 409, "TOOL_REVALIDATION_REQUIRED")
+  need_dynamic_tool_scopes_with_map(a, code, interfaces)
+  {
+    "name": dynamic_tool_mcp_name(tool),
+    "description": s(code, "description"),
+    "inputSchema": dynamic_tool_mcp_input_schema(code),
+  }
 }
 
 ///|
