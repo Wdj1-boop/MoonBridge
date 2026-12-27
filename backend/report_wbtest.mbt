@@ -423,6 +423,38 @@ test "report template lifecycle gates explicit grants and admin use" {
 }
 
 ///|
+test "report template action lists reuse one grant snapshot across decisions" {
+  let template : Json = {
+    "id": "template-actions",
+    "owner_type": "PERSONAL",
+    "owner_id": "owner",
+    "created_by": "owner",
+    "department": "sales-east",
+    "status": "ACTIVE",
+  }
+  let viewer : Json = {
+    "subject": "viewer",
+    "department": "sales-east",
+    "person_scopes": [],
+    "client_scopes": [],
+    "agent_scopes": [],
+    "denied": [],
+  }
+  assert_eq(
+    report_template_actions_from_grants(template, viewer, ["VIEW", "USE"]),
+    ["VIEW", "USE"],
+  )
+  assert_eq(
+    report_template_actions_from_grants(
+      join(template, { "status": "DISABLED" }),
+      viewer,
+      ["VIEW", "USE", "COPY"],
+    ),
+    ["VIEW"],
+  )
+}
+
+///|
 test "report field whitelist fails closed when no fields are declared" {
   assert_true(report_field_allowed(["amount", "orderId"], "amount"))
   assert_false(report_field_allowed([], "amount"))
