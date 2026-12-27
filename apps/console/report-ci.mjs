@@ -22,11 +22,58 @@ async function availablePorts(count) {
   return ports;
 }
 
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function acquireBuildLock(lockPath) {
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  for (let attempt = 0; attempt < 300; attempt++) {
+    try {
+      const fd = fs.openSync(lockPath, "wx");
+      fs.writeFileSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return lockPath;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    let pid = 0;
+    let age = 0;
+    try {
+      pid = Number(fs.readFileSync(lockPath, "utf8"));
+      age = Date.now() - fs.statSync(lockPath).mtimeMs;
+    } catch {}
+    const stale = pid > 0 ? !processAlive(pid) : age > 60000;
+    if (stale) {
+      try { fs.unlinkSync(lockPath); } catch (error) { if (error?.code !== "ENOENT") throw error; }
+      continue;
+    }
+    if (attempt === 0) console.log("Waiting for another report acceptance build to finish");
+    await wait(1000);
+  }
+  throw Error("REPORT_BUILD_LOCK_TIMEOUT");
+}
+
+function releaseBuildLock(lockPath) {
+  if (!lockPath) return;
+  try {
+    if (Number(fs.readFileSync(lockPath, "utf8")) === process.pid) fs.unlinkSync(lockPath);
+  } catch (error) {
+    if (error?.code !== "ENOENT") console.error("Failed to release report build lock: " + error.message);
+  }
+}
+
 let exitCode = 1;
 let temporaryRoot = "";
 let pgPort = 0;
 let child;
 let serverOutput = "";
+let buildLock = "";
 
 try {
   let origin = (process.env.MB_REPORT_BASE || "").replace(/\/$/, "");
@@ -39,13 +86,11 @@ try {
     const pgBin = process.env.MB_LOCAL_PG_BIN || path.join(normalRoot, "pg", "bin");
     const moonHome = process.env.MOON_HOME || path.join(normalRoot, "moon");
     const exe = win ? ".exe" : "";
-    const buildReady = [
-      path.join(projectRoot, "_build/native/release/build/apps/api/api" + exe),
-      path.join(projectRoot, "_build/native/release/build/apps/worker/worker" + exe),
-      path.join(projectRoot, "apps/console/dist/index.html"),
-    ].every(file => fs.existsSync(file));
-    const skipBuild = process.env.MB_LOCAL_SKIP_BUILD || (buildReady ? "1" : "0");
+    const skipBuild = process.env.MB_LOCAL_SKIP_BUILD || "0";
+    const buildCache = path.resolve(process.env.MB_REPORT_BUILD_CACHE || path.join(normalRoot, "report-ci-build"));
+    if (skipBuild !== "1") buildLock = await acquireBuildLock(path.join(normalRoot, "report-ci-build.lock"));
     console.log(`Starting isolated MoonBridge report acceptance at ${origin}`);
+    if (skipBuild !== "1") console.log(`Using incremental report build cache at ${buildCache}`);
     child = spawn(process.execPath, ["apps/console/local.mjs"], {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -61,6 +106,7 @@ try {
         MB_LOCAL_T100_PORT: String(t100Port),
         MB_LOCAL_PG_BIN: pgBin,
         MB_LOCAL_SKIP_BUILD: skipBuild,
+        MB_LOCAL_BUILD_CACHE: buildCache,
         ...(fs.existsSync(path.join(moonHome, "bin", "moon" + exe)) ? { MOON_HOME: moonHome } : {}),
       },
     });
@@ -161,5 +207,6 @@ try {
       exitCode = 1;
     }
   }
+  releaseBuildLock(buildLock);
 }
 process.exitCode = exitCode;

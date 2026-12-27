@@ -185,6 +185,9 @@ npm run test:local
 # 委派、动态工具、SOAP/MTOM 与下游授权专项验收
 npm run test:advanced
 
+# 报表 API、浏览器与模型规划隔离验收
+node apps/console/report-ci.mjs
+
 # 迁移与 QA 回归入口
 npm run test:console
 
@@ -192,7 +195,7 @@ npm run test:console
 npm test
 ```
 
-`npm run test:local` 使用临时目录、动态端口和一次性 PostgreSQL 实例，不会修改日常 3210 演示数据库。无法自动发现 Chrome 时，请设置 `CHROME_PATH`。
+`npm run test:local` 使用临时目录、动态端口和一次性 PostgreSQL 实例，不会修改日常 3210 演示数据库。无法自动发现 Chrome 时，请设置 `CHROME_PATH`。`report-ci` 默认通过用户级 `MoonBridge-dev/report-ci-build` 执行增量构建，不再仅凭旧产物是否存在就跳过构建；同机验收使用 `report-ci-build.lock` 串行保护共享产物，可通过 `MB_REPORT_BUILD_CACHE` 改写缓存位置。仅在调用方已确保原生程序和控制台均为当前源码构建时，才设置 `MB_LOCAL_SKIP_BUILD=1` 跳过构建。
 
 手工构建 MoonBit 原生程序可执行：
 
