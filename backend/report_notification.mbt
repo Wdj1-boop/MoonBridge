@@ -217,13 +217,22 @@ fn report_schedule_failure_notification_create(
     if schedule == @json.null {
       return @json.null
     }
-    let kind = report_schedule_failure_kind(s(schedule, "kind"))
+    let run_ = db(
+      "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'run')::uuid and r.schedule_id=($1::jsonb->>'schedule')::uuid",
+      args={ "run": runId, "schedule": scheduleId },
+    )
+    let definition = if run_ == @json.null {
+      report_schedule_definition_snapshot(schedule)
+    } else {
+      report_schedule_effective_definition(run_, schedule)
+    }
+    let kind = report_schedule_failure_kind(s(definition, "kind"))
     report_notification_create(
       scheduleId,
       runId,
       kind,
       report_schedule_failure_title(kind),
-      report_schedule_failure_content(s(schedule, "name"), kind, errorCode),
+      report_schedule_failure_content(s(definition, "name"), kind, errorCode),
       report_schedule_failure_payload(scheduleId, runId, errorCode),
     )
     @json.null

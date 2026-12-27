@@ -610,6 +610,11 @@ const linkedSchedule = (await expectOk(admin.token, admin.department, "POST", "r
   recipients: ["admin"], cadence: "DAILY", hour: 8, dayOfWeek: 1, dayOfMonth: 1, enabled: true,
 })).data;
 assert.equal(linkedSchedule.reportId, adminSaved.id);
+// A saved report still referenced by a schedule must not be deleted: the
+// schedule's frozen provenance cannot be silently cleared.
+await expectError(admin.token, admin.department, "POST", "reports/delete", {
+  id: adminSaved.id, reportId: adminSaved.id,
+}, 409, "REPORT_IN_USE", { "If-Match": `"${adminSaved.rev}"` });
 // Updating an existing schedule requires a matching If-Match revision.
 const scheduleUpdateBody = {
   id: inheritedSchedule.id,

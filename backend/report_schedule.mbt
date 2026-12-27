@@ -115,7 +115,7 @@ fn report_schedule_run_template_meta(
   template : Json,
 ) -> (Int32, String) {
   if template == @json.null {
-    (storedVersion, storedName)
+    (0, "")
   } else {
     let version = if storedVersion > 0 { storedVersion } else { n(template, "version") }
     let name = if storedName.is_empty() { s(template, "name") } else { storedName }
@@ -921,6 +921,7 @@ fn report_scheduler_tick() -> Unit raise {
         args={ "id": s(schedule, "id"), "next": nextEpoch.to_string() },
       ))
       let scheduleId = s(schedule, "id")
+    let scheduleSnapshot = report_schedule_definition_snapshot(schedule)
     let scheduleReportId = report_schedule_report_link(schedule)
     let spec = get(schedule, "spec")
     let recipients = strings(get(schedule, "recipients"))
@@ -928,11 +929,13 @@ fn report_scheduler_tick() -> Unit raise {
       recipients.push(s(schedule, "owner"))
     }
     let templateId = s(schedule, "template_id")
-    let mut templateName = s(schedule, "template_name")
-    let mut templateVersion = n(schedule, "template_version")
+    let mut templateName = ""
+    let mut templateVersion = 0
     let mut templateSkip = ""
     let mut templateRow : Json = @json.null
     if !templateId.is_empty() {
+      templateName = s(schedule, "template_name")
+      templateVersion = n(schedule, "template_version")
       let template = db(
         "select to_jsonb(t) from bridge.report_templates t where t.id=($1::jsonb->>'id')::uuid",
         args={ "id": templateId },
@@ -1005,6 +1008,7 @@ fn report_scheduler_tick() -> Unit raise {
           template_name=templateName,
           report_link=scheduleReportId,
           schedule_id=scheduleId,
+          schedule_snapshot=scheduleSnapshot,
           trigger="SCHEDULE",
         )
         event("worker", scheduleId, "report.schedule.triggered", details={
@@ -1032,6 +1036,7 @@ fn report_scheduler_tick() -> Unit raise {
             report_id=scheduleReportId,
             trigger="SCHEDULE",
             schedule_id=scheduleId,
+            schedule_snapshot=scheduleSnapshot,
           )
           event("worker", scheduleId, "report.schedule.denied", details={
             "recipient": recipient,
@@ -1093,22 +1098,6 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
     if schedule == @json.null {
       return @json.null
     }
-    if s(schedule, "kind") == "SCHEDULE" {
-      report_notification_create(scheduleId, runId, "SCHEDULE", "定时报表已生成", s(schedule, "name") + " 已按您的当前权限生成，可打开报表中心查看。", { "scheduleId": scheduleId, "runId": runId })
-      return @json.null
-    }
-    if s(schedule, "kind") != "ANOMALY" {
-      return @json.null
-    }
-    let anomaly = get(schedule, "anomaly")
-    if !(anomaly is Object(_)) {
-      return @json.null
-    }
-    let metric = s(anomaly, "metric")
-    let kpi = get(get(result, "kpi"), metric)
-    if kpi == @json.null {
-      return @json.null
-    }
     let run_ = db(
       "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'run')::uuid and r.schedule_id=($1::jsonb->>'schedule')::uuid and r.department=($1::jsonb->>'department')",
       args={
@@ -1118,6 +1107,35 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
       },
     )
     if run_ == @json.null {
+      return @json.null
+    }
+    let snapshot = report_run_schedule_snapshot(run_)
+    if !report_schedule_snapshot_matches(snapshot, schedule) {
+      // The schedule definition changed while this run was in flight (save
+      // already cleared baselines). Do not apply the old definition's alert,
+      // notification or baseline to the new rule; the run itself stays done.
+      event("worker", scheduleId, "report.schedule.skipped", details={
+        "scheduleId": scheduleId,
+        "runId": runId,
+        "reason": "DEFINITION_CHANGED",
+      })
+      return @json.null
+    }
+    let definition = report_schedule_effective_definition(run_, schedule)
+    if s(definition, "kind") == "SCHEDULE" {
+      report_notification_create(scheduleId, runId, "SCHEDULE", "定时报表已生成", s(definition, "name") + " 已按您的当前权限生成，可打开报表中心查看。", { "scheduleId": scheduleId, "runId": runId })
+      return @json.null
+    }
+    if s(definition, "kind") != "ANOMALY" {
+      return @json.null
+    }
+    let anomaly = get(definition, "anomaly")
+    if !(anomaly is Object(_)) {
+      return @json.null
+    }
+    let metric = s(anomaly, "metric")
+    let kpi = get(get(result, "kpi"), metric)
+    if kpi == @json.null {
       return @json.null
     }
     let binding = s(run_, "binding")
@@ -1136,7 +1154,7 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
     let triggered = report_anomaly_triggered(comparator, value, threshold, previous)
     let severity = if s(anomaly, "severity").is_empty() { "warning" } else { s(anomaly, "severity") }
     if triggered {
-      let message = s(schedule, "name") + " 检测到异常：" + s(kpi, "label") +
+      let message = s(definition, "name") + " 检测到异常：" + s(kpi, "label") +
         " 当前值 " + report_format_number(value, if s(kpi, "currency").is_empty() { 0 } else { 2 }) +
         s(kpi, "unit") + "，触发规则 " + comparator
       let details : Json = {
@@ -1161,6 +1179,61 @@ fn report_schedule_after_run(runId : String, scheduleId : String, result : Json)
     ))
     @json.null
   }))
+}
+
+///|
+/// Freezes the definition that created a scheduled run so late completion or
+/// failure side effects keep the original kind, name, template binding, spec
+/// and anomaly rule even if the schedule is edited while the run is in flight.
+fn report_schedule_definition_snapshot(schedule : Json) -> Json {
+  {
+    "kind": s(schedule, "kind"),
+    "name": s(schedule, "name"),
+    "templateId": s(schedule, "template_id"),
+    "spec": get(schedule, "spec"),
+    "anomaly": get(schedule, "anomaly"),
+  }
+}
+
+///|
+fn report_run_schedule_snapshot(run_ : Json) -> Json {
+  let snapshot = get(run_, "schedule_snapshot")
+  if snapshot is Object(_) && !obj(snapshot).is_empty() {
+    snapshot
+  } else {
+    @json.null
+  }
+}
+
+///|
+/// A run snapshot matches the current schedule when every baseline-relevant
+/// field is unchanged; metadata-only edits (name/recipients/cadence/enabled)
+/// preserve existing baselines and side effects. Legacy runs without a
+/// snapshot fall back to the current schedule definition.
+fn report_schedule_snapshot_matches(
+  snapshot : Json,
+  schedule : Json,
+) -> Bool {
+  if snapshot == @json.null {
+    return true
+  }
+  s(snapshot, "kind") == s(schedule, "kind") &&
+  s(snapshot, "templateId") == s(schedule, "template_id") &&
+  get(snapshot, "spec") == get(schedule, "spec") &&
+  report_schedule_same_anomaly(
+    get(snapshot, "anomaly"),
+    get(schedule, "anomaly"),
+  )
+}
+
+///|
+fn report_schedule_effective_definition(run_ : Json, schedule : Json) -> Json {
+  let snapshot = report_run_schedule_snapshot(run_)
+  if snapshot != @json.null {
+    snapshot
+  } else {
+    report_schedule_definition_snapshot(schedule)
+  }
 }
 
 ///|
