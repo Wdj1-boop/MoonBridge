@@ -119,26 +119,43 @@ fn report_template_view_row(id : String) -> Json raise {
 }
 
 ///|
+/// Role ids that may confer explicit template grants for the current identity.
+/// Mirrors organization role evaluation: a disabled assigned root role grants
+/// nothing, disabled roles in the chain keep their own grants inert while
+/// active ancestors still count, cycles are deduplicated, and the walk is
+/// bounded by the same maximum depth as `role_closure`.
+fn report_template_role_closure_sql() -> String {
+  let sql =
+    $|with recursive my_roles as (
+    $|  select oa.role_id, (r.status='active') as root_active, 0 as depth
+    $|  from bridge.org_assignments oa
+    $|  join bridge.org_roles r on r.id=oa.role_id
+    $|  where oa.subject=$1::jsonb->>'subject' and oa.department=$1::jsonb->>'department'
+    $|  union
+    $|  select r.parent_id, mr.root_active, mr.depth+1
+    $|  from bridge.org_roles r join my_roles mr on r.id=mr.role_id
+    $|  where r.parent_id is not null and mr.depth < \{ROLE_HIERARCHY_MAX_ROLES - 1}
+    $|), active_roles as (
+    $|  select mr.role_id from my_roles mr
+    $|  join bridge.org_roles r on r.id=mr.role_id
+    $|  where mr.root_active and r.status='active'
+    $|)
+  sql
+}
+
+///|
 fn report_template_grants_actions(templateId : String, a : Json) -> Array[String] raise {
   strings(
     db(
-      (
-        #|with recursive my_roles as (
-        #|  select oa.role_id from bridge.org_assignments oa
-        #|  where oa.subject=$1::jsonb->>'subject' and oa.department=$1::jsonb->>'department'
-        #|  union
-        #|  select r.parent_id from bridge.org_roles r join my_roles mr on r.id=mr.role_id
-        #|  where r.parent_id is not null
-        #|)
-        #|select coalesce(jsonb_agg(distinct x.action),'[]') from bridge.report_template_grants g
-        #|cross join lateral unnest(g.actions) x(action)
-        #|where g.template_id=($1::jsonb->>'templateId')::uuid
-        #|  and g.department in ('',$1::jsonb->>'department') and (
-        #|  (g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject') or
-        #|  (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or
-        #|  (g.subject_type='ROLE' and g.subject_id in (select role_id from my_roles))
-        #|)
-      ),
+      report_template_role_closure_sql() +
+      " select coalesce(jsonb_agg(distinct x.action),'[]') from bridge.report_template_grants g" +
+      " cross join lateral unnest(g.actions) x(action)" +
+      " where g.template_id=($1::jsonb->>'templateId')::uuid" +
+      " and g.department in ('',$1::jsonb->>'department') and (" +
+      " (g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject') or" +
+      " (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or" +
+      " (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles))" +
+      ")",
       args={
         "templateId": templateId,
         "subject": s(a, "subject"),
@@ -409,16 +426,14 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     "offset": report_page_offset(page, pageSize),
   }
   let visible = (
-    "with recursive my_roles as (" +
-    " select oa.role_id from bridge.org_assignments oa where oa.subject=$1::jsonb->>'subject' and oa.department=$1::jsonb->>'department'" +
-    " union select r.parent_id from bridge.org_roles r join my_roles mr on r.id=mr.role_id where r.parent_id is not null)," +
-    "visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where" +
+    report_template_role_closure_sql() +
+    ", visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where" +
     " (t.created_by=$1::jsonb->>'subject' or (t.owner_type='PERSONAL' and t.owner_id=$1::jsonb->>'subject')" +
     " or (($1::jsonb->>'admin')::boolean and (t.owner_type='SYSTEM' or t.department=$1::jsonb->>'department'))" +
     " or (t.owner_type='DEPARTMENT' and t.department=$1::jsonb->>'department' and (t.status='ACTIVE' or (($1::jsonb->>'manager')::boolean and t.status in ('PENDING_REVIEW','DISABLED','ARCHIVED'))))" +
     " or (t.owner_type='PERSONAL' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
     " or (t.owner_type='SYSTEM' and t.department=$1::jsonb->>'department' and ($1::jsonb->>'manager')::boolean and t.status='PENDING_REVIEW')" +
-    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from my_roles) and g.department in ('',$1::jsonb->>'department')))))" +
+    " or exists(select 1 from bridge.report_template_grants g where g.template_id=t.id and g.actions && array['VIEW','USE','COPY','EDIT','PUBLISH'] and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department' and g.department in ('',$1::jsonb->>'department')) or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles) and g.department in ('',$1::jsonb->>'department')))))" +
     " and ($1::jsonb->>'ownerType'='' or t.owner_type=$1::jsonb->>'ownerType') and ($1::jsonb->>'status'='' or t.status=$1::jsonb->>'status') and ($1::jsonb->>'keyword'='%%' or lower(t.name) like $1::jsonb->>'keyword' or lower(t.description) like $1::jsonb->>'keyword'))"
   )
   let rows = arr(db(
@@ -857,14 +872,18 @@ fn report_template_grant_save(a : Json, b : Json, etag : String) -> Json raise {
     check(department == s(a, "department"), 403, "REPORT_TEMPLATE_FORBIDDEN")
     if subjectType == "DEPARTMENT" {
       check(subjectId == s(a, "department"), 403, "REPORT_TEMPLATE_FORBIDDEN")
-    } else if subjectType == "ROLE" {
-      check(db("select to_jsonb(exists(select 1 from bridge.org_assignments where department=$1::jsonb->>'department' and role_id=$1::jsonb->>'role'))", args={ "department": department, "role": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
-      if !allowed(a, "catalog") {
-        let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
-        report_template_role_grant_ceiling(roles, subjectId, scope => allowed(a, scope))
-      }
-    } else {
+    } else if subjectType == "USER" {
       check(db("select to_jsonb(exists(select 1 from bridge.bindings where department=$1::jsonb->>'department' and subject=$1::jsonb->>'subject' and active))", args={ "department": department, "subject": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+  }
+  if subjectType == "ROLE" {
+    if !system_admin(a) {
+      check(db("select to_jsonb(exists(select 1 from bridge.org_assignments where department=$1::jsonb->>'department' and role_id=$1::jsonb->>'role'))", args={ "department": department, "role": subjectId }) == Json::boolean(true), 403, "REPORT_TEMPLATE_FORBIDDEN")
+    }
+    let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+    ignore(assignable_role(roles, subjectId))
+    if !system_admin(a) && !allowed(a, "catalog") {
+      report_template_role_grant_ceiling(roles, subjectId, scope => allowed(a, scope))
     }
   }
   let expectedRev = report_write_expected_rev(etag, n(row_, "rev"))
