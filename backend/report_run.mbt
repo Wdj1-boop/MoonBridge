@@ -1064,25 +1064,25 @@ async fn report_assistant_generate_api(req : @http.RequestHeader, input : Json) 
     actor
   })
   if !s(input, "templateId").is_empty() {
-    return transaction(() => once(a, req.path, header(req, "Idempotency-Key"), input, () => report_assistant_generate(a, input)))
+    return transaction(() => once(a, api_path(req), header(req, "Idempotency-Key"), input, () => report_assistant_generate(a, input)))
   }
   let question = required(input, "question", limit=3000)
   let key = header(req, "Idempotency-Key")
   // Reserve the idempotency key before the model call so concurrent retries
   // share one model invocation and one queued run. Failed calls release the
   // reservation so the caller can retry with the same key.
-  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  let ticket = transaction(() => idempotency_begin(a, api_path(req), key, input))
   if !flag(ticket, "accepted") {
     return get(ticket, "response")
   }
   let reservation = s(ticket, "ticket")
-  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
+  errdefer ignore(transaction(() => idempotency_abort(a, api_path(req), key, reservation)))
   let plan = report_plan_with_model(a, question)
   transaction(() => {
     let current = identity_revalidate(req, a)
     console_only(current)
     let created = report_assistant_generate_plan(current, input, plan)
-    idempotency_finish(a, req.path, key, input, reservation, created)
+    idempotency_finish(a, api_path(req), key, input, reservation, created)
   })
 }
 
@@ -1257,10 +1257,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
         // reading another user's run gets the computed EXPIRED view without
         // triggering a cross-owner write (maintenance settles expired rows).
         if owner {
-          ignore(db(
-            "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid and state in ('COMPLETED','PARTIAL')",
-            args={ "id": id },
-          ))
+          ignore(db(report_run_expire_sql(), args={ "id": id }))
         }
         state = "EXPIRED"
       }

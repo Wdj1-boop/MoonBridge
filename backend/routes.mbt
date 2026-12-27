@@ -538,7 +538,12 @@ fn mcp_string_array_ok(value : Json, max_items : Int32, max_length : Int32) -> B
 /// optional properties) and are validated by `dynamic_tool_mcp_arguments`.
 fn validate_mcp_tool_arguments(name : String, tool : Json, args : Json) -> Unit raise {
   if !name.has_prefix("tool_") {
-    exact(args, strings(get(get(tool, "inputSchema"), "required")))
+    let required = strings(get(get(tool, "inputSchema"), "required"))
+    exact(args, required)
+    let present = obj(args)
+    for key in required {
+      check(present.contains(key), 422, "INVALID_TOOL_CALL")
+    }
   }
 }
 

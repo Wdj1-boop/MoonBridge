@@ -916,14 +916,14 @@ async fn assistant_respond_api(req : @http.RequestHeader, input : Json) -> Json 
     ))
   }
   let key = header(req, "Idempotency-Key")
-  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  let ticket = transaction(() => idempotency_begin(a, api_path(req), key, input))
   if !flag(ticket, "accepted") {
     let cached = get(ticket, "response")
     check(s(cached, "state") != "IN_PROGRESS", 409, "REQUEST_IN_PROGRESS")
     return cached
   }
   let reservation = s(ticket, "ticket")
-  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
+  errdefer ignore(transaction(() => idempotency_abort(a, api_path(req), key, reservation)))
   let plan = model_chat_plan(a, message, arr(catalog(a)), history, attachments)
   assistant_commit_chat(
     req,
@@ -963,14 +963,14 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
     args={ "conversation": conversation },
   ))
   let key = header(req, "Idempotency-Key")
-  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  let ticket = transaction(() => idempotency_begin(a, api_path(req), key, input))
   if !flag(ticket, "accepted") {
     let cached = get(ticket, "response")
     check(s(cached, "state") != "IN_PROGRESS", 409, "REQUEST_IN_PROGRESS")
     return cached
   }
   let reservation = s(ticket, "ticket")
-  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
+  errdefer ignore(transaction(() => idempotency_abort(a, api_path(req), key, reservation)))
   let plan = model_chat_plan(a, message, arr(catalog(a)), history, attachments)
   transaction(() => {
     let current = identity_revalidate(req, a)
@@ -989,7 +989,7 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
       "answerOverride": "",
     }, trustedPlan=true)
     let created = join(result, { "confirmedTurnId": turnId })
-    idempotency_finish(a, req.path, key, input, reservation, created)
+    idempotency_finish(a, api_path(req), key, input, reservation, created)
   })
 }
 

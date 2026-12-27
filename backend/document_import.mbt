@@ -384,10 +384,10 @@ async fn integration_document_import(req : @http.RequestHeader, input : Json) ->
   let fileName = required(input, "fileName", limit=160)
   let document = required(input, "content", limit=60000)
   let key = header(req, "Idempotency-Key")
-  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  let ticket = transaction(() => idempotency_begin(a, api_path(req), key, input))
   if !flag(ticket, "accepted") { return get(ticket, "response") }
   let reservation = s(ticket, "ticket")
-  errdefer ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
+  errdefer ignore(transaction(() => idempotency_abort(a, api_path(req), key, reservation)))
   let analyzed = analyze_import_document(a, document)
   let importId = s(analyzed, "importId")
   let draft = get(analyzed, "draft")
@@ -400,7 +400,7 @@ async fn integration_document_import(req : @http.RequestHeader, input : Json) ->
     ))
     event(s(current, "subject"), importId, "integration.document.parsed", details={ "fileName": fileName, "interfaces": arr(get(draft, "interfaces")).length() })
     let created : Json = { "importId": importId, "status": "parsed", "draft": draft }
-    idempotency_finish(a, req.path, key, input, reservation, created)
+    idempotency_finish(a, api_path(req), key, input, reservation, created)
   })
 }
 

@@ -604,3 +604,46 @@ test "runtime mcp dynamic tool schemas close nested objects and reject impossibl
   }
   assert_true(rejected)
 }
+
+///|
+test "mcp built-in tool arguments require every declared field" {
+  let builtIn : Json = {
+    "name": "sales_customer_month",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "month": { "type": "string" },
+        "metrics": { "type": "array" },
+        "requestKey": { "type": "string" },
+      },
+      "required": ["customerId", "month", "metrics", "requestKey"],
+    },
+  }
+  let missing = try {
+    validate_mcp_tool_arguments(
+      "sales_customer_month",
+      builtIn,
+      {
+        "customerId": "C-102",
+        "month": "2026-11",
+        "metrics": Json::array([]),
+      },
+    )
+    false
+  } catch {
+    Reject(422, "INVALID_TOOL_CALL") => true
+    _ => false
+  }
+  assert_true(missing)
+  validate_mcp_tool_arguments(
+    "sales_customer_month",
+    builtIn,
+    {
+      "customerId": "C-102",
+      "month": "2026-11",
+      "metrics": Json::array([]),
+      "requestKey": "k",
+    },
+  )
+}

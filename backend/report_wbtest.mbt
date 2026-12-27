@@ -3729,3 +3729,44 @@ test "report run terminal failure transition shares active guard and execution i
   // failure transition and its audit event commit in one transaction.
   assert_true(plain.contains("state in ('QUEUED','RUNNING')"))
 }
+
+///|
+test "report query parsing preserves values containing equals" {
+  let params = report_query_map(
+    "q=a%3Db%3Dc&baseRunId=11111111-1111-1111-1111-111111111111",
+  )
+  assert_eq(params.get("q").unwrap_or(""), "a=b=c")
+  assert_eq(
+    params.get("baseRunId").unwrap_or(""),
+    "11111111-1111-1111-1111-111111111111",
+  )
+  assert_eq(report_query_map("q=a=b").get("q").unwrap_or(""), "a=b")
+}
+
+///|
+test "report notifications and subscriptions enforce schedule ownership boundaries" {
+  let schedule : Json = {
+    "owner": "alice",
+    "recipients": Json::array(["bob"]),
+  }
+  let owner : Json = { "subject": "alice" }
+  let recipient : Json = { "subject": "bob" }
+  let stranger : Json = { "subject": "mallory" }
+  let admin : Json = { "client": "console", "subject": "admin" }
+  assert_true(report_subscription_allowed(owner, schedule))
+  assert_true(report_subscription_allowed(recipient, schedule))
+  assert_true(report_subscription_allowed(admin, schedule))
+  assert_false(report_subscription_allowed(stranger, schedule))
+  assert_true(
+    report_notification_schedule_matches(
+      { "schedule_id": "11111111-1111-1111-1111-111111111111" },
+      "11111111-1111-1111-1111-111111111111",
+    ),
+  )
+  assert_false(
+    report_notification_schedule_matches(
+      { "schedule_id": "" },
+      "11111111-1111-1111-1111-111111111111",
+    ),
+  )
+}

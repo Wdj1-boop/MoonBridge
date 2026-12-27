@@ -1035,7 +1035,7 @@ fn assistant_commit_chat(
     let current = identity_revalidate(req, a)
     console_only(current)
     let result = chat(current, "", body)
-    idempotency_finish(a, req.path, key, input, reservation, result)
+    idempotency_finish(a, api_path(req), key, input, reservation, result)
   })
 }
 
@@ -1078,7 +1078,7 @@ async fn assistant_chat_stream(
     "traceparent": traceparent_next(header(req, "traceparent"), @env.rand(24), @env.now()),
   }
   let key = header(req, "Idempotency-Key")
-  let ticket = transaction(() => idempotency_begin(a, req.path, key, input))
+  let ticket = transaction(() => idempotency_begin(a, api_path(req), key, input))
   if !flag(ticket, "accepted") {
     let cached = get(ticket, "response")
     check(s(cached, "state") != "IN_PROGRESS", 409, "REQUEST_IN_PROGRESS")
@@ -1090,7 +1090,7 @@ async fn assistant_chat_stream(
   let abort = () => {
     if !completed {
       try {
-        ignore(transaction(() => idempotency_abort(a, req.path, key, reservation)))
+        ignore(transaction(() => idempotency_abort(a, api_path(req), key, reservation)))
       } catch {
         _ => ()
       }
@@ -1181,7 +1181,7 @@ fn assistant_plan(req : @http.RequestHeader, input : Json) -> Json raise {
   exact(input, ["message", "conversationId", "attachments"])
   transaction(() => {
     let a = authenticate(req)
-    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+    once(a, api_path(req), header(req, "Idempotency-Key"), input, () => {
       console_only(a)
       let attachments = chat_attachments(input)
       let message = required(input, "message", limit=3000)

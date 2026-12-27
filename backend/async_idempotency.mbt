@@ -30,10 +30,25 @@ fn idempotency_abort_sql() -> String {
 }
 
 ///|
+/// Public replay or in-progress view of a stored idempotency response. The
+/// reservation ticket is an internal capability that only `idempotency_finish`
+/// and `idempotency_abort` may present, so callers never receive it.
+fn idempotency_public_response(response : Json) -> Json {
+  let copy : Map[String, Json] = Map([])
+  for key, value in obj(response) {
+    if key != "ticket" {
+      copy[key] = value
+    }
+  }
+  Json::object(copy)
+}
+
+///|
 /// Reserve an idempotency key before an external model call. A successful
 /// reservation returns its opaque ticket; only that ticket can complete or
 /// release the reservation. Completed replays return the stored response,
-/// while an in-flight duplicate receives the IN_PROGRESS state.
+/// while an in-flight duplicate receives the IN_PROGRESS state. Every replay
+/// re-checks the authorization epoch and never exposes the stored ticket.
 fn idempotency_begin(a : Json, route : String, key : String, body : Json) -> Json raise {
   check(key.length() > 0 && key.length() <= 160, 422, "IDEMPOTENCY_KEY_REQUIRED")
   let ticket = uuid()
@@ -41,7 +56,8 @@ fn idempotency_begin(a : Json, route : String, key : String, body : Json) -> Jso
   let inserted = db(idempotency_begin_sql(), args=join(p, { "epoch": n(a, "epoch") }))
   if inserted != @json.null { return { "accepted": true, "ticket": ticket } }
   let old = db(idempotency_read_sql(), args=p)
-  check(old != @json.null && s(old, "digest") == s(p, "digest"), 409, "KEY_CONFLICT")
+  if old == @json.null { return idempotency_begin(a, route, key, body) }
+  check(s(old, "digest") == s(p, "digest"), 409, "KEY_CONFLICT")
   let response = get(old, "response")
   if s(response, "state") == "IN_PROGRESS" && flag(old, "stale") {
     let staleArgs = join(p, { "ticket": s(response, "ticket") })
@@ -50,10 +66,12 @@ fn idempotency_begin(a : Json, route : String, key : String, body : Json) -> Jso
     let current = db(idempotency_read_sql(), args=p)
     if current == @json.null { return idempotency_begin(a, route, key, body) }
     check(s(current, "digest") == s(p, "digest"), 409, "KEY_CONFLICT")
-    return { "accepted": false, "response": get(current, "response") }
+    let currentResponse = get(current, "response")
+    check(n(currentResponse, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED")
+    return { "accepted": false, "response": idempotency_public_response(currentResponse) }
   }
-  if s(response, "state") != "IN_PROGRESS" { check(n(response, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED") }
-  { "accepted": false, "response": response }
+  check(n(response, "authEpoch") == n(a, "epoch"), 409, "AUTH_CHANGED")
+  { "accepted": false, "response": idempotency_public_response(response) }
 }
 
 ///|

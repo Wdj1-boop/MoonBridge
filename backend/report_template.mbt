@@ -11,7 +11,11 @@ fn report_query_map(query : String) -> Map[String, String] {
   for pair in query.split("&") {
     let parts = pair.split("=").to_array()
     let rawKey = if parts.length() > 0 { parts[0].to_owned() } else { "" }
-    let rawValue = if parts.length() > 1 { parts[1].to_owned() } else { "" }
+    let rawValue = if parts.length() > 1 {
+      parts[1:].map(part => part.to_owned()).join("=")
+    } else {
+      ""
+    }
     let key = @percent.decode(rawKey.replace(old="+", new=" ")) catch { _ => "" }
     let value = @percent.decode(rawValue.replace(old="+", new=" ")) catch { _ => "" }
     if !key.is_empty() {

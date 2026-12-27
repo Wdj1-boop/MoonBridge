@@ -42,3 +42,18 @@ test "actor identity across external model calls checks binding epoch and depart
     identical_actor(before, join(before, { "department": "finance-only" })),
   )
 }
+
+///|
+test "idempotency replay hides reservation tickets" {
+  let stored : Json = { "state": "IN_PROGRESS", "authEpoch": 4, "ticket": "t-123" }
+  let view = idempotency_public_response(stored)
+  assert_eq(s(view, "state"), "IN_PROGRESS")
+  assert_eq(n(view, "authEpoch"), 4)
+  assert_false(obj(view).contains("ticket"))
+  assert_eq(s(stored, "ticket"), "t-123")
+  let completed = idempotency_public_response({
+    "state": "COMPLETED", "authEpoch": 4, "runId": "r-1",
+  })
+  assert_eq(s(completed, "runId"), "r-1")
+  assert_false(obj(completed).contains("ticket"))
+}

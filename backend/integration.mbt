@@ -393,7 +393,7 @@ fn invoke_interface(req : @http.RequestHeader, input : Json) -> Json raise {
   exact(input, ["interfaceId", "input"])
   transaction(() => {
     let a = authenticate(req)
-    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+    once(a, api_path(req), header(req, "Idempotency-Key"), input, () => {
       console_only(a)
       let id = required(input, "interfaceId")
       let row = db("select to_jsonb(i) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active'", args={ "id": id })
@@ -562,7 +562,7 @@ fn queue_orchestration(req : @http.RequestHeader, input : Json) -> Json raise {
   exact(input, ["goal", "conversationId"])
   transaction(() => {
     let a = authenticate(req)
-    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+    once(a, api_path(req), header(req, "Idempotency-Key"), input, () => {
       console_only(a)
       let goal = required(input, "goal", limit=3000)
       let conversation = s(input, "conversationId")

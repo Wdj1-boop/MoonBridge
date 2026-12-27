@@ -10,9 +10,19 @@ fn report_notification_should_emit_event(inserted : Json) -> Bool {
 }
 
 ///|
+fn report_notification_schedule_matches(run_ : Json, scheduleId : String) -> Bool {
+  s(run_, "schedule_id") == scheduleId
+}
+
+///|
 fn report_notification_create(scheduleId : String, runId : String, kind : String, title : String, content : String, payload : Json) -> Unit raise {
   let run_ = db("select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid", args={ "id": runId })
   check(run_ != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  check(
+    report_notification_schedule_matches(run_, scheduleId),
+    409,
+    "REPORT_NOTIFICATION_SCHEDULE_MISMATCH",
+  )
   let inserted = db(
     "insert into bridge.report_notifications(schedule_id,run_id,recipient,binding,department,kind,title,content,payload) select ($1::jsonb->>'schedule')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'recipient',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'kind',$1::jsonb->>'title',$1::jsonb->>'content',$1::jsonb->'payload' on conflict(run_id,recipient,kind) do nothing returning to_jsonb(id)",
     args={
@@ -75,6 +85,17 @@ fn report_notification_subscription_enabled(b : Json) -> Bool raise {
 }
 
 ///|
+/// A subscription preference belongs to the schedule owner, its configured
+/// recipients, or a schedule manager. Other department users must not create
+/// override rows or audit entries for unrelated schedules.
+fn report_subscription_allowed(a : Json, schedule : Json) -> Bool {
+  let subject = s(a, "subject")
+  s(schedule, "owner") == subject ||
+  strings(get(schedule, "recipients")).contains(subject) ||
+  report_schedule_can_manage(a)
+}
+
+///|
 fn report_notification_subscription(a : Json, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["scheduleId", "enabled"])
@@ -83,6 +104,7 @@ fn report_notification_subscription(a : Json, b : Json) -> Json raise {
   let enabled = report_notification_subscription_enabled(b)
   let schedule = db("select to_jsonb(s) from bridge.report_schedules s where s.id=($1::jsonb->>'id')::uuid and s.department=$1::jsonb->>'department'", args={ "id": scheduleId, "department": s(a, "department") })
   check(schedule != @json.null, 404, "REPORT_SCHEDULE_NOT_FOUND")
+  check(report_subscription_allowed(a, schedule), 403, "REPORT_SCHEDULE_FORBIDDEN")
   ignore(db(
     "insert into bridge.report_subscription_overrides(schedule_id,binding,enabled,updated_by) select ($1::jsonb->>'schedule')::uuid,($1::jsonb->>'binding')::uuid,($1::jsonb->>'enabled')::boolean,$1::jsonb->>'actor' on conflict(schedule_id,binding) do update set enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=now()",
     args={ "schedule": scheduleId, "binding": s(a, "id"), "enabled": enabled, "actor": s(a, "subject") },

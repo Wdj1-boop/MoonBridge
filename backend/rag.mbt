@@ -321,7 +321,7 @@ fn rag_import(req : @http.RequestHeader, input : Json) -> Json raise {
   exact(input, ["title", "fileName", "content", "splitMethod", "scope"])
   transaction(() => {
     let a = authenticate(req)
-    once(a, req.path, header(req, "Idempotency-Key"), input, () => {
+    once(a, api_path(req), header(req, "Idempotency-Key"), input, () => {
       let content = required(input, "content", limit=1000000)
       let bytes = n(db("select jsonb_build_object('value',octet_length($1::jsonb->>'content'))", args={ "content": content }), "value")
       check(bytes >= 1 && bytes <= 1048576, 413, "UPLOAD_TOTAL_LIMIT")

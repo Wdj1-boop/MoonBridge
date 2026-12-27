@@ -162,6 +162,10 @@
 - 动态工具执行期生命周期复核：`backend/dynamic_tools.mbt` 抽出 `dynamic_tool_invocable` 并让队列准入与 Worker 执行共用同一判定（`PROJECT_ACTIVE` 部门通用，或创建者 binding 下的 `TEMPORARY_ACTIVE`/`PENDING_APPROVAL`）；`execute_dynamic_tool_job` 在 `invoke` 执行前重新读取并校验工具状态与归属，拒绝在排队后被停用、复核驳回或已离开可调用状态的工具（`409 TOOL_NOT_ACTIVE`），并在 `execute_tool_code` 的每个下游接口步骤前通过 `dynamic_tool_execution_guard` 再次校验工具生命周期与契约归属（沙箱模式校验 `SANDBOX_QUEUED`），避免运行中停用后继续发起后续 ERP 调用。回归 1 项位于 `backend/domain_wbtest.mbt`。
 - 动态工具沙箱完成写回保持并发治理结果：`backend/dynamic_tools.mbt` 新增 `dynamic_tool_sandbox_success_sql`/`dynamic_tool_sandbox_failure_sql`，沙箱成功与失败状态迁移均以 `id`/`binding`/`department`/`version`/`status='SANDBOX_QUEUED'` 条件更新，成功路径再校验已存储契约哈希等于执行前契约哈希并写入 `execute_tool_code` 实际验证的契约，更新未命中时返回 `FAILED/TOOL_SANDBOX_STATE` 且不记录 `tool.sandbox.passed` 事件，避免沙箱运行期间被停用、驳回或重新验证后旧任务覆盖治理状态或产生失真的成功事件；`execute_tool_code` 在所有步骤结束后再次执行生命周期守卫，覆盖最后一步与收尾转换之间发生的停用/驳回。回归 1 项位于 `backend/domain_wbtest.mbt`。
 
+- 异步幂等路由规范化与票根隔离：`backend/async_idempotency.mbt` 新增 `idempotency_public_response`，对外的重放与进行中响应统一移除内部预留票根 `ticket`，`authEpoch` 校验覆盖 `IN_PROGRESS` 分支，读取预留行丢失时重新预留而非误报 `KEY_CONFLICT`；`backend/assistant.mbt`、`assistant_intent.mbt`、`dynamic_tools.mbt`、`document_import.mbt`、`report_run.mbt`、`integration.mbt` 与 `rag.mbt` 的幂等/`once` 路由键统一改用 `api_path(req)`，不再随 `?query` 变化，避免同一 `Idempotency-Key` 更换查询串即可绕过幂等重复触发模型调用或资源创建。回归位于 `backend/async_idempotency_wbtest.mbt`。
+- MCP 内置工具参数强制全部必填：`backend/routes.mbt` 的 `validate_mcp_tool_arguments` 在保留拒绝多余字段的同时逐项校验 `inputSchema.required`，缺字段直接返回 `422 INVALID_TOOL_CALL` 而不再流入下游解析或消耗幂等记录。回归位于 `backend/ai_redteam_wbtest.mbt`。
+- 报表查询参数与通知边界修正：`backend/report_template.mbt` 的 `report_query_map` 按首个 `=` 切分并保留值中的其余等号，避免 `q=a=b` 或 `baseRunId` 被截断；`report_run_view` 的过期写回改用带最新数据集过期守卫的 `report_run_expire_sql`；`report_notification_create` 校验运行归属任务一致，`report_notification_subscription` 仅允许任务所有者、配置接收人或任务管理者写入订阅与审计。回归位于 `backend/report_wbtest.mbt`。
+
 ### 尚未完成，不得视为生产能力
 
 - 完整多租户数据模型、跨所有模块的租户查询改造（原生 MCP 的 RS256/JWKS 访问令牌本地验证与原生 OIDC Authorization Code + PKCE 交互登录编排已落地，但真实企业 IdP 端到端登录与默认入口切换仍未在目标环境验证）。
