@@ -221,6 +221,9 @@ fn report_run_sync_before_request(a : Json, id : String) -> Unit {
   } catch {
     _ => ()
   }
+  // A dataset expiry transition must commit even when the request below
+  // rejects with 409 and rolls the request transaction back.
+  report_run_expire_before_request(a, id)
 }
 
 ///|
@@ -373,6 +376,93 @@ fn report_run_effective_state(storedState : String, datasetExpired : Bool) -> St
     "EXPIRED"
   } else {
     storedState
+  }
+}
+
+///|
+/// Whether an owner's run should persist the expiry transition. Only a
+/// COMPLETED/PARTIAL run whose latest dataset has expired is eligible, matching
+/// `report_run_effective_state`; terminal failure, active and already-EXPIRED
+/// runs are never rewritten.
+fn report_run_should_persist_expired(
+  owner : Bool,
+  storedState : String,
+  datasetExpired : Bool,
+) -> Bool {
+  owner &&
+  (storedState == "COMPLETED" || storedState == "PARTIAL") &&
+  datasetExpired
+}
+
+///|
+/// Conditional expiry transition. The state and latest-dataset expiry checks
+/// are part of the UPDATE so a concurrent cancellation, failure or refresh can
+/// never be overwritten, and the statement is safe to run from the pre-request
+/// committed transaction before a 409 response rolls the request transaction
+/// back.
+fn report_run_expire_sql() -> String {
+  "update bridge.report_runs r set state='EXPIRED',updated_at=now() where r.id=($1::jsonb->>'id')::uuid and r.state in ('COMPLETED','PARTIAL') and coalesce((select d.expires_at<=now() from bridge.report_datasets d where d.run_id=r.id order by d.created_at desc limit 1),false)"
+}
+
+///|
+/// Persists the expired transition for one owned run in its own committed
+/// transaction. Call before the request transaction opens: dataset pagination,
+/// drilldown, compare and export creation reject with 409 right after checking
+/// expiry, which would otherwise roll the UPDATE back with the request.
+/// Non-owner, missing or invalid ids are a no-op.
+fn report_run_expire_state_committed(a : Json, id : String) -> Unit raise {
+  if a == @json.null || !valid_uuid(id) { return }
+  let run_ = db(
+    "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid",
+    args={ "id": id },
+  )
+  if run_ == @json.null {
+    return
+  }
+  if !report_run_owner_matches(a, run_) {
+    return
+  }
+  let state = s(run_, "state")
+  if !(state == "COMPLETED" || state == "PARTIAL") {
+    return
+  }
+  let dataset = report_dataset_row(id)
+  let expired = dataset != @json.null && flag(dataset, "expired")
+  if !report_run_should_persist_expired(true, state, expired) {
+    return
+  }
+  ignore(transaction(() => {
+    ignore(db(report_run_expire_sql(), args={ "id": id }))
+    @json.null
+  }))
+}
+
+///|
+/// Pre-request expiry sync for a report run path. Uses the same read-only
+/// identity resolution as the terminal job sync so unauthenticated callers
+/// leave this a no-op and the request still returns the standard auth error.
+fn report_run_expire_before_request(a : Json, id : String) -> Unit {
+  if a == @json.null || !valid_uuid(id) { return }
+  try {
+    report_run_expire_state_committed(a, id)
+  } catch {
+    _ => ()
+  }
+}
+
+///|
+/// Extracts an optional `baseRunId` from a run compare query so an expired
+/// baseline run is persisted owner-only before the compare request transaction
+/// rejects with 409.
+fn report_run_compare_base_id(path : String, query : String) -> String {
+  if !path.has_suffix("/compare") {
+    return ""
+  }
+  let id = report_query_map(query).get("baseRunId").unwrap_or("")
+  if valid_uuid(id) {
+    id
+  } else {
+    ""
   }
 }
 
@@ -1209,10 +1299,9 @@ fn report_run_dataset_page(a : Json, id : String, query : String) -> Json raise 
   let dataset = report_dataset_row(id)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
-    ignore(db(
-      "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid",
-      args={ "id": id },
-    ))
+    // The owner-only expiry transition is committed before this request
+    // transaction by report_run_expire_before_request; raising here rolls the
+    // request transaction back, so no UPDATE belongs in this branch.
     raise Reject(409, "REPORT_EXPIRED")
   }
   let context = report_check_run_access(a, run_)

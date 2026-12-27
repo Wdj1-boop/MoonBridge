@@ -3410,3 +3410,36 @@ test "report metrics aggregate effective run state" {
   assert_false(sql.contains("filter(where state='COMPLETED')"))
   assert_true(sql.contains("from bridge.report_runs r where r.department=$1::jsonb->>'department'"))
 }
+
+///|
+test "report run expiry state persists owner-only before rejecting reads" {
+  assert_true(report_run_should_persist_expired(true, "COMPLETED", true))
+  assert_true(report_run_should_persist_expired(true, "PARTIAL", true))
+  assert_false(report_run_should_persist_expired(false, "COMPLETED", true))
+  assert_false(report_run_should_persist_expired(true, "COMPLETED", false))
+  assert_false(report_run_should_persist_expired(true, "EXPIRED", true))
+  assert_false(report_run_should_persist_expired(true, "FAILED", true))
+  assert_false(report_run_should_persist_expired(true, "RUNNING", true))
+  let sql = report_run_expire_sql()
+  assert_true(sql.contains("set state='EXPIRED'"))
+  assert_true(sql.contains("r.state in ('COMPLETED','PARTIAL')"))
+  assert_true(sql.contains("from bridge.report_datasets"))
+  assert_true(sql.contains("order by d.created_at desc limit 1"))
+  assert_true(sql.contains("updated_at=now()"))
+  // Null identities and malformed ids never touch the database.
+  report_run_sync_before_request(@json.null, "not-a-uuid")
+  report_run_expire_before_request(@json.null, "not-a-uuid")
+  let base = "11111111-1111-1111-1111-111111111111"
+  assert_eq(
+    report_run_compare_base_id("/api/v1/reports/runs/abc/compare", "baseRunId=\{base}&x=1"),
+    base,
+  )
+  assert_eq(
+    report_run_compare_base_id("/api/v1/reports/runs/abc/dataset", "baseRunId=\{base}"),
+    "",
+  )
+  assert_eq(
+    report_run_compare_base_id("/api/v1/reports/runs/abc/compare", "baseRunId=bad"),
+    "",
+  )
+}

@@ -153,10 +153,9 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   let dataset = report_dataset_row(runId)
   check(dataset != @json.null, 404, "REPORT_RUN_NOT_FOUND")
   if flag(dataset, "expired") {
-    ignore(db(
-      "update bridge.report_runs set state='EXPIRED',updated_at=now() where id=($1::jsonb->>'id')::uuid",
-      args={ "id": runId },
-    ))
+    // The owner-only expiry transition is committed before this request
+    // transaction by report_run_expire_before_request; raising here rolls the
+    // request transaction back, so no UPDATE belongs in this branch.
     raise Reject(409, "REPORT_EXPIRED")
   }
   let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)

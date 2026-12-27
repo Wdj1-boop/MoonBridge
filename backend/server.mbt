@@ -157,6 +157,12 @@ async fn dispatch(
   // auth failures and the rate limit still surface from the request transaction
   // with the standard error contract.
   let syncId = report_run_path_sync_id(path)
+  let queryText = api_query(req)
+  let compareBaseId = if syncId.is_empty() {
+    ""
+  } else {
+    report_run_compare_base_id(path, queryText)
+  }
   if !syncId.is_empty() {
     let pre = try {
       Some(resolve_identity(req, delegation=external))
@@ -164,7 +170,12 @@ async fn dispatch(
       _ => None
     }
     match pre {
-      Some(a) => report_run_sync_before_request(a, syncId)
+      Some(a) => {
+        report_run_sync_before_request(a, syncId)
+        if !compareBaseId.is_empty() && compareBaseId != syncId {
+          report_run_expire_before_request(a, compareBaseId)
+        }
+      }
       None => ()
     }
   }
@@ -188,7 +199,7 @@ async fn dispatch(
           command(a, components, b, etag)
         })
       } else {
-        read_route(a, components, query=api_query(req))
+        read_route(a, components, query=queryText)
       }
     }
     if post_request {

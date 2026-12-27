@@ -144,6 +144,7 @@
 - 报表运行列表与保存报表摘要按有效过期状态统一：`backend/report_run.mbt` 新增 `report_run_effective_state`、`report_run_effective_state_sql` 与 `report_run_list_predicate`，`report_run_list` 与保存报表列表的 `lastRun` 摘要按与运行详情/导出列表一致的规则把“最新数据集已过期”的 `COMPLETED`/`PARTIAL` 运行计算为 `EXPIRED`，状态筛选、分页计数与返回项使用同一有效状态，维护任务清理前不再显示陈旧完成状态或漏掉 `EXPIRED` 筛选；`report_run_view` 在运行已为 `EXPIRED` 但数据集已被清理时仍保持 `expired=true` 且不重复解析权限上下文；回归 1 项位于 `backend/report_wbtest.mbt`。
 
 - 报表运行质量指标按有效运行状态统计：`backend/report_metrics.mbt` 新增 `report_metrics_summary_sql`，`GET /api/v1/reports/metrics` 的 `totalRuns`/`completedRuns`/`partialRuns`/`failedRuns`/`permissionDeniedRuns` 改为在复用 `report_run_effective_state_sql` 的结果集上聚合，并新增 `expiredRuns` 字段——最新数据集已过期的 `COMPLETED`/`PARTIAL` 运行与运行列表、详情、导出列表一致地按 `EXPIRED` 计数，不再因维护任务落库过期转换前后的时序差异导致成功率自行变化。回归 1 项位于 `backend/report_wbtest.mbt`。
+- 报表过期状态在拒绝读/导出路径上的持久化：`backend/report_run.mbt` 新增 `report_run_should_persist_expired`、`report_run_expire_sql`、`report_run_expire_state_committed`、`report_run_expire_before_request` 与 `report_run_compare_base_id`，`backend/server.mbt` 在请求事务开启前对 `/api/v1/reports/runs/{id}/...`（含对比查询的 `baseRunId`）执行仅所有者的过期状态落库——数据集分页、下钻、运行对比和导出创建随后返回 `409 REPORT_EXPIRED` 时，请求事务回滚不再撤销 `EXPIRED` 状态更新；更新语句自带 `state in ('COMPLETED','PARTIAL')` 与最新数据集过期条件，避免覆盖并发取消/失败/刷新，非所有者和非法标识保持无操作。回归 1 项位于 `backend/report_wbtest.mbt`（所有者/状态矩阵、SQL 条件、对比基准标识解析与空身份/非法标识无操作）。
 
 ### 尚未完成，不得视为生产能力
 
