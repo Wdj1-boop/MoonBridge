@@ -469,6 +469,29 @@ fn report_filter_matches(row : Json, filter : Json, descriptor : Json, entity : 
   }
   let operator_ = s(filter, "operator")
   let expected = get(filter, "value")
+  // Fail closed on a value whose shape does not match its operator (for
+  // example an array passed to CONTAINS or a range operator, which would
+  // otherwise compare against empty text and match every non-null row).
+  let shapeOk = match operator_ {
+    "BETWEEN" =>
+      match expected {
+        Array(items) =>
+          items.length() == 2 &&
+          items.iter().all(item => report_filter_value_scalar(item))
+        _ => false
+      }
+    "IN" =>
+      match expected {
+        Array(items) =>
+          items.length() <= 50 &&
+          items.iter().all(item => report_filter_value_scalar(item))
+        _ => false
+      }
+    _ => report_filter_value_scalar(expected)
+  }
+  if !shapeOk {
+    return false
+  }
   match operator_ {
     "BETWEEN" => {
       let items = arr(expected)

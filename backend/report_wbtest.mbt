@@ -6000,3 +6000,163 @@ test "report spec KPI visualizations only reference selected metrics" {
   )
   report_validate_spec_shape(selected)
 }
+///|
+/// Filter value shape must match its operator: scalar operators reject arrays
+/// and array operators require an array (BETWEEN exactly two bounds), so a
+/// malformed filter fails closed instead of matching every row at execution.
+test "report filter values match their operator shape" {
+  let base = report_test_valid_spec()
+  let invalid : Array[Json] = [
+    join(base, {
+      "filters": [
+        { "field": "customerId", "operator": "EQ", "value": ["C-102"] },
+      ],
+    }),
+    join(base, {
+      "filters": [
+        { "field": "customerId", "operator": "CONTAINS", "value": ["C-102"] },
+      ],
+    }),
+    join(base, {
+      "filters": [
+        { "field": "orderedAt", "operator": "GT", "value": ["2026-01-01"] },
+      ],
+    }),
+    join(base, {
+      "filters": [{ "field": "customerId", "operator": "IN", "value": "C-102" }],
+    }),
+    join(base, {
+      "filters": [
+        {
+          "field": "orderedAt",
+          "operator": "BETWEEN",
+          "value": ["2026-01-01"],
+        },
+      ],
+    }),
+  ]
+  for spec in invalid {
+    assert_true(report_spec_rejects_with(spec, "REPORT_SPEC_INVALID"))
+  }
+  // Array operators accept scalar arrays, and IN still accepts the dynamic
+  // subordinate variable that resolves to an array at execution time.
+  report_validate_spec_shape(join(base, {
+    "filters": [
+      { "field": "customerId", "operator": "IN", "value": ["C-102", "C-103"] },
+      { "field": "orderedAt", "operator": "GTE", "value": "2026-01-01" },
+      {
+        "field": "customerId",
+        "operator": "IN",
+        "value": "{{ authorizedSubordinates }}",
+      },
+    ],
+  }))
+  // Runtime filtering also fails closed for malformed legacy filters instead
+  // of treating the array as empty text and matching every non-null row.
+  let row : Json = { "state": "CONFIRMED", "amount": 1200 }
+  assert_false(
+    report_filter_matches(
+      row,
+      { "field": "state", "operator": "CONTAINS", "value": ["CON"] },
+      { "field": "state" },
+      {},
+      "",
+    ),
+  )
+  assert_false(
+    report_filter_matches(
+      row,
+      { "field": "amount", "operator": "GTE", "value": [1000] },
+      { "field": "amount" },
+      {},
+      "",
+    ),
+  )
+  assert_true(
+    report_filter_matches(
+      row,
+      { "field": "state", "operator": "CONTAINS", "value": "CON" },
+      { "field": "state" },
+      {},
+      "",
+    ),
+  )
+  assert_true(
+    report_filter_matches(
+      row,
+      { "field": "state", "operator": "IN", "value": ["CONFIRMED"] },
+      { "field": "state" },
+      {},
+      "",
+    ),
+  )
+}
+
+///|
+/// Metrics and dimensions share the aggregated/detail row namespace, so the
+/// same code cannot be declared as both a metric and a dimension.
+test "report spec and capability reject metric dimension code collisions" {
+  let base = report_test_valid_spec()
+  let collisionSpec = join(base, {
+    "dimensions": ["order_month", "customer", "order_count"],
+  })
+  assert_true(report_spec_rejects_with(collisionSpec, "REPORT_SPEC_INVALID"))
+  let capability = report_test_capability()
+  let collisionCapability = join(capability, {
+    "dimensions": [
+      {
+        "code": "order_count",
+        "label": "月份",
+        "dataType": "string",
+        "sourceField": "placedAt",
+        "transform": "MONTH",
+        "permissionScope": "sales.customer_month",
+        "defaultSort": "asc",
+      },
+    ],
+  })
+  assert_true(
+    report_capability_rejects_with(
+      collisionCapability,
+      "REPORT_AGENT_CAPABILITY_INVALID",
+    ),
+  )
+}
+
+///|
+/// Capability metric row filters must also match their operator shape so a
+/// malformed stored row filter cannot silently pass every row.
+test "report capability row filter value matches operator shape" {
+  let base = report_test_capability()
+  let metric : Json = {
+    "code": "order_count",
+    "label": "订单量",
+    "description": "有效订单数量",
+    "unit": "笔",
+    "timeField": "placedAt",
+    "formulaVersion": "v1",
+    "aggregation": "COUNT",
+    "sourceAgentCapability": "order",
+    "entityCode": "order",
+    "permissionScope": "sales.customer_month",
+    "exportable": true,
+    "field": "orderId",
+  }
+  let invalidRowFilters : Array[Json] = [
+    { "field": "state", "operator": "EQ", "value": ["CONFIRMED"] },
+    { "field": "state", "operator": "CONTAINS", "value": ["CONF"] },
+    { "field": "state", "operator": "IN", "value": "CONFIRMED" },
+    { "field": "state", "operator": "BETWEEN", "value": ["A"] },
+  ]
+  for rowFilter in invalidRowFilters {
+    let capability = join(base, {
+      "metrics": [join(metric, { "rowFilter": rowFilter })],
+    })
+    assert_true(
+      report_capability_rejects_with(
+        capability,
+        "REPORT_AGENT_CAPABILITY_INVALID",
+      ),
+    )
+  }
+}

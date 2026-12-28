@@ -791,6 +791,11 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
         validate_report_value_literal(get(rowFilter, "value")) catch {
           _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
         }
+        report_validate_filter_value_shape(
+          operator_,
+          get(rowFilter, "value"),
+          "REPORT_AGENT_CAPABILITY_INVALID",
+        )
       }
       _ => raise Reject(422, "REPORT_AGENT_CAPABILITY_INVALID")
     }
@@ -871,6 +876,12 @@ fn report_validate_agent_capability(input : Json) -> Json raise {
       )
     }
     report_validate_allowed_values_source(get(item, "allowedValuesSource"))
+  }
+  // Metric and dimension codes share one row namespace (aggregated rows and
+  // detail projections), so a capability cannot declare the same code for
+  // both and let one shadow the other.
+  for code in dimensionCodes {
+    check(!metricCodes.contains(code), 422, "REPORT_AGENT_CAPABILITY_INVALID")
   }
   // Filters
   let filters = match get(input, "filters") {
@@ -992,6 +1003,54 @@ fn validate_report_value_literal(value : Json) -> Unit raise {
 }
 
 ///|
+/// A filter value must match its operator shape: BETWEEN takes exactly two
+/// scalar bounds, IN takes a scalar array (or the single dynamic
+/// `authorizedSubordinates` variable string), and every scalar operator
+/// rejects arrays. Arrays previously compared as empty text, making CONTAINS
+/// match every non-null row and range comparisons pass all rows.
+fn report_filter_value_scalar(value : Json) -> Bool {
+  match value {
+    String(_) | Number(_) | True | False => true
+    _ => false
+  }
+}
+
+///|
+fn report_validate_filter_value_shape(
+  operator_ : String,
+  value : Json,
+  code : String,
+) -> Unit raise {
+  match operator_ {
+    "BETWEEN" => {
+      let items = match value {
+        Array(items) => items
+        _ => raise Reject(422, code)
+      }
+      check(
+        items.length() == 2 &&
+        items.iter().all(item => report_filter_value_scalar(item)),
+        422,
+        code,
+      )
+    }
+    "IN" => match value {
+      String(text) if report_variable_only_name(text) == "authorizedSubordinates" =>
+        ()
+      Array(items) =>
+        check(
+          items.length() <= 50 &&
+          items.iter().all(item => report_filter_value_scalar(item)),
+          422,
+          code,
+        )
+      _ => raise Reject(422, code)
+    }
+    _ => check(report_filter_value_scalar(value), 422, code)
+  }
+}
+
+///|
 fn report_validate_spec_shape(spec : Json) -> Unit raise {
   check(spec is Object(_), 422, "REPORT_SPEC_INVALID")
   report_spec_exact(spec, [
@@ -1086,16 +1145,11 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
       raise Reject(422, "REPORT_SPEC_INVALID")
     }
     validate_report_value_literal(value)
-    if operator_ == "BETWEEN" {
-      let items = match value {
-        Array(items) => items
-        _ => raise Reject(422, "REPORT_SPEC_INVALID")
-      }
-      check(items.length() == 2, 422, "REPORT_SPEC_INVALID")
-    }
-    if operator_ == "IN" {
-      check(value is Array(_), 422, "REPORT_SPEC_INVALID")
-    }
+    report_validate_filter_value_shape(
+      operator_,
+      value,
+      "REPORT_SPEC_INVALID",
+    )
   }
   let metrics = match get(spec, "metrics") {
     Array(items) => items
@@ -1131,7 +1185,15 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
   for item in dimensions {
     match item {
       String(code) => {
-        check(report_safe_id(code) && !dimensionCodes.contains(code), 422, "REPORT_SPEC_INVALID")
+        // Metrics and dimensions share the aggregated/detail row namespace;
+        // selecting the same code for both would let the metric overwrite
+        // the dimension column (or make projections ambiguous).
+        check(
+          report_safe_id(code) && !dimensionCodes.contains(code) &&
+          !metricCodes.contains(code),
+          422,
+          "REPORT_SPEC_INVALID",
+        )
         dimensionCodes.push(code)
       }
       _ => raise Reject(422, "REPORT_SPEC_INVALID")

@@ -1033,6 +1033,7 @@ DRAFT
 
 - 报表目录与规则规划器权限范围失败关闭：能力维度与筛选在目录/规划器过滤中复用 `report_descriptor_scope_allowed`，非字符串历史畸形 `permissionScope` 不再经 `s()` 折叠为空串后进入可见目录；指标目录要求非空字符串 `permissionScope` 且通过 `allowed` 与 `metric_allowed` 校验，系统管理员也不会看到解析阶段必然拒绝的畸形指标。
 - ReportSpec KPI 指标引用白名单：`report_validate_spec_shape` 要求 KPI 可视化的每个指标编码均属于同一 ReportSpec 已选 `metrics` 列表，未知或未选择的指标编码以 `422 REPORT_SPEC_INVALID` 拒绝，与折线/柱状图 `y` 轴指标必须属于已选指标的校验保持一致，避免保存或执行后出现空 KPI 卡片或隐式越过指标白名单。
+- 筛选值形态与指标/维度编码互斥：ReportSpec 筛选与能力指标 `rowFilter` 的值必须与操作符形态一致——`BETWEEN` 为恰好两个标量元素的数组、`IN` 为标量数组（保留 `{{ authorizedSubordinates }}` 动态变量字符串，解析后允许为空数组）、`EQ`/`NE`/`GTE`/`LTE`/`GT`/`LT`/`CONTAINS` 为标量；数组用于标量操作符会按空文本比较导致 `CONTAINS` 恒真或范围比较放行全部行，现在保存/解析阶段以 `422 REPORT_SPEC_INVALID`/`REPORT_AGENT_CAPABILITY_INVALID` 拒绝，执行期 `report_filter_matches` 对历史遗留的不匹配形态返回不匹配。能力声明与 ReportSpec 均拒绝指标/维度同码：聚合结果行与明细投影共享字段命名空间，同码会使指标值覆盖维度列或使投影二义，能力保存返回 `422 REPORT_AGENT_CAPABILITY_INVALID`，spec 返回 `422 REPORT_SPEC_INVALID`。
 
 ### 18.4 体验验收
 

@@ -210,6 +210,7 @@
 
 - 报表目录与规则规划器权限范围失败关闭：`backend/report_planner.mbt` 的 `report_visible_agents` 不再在能力维度/筛选上以 `s(permissionScope)` 折叠非字符串历史畸形权限范围后因空串放行，改为复用 `report_descriptor_scope_allowed` 的可选描述符门禁（缺省/`null`/空串视为无额外范围，字符串按 `allowed`，其余类型拒绝）；指标目录改用非空字符串强校验的 `report_visible_metric_descriptor`，不再让系统管理员因 `allowed(a, "")` 命中而看到解析器会拒绝的畸形指标。回归 1 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 472 项（backend 383），wasm kernel 40 项。
 - ReportSpec KPI 指标引用白名单校验：`backend/report_spec.mbt` 的 `report_validate_spec_shape` 对 KPI 可视化逐项要求指标编码属于同一 spec 已选 `metrics`（并与 `LINE`/`BAR` 的 `y` 轴指标门禁一致），未选择或未知指标编码返回 `422 REPORT_SPEC_INVALID`，不再让模板或运行写入后在前端渲染空 KPI 卡片或绕过声明的指标边界。回归 1 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 473 项（backend 384），wasm kernel 40 项。
+- 报表筛选值形态与指标/维度编码互斥校验：`backend/report_spec.mbt` 新增 `report_filter_value_scalar` 与 `report_validate_filter_value_shape`，要求 ReportSpec 筛选与能力指标 `rowFilter` 的值形态与操作符一致——`BETWEEN` 精确两项标量边界、`IN` 为标量数组（保留 `{{ authorizedSubordinates }}` 动态变量字符串，解析后可为空数组）、其余标量操作符拒绝数组。此前 `CONTAINS`/范围比较等标量操作符接受数组后会在执行期按空文本比较（`CONTAINS` 对所有非空行恒真、范围比较放行全部行），现在分别以 `422 REPORT_SPEC_INVALID`/`422 REPORT_AGENT_CAPABILITY_INVALID` 失败关闭；`backend/report_dataset.mbt` 的 `report_filter_matches` 对历史遗留形态不匹配的筛选同样返回不匹配而非放行，变量解析后仍正常比较。同时禁止指标与维度编码冲突：能力声明拒绝 `metrics`/`dimensions` 同码（避免聚合行与明细投影的同名字段互相覆盖），ReportSpec 拒绝把同一编码同时选为指标与维度。回归 3 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 476 项（backend 387），wasm kernel 40 项。
 
 ### 尚未完成，不得视为生产能力
 
