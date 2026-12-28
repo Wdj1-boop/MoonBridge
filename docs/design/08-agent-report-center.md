@@ -1032,6 +1032,7 @@ DRAFT
 - 多 Agent 同名指标/维度编码与历史畸形权限范围失败关闭：解析阶段选中的指标与维度编码在所有绑定 Agent 的能力描述中必须唯一，重复声明返回 `422 REPORT_SPEC_INVALID`，不再由首个绑定 Agent 的定义遮蔽其他 Agent 的 `permissionScope`、`groupable`/`drilldownAllowed` 门禁或来源映射；读取历史能力配置时权限范围按严格 JSON 类型解析，可选描述符缺省/`null`/空串仍表示无额外范围，非字符串的维度/筛选 `permissionScope` 失败关闭，指标 `permissionScope` 必须为非空字符串，不再通过 `s()` 折叠为空作用域后放行。
 
 - 报表目录与规则规划器权限范围失败关闭：能力维度与筛选在目录/规划器过滤中复用 `report_descriptor_scope_allowed`，非字符串历史畸形 `permissionScope` 不再经 `s()` 折叠为空串后进入可见目录；指标目录要求非空字符串 `permissionScope` 且通过 `allowed` 与 `metric_allowed` 校验，系统管理员也不会看到解析阶段必然拒绝的畸形指标。
+- ReportSpec KPI 指标引用白名单：`report_validate_spec_shape` 要求 KPI 可视化的每个指标编码均属于同一 ReportSpec 已选 `metrics` 列表，未知或未选择的指标编码以 `422 REPORT_SPEC_INVALID` 拒绝，与折线/柱状图 `y` 轴指标必须属于已选指标的校验保持一致，避免保存或执行后出现空 KPI 卡片或隐式越过指标白名单。
 
 ### 18.4 体验验收
 

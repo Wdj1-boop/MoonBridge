@@ -209,6 +209,7 @@
 - 多 Agent 同名指标/维度编码歧义与历史畸形权限范围失败关闭：`backend/report_resolver.mbt` 不再按首个绑定 Agent 去重保留指标与维度定义，新增 `report_find_unique_by_code` 在解析阶段对选中的指标与维度编码要求跨绑定 Agent 唯一，重复定义返回 `422 REPORT_SPEC_INVALID`，避免首个 Agent 的定义遮蔽其他 Agent 的权限范围、分组/钻取门禁或来源映射；新增 `report_scope_allowed`/`report_descriptor_scope_allowed` 对读取路径的存储权限范围执行严格 JSON 类型判定，可选描述符缺省/`null`/空串仍按无额外范围处理，非字符串等历史畸形值（如数字、数组、对象）一律拒绝而不是经 `s()` 折叠为空作用域后放行，指标必填权限范围同样拒绝空值/非字符串。回归 2 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 471 项（backend 382），wasm kernel 40 项。
 
 - 报表目录与规则规划器权限范围失败关闭：`backend/report_planner.mbt` 的 `report_visible_agents` 不再在能力维度/筛选上以 `s(permissionScope)` 折叠非字符串历史畸形权限范围后因空串放行，改为复用 `report_descriptor_scope_allowed` 的可选描述符门禁（缺省/`null`/空串视为无额外范围，字符串按 `allowed`，其余类型拒绝）；指标目录改用非空字符串强校验的 `report_visible_metric_descriptor`，不再让系统管理员因 `allowed(a, "")` 命中而看到解析器会拒绝的畸形指标。回归 1 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 472 项（backend 383），wasm kernel 40 项。
+- ReportSpec KPI 指标引用白名单校验：`backend/report_spec.mbt` 的 `report_validate_spec_shape` 对 KPI 可视化逐项要求指标编码属于同一 spec 已选 `metrics`（并与 `LINE`/`BAR` 的 `y` 轴指标门禁一致），未选择或未知指标编码返回 `422 REPORT_SPEC_INVALID`，不再让模板或运行写入后在前端渲染空 KPI 卡片或绕过声明的指标边界。回归 1 项位于 `backend/report_wbtest.mbt`，MoonBit 自动化回归更新为 native 473 项（backend 384），wasm kernel 40 项。
 
 ### 尚未完成，不得视为生产能力
 

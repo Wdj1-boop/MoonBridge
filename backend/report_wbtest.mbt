@@ -5956,3 +5956,47 @@ test "report catalog visibility fails closed on malformed descriptor scopes" {
   assert_true(report_visible_metric_descriptor(admin, metrics[0]))
   assert_true(report_visible_descriptor(admin, descriptors[1]))
 }
+
+///|
+/// KPI cards may only reference metrics selected in the same ReportSpec; an
+/// unselected or unknown code would otherwise persist a template/run that
+/// renders an empty card or silently mismatches the declared metric boundary.
+test "report spec KPI visualizations only reference selected metrics" {
+  let base = report_test_valid_spec()
+  report_validate_spec_shape(base)
+  let unknown = join(base, {
+    "visualizations": [
+      { "type": "KPI", "metrics": ["unknown_metric"] },
+    ],
+  })
+  assert_true(report_spec_rejects_with(unknown, "REPORT_SPEC_INVALID"))
+  let unselected = join(
+    join(base, {
+      "metrics": [
+        { "code": "order_count", "aggregation": "COUNT" },
+        { "code": "shipment_count", "aggregation": "COUNT" },
+      ],
+    }),
+    {
+      "visualizations": [
+        { "type": "KPI", "metrics": ["order_count"] },
+        { "type": "KPI", "metrics": ["customer"] },
+      ],
+    },
+  )
+  assert_true(report_spec_rejects_with(unselected, "REPORT_SPEC_INVALID"))
+  let selected = join(
+    join(base, {
+      "metrics": [
+        { "code": "order_count", "aggregation": "COUNT" },
+        { "code": "shipment_count", "aggregation": "COUNT" },
+      ],
+    }),
+    {
+      "visualizations": [
+        { "type": "KPI", "metrics": ["order_count", "shipment_count"] },
+      ],
+    },
+  )
+  report_validate_spec_shape(selected)
+}

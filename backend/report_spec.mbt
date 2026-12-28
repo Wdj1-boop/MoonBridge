@@ -1155,7 +1155,13 @@ fn report_validate_spec_shape(spec : Json) -> Unit raise {
         }
         check(!items.is_empty() && items.length() <= 6, 422, "REPORT_SPEC_INVALID")
         for item in items {
-          check(item is String(_) && report_safe_id(str(item)), 422, "REPORT_SPEC_INVALID")
+          check(
+            item is String(_) &&
+            report_safe_id(str(item)) &&
+            metricCodes.contains(str(item)),
+            422,
+            "REPORT_SPEC_INVALID",
+          )
         }
         let title = report_spec_text(
           visualization,
