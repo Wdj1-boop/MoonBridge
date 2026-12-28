@@ -60,7 +60,7 @@ DSL 示例：
 }
 ```
 
-`interface` 只能引用 active 服务和 active 只读接口；`project` 只能投影返回字段；`limit` 只接受 1～100。沙箱失败不会进入临时可用状态。调用失败、拒绝和成功均写入 `bridge.dynamic_tool_events`。
+`interface` 只能引用 active 服务和 active 只读接口；`project` 只能投影返回字段（1～20 个非空字符串，拒绝非字符串元素）；`limit` 只接受 1～100；`project`/`limit` 必须位于至少一个 `interface` 步骤之后，`as` 别名在同一工具内不得重复；`requestSchema` 在入队前按闭合 MCP schema 规则校验（`required` 仅接受字符串数组，`type` 必须为字符串）。这些规则在生成、重验与执行前统一失败关闭。沙箱失败不会进入临时可用状态。调用失败、拒绝和成功均写入 `bridge.dynamic_tool_events`。
 
 ### 2.1 运行时 Agent 调度（MCP 工具目录）
 

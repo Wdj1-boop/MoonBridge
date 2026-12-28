@@ -1116,3 +1116,123 @@ test "dynamic tool sandbox completion stays conditional on queued generation" {
   assert_true(failure.contains("binding=($1::jsonb->>'binding')::uuid"))
   assert_true(failure.contains("department=$1::jsonb->>'department'"))
 }
+
+///|
+test "dynamic tool DSL validates projection fields, step order and schema shape" {
+  let base : Json = {
+    "language": "moonbridge-tool/v1",
+    "name": "客户订单摘要",
+    "description": "只读摘要",
+    "requestSchema": {
+      "type": "object",
+      "properties": { "customerId": { "type": "string" } },
+      "required": ["customerId"],
+    },
+    "steps": [
+      { "op": "interface", "interfaceId": "demo.sales.orders", "input": { "customerId": "$input.customerId" }, "as": "orders" },
+      { "op": "project", "fields": ["orderId"] },
+      { "op": "limit", "count": 2 },
+    ],
+  }
+  validate_tool_code(base)
+  let cases : Array[(Json, String)] = [
+    (
+      join(base, {
+        "steps": [
+          { "op": "interface", "interfaceId": "demo.sales.orders", "input": {}, "as": "orders" },
+          { "op": "project", "fields": ["orderId", 7] },
+        ],
+      }),
+      "TOOL_FIELD_INVALID",
+    ),
+    (
+      join(base, {
+        "steps": [
+          { "op": "interface", "interfaceId": "demo.sales.orders", "input": {}, "as": "orders" },
+          { "op": "project", "fields": ["orderId", ""] },
+        ],
+      }),
+      "TOOL_FIELD_INVALID",
+    ),
+    (
+      join(base, {
+        "steps": [
+          { "op": "interface", "interfaceId": "demo.sales.orders", "input": {}, "as": "orders" },
+          { "op": "project", "fields": "orderId" },
+        ],
+      }),
+      "TOOL_PROJECTION_LIMIT",
+    ),
+    (
+      join(base, {
+        "steps": [
+          { "op": "project", "fields": ["orderId"] },
+          { "op": "interface", "interfaceId": "demo.sales.orders", "input": {}, "as": "orders" },
+        ],
+      }),
+      "TOOL_TRANSFORM_ORDER",
+    ),
+    (
+      join(base, {
+        "steps": [
+          { "op": "limit", "count": 2 },
+          { "op": "interface", "interfaceId": "demo.sales.orders", "input": {}, "as": "orders" },
+        ],
+      }),
+      "TOOL_TRANSFORM_ORDER",
+    ),
+    (
+      join(base, {
+        "steps": [
+          { "op": "interface", "interfaceId": "demo.sales.orders", "input": {}, "as": "orders" },
+          { "op": "interface", "interfaceId": "demo.sales.orders", "input": {}, "as": "orders" },
+        ],
+      }),
+      "TOOL_RESULT_DUPLICATE",
+    ),
+    (
+      join(base, {
+        "requestSchema": {
+          "type": "object",
+          "properties": { "customerId": { "type": "string" } },
+          "required": "customerId",
+        },
+      }),
+      "TOOL_SCHEMA_INVALID",
+    ),
+    (
+      join(base, {
+        "requestSchema": {
+          "type": "object",
+          "properties": { "customerId": { "type": 7 } },
+        },
+      }),
+      "TOOL_SCHEMA_INVALID",
+    ),
+  ]
+  for item in cases {
+    let (candidate, expected) = item
+    let got = try {
+      validate_tool_code(candidate)
+      ""
+    } catch {
+      Reject(_, code) => code
+      _ => "OTHER"
+    }
+    assert_eq(got, expected)
+  }
+  let schemaRejected = try {
+    ignore(
+      dynamic_tool_mcp_schema({
+        "type": "object",
+        "properties": { "name": { "type": "string" } },
+        "required": "name",
+      }, 0),
+    )
+    ""
+  } catch {
+    Reject(_, code) => code
+    _ => "OTHER"
+  }
+  assert_eq(schemaRejected, "TOOL_SCHEMA_INVALID")
+}

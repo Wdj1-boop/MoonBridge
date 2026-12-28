@@ -7,27 +7,67 @@ fn validate_tool_code(code : Json) -> Unit raise {
   check(s(code, "language") == "moonbridge-tool/v1", 422, "TOOL_LANGUAGE_DENIED")
   ignore(required(code, "name", limit=100))
   check(s(code, "description").length() <= 500, 422, "TOOL_DESCRIPTION_LIMIT")
-  check(get(code, "requestSchema") is Object(_) && s(get(code, "requestSchema"), "type") == "object", 422, "TOOL_SCHEMA_INVALID")
-  let steps = arr(get(code, "steps"))
+  check(get(code, "requestSchema") is Object(_), 422, "TOOL_SCHEMA_INVALID")
+  // Validate the closed request schema up front so a malformed nested schema is
+  // rejected before any sandbox job is queued, using the same rule the MCP
+  // descriptor projects at runtime.
+  try {
+    ignore(dynamic_tool_mcp_input_schema(code))
+  } catch {
+    Reject(_, reason) => raise Reject(422, reason)
+    _ => raise Reject(422, "TOOL_SCHEMA_INVALID")
+  }
+  let steps = match get(code, "steps") {
+    Array(items) => items
+    _ => {
+      check(false, 422, "TOOL_STEP_LIMIT")
+      []
+    }
+  }
   check(!steps.is_empty() && steps.length() <= 8, 422, "TOOL_STEP_LIMIT")
   let mut interfaces = 0
+  let aliases : Array[String] = []
   for step in steps {
+    check(step is Object(_), 422, "TOOL_OPERATION_DENIED")
     match s(step, "op") {
       "interface" => {
         exact(step, ["op", "interfaceId", "input", "as"])
         ignore(required(step, "interfaceId", limit=190))
-        ignore(required(step, "as", limit=40))
+        let alias_ = required(step, "as", limit=40)
+        // A duplicate alias can never succeed; reject it before the first
+        // downstream interface call instead of failing after side effects.
+        check(!aliases.contains(alias_), 422, "TOOL_RESULT_DUPLICATE")
+        aliases.push(alias_)
         check(get(step, "input") is Object(_), 422, "TOOL_INPUT_INVALID")
         interfaces += 1
       }
       "project" => {
         exact(step, ["op", "fields"])
-        let fields = strings(get(step, "fields"))
-        check(!fields.is_empty() && fields.length() <= 20, 422, "TOOL_PROJECTION_LIMIT")
-        for field in fields { check(field.length() <= 100 && !field.contains("$"), 422, "TOOL_FIELD_INVALID") }
+        check(interfaces >= 1, 422, "TOOL_TRANSFORM_ORDER")
+        let rawFields = match get(step, "fields") {
+          Array(items) => items
+          _ => {
+            check(false, 422, "TOOL_PROJECTION_LIMIT")
+            []
+          }
+        }
+        check(!rawFields.is_empty() && rawFields.length() <= 20, 422, "TOOL_PROJECTION_LIMIT")
+        for item in rawFields {
+          match item {
+            String(field) => check(
+              !field.is_empty() && field.length() <= 100 && !field.contains("$"),
+              422,
+              "TOOL_FIELD_INVALID",
+            )
+            // Non-string projections previously collapsed to empty field
+            // names via strings() instead of failing closed.
+            _ => check(false, 422, "TOOL_FIELD_INVALID")
+          }
+        }
       }
       "limit" => {
         exact(step, ["op", "count"])
+        check(interfaces >= 1, 422, "TOOL_TRANSFORM_ORDER")
         check(n(step, "count") >= 1 && n(step, "count") <= 100 && get(step, "count") == @json.to_json(n(step, "count")), 422, "TOOL_LIMIT_INVALID")
       }
       _ => check(false, 422, "TOOL_OPERATION_DENIED")
@@ -271,12 +311,32 @@ fn dynamic_tool_mcp_schema(schema : Json, depth : Int32) -> Json raise {
     "type", "description", "enum", "minLength", "maxLength", "minimum",
     "maximum", "minItems", "maxItems",
   ])
-  if s(schema, "type") == "object" {
+  let schemaType = match get(schema, "type") {
+    Json::Null => ""
+    String(text) => text
+    // A non-string type cannot describe a JSON schema node; fail closed
+    // instead of projecting the raw value into the closed MCP schema.
+    _ => raise Reject(409, "TOOL_SCHEMA_INVALID")
+  }
+  if schemaType == "object" {
     let rawProperties = get(schema, "properties")
     check(rawProperties is Object(_), 409, "TOOL_SCHEMA_INVALID")
-    let rawRequired = arr(get(schema, "required"))
-    let required = strings(get(schema, "required"))
-    check(rawRequired.length() == required.length(), 409, "TOOL_SCHEMA_INVALID")
+    let required : Array[String] = match get(schema, "required") {
+      Json::Null => []
+      Array(items) => {
+        let names : Array[String] = []
+        for item in items {
+          match item {
+            String(text) => names.push(text)
+            _ => raise Reject(409, "TOOL_SCHEMA_INVALID")
+          }
+        }
+        names
+      }
+      // A scalar `required` previously collapsed to an empty list via arr(),
+      // silently accepting impossible schema shapes.
+      _ => raise Reject(409, "TOOL_SCHEMA_INVALID")
+    }
     let properties : Map[String, Json] = Map([])
     for key, item in obj(rawProperties) {
       properties[key] = dynamic_tool_mcp_schema(item, depth + 1)
@@ -289,7 +349,7 @@ fn dynamic_tool_mcp_schema(schema : Json, depth : Int32) -> Json raise {
       "required": Json::array(required.map(Json::string)),
       "additionalProperties": Json::boolean(false),
     })
-  } else if s(schema, "type") == "array" && get(schema, "items") is Object(_) {
+  } else if schemaType == "array" && get(schema, "items") is Object(_) {
     join(projected, {
       "items": dynamic_tool_mcp_schema(get(schema, "items"), depth + 1),
     })
