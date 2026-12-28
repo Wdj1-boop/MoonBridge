@@ -5883,3 +5883,76 @@ test "report descriptor scopes fail closed on malformed legacy values" {
   assert_false(report_scope_allowed(actor, @json.null, false))
   assert_false(report_scope_allowed(actor, numericScope, false))
 }
+
+///|
+test "report catalog visibility fails closed on malformed descriptor scopes" {
+  let actor : Json = {
+    "client": "console",
+    "subject": "sales",
+    "department": "sales-east",
+    "denied": ["sales.customer_month#blocked"],
+    "person_scopes": ["sales.customer_month"],
+    "agent_scopes": ["sales.customer_month"],
+    "client_scopes": ["sales.customer_month"],
+  }
+  let descriptors : Array[Json] = [
+    { "code": "allowed", "permissionScope": "sales.customer_month" },
+    { "code": "denied", "permissionScope": "finance.salary" },
+    { "code": "empty", "permissionScope": "" },
+    { "code": "null", "permissionScope": @json.null },
+    { "code": "missing" },
+    { "code": "numeric", "permissionScope": 7 },
+    { "code": "array", "permissionScope": ["sales.customer_month"] },
+    {
+      "code": "object",
+      "permissionScope": { "scope": "sales.customer_month" },
+    },
+  ]
+  let visible = report_visible_descriptors(actor, descriptors)
+  let codes = visible.map(item => s(item, "code"))
+  assert_eq(codes, ["allowed", "empty", "null", "missing"])
+  let metrics : Array[Json] = [
+    {
+      "code": "orders",
+      "sourceAgentCapability": "agent.report",
+      "permissionScope": "sales.customer_month",
+    },
+    {
+      "code": "blocked",
+      "sourceAgentCapability": "agent.report",
+      "permissionScope": "sales.customer_month",
+    },
+    {
+      "code": "malformed",
+      "sourceAgentCapability": "agent.report",
+      "permissionScope": 7,
+    },
+    {
+      "code": "empty",
+      "sourceAgentCapability": "agent.report",
+      "permissionScope": "",
+    },
+    {
+      "code": "other",
+      "sourceAgentCapability": "agent.report",
+      "permissionScope": "finance.salary",
+    },
+  ]
+  assert_true(report_visible_metric_descriptor(actor, metrics[0]))
+  assert_false(report_visible_metric_descriptor(actor, metrics[1]))
+  assert_false(report_visible_metric_descriptor(actor, metrics[2]))
+  assert_false(report_visible_metric_descriptor(actor, metrics[3]))
+  assert_false(report_visible_metric_descriptor(actor, metrics[4]))
+  let admin : Json = {
+    "client": "console",
+    "subject": "admin",
+    "department": "finance-only",
+    "denied": [],
+    "person_scopes": [],
+    "agent_scopes": [],
+    "client_scopes": [],
+  }
+  assert_false(report_visible_metric_descriptor(admin, metrics[2]))
+  assert_true(report_visible_metric_descriptor(admin, metrics[0]))
+  assert_true(report_visible_descriptor(admin, descriptors[1]))
+}

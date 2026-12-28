@@ -62,6 +62,42 @@ fn report_string_json_array(items : ReadOnlyArray[String]) -> Array[Json] {
 }
 
 ///|
+/// Shared catalog visibility gate for capability dimensions and filters:
+/// malformed legacy `permissionScope` values fail closed exactly like the
+/// resolver and detail projection, instead of collapsing to an empty scope
+/// through `s()` and exposing restricted descriptors in the report catalog.
+fn report_visible_descriptor(a : Json, descriptor : Json) -> Bool {
+  report_descriptor_scope_allowed(a, descriptor)
+}
+
+///|
+fn report_visible_descriptors(a : Json, items : Array[Json]) -> Array[Json] {
+  let output : Array[Json] = []
+  for item in items {
+    if report_visible_descriptor(a, item) {
+      output.push(item)
+    }
+  }
+  output
+}
+
+///|
+/// Metric descriptors require a non-empty string `permissionScope`; a wrong
+/// legacy JSON type fails closed for every viewer instead of matching the
+/// system-admin `allowed(a, "")` branch and leaking the metric in the catalog.
+fn report_visible_metric_descriptor(a : Json, metric : Json) -> Bool {
+  match get(metric, "permissionScope") {
+    String(scope) if !scope.is_empty() => {
+      let code = s(metric, "code")
+      allowed(a, scope) &&
+      metric_allowed(a, scope, code) &&
+      metric_allowed(a, s(metric, "sourceAgentCapability"), code)
+    }
+    _ => false
+  }
+}
+
+///|
 fn report_visible_agents(a : Json) -> Array[Json] raise {
   let agents = arr(
     db(
@@ -81,10 +117,7 @@ fn report_visible_agents(a : Json) -> Array[Json] raise {
     }
     let metrics : Array[Json] = []
     for metric in arr(get(capability, "metrics")) {
-      let code = s(metric, "code")
-      let scope = s(metric, "permissionScope")
-      if !allowed(a, scope) || !metric_allowed(a, scope, code) ||
-        !metric_allowed(a, s(metric, "sourceAgentCapability"), code) {
+      if !report_visible_metric_descriptor(a, metric) {
         continue
       }
       let interfaceId = report_metric_interface_id(metric, capability)
@@ -104,20 +137,14 @@ fn report_visible_agents(a : Json) -> Array[Json] raise {
     if metrics.is_empty() {
       continue
     }
-    let dimensions : Array[Json] = []
-    for dimension in arr(get(capability, "dimensions")) {
-      let scope = s(dimension, "permissionScope")
-      if scope.is_empty() || allowed(a, scope) {
-        dimensions.push(dimension)
-      }
-    }
-    let filters : Array[Json] = []
-    for filter in arr(get(capability, "filters")) {
-      let scope = s(filter, "permissionScope")
-      if scope.is_empty() || allowed(a, scope) {
-        filters.push(filter)
-      }
-    }
+    let dimensions = report_visible_descriptors(
+      a,
+      arr(get(capability, "dimensions")),
+    )
+    let filters = report_visible_descriptors(
+      a,
+      arr(get(capability, "filters")),
+    )
     let scopes = report_capability_scopes(capability).filter(scope => {
       if scope == "CURRENT_USER" {
         true
