@@ -196,6 +196,10 @@ async function provision() {
           "where b.token_hash is distinct from excluded.token_hash or b.person_scopes is distinct from excluded.person_scopes or b.client_scopes is distinct from excluded.client_scopes or b.agent_scopes is distinct from excluded.agent_scopes",
         [name, token, scopes, delegated],
       );
+      await db.query(
+        "insert into bridge.personnel(subject,display_name,department,created_by) values($1,$2,'sales-east','local-seed') on conflict(subject) do nothing",
+        [name, name === "admin" ? "系统管理员" : name === "sales" ? "业务员" : "审批员"],
+      );
       if (name === "admin") {
         const financeIdentity = ["sales.customer_month", "model", "approve", "audit"];
         await db.query(

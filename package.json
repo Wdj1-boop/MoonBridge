@@ -24,7 +24,8 @@
     "test:report:draft": "node apps/console/report-draft-smoke.mjs",
     "test:report:model": "node apps/console/report-model-smoke.mjs",
     "test:rag:vector": "node apps/console/rag-vector-ci.mjs",
-    "test:report:minio": "node apps/console/report-minio-ci.mjs"
+    "test:report:minio": "node apps/console/report-minio-ci.mjs",
+    "test:personnel": "node apps/console/personnel-ci.mjs"
   },
   "license": "Apache-2.0",
   "devDependencies": {

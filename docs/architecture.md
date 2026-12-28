@@ -875,3 +875,11 @@ DSL 示例：
 - `GET/POST /api/v1/assistant/evaluations`：查询或运行脱敏确定性回归评测。
 
 数据迁移版本 045（原文件 `045_assistant_intent.sql`，现位于 `migrations/baseline_bundle.sql`）增加轮次、子任务、检索、反馈、策略和评测记录。写操作仍然只生成预检，意图置信度不会扩大权限或绕过审批。
+
+## 附录：人员目录与账号生命周期（迁移 `062_personnel_management.sql`）
+
+- **人员主表 `bridge.personnel`**：以 `subject`（登录账号）为主键，与 `org_assignments`、`bindings` 中的 `subject` 对齐；保存中文姓名 `display_name`、主属部门 `department`、账号状态（`active`/`disabled`）、`pgcrypto` bcrypt 密码哈希（`crypt`/`gen_salt('bf')`）和加密登录令牌（`pgp_sym_encrypt`）。列表与详情接口绝不返回密码哈希或令牌密文。迁移会幂等回填已有 console 绑定人员；本地演示启动也会补齐内置 `admin`/`sales`/`finance` 目录行（默认密码哈希为空，保持原环境变量令牌登录方式不变）。
+- **登录与绑定签发**：本地登录优先匹配 `personnel` 密码哈希，验证通过后从加密字段解密该人员的稳定令牌（首次按需生成并条件写入，避免并发覆盖），并按角色闭包为各授权部门同步 `bridge.bindings`（`person_scopes`、`client_scopes`、`agent_scopes` 与 `denied`），因此跨部门多角色授权仍遵循 `effective_scopes` 交集规则。密码重置会同时轮换 `token_encrypted` 并更新所有绑定 `token_hash`，使旧密码与旧登录会话同步失效。
+- **启停用即时生效**：`actor()` 统一排除 `personnel.status='disabled'` 的主体，停用后所有既有令牌/OIDC/代理身份请求立即被拒绝，重新登录返回 403 `ACCOUNT_DISABLED`；启用后按现有授权恢复绑定。主部门迁移会删除原主部门授权并停用旧部门绑定；`成员授权` 撤销非主部门授权时同步停用该部门绑定。
+- **角色范围与防绕过**：系统管理员（`allowed(a, "catalog")`）可跨部门管理人员；部门负责人（`allowed(a, "org.manage")`）只能查看和管理本部门人员，主部门不可修改，只能委派自身权限闭包覆盖的角色（不能委派含 `catalog` 的角色）。内置主管理员 `admin` 与所有持有 `catalog` 的角色/绑定被视为受保护账号：非管理员在人员管理、成员授权的新增/编辑/重置密码/启停用/保存授权/撤销授权接口中一律 403，且前端不渲染对应按钮与下拉选项。任何人都不能停用本人当前账号或停用主账号 `admin`。
+- **前端与菜单权限**：`me` 返回 `org.manage` 与 `displayName`；“组织与授权”菜单对 `catalog` 或 `org.manage` 可见。部门负责人进入该页面默认落在“人员管理”，不展示“角色管理/新增角色”入口；人员列表提供姓名/账号、部门、状态、角色筛选与服务端分页（固定分页窗口高度），以及新增/编辑、独立重置密码、启停用操作。受保护行显示“受保护账号”而不显示操作按钮，直接调用接口仍由后端拒绝。

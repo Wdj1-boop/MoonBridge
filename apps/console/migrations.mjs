@@ -153,6 +153,7 @@ async function verifySurface(db) {
     "bridge.model_providers",
     "bridge.org_roles",
     "bridge.org_assignments",
+    "bridge.personnel",
     "bridge.rag_documents",
     "bridge.rag_chunks",
     "bridge.service_catalog",

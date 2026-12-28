@@ -30,7 +30,20 @@ fn identity_department_preference(department : String, demo : Bool) -> String {
 ///|
 fn local_login(input : Json) -> Json raise {
   exact(input, ["username", "password"])
-  let token = match s(input, "username") {
+  let username = required(input, "username", limit=64).trim().to_owned()
+  if local_demo() {
+    let candidate = personnel_login_candidate(username, s(input, "password"))
+    if candidate != @json.null && flag(candidate, "hasPassword") {
+      check(s(candidate, "status") == "active", 403, "ACCOUNT_DISABLED")
+      check(flag(candidate, "passwordOk"), 401, "INVALID_LOGIN")
+      let subject = s(candidate, "subject")
+      let token = personnel_login_token(subject)
+      personnel_sync_all_bindings(subject)
+      ignore(db("update bridge.personnel set last_login=now() where subject=$1::jsonb->>'subject'", args={ "subject": subject }))
+      return { "token": token, "department": s(candidate, "department") }
+    }
+  }
+  let token = match username.to_lower() {
     "admin" => env("MB_LOCAL_ADMIN")
     "sales" => env("MB_LOCAL_SALES")
     "finance" => env("MB_LOCAL_FINANCE")
@@ -38,10 +51,11 @@ fn local_login(input : Json) -> Json raise {
   }
   check(
     token.length() >= 32 &&
-    required(input, "password") == env("MB_LOCAL_PASSWORD"),
+    s(input, "password") == env("MB_LOCAL_PASSWORD"),
     401,
     "INVALID_LOGIN",
   )
+  ignore(db("update bridge.personnel set last_login=now() where subject=$1::jsonb->>'subject' and password_hash=''", args={ "subject": username.to_lower() }) catch { _ => @json.null })
   { "token": token, "department": local_demo_department() }
 }
 

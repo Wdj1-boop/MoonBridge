@@ -110,6 +110,7 @@ fn read_route(
     ["audit", "events", "export"] => audit_events_export(a, query)
     ["audit", "integrity"] => audit_chain_integrity(a)
     ["org", "roles"] => org_roles(a)
+    ["org", "personnel"] => personnel_list(a, query=query)
     ["org", "changes"] => org_changes(a)
     ["middleware"] => middleware_list(a)
     ["setup"] => setup_status(a)
@@ -137,8 +138,9 @@ fn read_route(
     ["model-status"] => model_config_view(a, false)
     ["me"] => {
       let rights = [
-        "audit", "approve", "catalog", "publish", "resolve", "operate",
+        "audit", "approve", "catalog", "publish", "resolve", "operate", "org.manage",
       ]
+      let displayName = str(db("select to_jsonb(coalesce((select p.display_name from bridge.personnel p where p.subject=$1::jsonb->>'subject'),$1::jsonb->>'subject'))", args={ "subject": s(a, "subject") }))
       let departments = db(
         "select coalesce(jsonb_agg(jsonb_build_object('id',department,'name',department,'role',role_name) order by department),'[]') from (" +
         "select b.department,coalesce(r.name,case when 'catalog'=any(b.person_scopes) then '系统管理员' when 'approve'=any(b.person_scopes) then '复核审批员' else '企业业务员' end) role_name " +
@@ -151,6 +153,7 @@ fn read_route(
       let cfg = settings()
       {
         "name": s(a, "subject"),
+        "displayName": displayName,
         "client": s(a, "client"),
         "department": s(a, "department"),
         "departments": departments,
@@ -291,6 +294,7 @@ fn command(
     ["org", "roles", "delete"] => delete_org_role(a, b)
     ["org", "assignments", "save"] => assign_org_role(a, b)
     ["org", "assignments", "delete"] => delete_org_assignment(a, b)
+    ["org", "personnel", "save"] => personnel_save(a, b)
     ["middleware", "save"] => save_middleware(a, b)
     ["setup", "complete"] => complete_setup(a, b)
     ["middleware", "delete"] => delete_middleware(a, b)

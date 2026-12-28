@@ -364,7 +364,7 @@ fn actor(key : String, value : String, department~ : String = "") -> Json raise 
   // local login reports, otherwise keep the deterministic department order.
   let preferred = identity_department_preference(department, local_demo())
   let a = db(
-    "select to_jsonb(b)-'token_hash' from bridge.bindings b where active and valid_until>clock_timestamp() and " +
+    "select to_jsonb(b)-'token_hash' from bridge.bindings b where active and valid_until>clock_timestamp() and not exists(select 1 from bridge.personnel p where p.subject=b.subject and p.status='disabled') and " +
     cond +
     " order by case when department=$1::jsonb->>'preferred' then 0 else 1 end, department limit 1 for share",
     args={ "value": value, "department": department, "preferred": preferred },

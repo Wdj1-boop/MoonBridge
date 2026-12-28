@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, Bot, Boxes, BrainCircuit, Building2, ChevronLeft, ChevronRight, Clock3, Database, Eye, FileText, ListChecks, Network, Play, Plus, Save, Search, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { Activity, Bot, Boxes, BrainCircuit, Building2, ChevronLeft, ChevronRight, Clock3, Database, Eye, FileText, ListChecks, Network, Play, Plus, Save, Search, ShieldCheck, Trash2, Upload, Users } from "lucide-react";
 import { Confirm, Empty, LoadingPanel, Modal, navigateTabs, type Confirmation } from "./elements";
 import { actorLabel, errorDetail as errorDiagnostic, errorMessage, fmt, label, type Actor } from "./model";
 import { documentText } from "./documents";
 import { ScanImport } from "./ScanImport";
 import { AgentFlowCanvas } from "./AgentFlowCanvas";
 import { AgentReportCapabilityEditor } from "./AgentReportCapabilityEditor";
+import { PersonnelPanel } from "./PersonnelPanel";
 import { buildAgentFlowGroups } from "./agentFlow";
 import "./enterprise.css";
 
@@ -472,13 +473,18 @@ function PermissionOverview({ row, me, catalog }: { row: any; me: Actor; catalog
   </div>;
 }
 
+const nextDepartmentFallback = (departments: string[], rows: any[]) => departments[0] || String(rows[0]?.department || "");
+
 function OrgPage({ api, me }: { api: Api; me: Actor }) {
-  const [data, setData] = useState<any>({ roles: [], assignments: [], members: [] });
+  const isCatalog = me.rights.includes("catalog");
+  const [data, setData] = useState<any>({ roles: [], assignments: [], members: [], departments: [], assignableRoleIds: [], protectedSubjects: [] });
   const [catalog, setCatalog] = useState<any>({ services: [], interfaces: [] });
   const [changes, setChanges] = useState<any[]>([]);
-  const [section, setSection] = useState<"roles" | "members" | "changes">("roles");
+  const [section, setSection] = useState<"roles" | "personnel" | "members" | "changes">(isCatalog ? "roles" : "personnel");
   const [role, setRole] = useState<any>();
   const [assignment, setAssignment] = useState<any>({ subject: "", department: me.department, roleId: "" });
+  const [personnelCreateSignal, setPersonnelCreateSignal] = useState(0);
+  const [personnelCount, setPersonnelCount] = useState<number>();
   const { error, errorDetail, notice, busy, run, setError } = useFeedback();
   const { confirmation, confirmAction, closeConfirmation } = useConfirmation(run);
   const load = async () => {
@@ -491,48 +497,72 @@ function OrgPage({ api, me }: { api: Api; me: Actor }) {
     }
   };
   useEffect(() => { void load().catch(e => setError(e)); }, []);
+
   const members: any[] = Array.isArray(data.members) ? data.members : [];
-  const subjects: string[] = Array.from(new Set(members.map((row: any) => String(row.subject))));
-  const defaultMember = members.find((row: any) => row.department === me.department) || members[0];
-  const subject = subjects.includes(assignment.subject) ? assignment.subject : (defaultMember?.subject || "");
+  const protectedSubjects: string[] = Array.isArray(data.protectedSubjects) ? data.protectedSubjects : [];
+  const allSubjects: string[] = Array.from(new Set(members.map((row: any) => String(row.subject))));
+  const subjects: string[] = isCatalog ? allSubjects : allSubjects.filter(item => !protectedSubjects.includes(item));
+  const defaultMember = members.find((row: any) => row.department === me.department && (isCatalog || !protectedSubjects.includes(row.subject))) || members.find((row: any) => subjects.includes(String(row.subject)));
+  const subject = subjects.includes(assignment.subject) ? assignment.subject : (defaultMember && subjects.includes(defaultMember.subject) ? defaultMember.subject : (subjects[0] || ""));
   const subjectMembers = members.filter((row: any) => row.subject === subject);
-  const departments: string[] = Array.from(new Set(subjectMembers.map((row: any) => String(row.department))));
-  const department = departments.includes(assignment.department) ? assignment.department : (subjectMembers.find((row: any) => row.department === me.department)?.department || departments[0] || "");
+  const rawDepartments: string[] = Array.isArray(data.departments) ? data.departments.map(String) : [];
+  const departments: string[] = isCatalog
+    ? (rawDepartments.length ? rawDepartments : Array.from(new Set(subjectMembers.map((row: any) => String(row.department)))))
+    : [me.department];
+  const defaultDept = departments.includes(me.department) ? me.department : (departments[0] || "");
+  const department = departments.includes(assignment.department) && (isCatalog || assignment.department === me.department) ? assignment.department : defaultDept;
   const existingAssignment = data.assignments.find((row: any) => row.subject === subject && row.department === department);
-  const roleId = data.roles.some((row: any) => row.id === assignment.roleId) ? assignment.roleId : (existingAssignment?.role_id || "");
+  const assignableRoleIds: string[] = Array.isArray(data.assignableRoleIds) ? data.assignableRoleIds : data.roles.map((row: any) => String(row.id));
+  const assignableRoleSet = new Set(assignableRoleIds);
+  const assignableRoles = data.roles.filter((row: any) => assignableRoleSet.has(row.id) && row.status === "active");
+  const roleId = assignment.roleId && assignableRoleIds.includes(assignment.roleId) && data.roles.some((row: any) => row.id === assignment.roleId && row.status === "active")
+    ? assignment.roleId
+    : (existingAssignment && assignableRoleIds.includes(existingAssignment.role_id) ? existingAssignment.role_id : "");
   const currentAssignment = { subject, department, roleId };
+  const memberDisplayName = (subj: string) => members.find((row: any) => row.subject === subj)?.displayName || subjectLabel(subj);
   const changeSubject = (nextSubject: string) => {
     const rows = members.filter((row: any) => row.subject === nextSubject);
-    const nextDepartment = rows.some((row: any) => row.department === department) ? department : (rows.find((row: any) => row.department === me.department)?.department || rows[0]?.department || "");
+    const nextDepartment = rows.some((row: any) => row.department === department) ? department : (isCatalog ? (rows.find((row: any) => row.department === me.department)?.department || nextDepartmentFallback(departments, rows)) : me.department);
     const nextRole = data.assignments.find((row: any) => row.subject === nextSubject && row.department === nextDepartment)?.role_id || "";
-    setAssignment({ subject: nextSubject, department: nextDepartment, roleId: nextRole });
+    setAssignment({ subject: nextSubject, department: nextDepartment, roleId: assignableRoleIds.includes(nextRole) ? nextRole : "" });
   };
   const changeDepartment = (nextDepartment: string) => {
     const nextRole = data.assignments.find((row: any) => row.subject === subject && row.department === nextDepartment)?.role_id || "";
-    setAssignment({ subject, department: nextDepartment, roleId: nextRole });
+    setAssignment({ subject, department: nextDepartment, roleId: assignableRoleIds.includes(nextRole) ? nextRole : "" });
   };
   const changeLabel = (action: string) => ({
     "org.role.save": "保存角色",
     "org.role.delete": "删除角色",
     "org.assignment.save": "保存授权",
     "org.assignment.delete": "撤销授权",
-  } as Record<string, string>)[action] || action;
+    "org.personnel.create": "新增人员",
+    "org.personnel.update": "编辑人员",
+  } as Record<string, string>)[action] || "人员与授权变更";
+
+  const pageAction = section === "roles" && isCatalog
+    ? <button onClick={() => setRole({ id: "", parentId: "", name: "", level: 10, scopes: [], denied: [], status: "active" })}><Plus />新增角色</button>
+    : section === "members"
+      ? <button className="primary" onClick={() => { setSection("personnel"); setPersonnelCreateSignal(signal => signal + 1); }}><Plus />新增人员</button>
+      : undefined;
+
   return <div className="enterprise-page">
-    <PageActions action={section === "roles" ? <button onClick={() => setRole({ id: "", parentId: "", name: "", level: 10, scopes: [], denied: [], status: "active" })}><Plus />新增角色</button> : undefined} />
+    <PageActions action={pageAction} />
     <div className="agent-subtabs" role="tablist" onKeyDown={navigateTabs} aria-label="组织与授权工作区">
-      <button role="tab" tabIndex={section === "roles" ? 0 : -1} aria-selected={section === "roles"} className={section === "roles" ? "active" : ""} onClick={() => setSection("roles")}><Building2 />角色管理 <span>{data.roles.length}</span></button>
+      {isCatalog && <button role="tab" tabIndex={section === "roles" ? 0 : -1} aria-selected={section === "roles"} className={section === "roles" ? "active" : ""} onClick={() => setSection("roles")}><Building2 />角色管理 <span>{data.roles.length}</span></button>}
+      <button role="tab" tabIndex={section === "personnel" ? 0 : -1} aria-selected={section === "personnel"} className={section === "personnel" ? "active" : ""} onClick={() => setSection("personnel")}><Users />人员管理 {personnelCount !== undefined && <span>{personnelCount}</span>}</button>
       <button role="tab" tabIndex={section === "members" ? 0 : -1} aria-selected={section === "members"} className={section === "members" ? "active" : ""} onClick={() => setSection("members")}>成员授权 <span>{data.assignments.length}</span></button>
       <button role="tab" tabIndex={section === "changes" ? 0 : -1} aria-selected={section === "changes"} className={section === "changes" ? "active" : ""} onClick={() => setSection("changes")}><Clock3 />变更记录 <span>{changes.length}</span></button>
     </div>
-    <FeedbackNotice error={role ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
-    {section === "roles" && <section className="enterprise-grid">{data.roles.map((row: any) => <article className="enterprise-card role-card" key={row.id}><div className="entity-head"><span className="entity-icon"><Building2 /></span><div><strong>{row.name}</strong><small title={row.id}>角色层级 {row.level}{row.parent_id ? ` · 继承 ${data.roles.find((parent: any) => parent.id === row.parent_id)?.name || row.parent_id}` : " · 基础角色"}</small></div><span className="badge green">{label(row.status)}</span></div><PermissionOverview row={row} me={me} catalog={catalog} /><div className="entity-actions"><button onClick={() => setRole({ ...row, parentId: row.parent_id || "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除角色", "仅当没有成员或其他角色引用时才允许删除。相关授权版本会同步更新。", async () => { await api("org/roles/delete", { id: row.id }); await load(); })}>删除</button></div></article>)}</section>}
+    <FeedbackNotice error={role || section === "personnel" ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
+    {section === "roles" && isCatalog && <section className="enterprise-grid">{data.roles.map((row: any) => <article className="enterprise-card role-card" key={row.id}><div className="entity-head"><span className="entity-icon"><Building2 /></span><div><strong>{row.name}</strong><small title={row.id}>角色层级 {row.level}{row.parent_id ? ` · 继承 ${data.roles.find((parent: any) => parent.id === row.parent_id)?.name || row.parent_id}` : " · 基础角色"}</small></div><span className="badge green">{label(row.status)}</span></div><PermissionOverview row={row} me={me} catalog={catalog} /><div className="entity-actions"><button onClick={() => setRole({ ...row, parentId: row.parent_id || "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除角色", "仅当没有成员或其他角色引用时才允许删除。相关授权版本会同步更新。", async () => { await api("org/roles/delete", { id: row.id }); await load(); })}>删除</button></div></article>)}</section>}
+    {section === "personnel" && <PersonnelPanel api={api} me={me} createSignal={personnelCreateSignal} onTotalChange={setPersonnelCount} onChanged={() => { void load().catch(e => setError(e)); }} confirmAction={confirmAction} />}
     {section === "members" && <>
-      <div className="model-security-note"><ShieldCheck /><span>部门负责人只能调整本部门成员，且只能授予自身被允许委派的权限。</span></div>
-      {!members.length && <Empty title="暂无可授权成员">仅可管理当前部门内有效且启用的人员绑定。</Empty>}
-      {!!members.length && <section className="assignment-panel"><h3>部门人员授权</h3><div className="form-grid three"><label>人员<select aria-label="人员" value={subject} onChange={e => changeSubject(e.target.value)}>{subjects.map(item => <option key={item} value={item}>{subjectLabel(item)}（{item}）</option>)}</select></label><label>部门<select aria-label="部门" value={department} onChange={e => changeDepartment(e.target.value)}>{departments.map(item => <option key={item} value={item}>{departmentLabel(item)}（{item}）</option>)}</select></label><label>角色<select aria-label="角色" value={roleId} onChange={e => setAssignment({ ...currentAssignment, roleId: e.target.value })}><option value="">请选择</option>{data.roles.map((row: any) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label></div><button className="primary" disabled={!currentAssignment.roleId} onClick={() => run(async () => { await api("org/assignments/save", currentAssignment); await load(); })}><Save />保存授权</button></section>}
-      <section className="compact-list">{data.assignments.map((row: any) => <div className="compact-row" key={`${row.subject}-${row.department}`}><div><strong>{subjectLabel(row.subject)}（{row.subject}）</strong><small>{departmentLabel(row.department)} · {data.roles.find((role: any) => role.id === row.role_id)?.name || row.role_id} · {fmt(row.updated)}</small></div><button className="danger" onClick={() => confirmAction("撤销成员授权", "撤销后，该成员在对应部门的访问权限立即失效，已有审计记录保留。", async () => { await api("org/assignments/delete", { subject: row.subject, department: row.department }); await load(); })}>撤销授权</button></div>)}</section>
+      <div className="model-security-note"><ShieldCheck /><span>{isCatalog ? "可按部门为人员分配角色；跨部门授权立即生效，管理员与高权限主账号受保护。" : "部门负责人只能调整本部门成员，且只能授予自身被允许委派的权限；高权限账号不显示修改入口。"}</span></div>
+      {!subjects.length && <Empty title="暂无可授权成员">可先在“人员管理”中新增本部门人员账号。</Empty>}
+      {!!subjects.length && <section className="assignment-panel"><h3>部门人员授权</h3><div className="form-grid three"><label>人员<select aria-label="人员" value={subject} onChange={e => changeSubject(e.target.value)}>{subjects.map(item => <option key={item} value={item}>{memberDisplayName(item)}（{item}）</option>)}</select></label><label>部门<select aria-label="部门" value={department} disabled={!isCatalog} onChange={e => changeDepartment(e.target.value)}>{departments.map(item => <option key={item} value={item}>{departmentLabel(item)}（{item}）</option>)}</select></label><label>角色<select aria-label="角色" value={roleId} onChange={e => setAssignment({ subject, department, roleId: e.target.value })}><option value="">请选择角色</option>{assignableRoles.map((row: any) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label></div><button className="primary" disabled={!currentAssignment.roleId || !currentAssignment.subject || (!isCatalog && protectedSubjects.includes(subject))} onClick={() => run(async () => { await api("org/assignments/save", currentAssignment); await load(); })}><Save />保存授权</button></section>}
+      <section className="compact-list">{data.assignments.map((row: any) => { const canRevoke = isCatalog || (row.department === me.department && !protectedSubjects.includes(row.subject)); return <div className="compact-row" key={`${row.subject}-${row.department}`}><div><strong>{memberDisplayName(row.subject)}（{row.subject}）</strong><small>{departmentLabel(row.department)} · {data.roles.find((role: any) => role.id === row.role_id)?.name || row.role_id} · {fmt(row.updated)}</small></div>{canRevoke ? <button className="danger" onClick={() => confirmAction("撤销成员授权", "撤销后，该成员在对应部门的角色授权立即失效，已有审计记录保留。", async () => { await api("org/assignments/delete", { subject: row.subject, department: row.department }); await load(); })}>撤销授权</button> : <span className="personnel-protected-label"><ShieldCheck />受保护账号</span>}</div>; })}</section>
     </>}
-    {section === "changes" && <section className="change-table"><div className="change-row header"><span>时间</span><span>操作人</span><span>变更事项</span><span>目标</span></div>{changes.map(row => <div className="change-row" key={row.seq}><span>{fmt(row.at)}</span><span>{actorLabel(row.actor)}</span><span>{changeLabel(row.action)}</span><span title={row.ref}>{row.ref}</span></div>)}{!changes.length && <Empty title="暂无变更记录">角色和人员授权调整后会自动记录。</Empty>}</section>}
+    {section === "changes" && <section className="change-table"><div className="change-row header"><span>时间</span><span>操作人</span><span>变更事项</span><span>目标</span></div>{changes.map(row => <div className="change-row" key={row.seq}><span>{fmt(row.at)}</span><span>{memberDisplayName(row.actor) !== row.actor || ["admin", "sales", "finance"].includes(row.actor) ? memberDisplayName(row.actor) : actorLabel(row.actor)}</span><span>{changeLabel(row.action)}</span><span title={row.ref}>{members.find((m: any) => m.subject === row.ref)?.displayName || row.ref}</span></div>)}{!changes.length && <Empty title="暂无变更记录">人员、角色和授权调整后会自动记录。</Empty>}</section>}
     {role && <Modal title={role.id ? "编辑角色" : "新增角色"} close={() => setRole(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("org/roles/save", role); setRole(undefined); await load(); }); }}><label>角色名称<input required value={role.name} onChange={e => setRole({ ...role, name: e.target.value })} /></label><div className="form-grid"><label>继承角色<select value={role.parentId} onChange={e => setRole({ ...role, parentId: e.target.value })}><option value="">不继承</option>{data.roles.filter((row: any) => row.id !== role.id).map((row: any) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label><label>层级<input type="number" min={1} max={100} value={role.level} onChange={e => setRole({ ...role, level: Number(e.target.value) })} /></label></div><label>允许权限（逗号分隔）<textarea rows={3} value={role.scopes.join(", ")} onChange={e => setRole({ ...role, scopes: csv(e.target.value) })} /></label><label>显式拒绝权限（优先于允许）<input value={role.denied.join(", ")} onChange={e => setRole({ ...role, denied: csv(e.target.value) })} /></label><small className="permission-help">权限编码区分大小写，不允许空白、通配符、逗号或重复项；保存时会校验并拒绝无效值。</small><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setRole(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存角色"}</button></div></form></Modal>}
     {confirmation && <Confirm data={confirmation} finish={ok => { closeConfirmation(); if (ok) void confirmation.resolve(ok); }} />}
   </div>;

@@ -202,6 +202,11 @@ async fn minio_s3_request(
       defer conn.close()
       if body.length() > 0 { conn.write(body) }
       let res = conn.end_request()
+      // HTTP semantics: HEAD and 204/304 responses never carry a body. Reading
+      // them can block until keep-alive timeout when no Content-Length is sent.
+      if httpMethod == "HEAD" || res.code == 204 || res.code == 304 {
+        return (res.code, Default::default())
+      }
       let buf = @buffer.Buffer()
       while conn.read() is Some(part) {
         check(buf.length() + part.length() <= 33554432, 502, "REPORT_EXPORT_STORAGE_LIMIT")

@@ -943,6 +943,7 @@ try {
   console.log(
     "kill both workers after apply, expire lease, restart and reconcile passed",
   );
+  await db.query("delete from bridge.limits");
   const clock = performance.now();
   const load = await Promise.all(Array.from({ length: 20 }, () => run()));
   assert.equal(load.length, 20);
@@ -950,6 +951,7 @@ try {
     "20 concurrent complete monthly queries ms",
     Math.round(performance.now() - clock),
   );
+  await db.query("delete from bridge.limits");
   const bindings = await api("bindings");
   assert.ok(
     bindings.every((v) => v.department === "sales-east" && !v.token_hash),
@@ -987,6 +989,7 @@ try {
   await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "sales", 403);
   await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "reviewer");
   await api("integration/interfaces/advance", { id: "review.orders", action: "publish" }, "reviewer");
+  await db.query("delete from bridge.limits");
   const publishedCapabilities = await api("capabilities");
   assert.ok(publishedCapabilities.some(item => item.code === "review.orders"), "Published interface must be visible through its permission scope");
   const genericChat = await api("assistant/chat", { message: "查询订单", plan: { action: "query", capability: "review.orders", target: "", month: "", metrics: [], note: "", unsupported: false }, conversationId: "", attachments: [] }, "sales");

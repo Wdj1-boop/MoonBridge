@@ -15,10 +15,12 @@ const auditTabs = new Set(["审计中心"]);
 export const isCatalogTab = (tab: string) => catalogTabs.has(tab);
 export const isOperateTab = (tab: string) => operateTabs.has(tab);
 export const isAuditTab = (tab: string) => auditTabs.has(tab);
-export const allowedTabs = (catalog: boolean, operate: boolean, audit: boolean) =>
+export const allowedTabs = (catalog: boolean, operate: boolean, audit: boolean, orgManage = false) =>
   pageNames.filter(tab =>
-    isCatalogTab(tab)
-      ? catalog
+    tab === "组织与授权"
+      ? catalog || orgManage
+      : isCatalogTab(tab)
+        ? catalog
       : isOperateTab(tab)
         ? operate
         : isAuditTab(tab)

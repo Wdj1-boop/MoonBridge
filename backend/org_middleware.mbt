@@ -229,17 +229,23 @@ fn org_roles(a : Json) -> Json raise {
   } else {
     arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by subject,department),'[]') from bridge.org_assignments a where department=$1::jsonb->>'department'", args={ "department": s(a, "department") }))
   }
-  let members = if allowed(a, "catalog") {
-    arr(db("select coalesce(jsonb_agg(jsonb_build_object('subject',subject,'department',department) order by department,subject),'[]') from (select distinct subject,department from bridge.bindings where client='console' and agent='' and active and valid_until>clock_timestamp() order by department,subject limit 500) m"))
-  } else {
-    arr(db("select coalesce(jsonb_agg(jsonb_build_object('subject',subject,'department',department) order by subject),'[]') from (select distinct subject,department from bridge.bindings where client='console' and agent='' and active and valid_until>clock_timestamp() and department=$1::jsonb->>'department' order by subject limit 500) m", args={ "department": s(a, "department") }))
-  }
-  let roles = if allowed(a, "catalog") {
+    let members = arr(db("select coalesce(jsonb_agg(jsonb_build_object('subject',subject,'department',department,'displayName',display_name) order by department,subject),'[]'::jsonb) from (select p.subject,p.department,p.display_name as display_name from bridge.personnel p where p.status='active' and (($1::jsonb->>'allScope')::boolean or p.department=$1::jsonb->>'department') union select b.subject,b.department,coalesce(p2.display_name,b.subject) from bridge.bindings b left join bridge.personnel p2 on p2.subject=b.subject where b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() and (($1::jsonb->>'allScope')::boolean or b.department=$1::jsonb->>'department')) m limit 500", args={ "department": s(a, "department"), "allScope": allowed(a, "catalog") }))
+let roles = if allowed(a, "catalog") {
     allRoles
   } else {
     manager_visible_roles(allRoles, assignments, scope => allowed(a, scope))
   }
-  { "roles": roles, "assignments": assignments, "members": members }
+  let assignableIds : Array[Json] = []
+  for item in personnel_assignable_roles(a, allRoles) {
+    let rid : Json = Json::string(s(item, "id"))
+    assignableIds.push(rid)
+  }
+  let protectedIds : Array[Json] = []
+  for subject in personnel_privileged_subjects() {
+    let item : Json = Json::string(subject)
+    protectedIds.push(item)
+  }
+  { "roles": roles, "assignments": assignments, "members": members, "departments": personnel_manageable_departments(a), "assignableRoleIds": Json::array(assignableIds), "protectedSubjects": Json::array(protectedIds) }
 }
 
 ///|
@@ -310,7 +316,14 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
   let roleId = required(b, "roleId")
   let manager = allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department)
   check(manager, 403, "ORG_SCOPE_DENIED")
-  let target = org_target_binding(subject, department)
+  if !allowed(a, "catalog") {
+    check(!personnel_target_privileged(subject) && subject != "admin", 403, "PERSONNEL_ADMIN_PROTECTED")
+  }
+  let existingBinding = db("select to_jsonb(b)-'token_hash' from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department' and b.client='console' and b.agent='' limit 1", args={ "subject": subject, "department": department })
+  if existingBinding == @json.null {
+    let activePerson = db("select to_jsonb(exists(select 1 from bridge.personnel p where p.subject=$1::jsonb->>'subject' and p.status='active' and p.token_encrypted is not null))", args={ "subject": subject })
+    check(activePerson == Json::boolean(true), 404, "NOT_FOUND")
+  }
   let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
   ignore(assignable_role(roles, roleId))
   let closure = role_closure(roles, roleId)
@@ -325,8 +338,15 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
     "insert into bridge.org_assignments(subject,department,role_id,updated_by) values($1::jsonb->>'subject',$1::jsonb->>'department',$1::jsonb->>'roleId',$1::jsonb->>'actor') on conflict(subject,department) do update set role_id=excluded.role_id,updated_by=excluded.updated_by,updated=now()",
     args=join(b, { "actor": s(a, "subject") }),
   ))
-  let affected = apply_role_closure_to_bindings(closure, subject, department)
-  event(s(a, "subject"), s(target, "id"), "org.assignment.save", details={ "roleId": roleId, "subject": subject, "department": department, "affectedBindings": affected })
+  let personnelManaged = db("select to_jsonb(exists(select 1 from bridge.personnel p where p.subject=$1::jsonb->>'subject' and p.token_encrypted is not null))", args={ "subject": subject }) == Json::boolean(true)
+  let affected = if personnelManaged || existingBinding == @json.null {
+    personnel_sync_all_bindings(subject)
+    1
+  } else {
+    apply_role_closure_to_bindings(closure, subject, department)
+  }
+  let refId = if existingBinding != @json.null { s(existingBinding, "id") } else { subject }
+  event(s(a, "subject"), refId, "org.assignment.save", details={ "roleId": roleId, "subject": subject, "department": department, "affectedBindings": affected })
   org_roles(a)
 }
 
@@ -337,9 +357,14 @@ fn delete_org_assignment(a : Json, b : Json) -> Json raise {
   let subject = required(b, "subject")
   let department = required(b, "department")
   check(allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department), 403, "ORG_SCOPE_DENIED")
+  if !allowed(a, "catalog") {
+    check(!personnel_target_privileged(subject) && subject != "admin", 403, "PERSONNEL_ADMIN_PROTECTED")
+  }
   let target = org_target_binding(subject, department)
   ignore(db("delete from bridge.org_assignments where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'", args=b))
   ignore(db("with target as (select b.id,array(select scope from unnest(b.client_scopes) as scope where scope<>'org.manage') as person_scopes from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department'),updated as (update bridge.bindings b set person_scopes=t.person_scopes,denied='{}'::text[] from target t where b.id=t.id and not (b.person_scopes @> t.person_scopes and t.person_scopes @> b.person_scopes and coalesce(b.denied,'{}'::text[]) = '{}'::text[]) returning b.id) select coalesce(jsonb_agg(id),'[]') from updated", args=b))
+  let personnelManaged = db("select to_jsonb(exists(select 1 from bridge.personnel p where p.subject=$1::jsonb->>'subject' and p.token_encrypted is not null))", args={ "subject": subject }) == Json::boolean(true)
+  if personnelManaged { personnel_sync_all_bindings(subject) }
   event(s(a, "subject"), s(target, "id"), "org.assignment.delete", details={ "subject": subject, "department": department })
   org_roles(a)
 }

@@ -591,6 +591,7 @@ const summaries: Record<string, string> = {
 };
 type FrameProps = {
   name: string;
+  displayName?: string;
   department: string;
   departments?: DepartmentIdentity[];
   onDepartmentChange?: (department: string) => void;
@@ -606,6 +607,7 @@ type FrameProps = {
 };
 function IdentityMenu({
   name,
+  displayName,
   department,
   departments,
   onDepartmentChange,
@@ -614,8 +616,9 @@ function IdentityMenu({
   writes,
 }: Pick<
   FrameProps,
-  "name" | "department" | "departments" | "onDepartmentChange" | "demo" | "logout" | "writes"
+  "name" | "displayName" | "department" | "departments" | "onDepartmentChange" | "demo" | "logout" | "writes"
 >) {
+  const labelName = displayName?.trim() || actorLabel(name);
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -659,14 +662,14 @@ function IdentityMenu({
         ref={triggerRef}
         type="button"
         className="identity-trigger"
-        aria-label={`当前身份：${actorLabel(name)}，${currentRole}，${departmentLabel(department)}`}
+        aria-label={`当前身份：${labelName}，${currentRole}，${departmentLabel(department)}`}
         aria-expanded={open}
         aria-controls="identity-popover"
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="identity-avatar">{actorLabel(name)[0]}</span>
+        <span className="identity-avatar">{labelName[0]}</span>
         <span className="identity-trigger-copy">
-          <strong>{actorLabel(name)}</strong>
+          <strong>{labelName}</strong>
           <small>{departmentLabel(department)} · {currentRole}</small>
         </span>
         <ChevronDown className={open ? "open" : ""} />
@@ -688,9 +691,9 @@ function IdentityMenu({
           }}
         >
           <div className="identity-profile">
-            <span className="identity-avatar">{actorLabel(name)[0]}</span>
+            <span className="identity-avatar">{labelName[0]}</span>
             <div>
-              <strong>{actorLabel(name)}</strong>
+              <strong>{labelName}</strong>
               <small>@{name} · 已验证账号</small>
             </div>
           </div>
@@ -745,6 +748,7 @@ function IdentityMenu({
 }
 export function Frame({
   name,
+  displayName,
   department,
   departments = [],
   onDepartmentChange,
@@ -848,6 +852,7 @@ export function Frame({
               <span className="refresh-text">刷新数据</span>
             </button>
             <IdentityMenu
+        displayName={displayName}
               name={name}
               department={department}
               departments={departments}

@@ -42,6 +42,7 @@ export type DepartmentIdentity = {
 };
 export type Actor = {
   name: string;
+  displayName?: string;
   department: string;
   capabilities: Cap[];
   rights: string[];
@@ -438,6 +439,19 @@ const titles: Record<string, string> = {
   ROLE_DISABLED: "该角色已停用，无法分配给成员",
   ROLE_GRANT_EXCEEDS_MANAGER: "所选角色超出你的授权范围，请联系系统管理员",
   ORG_SCOPE_DENIED: "无权管理该部门的组织与授权",
+  ACCOUNT_DISABLED: "该人员账号已停用，请联系系统管理员或部门负责人启用",
+  PERSONNEL_SUBJECT_INVALID: "登录账号需为 2～40 位字母、数字或 . _ - 字符，且以字母或数字开头",
+  PERSONNEL_NAME_INVALID: "请填写有效的人员姓名（1～60 个字符）",
+  PERSONNEL_DEPT_INVALID: "请选择或输入有效的所属部门（2～60 个字符）",
+  PERSONNEL_PASSWORD_INVALID: "登录密码需为 8～128 位，且同时包含字母和数字",
+  PERSONNEL_PROTECTED_ACCOUNT: "内置系统管理员主账号受保护，不能停用、降级或用该标识新建账号",
+  PERSONNEL_SCOPE_DENIED: "只能管理本部门范围内的人员，跨部门调整请联系系统管理员",
+  PERSONNEL_ADMIN_PROTECTED: "系统管理员或高权限账号受保护，请联系系统管理员调整",
+  PERSONNEL_SELF_DISABLE: "不能停用当前正在登录的本人账号",
+  PERSONNEL_SUBJECT_EXISTS: "该登录账号已存在于组织中，请直接编辑现有人员",
+  PERSONNEL_QUERY_INVALID: "人员筛选或分页参数不正确，请重置筛选条件后重试",
+  PERSONNEL_TOKEN_INIT_FAILED: "登录令牌初始化未成功，请稍后重试或联系系统管理员",
+  PERSONNEL_STATUS_INVALID: "账号状态只能是启用或停用",
   UNEXPECTED_FIELDS: "提交内容包含无效字段，请刷新表单后重新填写",
   INTERNAL: "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员",
   INTERNAL_ERROR: "系统暂时无法完成操作，请稍后重试；若持续出现请联系管理员",

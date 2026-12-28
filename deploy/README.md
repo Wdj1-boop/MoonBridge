@@ -299,7 +299,7 @@ moon run --target native apps/backup-drill -- --root .
 
 报表相关逻辑迁移版本为 47～51（原 `047`～`051` 节段已合并保存在 `migrations/baseline_bundle.sql` 中，节段保留原始文件名与摘要；迁移账本的逻辑编号与条数不变）。报表通过 `report.generate` 后台任务执行，API 只返回运行编号，Worker 负责 Agent 数据获取、指标聚合、通知和保留清理。报表生成、模板、导出和通知接口继续使用现有身份、部门和幂等校验。
 
-**迁移 Bundle 格式约定**　`migrations/baseline_bundle.sql` 以 `-- moonbridge:bundle ...`、`-- moonbridge:migration version=... name=... sha256=... lfsha256=...` 和 `-- moonbridge:end ...` 标记按原顺序保存逻辑版本 1～59 的 SQL 节段。`migrationFiles()` 会先做节段 `lfsha256` 完整性校验，再返回与原 59 个文件一致的逻辑清单；账本仍写入原节段名和摘要，已执行版本自动跳过。后续新迁移直接新增 `migrations/060_xxx.sql` 这类递增编号的独立文件，无需拆分历史 Bundle。`formatMigrationBundle` 可用于将一组逻辑迁移重新打包。当前 Bundle 为逻辑版本 1～59，其后接 `060_rag_vector_store.sql`、`061_report_export_object_storage.sql` 等独立递增迁移，合计 61 个逻辑版本；打包发布与升级演练均通过 `deploy/migration/migrate.mjs` 执行，切勿用 `psql -f` 或 shell 循环直接执行目录内 SQL。
+**迁移 Bundle 格式约定**　`migrations/baseline_bundle.sql` 以 `-- moonbridge:bundle ...`、`-- moonbridge:migration version=... name=... sha256=... lfsha256=...` 和 `-- moonbridge:end ...` 标记按原顺序保存逻辑版本 1～59 的 SQL 节段。`migrationFiles()` 会先做节段 `lfsha256` 完整性校验，再返回与原 59 个文件一致的逻辑清单；账本仍写入原节段名和摘要，已执行版本自动跳过。后续新迁移直接新增 `migrations/060_xxx.sql` 这类递增编号的独立文件，无需拆分历史 Bundle。`formatMigrationBundle` 可用于将一组逻辑迁移重新打包。当前 Bundle 为逻辑版本 1～59，其后接 `060_rag_vector_store.sql`、`061_report_export_object_storage.sql`、`062_personnel_management.sql` 等独立递增迁移，合计 62 个逻辑版本；打包发布与升级演练均通过 `deploy/migration/migrate.mjs` 执行，切勿用 `psql -f` 或 shell 循环直接执行目录内 SQL。
 
 
 - `MB_REPORT_DATASET_TTL_SECONDS` 控制临时数据集保留时间，默认 3600 秒，允许 60–86400 秒；非法或越界值使 API/Worker 启动失败 `REPORT_DATASET_TTL_INVALID`，不再静默回退默认值。

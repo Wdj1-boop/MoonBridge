@@ -3299,3 +3299,37 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
       summary: 查询报表导出可选的存储位置（内置存储与已启用的 MinIO）
+  /api/v1/org/personnel:
+    get:
+      responses:
+        "200":
+          description: 查询成功
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+      summary: 分页查询可管理范围内的人员列表（支持姓名/账号/部门/状态/角色筛选）
+  /api/v1/org/personnel/save:
+    post:
+      responses:
+        "200":
+          description: 操作完成或返回当前状态
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+      summary: 新增或编辑人员、重置密码与启用停用（按角色范围校验）
+      x-idempotent: true
+      parameters:
+        - $ref: "#/components/parameters/idempotency"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true

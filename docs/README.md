@@ -20,7 +20,7 @@
 ## 仓库整洁约定
 
 - **截图与测试证据**：本地冒烟测试与 UI 验收截图统一写入 `data/screenshots/`（已被 `.gitignore` 忽略），不再写入 `docs/`。历史遗留的本地未跟踪截图已迁移至该目录。
-- **数据库迁移**：历史迁移逻辑版本 `1`～`59` 合并保存在 `migrations/baseline_bundle.sql` 中，每个节段保留原始文件名、逻辑版本和 SHA-256 摘要；已执行账本与节段名称/摘要对应，新增迁移使用下一个独立编号文件（如现有的 `migrations/060_rag_vector_store.sql`、`migrations/061_report_export_object_storage.sql` 或后续递增编号文件）放在 `migrations/` 根目录。所有迁移统一通过 `migrate.mjs` 执行，禁止用 `psql -f` 直接运行 Bundle 文件。
+- **数据库迁移**：历史迁移逻辑版本 `1`～`59` 合并保存在 `migrations/baseline_bundle.sql` 中，每个节段保留原始文件名、逻辑版本和 SHA-256 摘要；已执行账本与节段名称/摘要对应，新增迁移使用下一个独立编号文件（如现有的 `migrations/060_rag_vector_store.sql`、`migrations/061_report_export_object_storage.sql`、`migrations/062_personnel_management.sql` 或后续递增编号文件）放在 `migrations/` 根目录。所有迁移统一通过 `migrate.mjs` 执行，禁止用 `psql -f` 直接运行 Bundle 文件。
 
 ## AI 助手意图与响应决策摘要
 

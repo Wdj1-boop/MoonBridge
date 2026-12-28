@@ -242,7 +242,7 @@ const tabFromLocation = () => readUrlState().tab;
 const canOpenTab = (tab: string, actor: Actor) =>
   pageNames.includes(tab) &&
   (isCatalogTab(tab)
-    ? actor.rights.includes("catalog")
+    ? actor.rights.includes("catalog") || (tab === "组织与授权" && actor.rights.includes("org.manage"))
     : isOperateTab(tab)
       ? actor.rights.includes("operate")
       : isAuditTab(tab)
@@ -1771,7 +1771,7 @@ function App() {
       setDenied({
         tab: t,
         requirement: isCatalogTab(t)
-          ? "需要“目录与配置”管理权限（catalog）"
+          ? (t === "组织与授权" ? "需要“系统配置管理（catalog）”或“组织授权管理（org.manage）”权限" : "需要“目录与配置”管理权限（catalog）")
           : isOperateTab(t)
             ? "需要“运行与操作”权限（operate）"
             : isAuditTab(t)
@@ -2164,7 +2164,7 @@ function App() {
   const op = item?.kind === "operations",
     manual = op || item?.kind === "tickets";
   const state = item?.state;
-  const tabs = allowedTabs(right("catalog"), right("operate"), right("audit"));
+  const tabs = allowedTabs(right("catalog"), right("operate"), right("audit"), right("org.manage"));
   const records = items.filter((i) =>
     tab === "审批与异常"
       ? ["operations", "tickets"].includes(i.kind)
@@ -2188,6 +2188,7 @@ function App() {
   return (
     <Frame
       name={me.name}
+      displayName={me.displayName}
       department={me.department}
       departments={me.departments}
       onDepartmentChange={next => {
