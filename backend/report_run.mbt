@@ -668,6 +668,9 @@ fn report_run_summary(row_ : Json) -> Json {
     "expiresAt": s(row_, "expires_at"),
     "agentExecutionIds": get(row_, "agent_execution_ids"),
     "hasDataset": s(row_, "dataset_id") != "",
+    "draftId": s(row_, "draft_id"),
+    "plannerMode": s(row_, "planner_mode"),
+    "failureDetails": get(row_, "failure_details"),
   }
 }
 
@@ -1010,6 +1013,14 @@ fn report_error_message_for(code : String) -> String {
     "REPORT_TEMPLATE_MISMATCH" => "保存报表与所选模板不一致，请重新选择对应模板或保存后再试。"
     "REPORT_SCOPE_CHANGED" => "数据范围权限已变化，原报表数据不可继续查看，请重新生成报表。"
     "REPORT_EXPIRED" => "报表数据集已过期，请重新生成。"
+    "REPORT_DRAFT_NOT_FOUND" => "模板草案不存在或已过期。"
+    "REPORT_DRAFT_FORBIDDEN" => "当前账号无权访问该模板草案。"
+    "REPORT_DRAFT_INVALID" => "模板草案参数无效。"
+    "REPORT_DRAFT_INPUT_REQUIRED" => "请补充本轮修改要求。"
+    "REPORT_DRAFT_NOT_READY" => "模板草案尚未生成完成。"
+    "REPORT_DRAFT_PREVIEW_INCOMPLETE" => "预览未完整成功，不能作为正式模板应用。"
+    "REPORT_DRAFT_SPEC_CHANGED" => "草案内容已变化，请重新预览后再应用。"
+    "REPORT_TEMPLATE_NAME_EXISTS" => "同一归属范围下已存在同名有效模板。"
     _ => "报表生成未成功，请稍后重试或联系部门负责人。"
   }
 }
@@ -1450,7 +1461,10 @@ fn report_run_view(a : Json, id : String) -> Json raise {
   let mut resultView : Json = @json.null
   if dataset != @json.null && !expired && !accessDenied && !dataRestricted && owner {
     let preview = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
-    let unitMeta = report_dataset_visible_unit_metadata(get(dataset, "unit_metadata"), context)
+    let unitMetaBase = report_dataset_visible_unit_metadata(get(dataset, "unit_metadata"), context)
+    let unitMeta = join(unitMetaBase, {
+      "detailDatasets": report_detail_datasets_visible(get(unitMetaBase, "detailDatasets"), context),
+    })
     let visibleSchema = report_dataset_schema_visible(get(dataset, "schema"), context)
     datasetView = {
       "id": s(dataset, "id"),
@@ -1464,6 +1478,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
       "previewLimit": 100,
       "unitMetadata": unitMeta,
       "sourceExecutions": get(dataset, "source_executions"),
+      "detailDatasets": get(unitMeta, "detailDatasets"),
       "dataAsOf": s(dataset, "data_as_of"),
       "sensitivity": s(dataset, "sensitivity"),
       "expiresAt": s(dataset, "expires_at"),
@@ -1487,6 +1502,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
       "generatedAt": s(run_, "completed_at"),
       "spec": get(run_, "resolved_spec"),
       "visualizations": get(unitMeta, "visualizations"),
+      "detailDatasets": get(unitMeta, "detailDatasets"),
     }
   } else if dataset != @json.null && dataRestricted {
     datasetView = {
@@ -2350,7 +2366,7 @@ fn report_run_compare(a : Json, id : String, query : String) -> Json raise {
 /// can never overwrite a cancelled or already-terminal run. The optional
 /// execution-id projection is only included by the final-result failure path.
 fn report_run_failure_update_sql(includeExecutionIds : Bool) -> String {
-  "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',completed_at=now(),updated_at=now()" +
+  "update bridge.report_runs set state=$1::jsonb->>'state',error_code=$1::jsonb->>'code',error_message=$1::jsonb->>'message',failure_details=$1::jsonb->'failureDetails',completed_at=now(),updated_at=now()" +
   (if includeExecutionIds {
     ",agent_execution_ids=$1::jsonb->'executionIds'"
   } else {
@@ -2375,6 +2391,7 @@ fn report_run_record_failure(
   eventAction : String,
   includeExecutionIds~ : Bool = false,
   executionIds~ : Json = @json.null,
+  failureDetails~ : Json = Json::array([]),
 ) -> Bool raise {
   transaction(() => {
     let updated = db(report_run_failure_update_sql(includeExecutionIds), args={
@@ -2383,6 +2400,7 @@ fn report_run_record_failure(
       "code": code,
       "message": message,
       "executionIds": executionIds,
+      "failureDetails": failureDetails,
     })
     if updated == @json.null {
       return Json::boolean(false)
@@ -2395,6 +2413,9 @@ fn report_run_record_failure(
 ///|
 async fn execute_report_run_job(r : Json) -> Json {
   let input = get(get(r, "data"), "input")
+  if !s(input, "templateDraftId").is_empty() {
+    return execute_template_draft_job(r)
+  }
   let runId = if !s(input, "reportRunId").is_empty() {
     s(input, "reportRunId")
   } else {
@@ -2507,6 +2528,7 @@ async fn execute_report_run_job(r : Json) -> Json {
       "report.run.failed",
       includeExecutionIds=true,
       executionIds=get(result, "executionIds"),
+      failureDetails=get(result, "partialErrors"),
     )
     if !updated {
       return {
@@ -2567,6 +2589,7 @@ async fn execute_report_run_job(r : Json) -> Json {
     "completeness": get(result, "completeness"),
     "executionIds": get(result, "executionIds"),
     "visualizations": get(spec, "visualizations"),
+    "detailDatasets": get(result, "detailDatasets"),
   }
   let datasetId = uuid()
   let ttl = report_dataset_ttl_seconds()

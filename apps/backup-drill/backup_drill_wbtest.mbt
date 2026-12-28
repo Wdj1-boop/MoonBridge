@@ -111,6 +111,32 @@ test "loopback host guard and path joining" {
 }
 
 ///|
+test "migration bundle sections count as logical versions in preflight" {
+  let bundle = "-- moonbridge:bundle version=1 count=3 first=1 last=3\n" +
+    "-- moonbridge:migration version=1 name=001_a.sql sha256=abc lfsha256=def\nselect 1;\n-- moonbridge:end version=1\n\n" +
+    "-- moonbridge:migration version=2 name=002_b.sql sha256=abc lfsha256=def\nselect 2;\n-- moonbridge:end version=2\n\n" +
+    "-- moonbridge:migration version=3 name=003_c.sql sha256=abc lfsha256=def\nselect 3;\n-- moonbridge:end version=3\n\n" +
+    "-- moonbridge:bundle-end\n"
+  let fromBundle = migration_versions_from_content("baseline_bundle.sql", bundle)
+  assert_eq(fromBundle, [1, 2, 3])
+  let standalone = migration_versions_from_content("004_next.sql", "select 4;\n")
+  assert_eq(standalone, [4])
+  assert_eq(migration_versions_from_content("README.md", "hello"), [])
+  for v in standalone { fromBundle.push(v) }
+  assert_eq(validate_migration_inventory(fromBundle) catch { _ => -1 }, 4)
+  assert_eq(validate_migration_inventory([1, 3]) catch { _ => -1 }, -1)
+}
+
+fn validate_test_migration_names(names : Array[String]) -> Int32 raise DrillError {
+  let versions : Array[Int32] = []
+  for name in names {
+    if migration_version(name) is Some(version) {
+      versions.push(version)
+    }
+  }
+  validate_migration_inventory(versions)
+}
+
 test "migration filename validation enforces contiguous sequence" {
   assert_eq(migration_version("001_bridge.sql"), Some(1))
   assert_eq(migration_version("038_outbound_bulkhead.sql"), Some(38))
@@ -120,7 +146,7 @@ test "migration filename validation enforces contiguous sequence" {
   assert_eq(migration_version("001_bad.sql.bak"), None)
   assert_eq(migration_version("001_.sql"), None)
   assert_eq(
-    validate_migration_files([
+    validate_test_migration_names([
       "001_a.sql", "002_b.sql", "003_c.sql", "README.md", ".keep",
     ]) catch {
       _ => -1
@@ -128,7 +154,7 @@ test "migration filename validation enforces contiguous sequence" {
     3,
   )
   assert_eq(
-    validate_migration_files(["003_c.sql", "001_a.sql", "002_b.sql"]) catch {
+    validate_test_migration_names(["003_c.sql", "001_a.sql", "002_b.sql"]) catch {
       _ => -1
     },
     3,
@@ -142,7 +168,7 @@ test "migration filename validation enforces contiguous sequence" {
   for item in cases {
     let (names, expected) = item
     let message = try {
-      ignore(validate_migration_files(names))
+      ignore(validate_test_migration_names(names))
       "ok"
     } catch {
       DrillRejected(message) => message

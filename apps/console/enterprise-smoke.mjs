@@ -217,7 +217,7 @@ export async function enterpriseSmoke(origin) {
     await click("执行权限校验并调用");
     await page.locator(".result-block").waitFor();
     assert.match(await page.locator(".result-block").innerText(), /COMPLETED/);
-    await page.screenshot({ path: "docs/screenshots/native-integration-catalog.png", fullPage: true });
+    await page.screenshot({ path: "data/screenshots/native-integration-catalog.png", fullPage: true });
     await click("关闭弹窗");
     await page.locator(".debug-panel").waitFor({ state: "hidden" });
     await page.locator(".service-breadcrumb").getByRole("button", { name: "服务目录", exact: true }).click();
@@ -229,7 +229,7 @@ export async function enterpriseSmoke(origin) {
     await page.getByText(/知识块 #1/).first().waitFor();
     assert.equal(await page.locator(".feedback-region .enterprise-error").count(), 0);
     assert.equal(await page.locator(".feedback-region .enterprise-notice").innerText(), "操作已完成");
-    await page.screenshot({ path: "docs/screenshots/native-knowledge-rag.png", fullPage: true });
+    await page.screenshot({ path: "data/screenshots/native-knowledge-rag.png", fullPage: true });
     await page.route("**/api/v1/rag/search", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "STORE_UNAVAILABLE", traceId: "trace-demo-123" }) }));
     await click("检索并精排");
     const serviceError = page.locator(".feedback-region .enterprise-error");
@@ -282,7 +282,7 @@ export async function enterpriseSmoke(origin) {
     await page.getByRole("tab", { name: "下发任务", exact: true }).click();
     await click("自动规划并执行");
     await page.locator(".run-detail-head").getByText("已完成", { exact: true }).waitFor({ timeout: 30000 });
-    await page.screenshot({ path: "docs/screenshots/native-agent-orchestration.png", fullPage: true });
+    await page.screenshot({ path: "data/screenshots/native-agent-orchestration.png", fullPage: true });
     await page.getByRole("tab", { name: "下发任务", exact: true }).click();
     await page.getByLabel("任务目标").fill("查询中兴公司客户订单、出货和毛利并汇总");
     await click("自动规划并执行");
@@ -325,7 +325,7 @@ export async function enterpriseSmoke(origin) {
     await nodeDialog.locator(".agent-flow-task-link").first().click();
     await page.locator(".step-section").waitFor();
     await page.getByRole("tab", { name: "Agent 图编排", exact: true }).click();
-    await page.screenshot({ path: "docs/screenshots/native-agent-flow.png", fullPage: true });
+    await page.screenshot({ path: "data/screenshots/native-agent-flow.png", fullPage: true });
     await page.getByRole("tab", { name: "任务记录", exact: true }).click();
     assert.ok(await page.locator(".run-history-item").count() <= 5);
     const nextPage = page.getByRole("button", { name: "下一页", exact: true });
@@ -351,7 +351,7 @@ export async function enterpriseSmoke(origin) {
     await page.getByRole("tab", { name: /变更记录/ }).click();
     await page.getByText("保存角色", { exact: true }).first().waitFor();
     await page.getByRole("tab", { name: /角色管理/ }).click();
-    await page.screenshot({ path: "docs/screenshots/native-organization-permissions.png", fullPage: true });
+    await page.screenshot({ path: "data/screenshots/native-organization-permissions.png", fullPage: true });
     await click("基础组件");
     await page.getByText(/向量模型 · openai-compatible/).waitFor();
     await page.getByRole("button", { name: "测试连接", exact: true }).click();

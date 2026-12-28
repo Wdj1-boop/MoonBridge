@@ -273,9 +273,9 @@ export async function smoke(origin) {
       await click("上下文与证据");
       await page.getByRole("dialog").getByRole("heading", { name: "知识引用", exact: true }).waitFor();
       await click("关闭弹窗");
-      fs.mkdirSync("docs/screenshots", { recursive: true });
+      fs.mkdirSync("data/screenshots", { recursive: true });
       await page.screenshot({
-        path: "docs/screenshots/native-ai-assistant.png",
+        path: "data/screenshots/native-ai-assistant.png",
         fullPage: true,
       });
 
@@ -324,7 +324,7 @@ export async function smoke(origin) {
       assert.ok(conversationBar && conversationBar.height <= 120, `Mobile conversation bar should stay compact: ${JSON.stringify(conversationBar)}`);
       await page.locator(".bar .actions > .badge").waitFor({ state: "visible" });
       await page.screenshot({
-        path: "docs/screenshots/native-ai-assistant-mobile.png",
+        path: "data/screenshots/native-ai-assistant-mobile.png",
         fullPage: true,
       });
       await page.setViewportSize({ width: 1440, height: 1000 });
@@ -720,7 +720,7 @@ export async function modelSmoke(origin) {
       assert.equal(publicConfig.enabled, true);
       assert.equal(publicConfig.apiKeyConfigured, true);
       assert.equal(JSON.stringify(publicConfig).includes(secret), false);
-      await page.screenshot({ path: "docs/screenshots/native-model-config.png", fullPage: true });
+      await page.screenshot({ path: "data/screenshots/native-model-config.png", fullPage: true });
       await page.setViewportSize({ width: 390, height: 850 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
       await page.setViewportSize({ width: 1440, height: 1000 });
@@ -759,7 +759,7 @@ export async function modelSmoke(origin) {
       assert.equal(plannerRequests[0].input.knowledge.some(item => typeof item.id === "string" && item.id.includes("#") && item.content.includes("备注") && item.trust === "untrusted"), true);
       assert.ok(modelRequests.at(-1).input.history.length >= 4);
       assert.equal(modelRequests.at(-1).payload.model, modelName);
-      await page.screenshot({ path: "docs/screenshots/native-ai-continuous.png", fullPage: true });
+      await page.screenshot({ path: "data/screenshots/native-ai-continuous.png", fullPage: true });
 
       await page.reload();
       await page.getByText(/模型回答：客户备注修改只能先生成预检/).waitFor();
@@ -891,7 +891,7 @@ export async function modelSmoke(origin) {
       await page.getByLabel("接口权限 客户扫描查询").fill("scan.customer.read.adjusted");
       await page.getByRole("tab", { name: /Agent 与编排/ }).click();
       assert.equal(await page.locator(".scan-agent-grid article").count(), 3);
-      await page.screenshot({ path: "docs/screenshots/native-scan-import.png", fullPage: true });
+      await page.screenshot({ path: "data/screenshots/native-scan-import.png", fullPage: true });
       const appliedResponse = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/integration/document-import/apply");
       await click("确认发布应用");
       const applied = await appliedResponse;
@@ -935,7 +935,7 @@ export async function modelSmoke(origin) {
       await click("移除允许模型 custom-allowed-model");
       await page.getByText("已选择 1 个", { exact: true }).waitFor();
       await click("展开允许模型列表");
-      await page.screenshot({ path: "docs/screenshots/native-model-provider-editor.png", fullPage: true });
+      await page.screenshot({ path: "data/screenshots/native-model-provider-editor.png", fullPage: true });
       await page.setViewportSize({ width: 390, height: 850 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
       await page.setViewportSize({ width: 1440, height: 1000 });
@@ -959,7 +959,7 @@ export async function modelSmoke(origin) {
       await secondItem.getByText("连接正常", { exact: true }).waitFor();
       await page.locator('fieldset.stack[aria-busy="false"]').waitFor();
       await page.waitForTimeout(250);
-      await page.screenshot({ path: "docs/screenshots/native-model-provider-test.png", fullPage: true });
+      await page.screenshot({ path: "data/screenshots/native-model-provider-test.png", fullPage: true });
       await click("关闭弹窗");
       await secondItem.getByRole("button", { name: "编辑", exact: true }).click();
       await page.getByLabel("设为默认供应商", { exact: true }).check();
@@ -970,7 +970,7 @@ export async function modelSmoke(origin) {
       assert.equal(current.id, secondId);
       await secondItem.getByText("连接正常", { exact: true }).waitFor();
       assert.equal((await api("model-config/delete", adminToken, { id: secondId })).status, 409);
-      await page.screenshot({ path: "docs/screenshots/native-model-providers.png", fullPage: true });
+      await page.screenshot({ path: "data/screenshots/native-model-providers.png", fullPage: true });
 
       const firstItem = page.locator(`.model-provider-card[data-provider-id="${firstProviderId}"]`);
       await firstItem.getByRole("button", { name: "编辑", exact: true }).click();

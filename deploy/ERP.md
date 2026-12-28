@@ -21,7 +21,7 @@
 | postings | customerId | entryId | postedAt | POSTED | 分币种合计 netRevenue 减 cost |
 | purchases | supplierId | purchaseId | orderedAt | CONFIRMED | 去重计数 |
 
-内置配置见 migrations/002_catalog.sql。新增查询可在能力管理中复制 JSON，按数据源已有字段调整主键、时间、状态与金额字段。新增物理来源须先更新白名单与连接器测试。改版前由业务负责人用独立报表确认口径。
+内置配置见 `migrations/baseline_bundle.sql` 中的逻辑迁移版本 2（原 `002_catalog.sql` 节段）。新增查询可在能力管理中复制 JSON，按数据源已有字段调整主键、时间、状态与金额字段。新增物理来源须先更新白名单与连接器测试。改版前由业务负责人用独立报表确认口径。
 
 ## 备注变更
 

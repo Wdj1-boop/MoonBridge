@@ -222,14 +222,7 @@ fn migration_version(name : String) -> Int32? {
 }
 
 ///|
-fn validate_migration_files(names : Array[String]) -> Int32 raise DrillError {
-  let versions : Array[Int32] = []
-  for name in names {
-    match migration_version(name) {
-      Some(version) => versions.push(version)
-      None => ()
-    }
-  }
+fn validate_migration_inventory(versions : Array[Int32]) -> Int32 raise DrillError {
   if versions.is_empty() {
     raise DrillRejected("MIGRATION_BASE_MISSING")
   }
@@ -243,6 +236,37 @@ fn validate_migration_files(names : Array[String]) -> Int32 raise DrillError {
     }
   }
   versions.length()
+}
+
+///|
+/// Returns logical migration versions for a standalone `NNN_*.sql` file or a
+/// consolidated bundle (`-- moonbridge:bundle ...`) containing section headers.
+fn migration_versions_from_content(name : String, content : String) -> Array[Int32] {
+  let versions : Array[Int32] = []
+  let prefix = "-- moonbridge:migration "
+  for raw in content.split("\n") {
+    let line = raw.to_owned()
+    if line.has_prefix(prefix) {
+      for token in line[prefix.length():].split(" ") {
+        let part = token.to_owned()
+        if part.has_prefix("version=") {
+          let value = part[8:].trim().to_owned()
+          let parsed : Int32 = @string.from_str(value) catch { _ => -1 }
+          if parsed > 0 {
+            versions.push(parsed)
+          }
+        }
+      }
+    }
+  }
+  if !versions.is_empty() {
+    return versions
+  }
+  match migration_version(name) {
+    Some(version) => versions.push(version)
+    None => ()
+  }
+  versions
 }
 
 ///|

@@ -1,6 +1,6 @@
 # MoonBridge 交付与运行手册
 
-**发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [发布验收矩阵](../docs/design/06-release-checks.md) 和客户签字记录决定。
+**发布状态**　Windows x64 原生候选版已在隔离 PostgreSQL 和受控 HTTP 测试服务上运行。生产写入默认关闭。未连接客户生产环境。实际开放范围由 [发布验收矩阵](../docs/release-checks.md) 和客户签字记录决定。
 
 项目入口是 apps/api、apps/worker、apps/console、backend、kernel、migrations 和 deploy。根目录 start.ps1 默认启动本地演示，固定使用 3210。根 Dockerfile 与 deploy/Dockerfile 保持一致，均包含 API、Worker、离线校验与迁移工具、独立控制台镜像及 remote-worker 目标。生产部署请按下文独立配置。单企业独立数据库和身份域，禁止多个租户共用一个库。既有数据、授权及审批必须按迁移手册处理，不会在部署时静默改写。
 
@@ -48,21 +48,30 @@ npm --prefix apps/console run build
 ## 二、数据库准备
 
 1. 使用企业维护的 PostgreSQL，建立独立 UTF-8 数据库。启用加密备份、传输加密与访问控制。禁止业务用户直连。迁移在维护窗口由专用迁移管理员执行。003 需要管理角色权限。在共享集群先检查同名 mb_runtime 角色归属和权限。该角色不应拥有其他库的业务权限。
-2. 用 psql 连接目标库，核对 current_database()、current_user 和服务地址。按文件名前缀顺序执行 migrations 下所有 SQL，每份都有独立事务，失败时停止。数据库已存在的同名对象仍需复核结构。部署前留可恢复备份。
+2. 用 psql 连接目标库，核对 current_database()、current_user 和服务地址，并在迁移前确认留有可恢复备份。统一迁移器会按 Bundle 节段顺序拆包，为每个逻辑版本开启独立事务执行、记录原始节段名与 SHA-256 摘要，并在失败时回滚当前事务后停止；同时检查编号连续性、历史摘要、目标数据库和最终表结构。无基线的既有数据库会拒绝自动接管，必须先由两名管理员核对后建立基线。
 
-也可以在部署管理机使用统一迁移器。它会检查编号、历史 SHA-256、目标数据库和最终表结构，并记录执行批次。无基线的既有数据库会拒绝自动接管，必须先由两名管理员核对后建立基线。
+**禁止直接对 `migrations/baseline_bundle.sql` 执行 `psql -f`，也禁止用 `Get-ChildItem migrations/*.sql` 循环调用 `psql`。** Bundle 内包含多个带 `BEGIN`/`COMMIT` 的历史节段，绕过迁移器直接执行会重复运行非幂等对象变更且不写入 `public.moonbridge_migrations` 账本，导致后续启动报迁移账本不一致。
+
+仓库内执行统一迁移器（在仓库根目录）：
 
 ```sh
 MB_MIGRATE_EXPECT_DATABASE="$PGDATABASE" MB_MIGRATE_ALLOW_REMOTE=yes node apps/console/migrate.mjs
 ```
-3. 为生产服务创建独立 LOGIN，如 bridge_login。不要使用迁移管理员或超级用户运行服务。以交互式密码管理或企业密钥服务配置凭证，将 mb_runtime 角色授给登录用户。此版本 API 与 Worker 共享一套运行权限，正式扩大范围前可再拆分。
+
+`deploy/build.ps1 -OutputDirectory <dir>` 生成的发布包已内置迁移器与 `migrations/baseline_bundle.sql`。在发布包中首次使用迁移器时安装其独立依赖，然后可在任意工作目录执行：
+
+```powershell
+npm --prefix deploy/migration ci --omit=dev --no-audit --no-fund
+$env:MB_MIGRATE_EXPECT_DATABASE = $env:PGDATABASE
+$env:MB_MIGRATE_ALLOW_REMOTE = 'yes'
+node deploy/migration/migrate.mjs
+```
+
+3. 为生产服务创建独立 LOGIN，如 bridge_login。不要使用迁移管理员或超级用户运行服务。以交互式密码管理或企业密钥服务配置凭证，将 mb_runtime 角色授给登录用户（迁移器已完成表级授权）。此版本 API 与 Worker 共享一套运行权限，正式扩大范围前可再拆分。
 4. 对照身份提供方的真实用户标识登记授权。单点登录使用代理返回的 X-Auth-Request-User 值，必须是稳定、不可重用的企业标识。OIDC 和 MCP 两种入口要映射到同一自然人，才能交接申请。所有授权都有到期时间。
 
 ```powershell
-Get-ChildItem ./migrations/*.sql | Sort-Object Name | ForEach-Object {
-  psql -X -v ON_ERROR_STOP=1 -f $_.FullName
-  if ($LASTEXITCODE) {throw 'Migration failed'}
-}
+# 以下仅为运行角色授权与身份登记（非迁移脚本）
 psql -X -v ON_ERROR_STOP=1 -c 'GRANT mb_runtime TO bridge_login'
 psql -X -v subject=employee-100 -v department=east -v profile=sales -v days=30 -f deploy/enroll.sql
 psql -X -v subject=employee-200 -v department=east -v profile=reviewer -v days=30 -f deploy/enroll.sql
@@ -243,12 +252,15 @@ $env:PGHOST='127.0.0.1'
 $env:PGPORT='5432'
 $env:PGUSER='postgres'
 # 由受保护的 PGPASSFILE 或进程环境提供测试数据库密码
-.\backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enroll.sql
-# 或从仓库直接运行：
+# 仓库内（根目录）：
+.\_build\native\release\build\apps\backup-drill\backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enroll.sql
+# 发布包内（发布包根目录）：
+.\backup-drill.exe --root . --migrate deploy/migration/migrate.mjs --enroll deploy/enroll.sql
+# 或从仓库用 moon 直接运行：
 moon run --target native apps/backup-drill -- --root .
 ```
 
-每个步骤都有独立超时（`--step-timeout-seconds`，默认 600，范围 30–3600）。演练流程：创建两个临时库 → 对源库连续执行两次正式迁移并核对首次全量应用、第二次 0 应用（幂等） → 注册 reviewer 身份并开启写入 → `pg_dump --format=custom` 备份并核对 `PGDMP` 头、字节数与 SHA-256 → `pg_restore --list` 验证归档可读 → `--single-transaction --exit-on-error` 还原到第二个临时库并记录耗时 → 关闭写入并核对 `bridge.bindings=1`、`bridge.events=1`、`definitions>=5`、迁移台账条数等于本地迁移文件数且 `writes=false`。无论成功或失败都会尽力删除两个临时库及临时备份文件；清理失败同样使演练失败。
+每个步骤都有独立超时（`--step-timeout-seconds`，默认 600，范围 30–3600）。演练流程：创建两个临时库 → 对源库连续执行两次正式迁移并核对首次全量应用、第二次 0 应用（幂等） → 注册 reviewer 身份并开启写入 → `pg_dump --format=custom` 备份并核对 `PGDMP` 头、字节数与 SHA-256 → `pg_restore --list` 验证归档可读 → `--single-transaction --exit-on-error` 还原到第二个临时库并记录耗时 → 关闭写入并核对 `bridge.bindings=1`、`bridge.events=1`、`definitions>=5`、迁移台账条数等于本地逻辑迁移版本总数（含 Bundle 节段）且 `writes=false`。无论成功或失败都会尽力删除两个临时库及临时备份文件；清理失败同样使演练失败。
 
 工具只向标准输出打印一行 JSON 报告（`moonbridge-backup-drill-report/1`），`verify` 为 `PASS` 且退出码 0 才表示备份恢复与清理均成功；失败时包含 `failedStep`、`errors` 与 `cleanup.errors`，错误摘要会去掉控制字符、截断并替换环境中的密码/令牌等已知秘密值，不输出 `PGPASSWORD` 等凭据。演练结果可作为变更或发布审批证据保存；真实生产备份仍必须使用企业加密备份、WAL 归档与异地存储并按计划执行。
 
@@ -285,7 +297,10 @@ moon run --target native apps/backup-drill -- --root .
 
 ## 报表中心运行与保留策略
 
-报表相关迁移为 `047_report_center.sql`、`048_report_notifications.sql`、`049_report_schedule_states.sql`、`050_report_schedule_template_snapshot.sql` 与 `051_report_template_name_snapshot.sql`。报表通过 `report.generate` 后台任务执行，API 只返回运行编号，Worker 负责 Agent 数据获取、指标聚合、通知和保留清理。报表生成、模板、导出和通知接口继续使用现有身份、部门和幂等校验。
+报表相关逻辑迁移版本为 47～51（原 `047`～`051` 节段已合并保存在 `migrations/baseline_bundle.sql` 中，节段保留原始文件名与摘要；迁移账本的逻辑编号与条数不变）。报表通过 `report.generate` 后台任务执行，API 只返回运行编号，Worker 负责 Agent 数据获取、指标聚合、通知和保留清理。报表生成、模板、导出和通知接口继续使用现有身份、部门和幂等校验。
+
+**迁移 Bundle 格式约定**　`migrations/baseline_bundle.sql` 以 `-- moonbridge:bundle ...`、`-- moonbridge:migration version=... name=... sha256=... lfsha256=...` 和 `-- moonbridge:end ...` 标记按原顺序保存逻辑版本 1～59 的 SQL 节段。`migrationFiles()` 会先做节段 `lfsha256` 完整性校验，再返回与原 59 个文件一致的逻辑清单；账本仍写入原节段名和摘要，已执行版本自动跳过。后续新迁移直接新增 `migrations/060_xxx.sql` 这类递增编号的独立文件，无需拆分历史 Bundle。`formatMigrationBundle` 可用于将一组逻辑迁移重新打包。当前 Bundle 为逻辑版本 1～59，其后接 `060_rag_vector_store.sql`、`061_report_export_object_storage.sql` 等独立递增迁移，合计 61 个逻辑版本；打包发布与升级演练均通过 `deploy/migration/migrate.mjs` 执行，切勿用 `psql -f` 或 shell 循环直接执行目录内 SQL。
+
 
 - `MB_REPORT_DATASET_TTL_SECONDS` 控制临时数据集保留时间，默认 3600 秒，允许 60–86400 秒；非法或越界值使 API/Worker 启动失败 `REPORT_DATASET_TTL_INVALID`，不再静默回退默认值。
 - 过期数据集由 Worker 物理删除；导出 CSV、XLSX、PDF 内容同步清空，审计元数据保留。

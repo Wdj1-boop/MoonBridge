@@ -125,6 +125,9 @@ async fn dispatch(
         "status": "ok",
         "service": "MoonBridge",
         "version": build_version(),
+        "buildCommit": env("MB_BUILD_COMMIT"),
+        "buildTime": env("MB_BUILD_TIME"),
+        "buildDirty": env("MB_BUILD_DIRTY"),
         "localDemo": local_demo(),
       },
     )
@@ -172,7 +175,8 @@ async fn dispatch(
   let queryText = api_query(req)
   let syncIds = report_run_pre_request_sync_ids(path, queryText, b)
   let exportId = report_export_download_path_id(path)
-  if !syncIds.is_empty() || !exportId.is_empty() {
+  let previewRunId = report_export_preview_path_id(path, post_request)
+  if !syncIds.is_empty() || !exportId.is_empty() || !previewRunId.is_empty() {
     let pre = try {
       Some(resolve_identity(req, delegation=external))
     } catch {
@@ -185,6 +189,13 @@ async fn dispatch(
         }
         if !exportId.is_empty() {
           report_export_expire_before_request(a, exportId)
+          report_minio_hydrate_before_request(a, exportId)
+        }
+        if !previewRunId.is_empty() {
+          let candidate = report_minio_preview_candidate_id(previewRunId, s(b, "fileType"), a) catch { _ => "" }
+          if !candidate.is_empty() {
+            report_minio_hydrate_before_request(a, candidate)
+          }
         }
       }
       None => ()

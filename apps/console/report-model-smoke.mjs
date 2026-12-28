@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+if (process.env.MB_LOCAL_ISOLATED !== "1" && process.env.MB_ALLOW_SHARED_REPORT_DB !== "1") {
+  throw Error("Model report smoke tests mutate model configuration. Use `npm run test:report:ci`, or set MB_ALLOW_SHARED_REPORT_DB=1 to explicitly allow a shared database.");
+}
 import fs from "node:fs";
 import path from "node:path";
 import { createServer } from "node:http";

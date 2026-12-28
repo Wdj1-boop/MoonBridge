@@ -51,7 +51,9 @@ fn report_zip(entries : Array[(String, Bytes)]) -> Bytes {
     report_zip_le16(localHeader, 0)
     localHeader.write_bytesview(nameBytes)
     localHeader.write_bytesview(data)
-    localHeaders.push(localHeader.to_bytes())
+    let localBytes = localHeader.to_bytes()
+    localHeaders.push(localBytes)
+    body.write_bytesview(localBytes)
     let central = @buffer.Buffer()
     report_zip_le32(central, 0x02014b50U)
     report_zip_le16(central, 20)
@@ -73,7 +75,6 @@ fn report_zip(entries : Array[(String, Bytes)]) -> Bytes {
     central.write_bytesview(nameBytes)
     centrals.push(central.to_bytes())
   }
-  for item in localHeaders { body.write_bytesview(item) }
   let centralOffset = body.length()
   for item in centrals { body.write_bytesview(item) }
   let centralSize = body.length() - centralOffset

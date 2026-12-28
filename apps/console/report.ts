@@ -157,6 +157,7 @@ export type ReportRun = {
   canExport?: boolean;
   canDrilldown?: boolean;
   plannerMode?: string;
+  failureDetails?: any[];
   plannerMessage?: string;
   degraded?: boolean;
   degradationReason?: string;

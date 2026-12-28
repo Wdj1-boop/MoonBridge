@@ -48,6 +48,19 @@ static moonbit_bytes_t copy_result(const char *s) {
     memcpy(b,s,n);
     return b;
 }
+static void log_db_error(const char *state, const char *msg) {
+    char safe[241];
+    size_t j = 0;
+    if (msg) {
+        for (size_t i = 0; msg[i] && j < sizeof(safe) - 1; i++) {
+            unsigned char ch = (unsigned char)msg[i];
+            if (ch == '"' || ch == '\\') { if (j < sizeof(safe) - 2) safe[j++] = '\\'; safe[j++] = (char)ch; }
+            else if (ch >= 32 && ch != 127) safe[j++] = (char)ch;
+        }
+    }
+    safe[j] = 0;
+    fprintf(stderr, "{\"event\":\"db.error\",\"sqlstate\":\"%.5s\",\"message\":\"%s\"}\n", state ? state : "00000", safe);
+}
 MOONBIT_FFI_EXPORT moonbit_bytes_t mb_sql(moonbit_bytes_t sql,moonbit_bytes_t data) {
     const char *query=(const char*)sql;
     const char *param=(const char*)data;
@@ -70,7 +83,7 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mb_sql(moonbit_bytes_t sql,moonbit_bytes_t da
         out=copy_result(code==2&&ntuples(r)?getvalue(r,0,0):"null");
     }else{
         const char *state=resultErrorField(r,'C');
-        fprintf(stderr,"{\"event\":\"db.error\",\"sqlstate\":\"%.5s\"}\n",state?state:"00000");
+        log_db_error(state, resultErrorField(r,'M'));
         if(state&&!strcmp(state,"23505")) {
             out=copy_result("!conflict");
         } else if(state) {

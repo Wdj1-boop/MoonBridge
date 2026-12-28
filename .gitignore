@@ -7,10 +7,12 @@ node_modules/
 data/
 docs/*
 !docs/README.md
-!docs/architecture/
-!docs/architecture/**
-!docs/design/
-!docs/design/**
+!docs/architecture.md
+!docs/delivery.md
+!docs/operations.md
+!docs/release-checks.md
+!docs/report-center.md
+!docs/erp-pilot.yaml
 coverage/
 playwright-report/
 test-results/

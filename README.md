@@ -66,7 +66,7 @@ Employees can ask for monthly order trends and customer rankings. The default mo
 
 The template library provides both **AI generation** and **manual design**. Conversational creation reuses the same planner and includes progress, cancellation, failure recovery, draft revisions, real-data previews, regeneration, edit-then-apply, and direct apply. Model failures explicitly fall back to controlled rule-based drafts without discarding the previous draft.
 
-Detail columns are selected, deduplicated, and completed from authorized Agent fields, while actual values still come from source interfaces. Missing specialized fields fall back to the closest authorized basic fields with an explicit notice; material or other business data is never fabricated. Missing core metrics, dimensions, or permissions remains a hard rejection.
+Detail columns are selected and deduplicated by the server-side template planner from authorized Agent fields, and values always come from source interfaces. The frontend no longer substitutes fields locally with regex rules; unavailable business objects, metrics, or permissions return explicit capability and owner guidance instead of silent field substitution.
 
 Natural-language instructions control the complete `ReportSpec`: add, remove, or replace metrics, adjust dimensions and filters, and update KPI, line, area, bar, pie, and table views consistently. Templates can also append multiple views with different metrics and dimensions, plus YOY and MOM comparison cards, instead of being limited to their initial layout.
 
@@ -75,6 +75,21 @@ Natural-language instructions control the complete `ReportSpec`: add, remove, or
 - Scheduled and anomaly tasks run under each recipient's current Binding, with in-app notifications, read state, and unsubscribe.
 - Expired datasets and export payloads are physically removed by the Worker.
 - Runs, templates, exports, and schedules use database filtering, counting, and pagination.
+
+### Unified template planning and server-side draft lifecycle
+
+- Conversational generation and regeneration run as persisted server-side `report_template_drafts` jobs on the Worker. The frontend no longer rewrites model `ReportSpec` values with local regular expressions.
+- The model receives `baseSpec` and authorized field metadata in structured context fields, separate from user text. Deterministic rule fallback runs on the server and is explicitly labelled.
+- Cancellation is persisted and also cancels linked jobs/previews. Workers re-check cancellation after model planning before queuing a preview.
+- Applying a draft requires a `COMPLETED` preview and an unchanged core `ReportSpec`. Reapplying returns the same template; duplicate active names in the same scope and `PARTIAL` previews are rejected for direct apply.
+- Raw detail rows contain business fields only; KPI and grouped metrics are stored separately. Multi-source results are exposed through per-source `detailDatasets` with current field visibility applied.
+- CSV, XLSX, and PDF tabs only switch real-file previews. Downloads use a separate format selector and button, reuse unexpired artifacts for preview, and emit separate preview audit events.
+- Local startup bootstraps the pinned MoonBit toolchain and writes `build-manifest.json` under the active target directory with Git commit, source content digest, Native binary hashes, and frontend asset hashes. Skipping compilation (`MB_LOCAL_SKIP_BUILD=1`) verifies commit, source digest, and every artifact hash, including uncommitted source changes; `/health` reports build identity. XLSX archives are verified by a real ZIP reader in tests.
+- Report test suites refuse to write to a shared demo database unless explicitly opted in. The GitHub Native workflow runs full `test:report:ci` acceptance in a temporary database.
+- MinIO object storage is integrated into report exports: once an enabled MinIO component is configured (bucket, Access Key ID, Secret Access Key; Test Connection performs a real SigV4-signed bucket HEAD check and rejects 403), the export workspace offers a Storage Location selector (auto / database / specific MinIO). Exports are generated immediately and offloaded asynchronously by the Worker (auto-creating buckets); database content is cleared only after confirmed PUT while still unexpired. Downloads and archived previews re-check ownership and source-run permissions before hydration and verify SHA-256; non-owners never trigger object reads. Repeated upload failures fall back to the retained database copy, and expired objects are deleted asynchronously from MinIO. Isolated acceptance: `npm run test:report:minio` (mock MinIO independently verifies SigV4 with Node crypto).
+
+- Knowledge vector models and vector store execution loop: document import supports chunking mode (hybrid/semantic/fixed), embedding model choice (e.g. bge-m3 or local vectors), and vector store selection (built-in PostgreSQL, configured Qdrant, or auto with fallback). Qdrant collections are auto-created per vector dimension with batched point upserts and real vector search; store outages fall back to built-in vectors without losing searchability. Explicit embedding model failures fail visibly instead of silently writing fake vectors; revoked documents stop matching immediately and Worker coroutines clean external points asynchronously. Multi-model documents remain retrievable, verified by isolated `npm run test:rag:vector`.
+
 
 MoonBridge is **not an unrestricted arbitrary-URL executor**. External systems must have a registered interface and a verified connector contract. Write operations are disabled by default in the local demo; previews never imply that an external change has been committed.
 
@@ -205,7 +220,7 @@ npm --prefix apps/console run build
 
 The root `Dockerfile` and `deploy/Dockerfile` provide API, Worker, console, offline tools, and remote-worker targets. The production API and Worker are native executables; Node.js is used for the remote Worker and build tooling, not as the API runtime.
 
-1. Read the [delivery and operations runbook](deploy/README.md) and [production hardening guide](docs/architecture/production-hardening.zh-CN.md).
+1. Read the [delivery and operations runbook](deploy/README.md) and [production hardening guide](docs/operations.md).
 2. Create a protected environment file from `deploy/.env.example` and configure PostgreSQL, HTTPS/OIDC, independent secrets, remote Worker, and audit retention.
 3. Validate the Compose configuration before starting services:
 
@@ -246,6 +261,6 @@ scripts/               Source and permission-vector checks
 - [OpenAPI specification](deploy/openapi.yaml)
 - [ERP connector contract](deploy/ERP.md)
 - [Architecture and design index](docs/README.md)
-- [Release acceptance matrix](docs/design/06-release-checks.md)
+- [Release acceptance matrix](docs/release-checks.md)
 
 Licensed under [Apache License 2.0](LICENSE).

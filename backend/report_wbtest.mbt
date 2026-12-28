@@ -330,6 +330,18 @@ test "report XLSX and PDF formats emit valid binary signatures and Unicode text"
   assert_eq(xlsx[1], 0x4bL.to_byte())
   assert_eq(xlsx[2], 3L.to_byte())
   assert_eq(xlsx[3], 4L.to_byte())
+  // Every central-directory local-header offset must point at its own PK\x03\x04
+  // record, not offset 0. Off-by-zero offsets corrupt multi-entry XLSX archives.
+  let zipU32 = (offset : Int) => xlsx[offset].to_int() + xlsx[offset + 1].to_int() * 256 + xlsx[offset + 2].to_int() * 65536 + xlsx[offset + 3].to_int() * 16777216
+  let eocd = xlsx.length() - 22
+  assert_eq(zipU32(eocd), 0x06054b50)
+  let centralOffset = zipU32(eocd + 16)
+  assert_eq(zipU32(centralOffset), 0x02014b50)
+  assert_eq(zipU32(centralOffset + 42), 0)
+  let secondCentral = centralOffset + 46 + xlsx[centralOffset + 28].to_int()
+  let secondLocal = zipU32(secondCentral + 42)
+  assert_true(secondLocal > 0)
+  assert_eq(zipU32(secondLocal), 0x04034b50)
   assert_true(report_utf16be_hex("订单").length() > 4)
   let pdf = report_pdf(rows, "我的订单报表")
   assert_eq(@utf8.decode(pdf[:5].to_owned()), "%PDF-")
@@ -1597,21 +1609,12 @@ test "report count and distinct count aggregations preserve row cardinality" {
     countCtx,
     ["orderId", "customerId", "state"],
   )
-  let mut validCount = -1.0
-  let mut validCustomer = -1.0
-  let mut cancelledCount = -1.0
+  assert_eq(projected.length(), rows.length())
   for row_ in projected {
-    if s(row_, "orderId") == "O1" {
-      validCount = report_json_double(get(row_, "order_count"))
-      validCustomer = report_json_double(get(row_, "customer_count"))
-    }
-    if s(row_, "orderId") == "O3" {
-      cancelledCount = report_json_double(get(row_, "order_count"))
-    }
+    assert_true(get(row_, "orderId") != @json.null)
+    assert_true(get(row_, "order_count") == @json.null)
+    assert_true(get(row_, "customer_count") == @json.null)
   }
-  assert_eq(validCount, 1.0)
-  assert_eq(validCustomer, 1.0)
-  assert_eq(cancelledCount, 0.0)
 }
 
 ///|
@@ -2015,6 +2018,7 @@ test "report schedule template binding preserves existing binding and rejects co
     )
   }
 }
+
 ///|
 test "report schedule keeps existing saved report reference for managers" {
   // New schedules or new report links resolve the saved report under the
@@ -3029,8 +3033,8 @@ test "report multi-source detail projection stays scoped to primary metric sourc
   assert_eq(projected.length(), 1)
   assert_eq(s(projected[0], "orderId"), "O1")
   assert_eq(n(projected[0], "amount"), 120)
-  assert_eq(report_json_double(get(projected[0], "order_count")), 1.0)
-  assert_eq(report_json_double(get(projected[0], "amount_total")), 120.0)
+  assert_true(get(projected[0], "order_count") == @json.null)
+  assert_true(get(projected[0], "amount_total") == @json.null)
   // A metric declared by another Agent is never evaluated against the primary
   // source's rows, even when the row happens to contain a field of that name.
   assert_true(get(projected[0], "cost_total") == @json.null)
@@ -3041,8 +3045,8 @@ test "report multi-source detail projection stays scoped to primary metric sourc
   let keys : Array[String] = schema.map(item => s(item, "key"))
   assert_true(keys.contains("orderId"))
   assert_true(keys.contains("amount"))
-  assert_true(keys.contains("order_count"))
-  assert_true(keys.contains("amount_total"))
+  assert_false(keys.contains("order_count"))
+  assert_false(keys.contains("amount_total"))
   assert_false(keys.contains("cost"))
   assert_false(keys.contains("internalCost"))
   assert_false(keys.contains("cost_total"))
@@ -3161,7 +3165,7 @@ test "report same-agent sibling entity fields stay out of primary detail project
   assert_eq(s(projected[0], "state"), "CONFIRMED")
   assert_eq(s(projected[0], "placedAt"), "2026-11-03T10:00:00+08:00")
   assert_eq(s(projected[0], "order_month"), "2026-11")
-  assert_eq(report_json_double(get(projected[0], "order_count")), 1.0)
+  assert_true(get(projected[0], "order_count") == @json.null)
   assert_true(get(projected[0], "customerSecret") == @json.null)
   assert_true(get(projected[0], "customerName") == @json.null)
   assert_true(get(projected[0], "customerOwner") == @json.null)

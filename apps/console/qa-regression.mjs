@@ -71,7 +71,8 @@ try {
     const { name, role } = await createDatabase("mb_qa_repair");
     const db = new pg.Client({ database: name });
     await db.connect();
-    await db.query(fs.readFileSync("migrations/001_bridge.sql", "utf8").replaceAll("mb_runtime", role));
+    const baseMigration = migrationFiles("migrations").find(file => file.version === 1);
+    await db.query(baseMigration.sql.replaceAll("mb_runtime", role));
     await db.end();
     const result = spawnSync(process.execPath, ["apps/console/migrate.mjs"], {
       env: { ...envBase, PGDATABASE: name, MB_MIGRATE_EXPECT_DATABASE: name, MB_MIGRATE_REPAIR: "1", MB_MIGRATE_RUNTIME_ROLE: role },

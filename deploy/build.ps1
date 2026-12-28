@@ -45,7 +45,7 @@ try {
     foreach($name in @('README.md','ERP.md','enroll.sql','backup.ps1','rehearse.ps1','.env.example','nginx.conf.template','Dockerfile','compose.yaml','openapi.yaml','openapi-routes.json','generate-openapi.mjs','route-coverage.mjs','audit-archive.mjs')){
       Copy-Item -LiteralPath (Join-Path 'deploy' $name) -Destination $support
     }
-    Copy-Item -LiteralPath 'docs/design/06-release-checks.md' -Destination (Join-Path $support 'RELEASE-CHECKS.md')
+    Copy-Item -LiteralPath 'docs/release-checks.md' -Destination (Join-Path $support 'RELEASE-CHECKS.md')
     $migrationTools=Join-Path $support 'migration'
     New-Item -ItemType Directory -Path $migrationTools | Out-Null
     Copy-Item -Path 'apps/console/migrations.mjs','apps/console/migrate.mjs' -Destination $migrationTools

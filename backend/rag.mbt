@@ -146,55 +146,182 @@ fn embedding_endpoint(url : String) -> String {
 }
 
 ///|
-async fn embed_texts(texts : Array[String]) -> Json {
-  let config = try { embedding_config() } catch { _ => @json.null }
-  if config != @json.null {
-    try {
-      let token = s(config, "token")
-      let url = embedding_endpoint(s(config, "url"))
-      check(valid_model_url(url, "openai-compatible"), 503, "EMBEDDING_CONFIGURATION")
-      let proxy = outbound_proxy(OutboundModel, url)
-      let conn = @http.post_stream(url, headers={
-        "Content-Type": "application/json",
-        "Authorization": "Bearer " + token,
-      }, proxy~)
-      defer conn.close()
-      conn.write(@utf8.encode(({ "model": s(config, "model"), "input": texts } : Json).stringify()))
-      let response = conn.end_request()
-      check(response.code == 200, 502, "EMBEDDING_UPSTREAM")
-      let buf = @buffer.Buffer()
-      while conn.read() is Some(part) {
-        check(buf.length() + part.length() <= 4194304, 502, "EMBEDDING_LIMIT")
-        buf.write_bytesview(part)
+fn embedding_config_by_model_name(model : String) -> Json raise {
+  if model.is_empty() { return @json.null }
+  db(
+    "select jsonb_build_object('id',id,'provider',provider,'url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where kind='embedding' and enabled and model=$1::jsonb->>'model' order by updated desc limit 1",
+    args={ "model": model, "key": model_config_key() },
+  )
+}
+
+fn validate_embedding_vectors(vectors : Array[Json], expectedCount : Int32) -> Int32 raise {
+  check(vectors.length() == expectedCount, 502, "EMBEDDING_COUNT")
+  let mut dim = 0
+  for vector in vectors {
+    check(vector is Array(_), 502, "EMBEDDING_RESPONSE_INVALID")
+    let items = arr(vector)
+    if dim == 0 { dim = items.length() }
+    check(dim > 0 && items.length() == dim, 502, "EMBEDDING_RESPONSE_INVALID")
+    for item in items {
+      match item {
+        Number(x, ..) => check(x.is_finite(), 502, "EMBEDDING_RESPONSE_INVALID")
+        _ => raise Reject(502, "EMBEDDING_RESPONSE_INVALID")
       }
-      let payload = @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
-      let data = arr(get(payload, "data"))
-      check(data.length() == texts.length(), 502, "EMBEDDING_COUNT")
-      return {
-        "model": s(config, "model"),
-        "vectors": Json::array(data.map(item => get(item, "embedding"))),
-      }
-    } catch {
-      _ => ()
     }
   }
+  dim
+}
+
+fn local_keyword_embed_result(texts : Array[String]) -> Json {
   {
     "model": "local-keywords-v1",
+    "configId": "local",
     "vectors": Json::array(texts.map(keyword_embedding)),
   }
 }
 
-///|
+async fn embed_texts_for(texts : Array[String], configId : String) -> Json {
+  if texts.is_empty() { return local_keyword_embed_result(texts) }
+  if configId == "local" { return local_keyword_embed_result(texts) }
+  let config = embedding_config(configId = configId) catch {
+    _ => raise Reject(503, "EMBEDDING_CONFIGURATION")
+  }
+  if config == @json.null {
+    if !configId.is_empty() { raise Reject(422, "EMBEDDING_MODEL_INVALID") }
+    return local_keyword_embed_result(texts)
+  }
+  let token = s(config, "token")
+  let url = embedding_endpoint(s(config, "url"))
+  check(valid_model_url(url, "openai-compatible"), 503, "EMBEDDING_CONFIGURATION")
+  let allVectors : Array[Json] = []
+  let mut expectedDim = 0
+  let mut offset = 0
+  while offset < texts.length() {
+    let end = if offset + 32 < texts.length() { offset + 32 } else { texts.length() }
+    let batch = texts[offset:end].to_owned()
+    let batchVectors : Array[Json] = try {
+      outbound_guarded("model", url, async fn() {
+        @async.with_timeout(20000, () => {
+          let proxy = outbound_proxy(OutboundModel, url)
+          let headers : @http.Headers = { "Content-Type": "application/json" }
+          if !token.is_empty() { headers["Authorization"] = "Bearer " + token }
+          let conn = @http.post_stream(url, headers~, proxy~)
+          defer conn.close()
+          conn.write(@utf8.encode(({ "model": s(config, "model"), "input": batch } : Json).stringify()))
+          let response = conn.end_request()
+          let buf = @buffer.Buffer()
+          while conn.read() is Some(part) {
+            check(buf.length() + part.length() <= 4194304, 502, "EMBEDDING_UPSTREAM_LIMIT")
+            buf.write_bytesview(part)
+          }
+          check(response.code == 200, 502, "EMBEDDING_UPSTREAM")
+          let payload = @json.parse(@utf8.decode(buf.to_bytes()), reject_duplicate_keys=true)
+          arr(get(payload, "data")).map(item => get(item, "embedding"))
+        })
+      })
+    } catch {
+      Reject(_, code) => {
+        if code == "MODEL_BUDGET_EXCEEDED" { raise Reject(503, code) }
+        if code == "EMBEDDING_COUNT" || code == "EMBEDDING_UPSTREAM_LIMIT" { raise Reject(502, code) }
+        raise Reject(502, "EMBEDDING_UPSTREAM")
+      }
+      _ => raise Reject(502, "EMBEDDING_UPSTREAM")
+    }
+    let dim = validate_embedding_vectors(batchVectors, batch.length())
+    if expectedDim == 0 { expectedDim = dim } else { check(expectedDim == dim, 502, "EMBEDDING_RESPONSE_INVALID") }
+    for v in batchVectors { allVectors.push(v) }
+    offset = end
+  }
+  { "model": s(config, "model"), "configId": s(config, "id"), "vectors": Json::array(allVectors) }
+}
+
+fn rag_error_message(code : String) -> String {
+  match code {
+    "EMBEDDING_UPSTREAM" | "EMBEDDING_UPSTREAM_LIMIT" | "OUTBOUND_CONNECT_FAILED" => "向量模型服务调用失败（服务异常、超时或网络不通），请检查向量模型地址、API Key 与模型名称（如 bge-m3）后重试"
+    "EMBEDDING_COUNT" => "向量模型返回的向量数量与文档分块数量不一致，请检查向量模型服务响应"
+    "EMBEDDING_RESPONSE_INVALID" => "向量模型返回的向量格式无效（非数值数组或各块维度不一致）"
+    "EMBEDDING_MODEL_INVALID" => "所选向量模型不存在、已停用或已被删除，请在基础组件中启用该向量模型或更换模型后重试"
+    "EMBEDDING_CONFIGURATION" => "向量模型连接地址无效，远程向量模型需使用 HTTPS（本机回环开发地址可用 HTTP）"
+    "MODEL_BUDGET_EXCEEDED" => "模型月度预算已超出上限，已暂停向量模型调用，请联系管理员调整预算或改用本地向量"
+    "OUTBOUND_CIRCUIT_OPEN" => "向量模型服务连续失败进入熔断保护，请稍后重试或改用本地向量"
+    _ => "知识索引失败，请检查向量模型服务与文档内容后重试"
+  }
+}
+
+fn mark_rag_index_failed(documentId : String, uploadId : String, code : String) -> Unit raise {
+  ignore(db(
+    "update bridge.rag_documents set status='failed',error=$1::jsonb->>'error' where id=($1::jsonb->>'id')::uuid and status='processing'",
+    args={ "id": documentId, "error": rag_error_message(code) },
+  ))
+  ignore(db("update bridge.rag_uploads set state='FAILED' where id=($1::jsonb->>'id')::uuid and state='QUEUED'", args={ "id": uploadId }))
+}
+
 fn rag_documents(a : Json) -> Json raise {
   console_only(a)
   let rows = arr(db(
-    "select coalesce(jsonb_agg(jsonb_build_object('id',d.id,'title',d.title,'fileName',d.file_name,'scope',d.scope,'sourceRef',d.source_ref,'splitMethod',d.split_method,'embeddingModel',d.embedding_model,'status',d.status,'revision',d.revision,'indexVersion',d.index_version,'error',d.error,'created',d.created,'chunkCount',(select count(*) from bridge.rag_chunks c where c.document_id=d.id)) order by created desc),'[]') from bridge.rag_documents d where department=$1::jsonb->>'department'",
+    "select coalesce(jsonb_agg(jsonb_build_object('id',d.id,'title',d.title,'fileName',d.file_name,'scope',d.scope,'sourceRef',d.source_ref,'splitMethod',d.split_method,'embeddingModel',d.embedding_model,'vectorStoreId',d.vector_store_id,'vectorStatus',d.vector_status,'vectorError',d.vector_error,'vectorCollection',coalesce(d.vector_info->>'collection',''),'status',d.status,'revision',d.revision,'indexVersion',d.index_version,'error',d.error,'created',d.created,'chunkCount',(select count(*) from bridge.rag_chunks c where c.document_id=d.id)) order by created desc),'[]') from bridge.rag_documents d where department=$1::jsonb->>'department'",
     args={ "department": s(a, "department") },
   ))
   Json::array(rows.filter(row => allowed(a, s(row, "scope"))))
 }
 
 ///|
+fn url_host_label(url : String) -> String {
+  let parts = url.split("://").to_array()
+  let rest = if parts.length() == 2 { parts[1].to_owned() } else { url }
+  match rest.split("/").to_array().get(0) {
+    Some(value) => value.to_owned()
+    None => ""
+  }
+}
+
+fn rag_options(a : Json) -> Json raise {
+  console_only(a)
+  let rows = arr(db("select coalesce(jsonb_agg(to_jsonb(m) order by m.updated desc),'[]'::jsonb) from bridge.middleware_configs m where m.kind='embedding' and m.enabled"))
+  let models : Array[Json] = [{
+    "id": "local", "model": "local-keywords-v1", "provider": "local",
+    "label": "本地关键词向量（离线兜底，不调用外部服务）", "health": "ready", "endpoint": "",
+  }]
+  for row in rows {
+    models.push({
+      "id": s(row, "id"), "model": s(row, "model"), "provider": s(row, "provider"),
+      "label": s(row, "model") + "（" + s(row, "provider") + "）",
+      "health": s(row, "health"), "endpoint": url_host_label(s(row, "url")),
+    })
+  }
+  let qRows = arr(db("select coalesce(jsonb_agg(to_jsonb(m) order by m.updated desc),'[]'::jsonb) from bridge.middleware_configs m where m.kind='qdrant' and m.enabled"))
+  let stores : Array[Json] = []
+  for row in qRows {
+    let suffix = if s(row, "model").is_empty() { "" } else { "（集合前缀 " + s(row, "model") + "）" }
+    stores.push({
+      "id": s(row, "id"), "provider": s(row, "provider"),
+      "label": "Qdrant · " + url_host_label(s(row, "url")) + suffix,
+      "health": s(row, "health"), "endpoint": url_host_label(s(row, "url")),
+    })
+  }
+  {
+    "embeddingModels": Json::array(models),
+    "vectorStores": Json::array(stores),
+    "defaultEmbeddingId": if rows.is_empty() { "local" } else { s(rows[0], "id") },
+  }
+}
+
+fn rag_validate_embedding_choice(embeddingConfigId : String) -> Unit raise {
+  if embeddingConfigId.is_empty() || embeddingConfigId == "local" { return }
+  check(control_free(embeddingConfigId) && embeddingConfigId.length() <= 128, 422, "EMBEDDING_MODEL_INVALID")
+  let row = embedding_config(configId = embeddingConfigId) catch { _ => @json.null }
+  check(row != @json.null, 422, "EMBEDDING_MODEL_INVALID")
+}
+
+fn rag_validate_vector_choice(raw : String) -> String raise {
+  let value = if raw.is_empty() { "postgres" } else { raw }
+  if value == "postgres" || value == "auto" { return value }
+  check(control_free(value) && value.length() <= 128, 422, "VECTOR_STORE_INVALID")
+  let config = qdrant_config_by_id(value) catch { _ => @json.null }
+  check(config != @json.null, 422, "VECTOR_STORE_INVALID")
+  value
+}
+
 fn rag_document_content(a : Json, id : String) -> Json raise {
   console_only(a)
   let row = db("select to_jsonb(d) from bridge.rag_documents d where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") })
@@ -233,7 +360,10 @@ fn valid_sha256(value : String) -> Bool {
 
 ///|
 fn public_rag_upload(row : Json) -> Json {
-  select_fields(row, ["id", "scope", "title", "file_name", "split_method", "total_chunks", "total_bytes", "state", "document_id", "execution_id", "created", "expires"])
+  join(select_fields(row, ["id", "scope", "title", "file_name", "split_method", "total_chunks", "total_bytes", "state", "document_id", "execution_id", "created", "expires"]), {
+    "embeddingConfigId": s(row, "embedding_config_id"),
+    "vectorStoreId": s(row, "vector_store_id"),
+  })
 }
 
 ///|
@@ -249,8 +379,11 @@ fn rag_upload_view(a : Json, id : String) -> Json raise {
 ///|
 fn create_rag_upload(a : Json, b : Json) -> Json raise {
   console_only(a)
-  exact(b, ["title", "fileName", "splitMethod", "scope", "totalChunks", "totalBytes"])
+  exact(b, ["title", "fileName", "splitMethod", "scope", "totalChunks", "totalBytes", "embeddingConfigId", "vectorStoreId"])
   let scope = required(b, "scope")
+  let embeddingConfigId = s(b, "embeddingConfigId")
+  rag_validate_embedding_choice(embeddingConfigId)
+  let vectorStoreId = rag_validate_vector_choice(s(b, "vectorStoreId"))
   need(a, scope)
   ignore(required(b, "title", limit=300))
   ignore(required(b, "fileName", limit=300))
@@ -260,8 +393,8 @@ fn create_rag_upload(a : Json, b : Json) -> Json raise {
   let bytes = n(b, "totalBytes")
   check(chunks >= 1 && chunks <= 256 && bytes >= 1 && bytes <= 1048576, 422, "UPLOAD_LIMIT")
   let row = db(
-    "insert into bridge.rag_uploads as u(binding,department,scope,title,file_name,split_method,total_chunks,total_bytes) select ($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'scope',$1::jsonb->>'title',$1::jsonb->>'fileName',$1::jsonb->>'splitMethod',($1::jsonb->>'totalChunks')::int,($1::jsonb->>'totalBytes')::int returning to_jsonb(u)",
-    args=join(b, { "binding": s(a, "id"), "department": s(a, "department") }),
+    "insert into bridge.rag_uploads as u(binding,department,scope,title,file_name,split_method,total_chunks,total_bytes,embedding_config_id,vector_store_id) select ($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->>'scope',$1::jsonb->>'title',$1::jsonb->>'fileName',$1::jsonb->>'splitMethod',($1::jsonb->>'totalChunks')::int,($1::jsonb->>'totalBytes')::int,$1::jsonb->>'embeddingConfigId',$1::jsonb->>'vectorStoreId' returning to_jsonb(u)",
+    args=join(b, { "binding": s(a, "id"), "department": s(a, "department"), "embeddingConfigId": embeddingConfigId, "vectorStoreId": vectorStoreId }),
   )
   event(s(a, "subject"), s(row, "id"), "rag.upload.create", details={ "chunks": chunks, "bytes": bytes })
   public_rag_upload(row)
@@ -305,7 +438,7 @@ fn complete_rag_upload(a : Json, id : String, b : Json) -> Json raise {
   )
   check(valid == Json::boolean(true), 422, "UPLOAD_INCOMPLETE")
   let document = db(
-    "insert into bridge.rag_documents(department,scope,title,file_name,split_method,embedding_model,status) select $1::jsonb->>'department',$1::jsonb->>'scope',$1::jsonb->>'title',$1::jsonb->>'file_name',$1::jsonb->>'split_method','pending','processing' from bridge.rag_uploads where id=($1::jsonb->>'id')::uuid returning jsonb_build_object('id',id,'title',title)",
+    "insert into bridge.rag_documents(department,scope,title,file_name,split_method,embedding_model,status,embedding_config_id,vector_store_id) select u.department,u.scope,u.title,u.file_name,u.split_method,'pending','processing',u.embedding_config_id,u.vector_store_id from bridge.rag_uploads u where u.id=($1::jsonb->>'id')::uuid returning jsonb_build_object('id',id,'title',title)",
     args={ "id": id, "department": s(a, "department"), "scope": s(upload, "scope"), "title": s(upload, "title"), "file_name": s(upload, "file_name"), "split_method": s(upload, "split_method") },
   )
   let documentId = s(document, "id")
@@ -318,7 +451,7 @@ fn complete_rag_upload(a : Json, id : String, b : Json) -> Json raise {
 
 ///|
 fn rag_import(req : @http.RequestHeader, input : Json) -> Json raise {
-  exact(input, ["title", "fileName", "content", "splitMethod", "scope"])
+  exact(input, ["title", "fileName", "content", "splitMethod", "scope", "embeddingConfigId", "vectorStoreId"])
   transaction(() => {
     let a = authenticate(req)
     once(a, api_path(req), header(req, "Idempotency-Key"), input, () => {
@@ -329,6 +462,7 @@ fn rag_import(req : @http.RequestHeader, input : Json) -> Json raise {
         "title": get(input, "title"), "fileName": get(input, "fileName"),
         "splitMethod": get(input, "splitMethod"), "scope": get(input, "scope"),
         "totalChunks": 1, "totalBytes": bytes,
+        "embeddingConfigId": s(input, "embeddingConfigId"), "vectorStoreId": s(input, "vectorStoreId"),
       })
       ignore(save_rag_upload_chunk(a, s(upload, "id"), { "seq": 0, "content": content, "sha256": content_sha256(content) }))
       complete_rag_upload(a, s(upload, "id"), {})
@@ -337,12 +471,17 @@ fn rag_import(req : @http.RequestHeader, input : Json) -> Json raise {
 }
 
 ///|
-fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, queryVector~ : Json = @json.null, queryModel~ : String = "local-keywords-v1") -> Array[Json] raise {
+fn knowledge_authorized_rows(a : Json, scope : String) -> Array[Json] raise {
   let granted = strings(get(a, "person_scopes")).filter(item => allowed(a, item))
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope,d.embedding_model,d.created,d.revision,d.index_version,(d.created<now()-interval '365 days') as stale from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready' and ($1::jsonb->>'systemAdmin'='true' or d.scope in (select jsonb_array_elements_text($1::jsonb->'granted'))) and ($1::jsonb->>'scope'='' or d.scope=$1::jsonb->>'scope') limit 5000)x",
+  arr(db(
+    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope,d.embedding_model,d.embedding_config_id,d.vector_status,d.vector_store_id,d.vector_info,d.created,d.revision,d.index_version,(d.created<now()-interval '365 days') as stale from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready' and ($1::jsonb->>'systemAdmin'='true' or d.scope in (select jsonb_array_elements_text($1::jsonb->'granted'))) and ($1::jsonb->>'scope'='' or d.scope=$1::jsonb->>'scope') limit 5000)x",
     args={ "department": s(a, "department"), "granted": granted, "scope": scope, "systemAdmin": system_admin(a) },
   ))
+}
+
+fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, queryVector~ : Json = @json.null, queryModel~ : String = "local-keywords-v1") -> Array[Json] raise {
+  let rows = knowledge_authorized_rows(a, scope)
+
   let vector = if queryVector == @json.null { keyword_embedding(query) } else { queryVector }
   let contentVariants : Map[String, Array[String]] = Map([])
   let seenDocuments : Map[String, Bool] = Map([])
@@ -383,14 +522,183 @@ fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, quer
 }
 
 ///|
-async fn knowledge_query_remote(a : Json, query : String, scope : String, limit : Int32) -> (Array[Json], String) {
-  let embedded = embed_texts([query])
-  let vector = arr(get(embedded, "vectors"))[0]
-  let model = s(embedded, "model")
-  (knowledge_query(a, query, scope, limit, queryVector=vector, queryModel=model), model)
+
+fn rag_lexical_hit(row : Json, query : String) -> Bool {
+  let haystack = s(row, "title") + s(row, "content")
+  for keyword in embedding_keywords {
+    if query.contains(keyword) && haystack.contains(keyword) { return true }
+  }
+  false
 }
 
-///|
+fn rag_cosine_qdrant_score(cosine : Double, lexical : Bool) -> Int32 {
+  let raw = (cosine * 80.0).to_int()
+  let base = if raw < 0 { 0 } else if raw > 80 { 80 } else { raw }
+  let score = base + (if lexical { 20 } else { 0 })
+  if score > 100 { 100 } else if score < 0 { 0 } else { score }
+}
+
+fn chunk_row_key(row : Json) -> String {
+  s(row, "document_id") + "#" + n(row, "seq").to_string()
+}
+
+async fn knowledge_query_with_stores(
+  a : Json,
+  query : String,
+  scope : String,
+  limit : Int32,
+  queryEmbedded : Json,
+  queryConfigId : String,
+) -> (Array[Json], String) {
+  let rows = knowledge_authorized_rows(a, scope)
+  let groupVectors : Map[String, Json] = Map([])
+  groupVectors["local"] = keyword_embedding(query)
+  let qVector = arr(get(queryEmbedded, "vectors"))[0]
+  let primaryKey = rag_embedding_group_key({ "embedding_config_id": queryConfigId, "embedding_model": s(queryEmbedded, "model") })
+  groupVectors[primaryKey] = qVector
+  if !queryConfigId.is_empty() && queryConfigId != "local" {
+    let modelKey = "model:" + s(queryEmbedded, "model")
+    if !groupVectors.contains(modelKey) { groupVectors[modelKey] = qVector }
+  }
+
+  let groupKeys : Array[String] = []
+  for row in rows {
+    let key = rag_embedding_group_key(row)
+    if !groupKeys.contains(key) { groupKeys.push(key) }
+  }
+  let mut extraEmbeds = 0
+  for key in groupKeys {
+    if groupVectors.contains(key) || key == "local" || extraEmbeds >= 3 { continue }
+    let mut resolvedConfigId = ""
+    if key.has_prefix("cfg:") {
+      resolvedConfigId = key[4:].to_owned()
+    } else if key.has_prefix("model:") {
+      let cfg = embedding_config_by_model_name(key[6:].to_owned()) catch { _ => @json.null }
+      resolvedConfigId = s(cfg, "id")
+    }
+    if resolvedConfigId.is_empty() { continue }
+    extraEmbeds += 1
+    let embedded = embed_texts_for([query], resolvedConfigId) catch { _ => @json.null }
+    if embedded != @json.null && !arr(get(embedded, "vectors")).is_empty() {
+      groupVectors[key] = arr(get(embedded, "vectors"))[0]
+    }
+  }
+
+  let rowMap : Map[String, Json] = Map([])
+  let scoreMap : Map[String, Int32] = Map([])
+  let pointToChunk : Map[String, String] = Map([])
+  let collectionOrder : Array[String] = []
+  let collectionGroup : Map[String, String] = Map([])
+  let collectionStore : Map[String, String] = Map([])
+  for row in rows {
+    let key = chunk_row_key(row)
+    rowMap[key] = row
+    let gKey = rag_embedding_group_key(row)
+    let lexical = rag_lexical_hit(row, query)
+    let pgScore = match groupVectors.get(gKey) {
+      Some(v) => similarity_score(v, get(row, "embedding"), lexical)
+      None => if lexical { 20 } else { 0 }
+    }
+    scoreMap[key] = pgScore
+    let storeId = s(row, "vector_store_id")
+    let collection = s(get(row, "vector_info"), "collection")
+    if s(row, "vector_status") == "qdrant" && storeId != "postgres" && valid_qdrant_collection_name(collection) {
+      pointToChunk[rag_point_id(s(row, "document_id"), n(row, "seq"))] = key
+      let ck = storeId + "\n" + collection
+      if !collectionGroup.contains(ck) {
+        collectionOrder.push(ck)
+        collectionGroup[ck] = gKey
+        collectionStore[ck] = storeId
+      }
+    }
+  }
+
+  let qdrantHit : Map[String, Bool] = Map([])
+  let mut qdrantFailed = false
+  let mut qdrantSucceeded = false
+  let searchLimit = if limit * 8 > 32 { if limit * 8 > 256 { 256 } else { limit * 8 } } else { 32 }
+  let grantedScopes = strings(get(a, "person_scopes")).filter(item => allowed(a, item))
+  for i in 0..<collectionOrder.length() {
+    if i >= 2 { break }
+    let ck = collectionOrder[i]
+    let storeId = collectionStore.get(ck).unwrap_or("")
+    let parts = ck.split("\n").to_array()
+    let collection = if parts.length() > 1 { parts[1].to_owned() } else { "" }
+    let config = qdrant_config_by_id(storeId) catch { _ => @json.null }
+    if config == @json.null { qdrantFailed = true; continue }
+    let vector = match groupVectors.get(collectionGroup.get(ck).unwrap_or("")) {
+      Some(v) => v
+      None => continue
+    }
+    let searchOutcome = try {
+      (true, qdrant_search_points(config, collection, vector, s(a, "department"), grantedScopes, system_admin(a), searchLimit))
+    } catch {
+      _ => (false, [])
+    }
+    if !searchOutcome.0 { qdrantFailed = true; continue }
+    qdrantSucceeded = true
+    for item in searchOutcome.1 {
+      let pointId = s(item, "id")
+      let chunkKey = pointToChunk.get(pointId).unwrap_or("")
+      if chunkKey.is_empty() || !rowMap.contains(chunkKey) { continue }
+      let row = rowMap.get(chunkKey).unwrap_or(@json.null)
+      let qScore = rag_cosine_qdrant_score(rag_score_double(get(item, "score")), rag_lexical_hit(row, query))
+      if qScore > scoreMap.get(chunkKey).unwrap_or(0) { scoreMap[chunkKey] = qScore }
+      qdrantHit[chunkKey] = true
+    }
+  }
+
+  let contentVariants : Map[String, Array[String]] = Map([])
+  let seenDocuments : Map[String, Bool] = Map([])
+  for row in rows {
+    let key = s(row, "scope") + "\n" + s(row, "title")
+    let documentKey = key + "\n" + s(row, "document_id")
+    if !seenDocuments.get(documentKey).unwrap_or(false) {
+      seenDocuments[documentKey] = true
+      let variants = contentVariants.get(key).unwrap_or([])
+      let content = s(row, "content")
+      if !variants.contains(content) { variants.push(content) }
+      contentVariants[key] = variants
+    }
+  }
+  let scored : Array[Json] = []
+  for chunkKey, row in rowMap {
+    let score = scoreMap.get(chunkKey).unwrap_or(0)
+    if score < 20 { continue }
+    let conflict = contentVariants.get(s(row, "scope") + "\n" + s(row, "title")).unwrap_or([]).length() > 1
+    scored.push(join(select_fields(row, ["document_id", "seq", "content", "title", "file_name", "scope", "embedding_model", "created", "revision", "index_version", "stale"]), {
+      "id": chunkKey,
+      "score": score,
+      "conflict": conflict,
+      "vectorSource": if qdrantHit.get(chunkKey).unwrap_or(false) { "qdrant" } else { "postgres" },
+    }))
+  }
+  scored.sort_by((left, right) => n(right, "score") - n(left, "score"))
+  let output : Array[Json] = []
+  for item in scored {
+    if output.length() >= limit { break }
+    output.push(item)
+  }
+  let backend = if qdrantFailed || (!collectionOrder.is_empty() && !qdrantSucceeded) {
+    "postgres-fallback"
+  } else if qdrantSucceeded {
+    "qdrant"
+  } else {
+    "postgres"
+  }
+  (output, backend)
+}
+
+async fn knowledge_query_remote(a : Json, query : String, scope : String, limit : Int32) -> (Array[Json], String, String) {
+  let embedded = try {
+    embed_texts_for([query], "")
+  } catch {
+    _ => local_keyword_embed_result([query])
+  }
+  let (items, backend) = knowledge_query_with_stores(a, query, scope, limit, embedded, s(embedded, "configId"))
+  (items, s(embedded, "model"), backend)
+}
+
 async fn rag_search(req : @http.RequestHeader, input : Json) -> Json {
   exact(input, ["query", "scope"])
   let a = transaction(() => authenticate(req))
@@ -398,16 +706,20 @@ async fn rag_search(req : @http.RequestHeader, input : Json) -> Json {
   let query = required(input, "query", limit=3000)
   let scope = s(input, "scope")
   if !scope.is_empty() { need(a, scope) }
-  let (output, model) = knowledge_query_remote(a, query, scope, 6)
-  { "items": output, "embeddingModel": model, "rerank": "authorized-filter + compatible-vector + lexical-exact" }
+  let (output, model, vectorBackend) = knowledge_query_remote(a, query, scope, 6)
+  {
+    "items": Json::array(output),
+    "embeddingModel": model,
+    "vectorBackend": vectorBackend,
+    "rerank": "权限复核 + 向量语义匹配 + 关键词加权精排",
+  }
 }
 
-///|
 fn delete_rag_document(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
   exact(b, ["id"])
   let id = required(b, "id")
-  ignore(db("update bridge.rag_documents set status='revoked' where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") }))
+  ignore(db("update bridge.rag_documents set status='revoked',vector_status=case when vector_status='qdrant' then 'cleanup_pending' else vector_status end where id=($1::jsonb->>'id')::uuid and department=$1::jsonb->>'department'", args={ "id": id, "department": s(a, "department") }))
   event(s(a, "subject"), id, "rag.document.revoke")
   rag_documents(a)
 }
@@ -433,21 +745,45 @@ async fn execute_rag_import(r : Json) -> Json {
   check(parts.length() == n(upload, "total_chunks"), 422, "UPLOAD_INCOMPLETE")
   let chunks = split_chunks(parts.join("\n"), s(upload, "split_method"))
   validate_chunk_count(chunks)
-  let embedded = embed_texts(chunks)
-  let vectors = arr(get(embedded, "vectors"))
-  check(vectors.length() == chunks.length(), 502, "EMBEDDING_COUNT")
-  ignore(transaction(() => {
-    ignore(authorized(r))
-    let current = db("select to_jsonb(d) from bridge.rag_documents d where id=($1::jsonb->>'document')::uuid and status='processing' for update", args={ "document": documentId })
-    check(current != @json.null, 409, "DOCUMENT_STATE_CHANGED")
-    ignore(db("delete from bridge.rag_chunks where document_id=($1::jsonb->>'document')::uuid", args={ "document": documentId }))
-    for i in 0..<chunks.length() {
-      ignore(db("insert into bridge.rag_chunks(document_id,seq,content,embedding) select ($1::jsonb->>'document')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'content',$1::jsonb->'embedding'", args={ "document": documentId, "seq": i, "content": chunks[i], "embedding": vectors[i] }))
+  let modelName = try {
+    let embedded = embed_texts_for(chunks, s(upload, "embedding_config_id"))
+    let resultModel = s(embedded, "model")
+    let vectors = arr(get(embedded, "vectors"))
+    ignore(validate_embedding_vectors(vectors, chunks.length()))
+    ignore(transaction(() => {
+      ignore(authorized(r))
+      let current = db("select to_jsonb(d) from bridge.rag_documents d where id=($1::jsonb->>'document')::uuid and status='processing' for update", args={ "document": documentId })
+      check(current != @json.null, 409, "DOCUMENT_STATE_CHANGED")
+      ignore(db("delete from bridge.rag_chunks where document_id=($1::jsonb->>'document')::uuid", args={ "document": documentId }))
+      for i in 0..<chunks.length() {
+        ignore(db("insert into bridge.rag_chunks(document_id,seq,content,embedding) select ($1::jsonb->>'document')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'content',$1::jsonb->'embedding'", args={ "document": documentId, "seq": i, "content": chunks[i], "embedding": vectors[i] }))
+      }
+      ignore(db(
+        "update bridge.rag_documents set status='ready',embedding_model=$1::jsonb->>'model',embedding_config_id=$1::jsonb->>'configId',vector_status='postgres',vector_error='',index_version=gen_random_uuid(),error='' where id=($1::jsonb->>'document')::uuid",
+        args={ "document": documentId, "model": s(embedded, "model"), "configId": if s(embedded, "configId") == "local" { "" } else { s(embedded, "configId") } },
+      ))
+      ignore(db("update bridge.rag_uploads set state='COMPLETED' where id=($1::jsonb->>'id')::uuid", args={ "id": uploadId }))
+      event("worker", documentId, "rag.document.indexed", details={ "chunks": chunks.length(), "embeddingModel": s(embedded, "model"), "uploadId": uploadId })
+      @json.null
+    }))
+    resultModel
+  } catch {
+    Reject(_, code) => {
+      mark_rag_index_failed(documentId, uploadId, code)
+      raise Reject(502, code)
     }
-    ignore(db("update bridge.rag_documents set status='ready',embedding_model=$1::jsonb->>'model',index_version=gen_random_uuid(),error='' where id=($1::jsonb->>'document')::uuid", args={ "document": documentId, "model": s(embedded, "model") }))
-    ignore(db("update bridge.rag_uploads set state='COMPLETED' where id=($1::jsonb->>'id')::uuid", args={ "id": uploadId }))
-    event("worker", documentId, "rag.document.indexed", details={ "chunks": chunks.length(), "embeddingModel": s(embedded, "model"), "uploadId": uploadId })
-    @json.null
-  }))
-  { "status": "COMPLETED", "documentId": documentId, "uploadId": uploadId, "chunks": chunks.length(), "embeddingModel": s(embedded, "model") }
+    _ => {
+      mark_rag_index_failed(documentId, uploadId, "RAG_INDEX_FAILED")
+      raise Reject(502, "RAG_INDEX_FAILED")
+    }
+  }
+  let vectorStatus = rag_sync_qdrant_after_index(documentId) catch { _ => "postgres_fallback" }
+  {
+    "status": "COMPLETED",
+    "documentId": documentId,
+    "uploadId": uploadId,
+    "chunks": chunks.length(),
+    "embeddingModel": modelName,
+    "vectorStatus": vectorStatus,
+  }
 }

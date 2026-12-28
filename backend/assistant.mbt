@@ -621,7 +621,7 @@ async fn model_chat_plan(a : Json, message : String, capabilities : Array[Json],
   let mut embeddingModel = "local-keywords-v1"
   let knowledge = if intent_needs_knowledge(analyzed) {
     try {
-      let (items, model) = knowledge_query_remote(a, retrievalMessage, "", 6)
+      let (items, model, _) = knowledge_query_remote(a, retrievalMessage, "", 6)
       embeddingModel = model
       items
     } catch {

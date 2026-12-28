@@ -97,6 +97,10 @@ fn report_export_public_with_expired(row_ : Json, expired : Bool) -> Json {
     "completedAt": s(row_, "completed_at"),
     "downloadUrl": downloadUrl,
     "expired": expired,
+    "storageBackend": s(row_, "storage_backend"),
+    "objectSyncStatus": s(row_, "object_sync_status"),
+    "objectSizeBytes": n(row_, "object_size_bytes"),
+    "objectError": s(row_, "object_error"),
   }
 }
 
@@ -123,7 +127,7 @@ fn report_export_row(id : String) -> Json raise {
 ///|
 fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   console_only(a)
-  exact(b, ["fileType", "note"])
+  exact(b, ["fileType", "note", "storageBackend"])
   let requestedFileType = report_request_text(
     b,
     "fileType",
@@ -135,6 +139,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
     requestedFileType.to_upper()
   }
   check(["CSV", "XLSX", "PDF"].contains(fileType), 422, "REPORT_EXPORT_TYPE_UNSUPPORTED")
+  let storageChoice = report_resolve_storage_choice(s(b, "storageBackend"))
   let note = report_request_text(b, "note", "REPORT_SPEC_INVALID")
   if !note.is_empty() {
     report_validate_text(note, 500)
@@ -253,7 +258,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   let exportId = uuid()
   let policy = report_policy_snapshot(a)
   let row_ = db(
-    "insert into bridge.report_exports(id,run_id,requested_by,binding,department,policy_snapshot,file_type,file_status,file_ref,filename,content,column_keys,row_count,expires_at,completed_at) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'requestedBy',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->'policy',$1::jsonb->>'fileType','READY',$1::jsonb->>'fileRef',$1::jsonb->>'filename',$1::jsonb->>'content',$1::jsonb->'columns',($1::jsonb->>'rowCount')::int,now()+interval '24 hours',now()) returning to_jsonb(report_exports)",
+    "insert into bridge.report_exports(id,run_id,requested_by,binding,department,policy_snapshot,file_type,file_status,file_ref,filename,content,column_keys,row_count,expires_at,completed_at,object_store_id,object_sync_status) values(($1::jsonb->>'id')::uuid,($1::jsonb->>'run')::uuid,$1::jsonb->>'requestedBy',($1::jsonb->>'binding')::uuid,$1::jsonb->>'department',$1::jsonb->'policy',$1::jsonb->>'fileType','READY',$1::jsonb->>'fileRef',$1::jsonb->>'filename',$1::jsonb->>'content',$1::jsonb->'columns',($1::jsonb->>'rowCount')::int,now()+interval '24 hours',now(),$1::jsonb->>'objectStoreId',$1::jsonb->>'objectSyncStatus') returning to_jsonb(report_exports)",
     args={
       "id": exportId,
       "run": runId,
@@ -267,6 +272,8 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
       "content": content,
       "columns": Json::array(columns.map(x => Json::string(x))),
       "rowCount": rows.length(),
+      "objectStoreId": storageChoice.1,
+      "objectSyncStatus": storageChoice.0,
     },
   )
   event(s(a, "subject"), runId, "report.export", details={
@@ -274,6 +281,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
     "fileType": fileType,
     "rowCount": rows.length(),
     "fileStatus": "READY",
+    "objectSyncStatus": storageChoice.0,
   })
   report_export_public(row_)
 }
@@ -605,9 +613,26 @@ fn report_export_download(a : Json, id : String) -> Json raise {
   }
   // Re-check the source run's current permission before releasing content.
   ignore(report_export_source_context(a, row_))
+  let rawContent = s(row_, "content")
+  let resolvedContent = if !rawContent.is_empty() {
+    rawContent
+  } else {
+    let bytes = match report_object_cache_get(id) {
+      Some(cached) => cached
+      None => {
+        if report_object_cache_error(id) == "REPORT_EXPORT_STORAGE_CORRUPT" {
+          raise Reject(502, "REPORT_EXPORT_STORAGE_CORRUPT")
+        }
+        raise Reject(503, "REPORT_EXPORT_STORAGE_UNAVAILABLE")
+      }
+    }
+    check(!s(row_, "object_sha256").is_empty() && @kernel.sha256_hex(bytes[:]) == s(row_, "object_sha256"), 502, "REPORT_EXPORT_STORAGE_CORRUPT")
+    if s(row_, "file_type") == "CSV" { @utf8.decode(bytes) } else { @base64.encode(bytes) }
+  }
+  check(!resolvedContent.is_empty(), 503, "REPORT_EXPORT_STORAGE_UNAVAILABLE")
   {
-    "csv": if s(row_, "file_type") == "CSV" { s(row_, "content") } else { "" },
-    "contentBase64": if s(row_, "file_type") == "CSV" { "" } else { s(row_, "content") },
+    "csv": if s(row_, "file_type") == "CSV" { resolvedContent } else { "" },
+    "contentBase64": if s(row_, "file_type") == "CSV" { "" } else { resolvedContent },
     "mimeType": report_export_mime(s(row_, "file_type")),
     "filename": s(row_, "filename"),
     "rowCount": n(row_, "row_count"),
@@ -615,5 +640,39 @@ fn report_export_download(a : Json, id : String) -> Json raise {
     "exportId": id,
     "runId": s(row_, "run_id"),
     "expiresAt": s(row_, "expires_at"),
+    "storageBackend": s(row_, "storage_backend"),
+    "objectSyncStatus": s(row_, "object_sync_status"),
   }
+}
+
+///|
+/// Reuses an unexpired export for inline preview when possible and always
+/// returns the exact export payload without performing a browser download.
+fn report_export_preview(a : Json, runId : String, b : Json) -> Json raise {
+  check(valid_uuid(runId), 404, "REPORT_RUN_NOT_FOUND")
+  exact(b, ["fileType", "storageBackend"])
+  let requested = report_request_text(b, "fileType", "REPORT_EXPORT_TYPE_UNSUPPORTED").to_upper()
+  let fileType = if requested.is_empty() { "CSV" } else { requested }
+  check(["CSV", "XLSX", "PDF"].contains(fileType), 422, "REPORT_EXPORT_TYPE_UNSUPPORTED")
+  let storageBackend = s(b, "storageBackend")
+  let mut exportId = ""
+  if storageBackend.is_empty() || storageBackend == "auto" {
+    let existing = db(report_export_reusable_preview_sql(), args={
+      "run": runId, "subject": s(a, "subject"), "department": s(a, "department"), "fileType": fileType,
+    })
+    exportId = s(existing, "id")
+    if !exportId.is_empty() && s(report_export_row(exportId), "content").is_empty() && report_object_cache_get(exportId) is None {
+      exportId = ""
+    }
+  }
+  if exportId.is_empty() {
+    let created = report_export_create(a, runId, { "fileType": fileType, "note": "inline-preview", "storageBackend": storageBackend })
+    exportId = s(created, "id")
+  }
+  let payload = report_export_download(a, exportId)
+  event(s(a, "subject"), runId, "report.export.preview", details={ "exportId": exportId, "fileType": fileType })
+  join(payload, {
+    "preview": true,
+    "downloadUrl": "/api/v1/report-exports/" + exportId + "/download",
+  })
 }

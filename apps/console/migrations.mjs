@@ -3,22 +3,137 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 
 const migrationPattern = /^(\d{3})_[a-z0-9_]+\.sql$/;
+const bundleMagic = "-- moonbridge:bundle ";
+const sectionBegin = "-- moonbridge:migration ";
+const sectionEnd = "-- moonbridge:end ";
+const hex64 = /^[0-9a-f]{64}$/;
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+function parseKeyValues(line, prefix) {
+  if (!line.startsWith(prefix)) throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+  const out = {};
+  for (const token of line.slice(prefix.length).trim().split(" ")) {
+    const index = token.indexOf("=");
+    if (index <= 0) throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+    out[token.slice(0, index)] = token.slice(index + 1);
+  }
+  return out;
+}
+
+function parseBundle(text, bundleFile) {
+  const lines = text.split("\n");
+  const bundleMeta = parseKeyValues(lines[0].replace(/\r$/, ""), bundleMagic);
+  const expectedCount = Number(bundleMeta.count);
+  const expectedFirst = Number(bundleMeta.first);
+  const expectedLast = Number(bundleMeta.last);
+  if (!Number.isInteger(expectedCount) || expectedCount < 1 || bundleMeta.version !== "1")
+    throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+
+  const entries = [];
+  let index = 1;
+  let closed = false;
+  while (index < lines.length) {
+    const rawLine = lines[index];
+    const line = rawLine.replace(/\r$/, "");
+    if (!line.trim()) { index += 1; continue; }
+    if (line === "-- moonbridge:bundle-end") { closed = true; index += 1; break; }
+    const meta = parseKeyValues(line, sectionBegin);
+    const version = Number(meta.version);
+    if (!Number.isInteger(version) || version < 1 || !migrationPattern.test(meta.name || "") ||
+        Number(meta.name.slice(0, 3)) !== version || !hex64.test(meta.sha256 || "") ||
+        !hex64.test(meta.lfsha256 || "")) {
+      throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+    }
+    index += 1;
+    const bodyLines = [];
+    let endFound = false;
+    while (index < lines.length) {
+      const current = lines[index].replace(/\r$/, "");
+      if (current.startsWith(sectionEnd)) {
+        const endMeta = parseKeyValues(current, sectionEnd);
+        if (Number(endMeta.version) !== version) throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+        endFound = true;
+        index += 1;
+        break;
+      }
+      if (current.startsWith("-- moonbridge:")) throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+      bodyLines.push(current);
+      index += 1;
+    }
+    if (!endFound) throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+    const sql = bodyLines.join("\n") + "\n";
+    const lfSha256 = sha256(Buffer.from(sql, "utf8"));
+    if (lfSha256 !== meta.lfsha256) throw Error("MIGRATION_BUNDLE_CHECKSUM_INVALID:" + meta.name);
+    const crlfSha256 = sha256(Buffer.from(sql.replace(/\n/g, "\r\n"), "utf8"));
+    entries.push({
+      version,
+      name: meta.name,
+      sql,
+      sha256: meta.sha256,
+      checksums: [...new Set([meta.sha256, lfSha256, crlfSha256])],
+      bundle: bundleFile,
+    });
+  }
+  for (const rest of lines.slice(index)) {
+    if (rest.trim()) throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+  }
+  if (!closed || entries.length !== expectedCount || entries[0]?.version !== expectedFirst ||
+      entries[entries.length - 1]?.version !== expectedLast) {
+    throw Error("MIGRATION_BUNDLE_FORMAT_INVALID");
+  }
+  return entries;
+}
+
+export function formatMigrationBundle(files) {
+  if (!files.length) throw Error("MIGRATION_BASE_MISSING");
+  const ordered = [...files].sort((a, b) => a.version - b.version);
+  const out = [`${bundleMagic}version=1 count=${ordered.length} first=${ordered[0].version} last=${ordered[ordered.length - 1].version}`];
+  for (const file of ordered) {
+    const lfSql = String(file.sql).replace(/\r\n/g, "\n");
+    const bodyLf = lfSql.endsWith("\n") ? lfSql : lfSql + "\n";
+    const lfSha = sha256(Buffer.from(bodyLf, "utf8"));
+    // Preserve the recorded raw-file sha256 so existing moonbridge_migrations
+    // ledgers match byte-for-byte while checksums[] also accepts LF/CRLF forms.
+    const originalSha = file.sha256 || sha256(Buffer.from(lfSql, "utf8"));
+    out.push(`${sectionBegin}version=${file.version} name=${file.name} sha256=${originalSha} lfsha256=${lfSha}`);
+    out.push(bodyLf.slice(0, -1));
+    out.push(`${sectionEnd}version=${file.version}`);
+    out.push("");
+  }
+  out.push("-- moonbridge:bundle-end", "");
+  return out.join("\n");
+}
 
 export function migrationFiles(directory = "migrations") {
-  const files = fs
+  const entries = [];
+  const physical = fs
     .readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && migrationPattern.test(entry.name))
-    .map((entry) => {
-      const version = Number(entry.name.slice(0, 3));
-      const contents = fs.readFileSync(path.join(directory, entry.name));
-      return {
-        version,
-        name: entry.name,
-        sql: contents.toString("utf8"),
-        sha256: createHash("sha256").update(contents).digest("hex"),
-      };
-    })
-    .sort((left, right) => left.version - right.version);
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".sql"))
+    .map((entry) => entry.name)
+    .sort();
+  for (const name of physical) {
+    const raw = fs.readFileSync(path.join(directory, name));
+    const text = raw.toString("utf8");
+    const firstLine = text.split("\n", 1)[0].replace(/\r$/, "");
+    if (firstLine.startsWith(bundleMagic)) {
+      entries.push(...parseBundle(text, name));
+      continue;
+    }
+    if (!migrationPattern.test(name)) throw Error("MIGRATION_FILE_NAME_INVALID:" + name);
+    const version = Number(name.slice(0, 3));
+    const lfText = text.replace(/\r\n/g, "\n");
+    const rawSha = sha256(raw);
+    const lfSha = sha256(Buffer.from(lfText, "utf8"));
+    const crlfSha = sha256(Buffer.from(lfText.replace(/\n/g, "\r\n"), "utf8"));
+    entries.push({
+      version,
+      name,
+      sql: text,
+      sha256: rawSha,
+      checksums: [...new Set([rawSha, lfSha, crlfSha])],
+    });
+  }
+  const files = entries.sort((left, right) => left.version - right.version);
   if (!files.length || files[0].version !== 1)
     throw Error("MIGRATION_BASE_MISSING");
   for (let index = 1; index < files.length; index++) {
@@ -70,6 +185,7 @@ async function verifySurface(db) {
     "bridge.assistant_feedback",
     "bridge.assistant_evaluations",
     "bridge.report_templates",
+    "bridge.report_template_drafts",
     "bridge.report_template_versions",
     "bridge.report_template_grants",
     "bridge.reports",
@@ -141,7 +257,8 @@ export async function applyMigrations(
     for (const file of files) {
       const previous = byVersion.get(file.version);
       if (previous) {
-        if (previous.name !== file.name || previous.sha256 !== file.sha256)
+        const accepted = file.checksums || [file.sha256];
+        if (previous.name !== file.name || !accepted.includes(previous.sha256))
           throw Error("MIGRATION_CHECKSUM_CHANGED:" + file.name);
         continue;
       }

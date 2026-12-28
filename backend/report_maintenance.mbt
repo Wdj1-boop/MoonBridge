@@ -11,12 +11,17 @@ fn report_cleanup_expired() -> Json raise {
   let changedRuns = n(datasets, "changedRuns")
   let deletedDatasets = n(datasets, "deletedDatasets")
   let clearedExports = n(exports, "clearedExports")
-  if changedRuns + deletedDatasets + clearedExports > 0 {
-    log_event("report.retention.cleanup", "runs=" + changedRuns.to_string() + ",datasets=" + deletedDatasets.to_string() + ",exports=" + clearedExports.to_string())
+  let drafts = db(
+    "with deleted as (delete from bridge.report_template_drafts d where d.expires_at<now() and d.template_id is null and not exists(select 1 from bridge.report_runs r where r.draft_id=d.id) returning id) select jsonb_build_object('deletedDrafts',(select count(*) from deleted))",
+  )
+  let deletedDrafts = n(drafts, "deletedDrafts")
+  if changedRuns + deletedDatasets + clearedExports + deletedDrafts > 0 {
+    log_event("report.retention.cleanup", "runs=" + changedRuns.to_string() + ",datasets=" + deletedDatasets.to_string() + ",exports=" + clearedExports.to_string() + ",drafts=" + deletedDrafts.to_string())
   }
   {
     "changedRuns": changedRuns,
     "deletedDatasets": deletedDatasets,
     "clearedExports": clearedExports,
+    "deletedDrafts": deletedDrafts,
   }
 }

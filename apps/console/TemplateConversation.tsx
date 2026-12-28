@@ -4,7 +4,9 @@ import {
   Bot,
   Check,
   CircleCheck,
+  ChevronDown,
   FileText,
+  History,
   LoaderCircle,
   Pencil,
   RefreshCw,
@@ -21,10 +23,12 @@ import { ReportViewer } from "./ReportViewer";
 import type { ReportRun, ReportSpec } from "./report";
 import type { VisualTemplateEditorValue } from "./VisualReportTemplateEditor";
 
-export type TemplateDraftPhase = "IDLE" | "PLANNING" | "RUNNING" | "READY" | "NEEDS_INPUT" | "FAILED" | "PERMISSION_DENIED" | "CANCELLED" | "APPLYING";
+export type TemplateDraftPhase = "IDLE" | "PLANNING" | "RUNNING" | "READY" | "PARTIAL" | "NEEDS_INPUT" | "FAILED" | "PERMISSION_DENIED" | "CANCELLED" | "APPLYING";
 export type TemplateDraftMessage = { id: string; role: "user" | "agent"; content: string };
 export type TemplateDraft = {
+  draftId: string;
   runId: string;
+  canApply?: boolean;
   revision: number;
   sourcePrompt: string;
   instruction: string;
@@ -56,6 +60,8 @@ export function TemplateConversation({
   phase,
   error,
   canManage,
+  recentDrafts,
+  onResumeDraft,
   onEditorChange,
   onInput,
   onGenerate,
@@ -73,6 +79,8 @@ export function TemplateConversation({
   phase: TemplateDraftPhase;
   error: string;
   canManage: boolean;
+  recentDrafts?: Array<{ draftId: string; status: string; revision: number; sourcePrompt: string; instruction: string }>;
+  onResumeDraft?: (draftId: string) => void;
   onEditorChange: (value: VisualTemplateEditorValue) => void;
   onInput: (value: string) => void;
   onGenerate: () => void;
@@ -85,9 +93,14 @@ export function TemplateConversation({
 }) {
   const messageEnd = useRef<HTMLDivElement>(null);
   const [mobileView, setMobileView] = useState<"chat" | "draft">("chat");
+  const [recentOpen, setRecentOpen] = useState(false);
+  const draftStatusLabel = (status: string) => ({
+    PLANNING: "排队生成中", RUNNING: "生成/预览中", READY: "可应用", PARTIAL: "部分成功",
+    NEEDS_INPUT: "待补充", PERMISSION_DENIED: "权限不足", FAILED: "生成失败", CANCELLED: "已取消", APPLIED: "已应用",
+  } as Record<string, string>)[status] || status;
   const busy = generating(phase);
   const applying = phase === "APPLYING";
-  const ready = !!draft && !busy && !applying;
+  const ready = !!draft && draft.canApply !== false && phase !== "PARTIAL" && !busy && !applying;
   useEffect(() => { messageEnd.current?.scrollIntoView({ block: "nearest" }); }, [messages.length, phase]);
   useEffect(() => { if (phase === "READY") setMobileView("draft"); }, [phase, draft?.revision]);
   return <form className="template-conversation" onSubmit={event => { event.preventDefault(); if (draft) onRegenerate(); else onGenerate(); }}>
@@ -99,7 +112,18 @@ export function TemplateConversation({
       <section className="template-chat-panel" aria-label="模板需求对话">
         <div className="template-chat-head"><div><span className="eyebrow">模板 Agent</span><h3><Sparkles />描述你想要的报表</h3></div><span className="badge blue"><ShieldCheck />权限内生成</span></div>
         <div className="template-chat-messages" role="log" aria-live="polite" aria-label="模板生成对话记录">
-          {messages.map(message => <article className={"template-chat-message " + message.role} key={message.id}>
+          {!!recentDrafts?.length && onResumeDraft && <div className="template-recent-drafts">
+          <button type="button" className="template-recent-toggle" aria-expanded={recentOpen} onClick={() => setRecentOpen(open => !open)}>
+            <History /><span>最近服务端草案（{recentDrafts.length}）</span><ChevronDown className={recentOpen ? "open" : ""} />
+          </button>
+          {recentOpen && <ul>{recentDrafts.map(item => <li key={item.draftId}>
+            <button type="button" disabled={busy || applying} onClick={() => onResumeDraft(item.draftId)}>
+              <span><strong>{(item.instruction || item.sourcePrompt || "未命名需求").slice(0, 28)}</strong><small>{draftStatusLabel(item.status)} · v{item.revision}</small></span>
+              <span className="template-recent-resume">恢复</span>
+            </button>
+          </li>)}</ul>}
+        </div>}
+        {messages.map(message => <article className={"template-chat-message " + message.role} key={message.id}>
             <span className="template-chat-avatar">{message.role === "agent" ? <Bot /> : <User />}</span>
             <div><strong>{message.role === "agent" ? "模板 Agent" : "你"}</strong><p>{message.content}</p></div>
           </article>)}
@@ -107,7 +131,8 @@ export function TemplateConversation({
         </div>
         {busy && <GenerationSteps phase={phase} />}
         {error && <p className="template-conversation-error" role="alert">{error}</p>}
-        {draft?.notice ? <PanelWarning message={draft.notice} /> : draft?.degraded && <PanelWarning message="当前模型服务不可用，本草案由本地规则生成。你可以继续编辑，或稍后重新生成。" />}
+        {draft?.notice ? <PanelWarning message={draft.notice} /> : draft?.degraded && <PanelWarning message="当前模型服务不可用，本草案由后端确定性规则生成。你可以继续编辑，或稍后重新生成。" />}
+        {(phase === "PARTIAL" || draft?.previewRun.state === "PARTIAL") && <PanelWarning message="预览包含获取失败的指标，当前只能调整或保存草稿，不能直接应用为正式模板。" />}
         <div className="template-chat-composer">
           {!draft && !busy && <div className="template-prompt-suggestions">
             <button type="button" onClick={() => onInput("创建销售月度分析模板，统计订单量、订单金额和已入账毛利，按月展示趋势，按客户排名，并保留订单明细")}>销售月度分析</button>

@@ -13,6 +13,15 @@ function Invoke-DatabaseCheck {
  & psql -X -q -v ON_ERROR_STOP=1 @Arguments
  if($LASTEXITCODE){throw "psql failed $LASTEXITCODE"}
 }
+$stagedMigrate=Join-Path $PSScriptRoot 'migration/migrate.mjs'
+$migrateScript=if(Test-Path -LiteralPath $stagedMigrate){$stagedMigrate}else{Join-Path $PSScriptRoot '../apps/console/migrate.mjs'}
+if(Test-Path -LiteralPath $stagedMigrate){
+ if(-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'migration/node_modules/pg/package.json'))){
+  $npmCmd=if($env:OS -eq 'Windows_NT'){'npm.cmd'}else{'npm'}
+  & $npmCmd --prefix (Join-Path $PSScriptRoot 'migration') ci --omit=dev --no-audit --no-fund
+  if($LASTEXITCODE){throw 'Migration tool dependency install failed'}
+ }
+}
 try {
  $env:PGDATABASE='postgres'
  foreach($id in @($source,$restored)) {
@@ -22,7 +31,7 @@ try {
  $env:PGDATABASE=$source
  foreach($iteration in 1..2){
   $env:MB_MIGRATE_EXPECT_DATABASE=$source
-  & node "$PSScriptRoot/../apps/console/migrate.mjs"
+  & node $migrateScript
   if($LASTEXITCODE){throw 'Migration rehearsal failed'}
  }
  Invoke-DatabaseCheck @('-v','subject=backup-review','-v','department=demo','-v','profile=reviewer','-v','days=1','-f',"$PSScriptRoot/enroll.sql")

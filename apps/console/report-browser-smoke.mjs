@@ -1,4 +1,7 @@
-// Browser smoke test for the Report Center against the running local demo.
+// Browser smoke test for the Report Center.
+if (process.env.MB_LOCAL_ISOLATED !== "1" && process.env.MB_ALLOW_SHARED_REPORT_DB !== "1") {
+  throw Error("Report browser tests create templates and runs. Use `npm run test:report:ci`, or set MB_ALLOW_SHARED_REPORT_DB=1 to explicitly allow a shared demo database.");
+}
 // Usage: node apps/console/report-browser-smoke.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -44,10 +47,61 @@ page.on("request", request => {
   }
 });
 const pageErrors = [];
+let latestCompletedRun = null;
+page.on("response", async response => {
+  if (/\/api\/v1\/reports\/runs\/[^/?]+$/.test(response.url())) {
+    try {
+      const body = await response.json();
+      const run = body.data || body;
+      if (["COMPLETED", "PARTIAL"].includes(run.state) && run.resolvedSpec) latestCompletedRun = run;
+    } catch {}
+  }
+});
+const apiErrors = [];
+page.on("response", async response => {
+  if (response.url().includes("/api/") && response.status() >= 400) {
+    try {
+      const body = await response.json();
+      apiErrors.push(`${response.status()} ${new URL(response.url()).pathname} ${body.code || ""} ${body.traceId || ""}`);
+    } catch {}
+  }
+});
 page.on("pageerror", error => pageErrors.push(error.message));
 page.on("console", message => {
   if (message.type() === "error") pageErrors.push(message.text());
 });
+
+const extraTemplateIds = new Set();
+const sessionApi = async (method, route, body, rev) => {
+  const token = await page.evaluate(() => sessionStorage.getItem("moonbridge.native.local") || "");
+  const department = await page.evaluate(() => sessionStorage.getItem("moonbridge.native.department") || "");
+  const response = await fetch(`${base}/api/v1/${route}`, {
+    method,
+    headers: { "Content-Type": "application/json", Origin: base, Authorization: `Bearer ${token}`, "X-MoonBridge-Department": department, ...(method === "POST" ? { "Idempotency-Key": randomUUID() } : {}), ...(rev != null ? { "If-Match": `"${rev}"` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(`${method} ${route} failed: ${response.status} ${JSON.stringify(data)}`);
+  return data;
+};
+const ensureStandaloneTemplateFixture = async () => {
+  const existing = await page.locator(".report-template-card").count();
+  if (existing >= 2) return;
+  const list = await sessionApi("GET", "report-templates?page=1&pageSize=50");
+  const seed = (list.items || [])[0];
+  assert.ok(seed, "at least one authorized seed template exists");
+  const detail = await sessionApi("GET", `report-templates/${seed.id}`);
+  const name = `浏览器独立夹具-${Date.now()}`;
+  const created = await sessionApi("POST", "report-templates/save", {
+    id: "", templateId: "", name, description: "浏览器套件独立夹具，不依赖其他测试残留", ownerType: "PERSONAL", spec: detail.spec, changeNote: "独立测试夹具",
+  });
+  extraTemplateIds.add(created.id);
+  await page.getByRole("button", { name: "刷新", exact: true }).first().click();
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline && (await page.locator(".report-template-card").count()) < 2) {
+    await page.waitForTimeout(250);
+  }
+};
 
 try {
   await page.goto(base, { waitUntil: "networkidle" });
@@ -160,9 +214,17 @@ try {
   assert.equal(await page.locator(".report-config .report-spec-preview").count(), 0, "JSON must not be part of the visual configuration panel");
   await page.getByRole("button", { name: "收起配置", exact: true }).click();
 
+  let previewDownloadTriggered = false;
+  const countDownload = () => { previewDownloadTriggered = true; };
+  page.on("download", countDownload);
+  await page.getByRole("tab", { name: "预览 CSV", exact: true }).click();
+  await page.locator(".report-format-preview table").waitFor({ timeout: 20000 });
+  await page.waitForTimeout(250);
+  assert.equal(previewDownloadTriggered, false, "clicking format preview must not trigger a download");
+  page.off("download", countDownload);
   const [download] = await Promise.all([
     page.waitForEvent("download", { timeout: 20000 }),
-    page.locator(".report-viewer-actions").getByRole("button", { name: /导出 CSV/ }).click(),
+    page.getByRole("button", { name: "导出 CSV", exact: true }).click(),
   ]);
   const csvFilename = download.suggestedFilename();
   assert.match(csvFilename, /^report-.+\.csv$/);
@@ -170,9 +232,35 @@ try {
   assert.ok(csv.includes("报表名称") && csv.includes("订单量") && csv.includes("C-102"));
   assert.ok(csv.includes("部分成功说明"));
   for (const [type, signature] of [["XLSX", "PK\u0003\u0004"], ["PDF", "%PDF-"]]) {
+    await page.getByRole("tab", { name: `预览 ${type}`, exact: true }).click();
+    try {
+      await page.locator(type === "PDF" ? ".report-pdf-canvas-wrap canvas:not([hidden])" : ".report-format-preview table").waitFor({ timeout: 20000 });
+      if (type === "PDF") {
+        // A visible <canvas> is not proof of rendered PDF content: verify actual
+        // non-white pixels after CMap font loading and page render complete.
+        await page.waitForFunction(() => {
+          const canvas = document.querySelector(".report-pdf-canvas-wrap canvas");
+          if (!(canvas instanceof HTMLCanvasElement) || canvas.hidden || !canvas.width || !canvas.height) return false;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return false;
+          const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          for (let i = 0; i < pixels.length; i += 64) {
+            if (pixels[i] < 240 || pixels[i + 1] < 240 || pixels[i + 2] < 240) return true;
+          }
+          return false;
+        }, undefined, { timeout: 20000 });
+      }
+    } catch (waitError) {
+      const previewText = await page.locator(".report-format-preview").innerText().catch(() => "<no preview panel>");
+      console.error(`Export preview ${type} failed to render. Panel text: ${previewText.slice(0, 1200)}`);
+      console.error("Browser errors so far: " + pageErrors.slice(-12).join(" | "));
+      await shot(page, `report-export-preview-${type.toLowerCase()}-failure.png`, { fullPage: false }).catch(() => undefined);
+      throw waitError;
+    }
+    await page.getByLabel("下载格式").selectOption(type);
     const [file] = await Promise.all([
       page.waitForEvent("download", { timeout: 20000 }),
-      page.locator(".report-viewer-actions").getByRole("button", { name: new RegExp(`导出 ${type}`) }).click(),
+      page.getByRole("button", { name: new RegExp(`导出 ${type}`) }).click(),
     ]);
     const bytes = fs.readFileSync(await file.path());
     assert.equal(bytes.subarray(0, signature.length).toString("ascii"), signature, `${type} binary signature should be valid`);
@@ -185,10 +273,20 @@ try {
   await systemCard.waitFor();
   await systemCard.getByRole("button", { name: /使用/ }).click();
   await page.waitForTimeout(700);
-  await page.locator(".report-viewer .report-kpi-grid").waitFor({ timeout: 45000 });
+  try {
+    await page.locator(".report-viewer .report-kpi-grid").waitFor({ timeout: 45000 });
+  } catch (waitError) {
+    const viewerText = await page.locator(".report-main-column").innerText().catch(() => "<no main column>");
+    console.error("Template use viewer text: " + viewerText.slice(0, 2000));
+    console.error("Recent API errors: " + apiErrors.slice(-15).join(" | "));
+    console.error("Browser errors: " + pageErrors.slice(-12).join(" | "));
+    await shot(page, "report-template-use-failure.png", { fullPage: false }).catch(() => undefined);
+    throw waitError;
+  }
 
   await page.getByRole("tab", { name: /模板管理/ }).click();
   await page.getByRole("heading", { name: "模板管理" }).waitFor();
+  await ensureStandaloneTemplateFixture();
   assert.ok((await page.locator(".report-template-card").count()) >= 2);
 
   await page.getByRole("tab", { name: /我的报表/ }).click();
@@ -316,8 +414,9 @@ try {
   assert.ok((await page.locator(".visual-template-preview .report-kpi-grid").innerText()).includes("3"), "manual date range should return the current-year orders");
   await page.getByRole("tab", { name: "高级 JSON", exact: true }).click();
   const editedSpec = await page.locator(".report-spec-input").inputValue();
-  assert.ok(editedSpec.includes("2026-01-01T00:00:00+08:00"), "manual start date should use the start of day");
-  assert.ok(editedSpec.includes("2026-12-31T23:59:59+08:00"), "manual end date should include the selected day");
+  assert.ok(!editedSpec.includes("2026-12-31T23:59:59") && editedSpec.includes("2026-01-01"), "manual date range must use date-only bounds without fake 23:59:59 timestamps");
+  const editedDateValues = JSON.parse(editedSpec).filters.find(item => item.field === "orderedAt")?.value;
+  assert.deepEqual(editedDateValues, ["2026-01-01", "2027-01-01"], "manual end date should be stored as the exclusive next day");
   await page.getByRole("tab", { name: "可视化设计", exact: true }).click();
   await page.getByRole("button", { name: "使用动态变量", exact: true }).click();
   assert.equal(await page.getByLabel("起始值").inputValue(), "{{currentYearStart}}");
@@ -358,129 +457,156 @@ try {
   await page.waitForTimeout(300);
   await shot(page, "report-center-workbench.png", { fullPage: false });
 
-  // Conversational template draft: generate, regenerate, stop, recover, edit and apply.
-  await page.getByRole("tab", { name: /模板管理/ }).click();
-  await page.getByRole("button", { name: "AI 生成", exact: true }).click();
-  await page.locator(".template-conversation").waitFor();
-  await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板，统计订单量、订单金额和已入账毛利，按月展示趋势，按客户排名，并保留订单明细");
-  await page.route("**/api/v1/reports/assistant:generate", async route => {
-    const payload = JSON.parse(route.request().postData() || "{}");
-    assert.ok(!payload.question.includes("purchase_count"), "capability hints must not leak into the user's planning question");
-    assert.ok(!payload.question.includes("agent-executor\n指标"), "the planner question must not contain the capability catalog");
-    assert.ok(!payload.question.includes("supplierId(供应商)"), "filter metadata must not be parsed as user intent");
-    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟模型不可用" }) });
-  });
-  await page.getByRole("button", { name: "生成模板", exact: true }).click();
-  await page.locator(".template-draft-ready").waitFor({ timeout: 45000 });
-  assert.ok((await page.locator(".template-draft-panel").innerText()).includes("草案 v1"));
-  await page.getByText("本草案由本地规则生成", { exact: false }).waitFor();
-  await page.unroute("**/api/v1/reports/assistant:generate");
-  await page.route("**/api/v1/reports/assistant:generate", async route => {
-    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟模型不可用" }) });
-  });
-  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("增加出货单量，其他配置保持不变");
-  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
-  await page.locator(".template-draft-panel").filter({ hasText: "草案 v2" }).waitFor({ timeout: 45000 });
-  assert.ok((await page.locator(".template-draft-panel").innerText()).includes("出货单量"));
-  await page.unroute("**/api/v1/reports/assistant:generate");
-
-  await page.route("**/api/v1/reports/assistant:generate", async route => {
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ runId: crypto.randomUUID(), state: "PERMISSION_DENIED", errorCode: "REPORT_DIMENSION_UNAVAILABLE", message: "缺少物料基础信息能力", resolvedSpec: {} }) });
-  });
-  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("明细表中的字段缺少物料的基础信息");
-  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
-  await page.locator(".template-draft-panel").filter({ hasText: "草案 v3" }).waitFor({ timeout: 45000 });
-  const detailChat = await page.locator(".template-chat-panel").innerText();
-  assert.ok(detailChat.includes("未提供完全匹配的专用字段"), "missing specialized fields should use authorized substitutes instead of failing");
-  assert.ok(!detailChat.includes("缺少物料基础信息能力"), "the recovered draft must not retain the previous capability error");
-  const detailHeaders = await page.locator(".template-draft-panel .report-detail thead").innerText();
-  assert.ok(detailHeaders.includes("订单编号") && detailHeaders.includes("客户编号") && detailHeaders.includes("开单时间"), "AI detail completion should populate readable authorized columns");
-  await shot(page, "report-template-detail-fields.png", { fullPage: false });
-  await page.unroute("**/api/v1/reports/assistant:generate");
-
-  const controlledRegeneration = async (instruction, revision) => {
-    await page.route("**/api/v1/reports/assistant:generate", async route => {
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ runId: crypto.randomUUID(), state: "PERMISSION_DENIED", errorCode: "REPORT_METRIC_UNAVAILABLE", message: "模拟能力不匹配", resolvedSpec: {} }) });
-    });
-    await page.getByRole("textbox", { name: "修改意见", exact: true }).fill(instruction);
-    await page.getByRole("button", { name: "生成新版本", exact: true }).click();
-    await page.locator(".template-draft-panel").filter({ hasText: `草案 v${revision}` }).waitFor({ timeout: 45000 });
-    await page.unroute("**/api/v1/reports/assistant:generate");
+  // Conversational template UI states use controlled draft-task responses;
+  // the final apply action still persists a real template and run on the server.
+  assert.ok(latestCompletedRun, "a completed preview run is available for draft fixtures");
+  const loginResponse = await fetch(base + "/api/v1/local-login", { method: "POST", headers: { "Content-Type": "application/json", Origin: base }, body: JSON.stringify({ username: "sales", password }) }).then(r => r.json());
+  const nodeApi = async (route, body, expected = 200, extraHeaders = {}) => {
+    const response = await fetch(`${base}/api/v1/${route}`, { method: body ? "POST" : "GET", headers: { "Content-Type": "application/json", Origin: base, Authorization: `Bearer ${loginResponse.token}`, "X-MoonBridge-Department": loginResponse.department, ...(body ? { "Idempotency-Key": randomUUID() } : {}), ...extraHeaders }, body: body ? JSON.stringify(body) : undefined });
+    const data = await response.json();
+    assert.equal(response.status, expected, `${route}: ${JSON.stringify(data)}`);
+    return data;
   };
-  await controlledRegeneration("把订单量改成出货单量，把趋势折线图改成面积图，把排名柱状图改成饼图", 4);
-  let controlledText = await page.locator(".template-draft-panel").innerText();
-  assert.ok(controlledText.includes("出货单量") && controlledText.includes("面积趋势图") && controlledText.includes("占比饼图"), "AI should replace metrics and chart types together");
-  assert.ok(!controlledText.includes("趋势折线图") && !controlledText.includes("排名柱状图"), "replaced chart types must not remain in the preview");
-  await controlledRegeneration("删除出货单量，只保留订单金额和已入账毛利的KPI和明细表", 5);
-  controlledText = await page.locator(".template-draft-panel").innerText();
-  assert.ok(controlledText.includes("订单金额") && controlledText.includes("已入账毛利") && !controlledText.includes("出货单量"), "AI should remove metrics while retaining selected content");
-  assert.ok(!controlledText.includes("面积趋势图") && !controlledText.includes("占比饼图"), "AI should remove charts excluded by the instruction");
-  await controlledRegeneration("增加一个按业务员统计订单量的柱状图", 6);
-  controlledText = await page.locator(".template-draft-panel").innerText();
-  assert.ok(controlledText.includes("订单量") && controlledText.includes("排名柱状图") && controlledText.includes("业务员"), "AI should add a metric chart with an authorized dimension");
-  await shot(page, "report-template-ai-full-control.png", { fullPage: false });
-  await controlledRegeneration("增加订单金额的面积趋势图、出货单量的占比饼图和订单量同比、环比", 7);
-  controlledText = await page.locator(".template-draft-panel").innerText();
-  assert.ok(controlledText.includes("面积趋势图") && controlledText.includes("占比饼图"), "AI should append additional views instead of only editing existing ones");
-  assert.ok(controlledText.includes("同比") && controlledText.includes("环比"), "AI should add YOY and MOM comparison views");
-  const areaCard = await page.locator(".template-draft-panel .report-chart-card").filter({ hasText: "面积趋势图" }).innerText();
-  const pieCard = await page.locator(".template-draft-panel .report-chart-card").filter({ hasText: "占比饼图" }).innerText();
-  assert.ok(areaCard.includes("订单金额"), "the additional area view must use order_amount");
-  assert.ok(pieCard.includes("出货单量"), "the additional pie view must use shipment_count");
-  await shot(page, "report-template-ai-multi-view.png", { fullPage: false });
-
-  await page.route("**/api/v1/reports/assistant:generate", async route => {
-    await new Promise(resolve => setTimeout(resolve, 1200));
-    try { await route.continue(); } catch { /* The stop action aborts this request. */ }
+  const tasks = new Map();
+  let cancelCalled = false;
+  const createdDraftTemplates = new Set();
+  const draftSpecFor = (body, partial = false) => {
+    const spec = structuredClone(latestCompletedRun.resolvedSpec || latestCompletedRun.spec);
+    if ((body.instruction || "").includes("增加出货")) {
+      if (!spec.metrics.some(item => item.code === "shipment_count")) spec.metrics.push({ code: "shipment_count", aggregation: "COUNT" });
+      const kpi = spec.visualizations.find(item => item.type === "KPI");
+      if (kpi && !kpi.metrics.includes("shipment_count")) kpi.metrics.push("shipment_count");
+    }
+    spec.name = body.instruction ? "AI 修订月度分析模板" : "AI 销售月度分析模板";
+    return spec;
+  };
+  const draftView = (task, state) => {
+    const partial = state === "PARTIAL";
+    const preview = task.spec ? { ...structuredClone(latestCompletedRun), state: partial ? "PARTIAL" : "COMPLETED", status: partial ? "PARTIAL" : "COMPLETED", resolvedSpec: task.spec, spec: task.spec } : null;
+    return { draftId: task.id, draftIdRef: task.id, status: state, revision: task.revision, sourcePrompt: task.body.question, instruction: task.body.instruction, resolvedSpec: task.spec, spec: task.spec, previewRun: preview, plannerMode: "model", canApply: state === "READY", errorMessage: state === "FAILED" ? "模拟模型生成失败" : "" };
+  };
+  await page.route(/\/api\/v1\/report-template-drafts$/, async route => {
+    const body = route.request().postDataJSON();
+    const task = { id: randomUUID(), body, spec: draftSpecFor(body), started: Date.now() };
+    tasks.set(task.id, task);
+    await route.fulfill({ json: draftView(task, "RUNNING") });
   });
-  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("再生成一个版本");
-  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
-  await page.locator(".template-generation-steps").waitFor();
-  await page.getByRole("button", { name: "停止生成", exact: true }).click();
-  await page.getByText("已停止本次生成", { exact: false }).waitFor();
-  assert.ok(await page.getByRole("button", { name: "直接应用", exact: true }).isEnabled(), "stopped generation must keep the previous draft applicable");
-  assert.equal(await page.getByRole("button", { name: "停止生成", exact: true }).count(), 0, "stop must not resubmit the form");
-  await page.unroute("**/api/v1/reports/assistant:generate");
-
-  await page.route("**/api/v1/reports/assistant:generate", async route => {
-    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟生成失败" }) });
+  let recentListFixture = null;
+  await page.route(/\/api\/v1\/report-template-drafts\?/, async route => {
+    await route.fulfill({ json: { items: recentListFixture ? [recentListFixture] : [], total: recentListFixture ? 1 : 0, page: 1, pageSize: 5 } });
   });
-  await page.route("**/api/v1/reports/preview", async route => {
-    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟规则兜底失败" }) });
+  await page.route(/\/api\/v1\/report-template-drafts\/[^/]+\/cancel$/, async route => {
+    const id = route.request().url().split("/").at(-2);
+    const task = tasks.get(id);
+    if (task) { task.cancelled = true; await route.fulfill({ json: draftView(task, "CANCELLED") }); }
+    else await route.fulfill({ status: 404, json: { code: "REPORT_DRAFT_NOT_FOUND" } });
+    cancelCalled = true;
   });
-  await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("再次重新生成");
-  await page.getByRole("button", { name: "生成新版本", exact: true }).click();
-  await page.getByText("生成失败：", { exact: false }).waitFor({ timeout: 15000 });
-  assert.ok(await page.getByRole("button", { name: "直接应用", exact: true }).isEnabled(), "failed regeneration must keep the previous draft applicable");
-  await page.unroute("**/api/v1/reports/assistant:generate");
-  await page.unroute("**/api/v1/reports/preview");
-
-  await page.getByRole("button", { name: "编辑后应用", exact: true }).click();
-  await page.locator(".visual-template-editor").waitFor();
-  assert.ok(await page.getByRole("button", { name: "保存并应用", exact: true }).count());
-  await page.getByRole("tab", { name: "对话生成", exact: true }).click();
-  await page.locator(".template-draft-ready").waitFor();
-  const draftName = await page.locator(".template-draft-basic input").inputValue();
-  await page.getByRole("button", { name: "直接应用", exact: true }).click();
-  await page.locator(".template-conversation").waitFor({ state: "detached", timeout: 45000 });
-  await page.locator('.report-main-column .report-viewer[aria-busy="false"] .report-kpi-card').first().waitFor({ timeout: 45000 });
-  await page.locator(".report-workbench-toolbar strong").filter({ hasText: draftName }).waitFor({ timeout: 15000 });
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("tab", { name: /模板管理/ }).click();
-  await page.getByRole("button", { name: "AI 生成", exact: true }).click();
-  await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板，统计订单量，按月展示趋势");
-  await page.route("**/api/v1/reports/assistant:generate", async route => {
-    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "MODEL_UNAVAILABLE", message: "模拟模型不可用" }) });
+  await page.route(/\/api\/v1\/report-template-drafts\/[^/]+\/apply$/, async route => {
+    const body = route.request().postDataJSON();
+    const task = [...tasks.values()].find(item => item.id === body.draftId);
+    const template = await nodeApi("report-templates/save", { id: "", templateId: "", name: body.name, description: body.description, ownerType: "PERSONAL", spec: body.spec, changeNote: "browser smoke draft" });
+    createdDraftTemplates.add(template.id);
+    const run = await nodeApi("reports/runs", { templateId: template.id, reportId: "", spec: null, question: `应用 ${body.name}`, filters: null, metrics: null, dimensions: null, visualizations: null, dataScope: null }, 202);
+    await route.fulfill({ json: { template, run, draft: draftView(task || { id: body.draftId, body, spec: body.spec, revision: 1 }, "APPLIED") } });
   });
-  await page.getByRole("button", { name: "生成模板", exact: true }).click();
-  await page.locator(".template-draft-ready").waitFor({ timeout: 45000 });
-  await page.unroute("**/api/v1/reports/assistant:generate");
-  assert.equal(await page.getByRole("tab", { name: /模板预览/ }).getAttribute("aria-selected"), "true");
-  await shot(page, "report-template-conversation-mobile.png", { fullPage: false });
-  await page.getByRole("button", { name: "取消/返回", exact: true }).click();
-  await page.getByRole("button", { name: "放弃修改", exact: true }).click();
-  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.route(/\/api\/v1\/report-template-drafts\/[^/]+$/, async route => {
+    const id = route.request().url().split("/").at(-1);
+    const task = tasks.get(id);
+    if (!task) return route.fulfill({ status: 404, json: { code: "REPORT_DRAFT_NOT_FOUND" } });
+    const instruction = task.body.instruction || "";
+    if (task.cancelled) return route.fulfill({ json: draftView(task, "CANCELLED") });
+    if (instruction.includes("慢任务") || Date.now() - task.started < 120) return route.fulfill({ json: draftView(task, "RUNNING") });
+    if (instruction.includes("部分失败")) return route.fulfill({ json: draftView(task, "PARTIAL") });
+    if (instruction.includes("失败测试")) return route.fulfill({ json: draftView(task, "FAILED") });
+    return route.fulfill({ json: draftView(task, "READY") });
+  });
+
+  try {
+    await page.getByRole("tab", { name: /模板管理/ }).click();
+    await page.getByRole("button", { name: "AI 生成", exact: true }).click();
+    await page.locator(".template-conversation").waitFor();
+    await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板");
+    await page.getByRole("button", { name: "生成模板", exact: true }).click();
+    await page.locator(".template-draft-ready").waitFor({ timeout: 15000 });
+    assert.ok((await page.locator(".template-draft-panel").innerText()).includes("草案 v1"));
+
+    await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("增加出货单量");
+    await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+    await page.locator(".template-draft-panel").filter({ hasText: "草案 v2" }).waitFor({ timeout: 15000 });
+    assert.ok((await page.locator(".template-draft-panel").innerText()).includes("出货单量"));
+
+    await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("部分失败测试");
+    await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+    await page.getByText("预览包含获取失败的指标", { exact: false }).waitFor({ timeout: 15000 });
+    assert.equal(await page.getByRole("button", { name: "直接应用", exact: true }).isEnabled(), false, "PARTIAL draft must not be directly applicable");
+
+    await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("失败测试");
+    await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+    await page.getByText("模拟模型生成失败", { exact: false }).first().waitFor({ timeout: 15000 });
+
+    await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("慢任务测试");
+    await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+    await page.locator(".template-generation-steps").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "停止生成", exact: true }).click();
+    await page.getByText("已请求服务端停止本次生成", { exact: false }).waitFor({ timeout: 15000 });
+    assert.equal(cancelCalled, true, "stop must call the server draft cancel endpoint");
+    assert.equal(await page.getByRole("button", { name: "停止生成", exact: true }).count(), 0);
+
+    // Restore a READY draft and exercise real template creation/application.
+    await page.getByRole("textbox", { name: "修改意见", exact: true }).fill("恢复生成");
+    await page.getByRole("button", { name: "生成新版本", exact: true }).click();
+    await page.locator(".template-draft-ready").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "编辑后应用", exact: true }).click();
+    await page.locator(".visual-template-editor").waitFor();
+    assert.ok(await page.getByRole("button", { name: "保存并应用", exact: true }).count());
+    await page.getByRole("tab", { name: "对话生成", exact: true }).click();
+    await page.locator(".template-draft-ready").waitFor();
+    const draftName = await page.locator(".template-draft-basic input").inputValue();
+    await page.getByRole("button", { name: "直接应用", exact: true }).click();
+    await page.locator(".template-conversation").waitFor({ state: "detached", timeout: 45000 });
+    await page.locator('.report-main-column .report-viewer[aria-busy="false"] .report-kpi-card').first().waitFor({ timeout: 45000 });
+    await page.locator(".report-workbench-toolbar strong").filter({ hasText: draftName }).waitFor({ timeout: 15000 });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("tab", { name: /模板管理/ }).click();
+    await page.getByRole("button", { name: "AI 生成", exact: true }).click();
+    await page.getByRole("textbox", { name: "模板需求", exact: true }).fill("创建销售月度分析模板");
+    await page.getByRole("button", { name: "生成模板", exact: true }).click();
+    await page.locator(".template-draft-ready").waitFor({ timeout: 15000 });
+    assert.equal(await page.getByRole("tab", { name: /模板预览/ }).getAttribute("aria-selected"), "true");
+    await shot(page, "report-template-conversation-mobile.png", { fullPage: false });
+    await page.getByRole("button", { name: "取消/返回", exact: true }).click();
+    await page.getByRole("button", { name: "放弃修改", exact: true }).click();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    // Persisted server drafts can be resumed from the collapsed recent-drafts list
+    // without creating a brand-new generation task.
+    const resumableId = randomUUID();
+    const resumableTask = { id: resumableId, revision: 4, body: { question: "恢复月度订单模板", instruction: "" }, spec: draftSpecFor({ instruction: "恢复月度订单模板" }), started: Date.now() - 10000 };
+    resumableTask.body.question = "恢复月度订单模板";
+    tasks.set(resumableId, resumableTask);
+    recentListFixture = draftView(resumableTask, "READY");
+    recentListFixture.revision = 4;
+    const postCountBeforeResume = tasks.size;
+    await page.getByRole("button", { name: "AI 生成", exact: true }).click();
+    await page.getByRole("button", { name: /最近服务端草案/ }).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /最近服务端草案/ }).click();
+    await page.locator(".template-recent-drafts li button").first().click();
+    await page.locator(".template-draft-ready").waitFor({ timeout: 15000 });
+    await page.getByText("已恢复服务端保存的草案 v4", { exact: false }).waitFor({ timeout: 10000 });
+    assert.equal(tasks.size, postCountBeforeResume, "resuming a persisted draft must not POST a new draft task");
+    await page.getByRole("button", { name: "取消/返回", exact: true }).click();
+    await page.getByRole("button", { name: "放弃修改", exact: true }).click();
+  } finally {
+    for (const id of createdDraftTemplates) {
+      try {
+        const view = await nodeApi(`report-templates/${id}`);
+        await nodeApi("report-templates/delete", { id, templateId: id }, 200, { "If-Match": `"${view.rev}"` });
+      } catch {}
+    }
+    await page.unroute(/\/api\/v1\/report-template-drafts/);
+  }
 
   const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   try {
@@ -540,5 +666,11 @@ try {
   assert.deepEqual(realErrors, [], "browser console/page errors: " + realErrors.join(" | "));
   console.log(JSON.stringify({ ok: true, kpiText, csvFilename, mobileOverflow: overflow, lazyWorkspace: true }, null, 2));
 } finally {
+  for (const id of extraTemplateIds) {
+    try {
+      const detail = await sessionApi("GET", `report-templates/${id}`);
+      await sessionApi("POST", "report-templates/delete", { id, templateId: id }, detail.rev);
+    } catch {}
+  }
   await browser.close();
 }

@@ -405,5 +405,45 @@
     "post",
     "/api/v1/tools/suspend",
     "停用动态工具"
+  ],
+  [
+    "get",
+    "/api/v1/report-template-drafts",
+    "模板草案列表"
+  ],
+  [
+    "get",
+    "/api/v1/report-template-drafts/{id}",
+    "模板草案详情"
+  ],
+  [
+    "post",
+    "/api/v1/report-template-drafts",
+    "创建模板草案任务"
+  ],
+  [
+    "post",
+    "/api/v1/report-template-drafts/{id}/cancel",
+    "取消模板草案任务"
+  ],
+  [
+    "post",
+    "/api/v1/report-template-drafts/{id}/apply",
+    "应用已验证模板草案"
+  ],
+  [
+    "post",
+    "/api/v1/reports/runs/{id}/export-preview",
+    "获取导出文件预览内容"
+  ],
+  [
+    "get",
+    "/api/v1/report-storage-options",
+    "查询报表导出可选的存储位置（内置存储与已启用的 MinIO）"
+  ],
+  [
+    "get",
+    "/api/v1/rag/options",
+    "查询知识库向量模型与向量库选项"
   ]
 ]

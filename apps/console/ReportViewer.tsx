@@ -4,7 +4,6 @@ import {
   BarChart3,
   ChevronLeft,
   ChevronRight,
-  Download,
   FileSpreadsheet,
   FileText,
   LineChart as LineChartIcon,
@@ -15,6 +14,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { Empty, LoadingPanel, PanelError, PanelWarning } from "./elements";
+import { ReportExportWorkspace, type ExportPreviewPayload } from "./ReportExportPreview";
 import { errorInfo } from "./model";
 import {
   formatReportCell,
@@ -36,10 +36,12 @@ type ViewerProps = {
   showHeader?: boolean;
   loadDatasetPage?: DatasetPage;
   onRefresh?: () => void;
-  onExport?: (fileType: string) => void;
+  onExport?: (fileType: string, exportId?: string, storageBackend?: string) => void;
+  storageOptions?: { id: string; label: string }[];
   onSaveReport?: () => void;
   onSaveTemplate?: () => void;
   onDrilldown?: (dimension: string, value: string) => void;
+  loadPreview?: (fileType: string, storageBackend?: string) => Promise<ExportPreviewPayload>;
 };
 
 const CHART_COLORS = ["#4de2b3", "#89baff", "#ffcd83", "#b09cff", "#ff939d", "#6ee7d8", "#f0a6ca"];
@@ -313,26 +315,27 @@ function PieShareChart({ rows, x, y, limit, run, onDrilldown }: { rows: any[]; x
   );
 }
 
-function DetailTable({ visualization, run, loadDatasetPage, onDrilldown }: { visualization: ReportVisualization; run: ReportRun; loadDatasetPage?: DatasetPage; onDrilldown?: (dimension: string, value: string) => void }) {
+function DetailTable({ visualization, run, loadDatasetPage, onDrilldown, sourceDataset, titleOverride }: { visualization: ReportVisualization; run: ReportRun; loadDatasetPage?: DatasetPage; onDrilldown?: (dimension: string, value: string) => void; sourceDataset?: any; titleOverride?: string }) {
   const pageSize = Math.max(1, Math.min(visualization.pageSize || 10, 100));
+  const data = sourceDataset || run.dataset || {};
   const [page, setPage] = useState(1);
-  const [rows, setRows] = useState<any[]>(() => (run.dataset?.rows || []).slice(0, pageSize));
+  const [rows, setRows] = useState<any[]>(() => (data.rows || []).slice(0, pageSize));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const totalRows = Number(run.dataset?.totalRows ?? run.dataset?.rowCount ?? (run.dataset?.rows || []).length);
-  const pageCount = Math.max(1, Math.ceil(totalRows / pageSize));
-  const columns: string[] = (visualization.columns && visualization.columns.length
-    ? visualization.columns
-    : (run.dataset?.schema || run.dataset?.columns || []).map((item: any) => String(item.key || "")).filter(Boolean)
-  ).slice(0, 30);
+  const totalRows = Number(data.totalRows ?? data.rowCount ?? (data.rows || []).length);
+  const pageSourceCount = sourceDataset ? (data.rows || []).length : totalRows;
+  const pageCount = Math.max(1, Math.ceil(pageSourceCount / pageSize));
+  const schemaKeys = (data.schema || data.columns || []).map((item: any) => String(item.key || "")).filter(Boolean);
+  const requested = visualization.columns || [];
+  const columns: string[] = (requested.length ? requested.filter(column => schemaKeys.includes(column)) : schemaKeys).slice(0, 30);
   const dimensionCodes = new Set((run.result?.dimensions || []).map((item: any) => item.code));
 
   useEffect(() => {
     let alive = true;
     const load = async () => {
-      if (!loadDatasetPage) {
+      if (!loadDatasetPage || sourceDataset) {
         const start = (page - 1) * pageSize;
-        setRows((run.dataset?.rows || []).slice(start, start + pageSize));
+        setRows((data.rows || []).slice(start, start + pageSize));
         return;
       }
       setLoading(true);
@@ -348,13 +351,13 @@ function DetailTable({ visualization, run, loadDatasetPage, onDrilldown }: { vis
     };
     void load();
     return () => { alive = false; };
-  }, [page, pageSize, run.runId, loadDatasetPage]);
+  }, [page, pageSize, run.runId, loadDatasetPage, sourceDataset]);
 
   if (!columns.length) return <Empty title="没有可展示的明细列">请在配置栏为明细表选择列。</Empty>;
   return (
     <div className="report-detail">
       <div className="report-detail-head">
-        <strong>{visualization.title || "明细数据"}</strong>
+        <strong>{titleOverride || visualization.title || "明细数据"}</strong>
         <span>共 {totalRows} 行 · 第 {Math.min(page, pageCount)} / {pageCount} 页</span>
       </div>
       {error && <p role="alert" className="report-inline-error">{error}</p>}
@@ -469,7 +472,7 @@ function EvidencePanel({ run }: { run: ReportRun }) {
   );
 }
 
-export function ReportViewer({ run, busy, showHeader = true, loadDatasetPage, onRefresh, onExport, onSaveReport, onSaveTemplate, onDrilldown }: ViewerProps) {
+export function ReportViewer({ run, busy, showHeader = true, loadDatasetPage, onRefresh, onExport, onSaveReport, onSaveTemplate, onDrilldown, loadPreview, storageOptions }: ViewerProps) {
   if (!run) {
     return (
       <section className="report-viewer report-viewer-idle" aria-live="polite">
@@ -508,6 +511,7 @@ export function ReportViewer({ run, busy, showHeader = true, loadDatasetPage, on
   }
   if (state === "FAILED") {
     const info = errorInfo({ code: run.errorCode || "REPORT_EXECUTION_FAILED", message: run.errorMessage || run.message });
+    const failedItems: any[] = run.failureDetails || run.result?.partialErrors || run.evidence?.partialErrors || [];
     return (
       <section className="report-viewer" aria-live="polite">
         <PanelError
@@ -516,6 +520,27 @@ export function ReportViewer({ run, busy, showHeader = true, loadDatasetPage, on
           detail={run.errorCode ? `错误码 ${run.errorCode}` : info.detail}
           onRetry={onRefresh}
         />
+        {!!failedItems.length && (
+          <div className="report-failure-diagnostics">
+            <strong>失败指标明细</strong>
+            <div className="report-table-scroll">
+              <table className="report-table">
+                <thead><tr><th>指标</th><th>来源接口</th><th>错误码</th><th>处理建议</th><th>执行编号</th></tr></thead>
+                <tbody>
+                  {failedItems.map((item: any, index: number) => (
+                    <tr key={item.executionId || index}>
+                      <td>{item.label || item.metric || item}</td>
+                      <td>{item.interfaceId || "—"}</td>
+                      <td className="report-mono">{item.error || item.errorCode || "—"}</td>
+                      <td>{item.hint || item.message || "请重试或检查参数"}</td>
+                      <td className="report-mono">{item.executionId || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
     );
   }
@@ -546,6 +571,7 @@ export function ReportViewer({ run, busy, showHeader = true, loadDatasetPage, on
   const visualizations: ReportVisualization[] = spec?.visualizations || [];
   const chartViz = visualizations.filter(item => item.type !== "KPI");
   const partialErrors = result.partialErrors || [];
+  const detailDatasets: any[] = result.detailDatasets || [];
   const empty = !!result.empty || Number(run.dataset?.totalRows ?? 0) === 0;
   const hasPreviewStructure = kpiList.length > 0 || chartViz.length > 0;
   return (
@@ -565,9 +591,9 @@ export function ReportViewer({ run, busy, showHeader = true, loadDatasetPage, on
         <div className="report-viewer-actions">
           {onSaveReport && <button type="button" onClick={onSaveReport}><Save />保存报表</button>}
           {onSaveTemplate && <button type="button" onClick={onSaveTemplate}><FileText />存为模板</button>}
-          {onExport && <><button type="button" className="primary" aria-label="导出 CSV" disabled={!run.canExport} onClick={() => onExport("CSV")}><Download />CSV</button><button type="button" aria-label="导出 XLSX" disabled={!run.canExport} onClick={() => onExport("XLSX")}><Download />XLSX</button><button type="button" aria-label="导出 PDF" disabled={!run.canExport} onClick={() => onExport("PDF")}><Download />PDF</button></>}
         </div>
       </div>}
+      <ReportExportWorkspace runId={run.runId} canExport={!!run.canExport} loadPreview={loadPreview} onDownload={onExport} storageOptions={storageOptions}>
       {state === "PARTIAL" && (
         <PanelWarning
           message="部分指标获取失败，当前仅展示成功部分，不能作为完整经营结论。"
@@ -679,10 +705,17 @@ export function ReportViewer({ run, busy, showHeader = true, loadDatasetPage, on
               )}
             </div>
           )}
+          {detailDatasets.slice(1).map((source, index) => (
+            <article className="report-card report-table-card" key={source.sourceKey || index}>
+              <div className="report-card-head"><h4><FileSpreadsheet />来源明细 · {source.entityLabel || source.entity || source.interfaceId}</h4><small>{source.interfaceId} · 共 {source.totalRows} 行</small></div>
+              <DetailTable visualization={{ type: "TABLE", title: `来源明细 · ${source.entityLabel || source.entity || ""}` }} run={run} sourceDataset={source} titleOverride={`来源明细 · ${source.entityLabel || source.entity || source.interfaceId}`} onDrilldown={onDrilldown} />
+            </article>
+          ))}
           <EvidencePanel run={run} />
         </>
       )}
       {run.dataRestricted && <EvidencePanel run={run} />}
+      </ReportExportWorkspace>
     </section>
   );
 }

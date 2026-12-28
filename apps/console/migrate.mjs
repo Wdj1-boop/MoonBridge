@@ -1,4 +1,7 @@
 import pg from "pg";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { applyMigrations } from "./migrations.mjs";
 
 const env = process.env;
@@ -23,7 +26,16 @@ try {
     "select current_database() as database,current_user as actor,inet_server_addr()::text as host,inet_server_port() as port",
   );
   if (identity.rows[0].database !== database) throw Error("MIGRATION_DATABASE_CHANGED");
+  // Both repository apps/console and release deploy/migration sit exactly two
+  // levels below the root migrations/ directory. Resolve script-relative first
+  // so invoking migrate.mjs from another working directory never misses Bundle.
+  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidateDirs = [path.resolve(scriptDir, "../../migrations"), path.resolve(process.cwd(), "migrations")];
+  const directory = candidateDirs.find(dir =>
+    fs.existsSync(dir) && fs.readdirSync(dir).some(name => name.endsWith(".sql")),
+  ) || candidateDirs[0];
   const result = await applyMigrations(db, {
+    directory,
     runtimeRole: env.MB_MIGRATE_RUNTIME_ROLE || "mb_runtime",
     legacyLocal,
   });

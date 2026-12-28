@@ -434,12 +434,18 @@ fn delete_middleware(a : Json, b : Json) -> Json raise {
 }
 
 ///|
-fn embedding_config() -> Json raise {
-  let row = db(
-    "select jsonb_build_object('url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where kind='embedding' and enabled order by updated desc limit 1",
-    args={ "key": model_config_key() },
+fn embedding_config(configId~ : String = "") -> Json raise {
+  if configId == "local" { return @json.null }
+  if configId.is_empty() {
+    return db(
+      "select jsonb_build_object('id',id,'provider',provider,'url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where kind='embedding' and enabled order by updated desc limit 1",
+      args={ "key": model_config_key() },
+    )
+  }
+  db(
+    "select jsonb_build_object('id',id,'provider',provider,'url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where kind='embedding' and enabled and id=$1::jsonb->>'id' limit 1",
+    args={ "id": configId, "key": model_config_key() },
   )
-  row
 }
 
 ///|
@@ -463,7 +469,7 @@ async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
     a
   }))
   let config = db(
-    "select jsonb_build_object('kind',kind,'url',url,'model',model,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where id=$1::jsonb->>'id'",
+    "select jsonb_build_object('kind',kind,'url',url,'model',model,'username',username,'settings',settings,'token',case when secret_encrypted is null then '' else public.pgp_sym_decrypt(secret_encrypted,$1::jsonb->>'key') end) from bridge.middleware_configs where id=$1::jsonb->>'id'",
     args={ "id": id, "key": model_config_key() },
   )
   check(config != @json.null, 404, "MIDDLEWARE_NOT_FOUND")
@@ -507,13 +513,25 @@ async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
         let body = conn.read_all()
         let payload = @json.parse(@utf8.decode(body), reject_duplicate_keys=true)
         !arr(get(payload, "data")).is_empty()
+      } else if kind == "minio" {
+        // Authenticated, side-effect-free bucket HEAD: 200 means bucket and
+        // credentials are both valid; 404 means credentials are valid and the
+        // bucket will be auto-created on first export; 403 means bad key/denied.
+        let region = minio_config_region(config)
+        let bucket = minio_config_bucket(config)
+        let (code, _) = minio_s3_request(config, region, "HEAD", bucket, "", Default::default(), "")
+        code == 200 || code == 404
       } else {
         let suffix = if kind == "qdrant" { "/collections" } else if kind == "nacos" { "/nacos/v1/console/health/readiness" } else { "/" }
         let url = s(config, "url") + suffix
         let proxy = outbound_proxy(OutboundService, url)
-        let (response, body) = @http.get(url, proxy~)
+        let (response, body) = if kind == "qdrant" && !s(config, "token").is_empty() {
+          @http.get(url, headers={ "api-key": s(config, "token") }, proxy~)
+        } else {
+          @http.get(url, proxy~)
+        }
         ignore(body)
-        if kind == "minio" { response.code < 500 } else { response.code == 200 }
+        response.code == 200
       }
     })
   } catch {
@@ -522,7 +540,8 @@ async fn middleware_test(req : @http.RequestHeader, input : Json) -> Json {
   transaction(() => {
     let a = authenticate(req)
     enterprise_admin(a)
-    ignore(db("update bridge.middleware_configs set health=$1::jsonb->>'health',health_error=$1::jsonb->>'error',updated=now() where id=$1::jsonb->>'id'", args={ "id": id, "health": if healthy { "ready" } else { "error" }, "error": if healthy { "" } else { "连接或响应校验失败" } }))
+    let errMsg = if kind == "minio" { "MinIO 连接失败，或 Access Key / Secret Key 无效、存储桶访问被拒绝" } else { "连接或响应校验失败" }
+    ignore(db("update bridge.middleware_configs set health=$1::jsonb->>'health',health_error=$1::jsonb->>'error',updated=now() where id=$1::jsonb->>'id'", args={ "id": id, "health": if healthy { "ready" } else { "error" }, "error": if healthy { "" } else { errMsg } }))
     event(s(a, "subject"), id, "middleware.test", details={ "healthy": healthy })
     { "healthy": healthy, "items": middleware_list(a) }
   })

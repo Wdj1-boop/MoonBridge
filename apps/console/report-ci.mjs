@@ -10,6 +10,21 @@ const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
 process.chdir(projectRoot);
 const win = process.platform === "win32";
 const normalRoot = path.join(win ? process.env.LOCALAPPDATA : process.env.HOME, "MoonBridge-dev");
+if (process.env.MB_REPORT_BASE && process.env.MB_ALLOW_SHARED_REPORT_DB !== "1") {
+  throw Error("test:report:ci runs mutating suites. Leave MB_REPORT_BASE unset to use a temporary isolated instance, or explicitly set MB_ALLOW_SHARED_REPORT_DB=1.");
+}
+
+function resolvePgBin() {
+  if (process.env.MB_LOCAL_PG_BIN) return process.env.MB_LOCAL_PG_BIN;
+  const exe = win ? ".exe" : "";
+  const candidates = [path.join(normalRoot, "pg", "bin"), path.join(normalRoot, "pgsql", "bin")];
+  for (const dir of candidates) if (fs.existsSync(path.join(dir, "pg_ctl" + exe))) return dir;
+  if (!win) {
+    const probe = spawnSync("pg_config", ["--bindir"], { encoding: "utf8" });
+    if (probe.status === 0 && probe.stdout.trim()) return probe.stdout.trim();
+  }
+  return candidates[0];
+}
 
 async function availablePorts(count) {
   const servers = Array.from({ length: count }, () => net.createServer());
@@ -83,7 +98,7 @@ try {
     const [apiPort, isolatedPgPort, remotePort, t100Port] = await availablePorts(4);
     pgPort = isolatedPgPort;
     origin = `http://127.0.0.1:${apiPort}`;
-    const pgBin = process.env.MB_LOCAL_PG_BIN || path.join(normalRoot, "pg", "bin");
+    const pgBin = resolvePgBin();
     const moonHome = process.env.MOON_HOME || path.join(normalRoot, "moon");
     const exe = win ? ".exe" : "";
     const skipBuild = process.env.MB_LOCAL_SKIP_BUILD || "0";
@@ -151,17 +166,30 @@ try {
     try { await client.query("delete from bridge.limits"); }
     finally { await client.end(); }
   };
-  for (const script of ["apps/console/report-smoke.mjs", "apps/console/report-browser-smoke.mjs", "apps/console/report-model-smoke.mjs"]) {
+  const suiteMap = {
+    smoke: "apps/console/report-smoke.mjs",
+    draft: "apps/console/report-draft-smoke.mjs",
+    browser: "apps/console/report-browser-smoke.mjs",
+    model: "apps/console/report-model-smoke.mjs",
+  };
+  const selected = (process.env.MB_REPORT_SUITES || "smoke,draft,browser,model").split(",").map(item => item.trim()).filter(Boolean);
+  const scripts = selected.map(key => {
+    if (!suiteMap[key]) throw Error(`Unknown report suite "${key}" (expected smoke,draft,browser,model)`);
+    return suiteMap[key];
+  });
+  for (const script of scripts) {
     const result = spawnSync(process.execPath, [script], { env: scriptEnv, stdio: "inherit", windowsHide: true });
     if (result.error) throw result.error;
     if (result.status !== 0) throw Error(script + " failed with status " + result.status);
     await resetLimits();
   }
-  console.log("Report API and browser acceptance passed");
+  console.log(`Report acceptance passed for suites: ${selected.join(", ")}`);
   exitCode = 0;
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
-  if (serverOutput) console.error(serverOutput.slice(-4000));
+  const dbErrors = serverOutput.split(/\r?\n/).filter(line => line.startsWith('{"event":"db.error"'));
+  if (dbErrors.length) console.error("Recent database errors:\n" + dbErrors.slice(-20).join("\n"));
+  if (serverOutput) console.error(serverOutput.slice(-6000));
   exitCode = 1;
 } finally {
   if (child && child.exitCode === null) {
@@ -173,7 +201,7 @@ try {
   if (temporaryRoot) {
     const pgData = path.join(temporaryRoot, "db");
     if (fs.existsSync(path.join(pgData, "PG_VERSION"))) {
-      const pgBin = process.env.MB_LOCAL_PG_BIN || path.join(normalRoot, "pg", "bin");
+      const pgBin = resolvePgBin();
       const pgCtl = path.join(pgBin, "pg_ctl" + (win ? ".exe" : ""));
       const stopped = spawnSync(pgCtl, ["-D", pgData, "-w", "-m", "fast", "stop"], { windowsHide: true, stdio: "ignore" });
       if (stopped.error || stopped.status !== 0) {

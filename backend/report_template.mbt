@@ -725,6 +725,8 @@ fn report_template_save(a : Json, b : Json, etag : String) -> Json raise {
       "DEPARTMENT" => s(a, "department")
       _ => "system"
     }
+    let conflictId = report_template_name_conflict(a, ownerType, name)
+    if !conflictId.is_empty() { raise Reject(409, "REPORT_TEMPLATE_NAME_EXISTS") }
     let department = if ownerType == "SYSTEM" { "" } else { s(a, "department") }
     let created = db(
       "insert into bridge.report_templates(name,description,owner_type,owner_id,department,spec,status,version,created_by) select $1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'ownerType',$1::jsonb->>'ownerId',$1::jsonb->>'department',$1::jsonb->'spec','ACTIVE',1,$1::jsonb->>'createdBy' returning to_jsonb(report_templates)",
@@ -810,10 +812,12 @@ fn report_template_copy(a : Json, b : Json) -> Json raise {
     "REPORT_TEMPLATE_INVALID",
   ).trim()
   let name = if requestedName.is_empty() {
-    s(source, "name") + "（副本）"
+    report_template_copy_name(a, s(source, "name"))
   } else {
     requestedName.to_owned()
   }
+  let nameConflict = report_template_name_conflict(a, "PERSONAL", name)
+  if !nameConflict.is_empty() { raise Reject(409, "REPORT_TEMPLATE_NAME_EXISTS") }
   report_validate_text(name, 120)
   let requestedDescription = report_request_text(
     b,

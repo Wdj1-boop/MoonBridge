@@ -1346,6 +1346,63 @@ dialog:has(.template-creation-workspace) .modalContent > .row { flex: none; }
   .report-template-select { transition: none; }
 }
 
+.report-format-switcher { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.report-format-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.report-format-tabs button { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 5px 10px; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 6px; }
+.report-format-tabs button.active { color: var(--mint); background: var(--accent-soft); border-color: var(--line); }
+.report-format-tabs svg { width: 14px; height: 14px; }
+.report-download-control { display: flex; align-items: center; gap: 6px; }
+.report-download-control select { min-height: 36px; }
+.report-download-control button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.report-download-control svg { width: 14px; height: 14px; }
+.report-format-preview { display: grid; gap: 10px; }
+.report-format-preview-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+.report-format-preview-meta > div { display: flex; gap: 6px; }
+.report-format-preview-meta button { min-height: 32px; }
+.report-csv-raw { margin: 0; padding: 12px; max-height: 420px; overflow: auto; background: var(--input); border: 1px solid var(--line); border-radius: 8px; color: var(--soft); font: 11px/1.6 var(--mono); white-space: pre; }
+.report-format-preview-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+.report-pdf-preview { display: grid; gap: 10px; }
+.report-pdf-canvas-wrap { max-height: 640px; overflow: auto; padding: 12px; background: #0b1320; border: 1px solid var(--line); border-radius: 8px; text-align: center; }
+.report-pdf-canvas-wrap canvas { max-width: 100%; height: auto; background: white; box-shadow: 0 4px 20px rgba(0,0,0,.28); }
+.report-failure-diagnostics { display: grid; gap: 8px; margin-top: 12px; }
+
+.template-recent-drafts { margin: 8px 0 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.template-recent-toggle { width: 100%; display: flex; align-items: center; gap: 7px; padding: 7px 10px; min-height: 34px; background: transparent; border: 0; color: var(--muted); font-size: 12px; text-align: left; }
+.template-recent-toggle span { flex: 1; }
+.template-recent-toggle svg { width: 14px; height: 14px; transition: transform .18s ease; }
+.template-recent-toggle svg.open { transform: rotate(180deg); }
+.template-recent-drafts ul { list-style: none; margin: 0; padding: 0 6px 6px; display: grid; gap: 4px; max-height: 210px; overflow: auto; }
+.template-recent-drafts li button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px; border: 1px solid transparent; border-radius: 6px; background: var(--input); text-align: left; }
+.template-recent-drafts li button:hover { border-color: var(--line); }
+.template-recent-drafts li button > span:first-child { min-width: 0; display: grid; gap: 2px; }
+.template-recent-drafts li strong { font-size: 12px; font-weight: 600; color: var(--text, var(--soft)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.template-recent-drafts li small { font-size: 11px; color: var(--muted); }
+.template-recent-resume { flex: none; font-size: 11px; color: var(--mint); }
+
+.report-download-group { display: grid; justify-items: end; gap: 4px; }
+.report-download-options { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.report-storage-select { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; flex-shrink: 0; }
+.report-storage-select > span { white-space: nowrap; flex-shrink: 0; }
+.report-storage-select select { min-height: 36px; max-width: 300px; }
+.report-download-control { flex-shrink: 0; white-space: nowrap; }
+.report-download-control button { white-space: nowrap; flex-shrink: 0; }
+.report-download-control button svg { flex-shrink: 0; }
+.report-download-hint { color: var(--muted); font-size: 11px; }
+.report-format-tabs button:disabled { opacity: .5; cursor: not-allowed; }
+.report-pdf-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 180px; color: var(--soft); font-size: 13px; }
+.report-pdf-loading svg { width: 16px; height: 16px; }
+@media (max-width: 640px) { .report-download-group { justify-items: stretch; } }
+
+@media (max-width: 640px) {
+  .report-format-switcher { align-items: stretch; flex-direction: column; }
+  .report-format-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .report-format-tabs button { justify-content: center; padding-inline: 5px; font-size: 11px; }
+  .report-download-control select { flex: 1; }
+  .report-download-options { display: grid; justify-items: stretch; }
+  .report-storage-select { justify-content: space-between; }
+  .report-storage-select select { flex: 1; max-width: none; }
+}
+
 /* P2-08 minimum legible type scale */
 .report-check small,
 .report-template-title small,

@@ -1,7 +1,7 @@
 ///|
 /// Contract compatibility and change impact for capability definitions.
 ///
-/// Design (docs/design/01-architecture.md): a publication creates an immutable
+/// Design (docs/architecture.md): a publication creates an immutable
 /// version; adding display-only fields is compatible, while changes to the
 /// formula, time field, filters, precision, primary key or side effects must
 /// ship as a new version, and a contract change lists referencing identities,

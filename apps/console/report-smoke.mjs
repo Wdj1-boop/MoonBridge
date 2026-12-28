@@ -1,5 +1,8 @@
 // End-to-end smoke test for the Agent Report Center against a running local demo.
-// Usage: node apps/console/report-smoke.mjs
+// Usage: npm run test:report:ci
+if (process.env.MB_LOCAL_ISOLATED !== "1" && process.env.MB_ALLOW_SHARED_REPORT_DB !== "1") {
+  throw Error("Report smoke tests create data. Use `npm run test:report:ci`, or set MB_ALLOW_SHARED_REPORT_DB=1 to explicitly allow a shared demo database.");
+}
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

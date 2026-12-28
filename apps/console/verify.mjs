@@ -21,7 +21,7 @@ const login = database + "_login",
 const children = [];
 let primaryFailure;
 const sample = YAML.parse(
-  fs.readFileSync("docs/design/erp-pilot.yaml", "utf8"),
+  fs.readFileSync("docs/erp-pilot.yaml", "utf8"),
 );
 const key = {
   model: randomUUID(),

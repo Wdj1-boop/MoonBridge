@@ -7,6 +7,8 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 import { applyMigrations, backfillLegacyKnowledge } from "./migrations.mjs";
+import { ensureMoonHome } from "../../scripts/ensure-moonbit.mjs";
+import { assertBuildMatchesSource, writeBuildManifest } from "./build-manifest.mjs";
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
 const { env } = process;
@@ -14,10 +16,11 @@ const win = process.platform === "win32";
 const isolated = env.MB_LOCAL_ISOLATED === "1";
 const skipBuild = isolated && env.MB_LOCAL_SKIP_BUILD === "1";
 const root = isolated && env.MB_LOCAL_ROOT ? path.resolve(env.MB_LOCAL_ROOT) : path.join(win ? env.LOCALAPPDATA : env.HOME, "MoonBridge-dev");
-const buildCache = isolated && !skipBuild && env.MB_LOCAL_BUILD_CACHE ? path.resolve(env.MB_LOCAL_BUILD_CACHE) : "";
-const buildRoot = isolated && !skipBuild ? path.join(buildCache || root, "build") : path.resolve("_build");
-const buildOptions = isolated && !skipBuild ? ["--target-dir", buildRoot] : [];
-const dist = isolated && !skipBuild ? path.join(buildCache || root, "console-dist") : path.resolve("apps/console/dist");
+const buildCache = isolated && env.MB_LOCAL_BUILD_CACHE ? path.resolve(env.MB_LOCAL_BUILD_CACHE) : "";
+const buildRoot = isolated ? path.join(buildCache || root, "build") : path.resolve("_build");
+const buildOptions = isolated ? ["--target-dir", buildRoot] : [];
+const dist = isolated ? path.join(buildCache || root, "console-dist") : path.resolve("apps/console/dist");
+const buildPaths = { targetDir: buildRoot, distDir: dist };
 const host = "127.0.0.1";
 const port = Number(isolated && env.MB_LOCAL_PORT ? env.MB_LOCAL_PORT : 3210);
 const pgPort = Number(isolated && env.MB_LOCAL_PG_PORT ? env.MB_LOCAL_PG_PORT : 55439);
@@ -52,7 +55,15 @@ const nativeExecutable = (name) => {
   const base = path.join(buildRoot, "native/release/build/apps", name, name);
   return [base + ".exe", base].find(candidate => fs.existsSync(candidate)) || base + ".exe";
 };
-const pgBin = env.MB_LOCAL_PG_BIN || path.join(root, "pg", "bin");
+const detectedPgBin = (() => {
+  const probe = spawnSync("pg_config", ["--bindir"], { encoding: "utf8", windowsHide: true });
+  return probe.status === 0 ? (probe.stdout || "").trim() : "";
+})();
+const pgBinCandidates = [env.MB_LOCAL_PG_BIN, detectedPgBin, path.join(root, "pg", "bin"), path.join(root, "pgsql", "bin")].filter(Boolean);
+const pgBin = pgBinCandidates.find(dir => fs.existsSync(path.join(dir, "pg_ctl" + exe))) || pgBinCandidates[0] || path.join(root, "pg", "bin");
+const libpqPath = win
+  ? path.join(pgBin, "libpq.dll")
+  : [path.join(pgBin, "libpq.so.5"), "/usr/lib/x86_64-linux-gnu/libpq.so.5", "/usr/lib/libpq.so.5"].find(candidate => fs.existsSync(candidate)) || "libpq.so.5";
 const data = path.join(root, "db");
 const database = "moonbridge_local",
   runtime = "mb_local_runtime",
@@ -318,7 +329,7 @@ async function provision() {
     await db.query("insert into bridge.setup_state(id,completed,completed_by) values(true,true,'local-demo') on conflict(id) do update set completed=true,completed_by='local-demo'");
 
     const { rows } = YAML.parse(
-      fs.readFileSync("docs/design/erp-pilot.yaml", "utf8"),
+      fs.readFileSync("docs/erp-pilot.yaml", "utf8"),
     );
     rows.purchases = [
       {
@@ -343,7 +354,10 @@ async function provision() {
 }
 function stop() {
   for (const child of children)
-    if (child.exitCode === null && !child.killed) child.kill();
+    if (child.exitCode === null && !child.killed) {
+      if (win && child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      else child.kill("SIGTERM");
+    }
 }
 async function health() {
   try {
@@ -404,10 +418,13 @@ async function main() {
   });
   for (const k of Object.keys(env)) if (/^(PG|MB_)/i.test(k)) delete env[k];
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  if (fs.existsSync(path.join(root, "moon", "bin", "moon" + exe)))
-    env.MOON_HOME = path.join(root, "moon");
-  if (env.MOON_HOME)
-    env.PATH = path.join(env.MOON_HOME, "bin") + path.delimiter + env.PATH;
+  if (!skipBuild) {
+    const moonHome = await ensureMoonHome({ root });
+    env.MOON_HOME = moonHome;
+    env.PATH = path.join(moonHome, "bin") + path.delimiter + env.PATH;
+  } else {
+    assertBuildMatchesSource(process.cwd(), buildPaths);
+  }
   const moon = env.MOON || "moon";
   if (process.argv.includes("--test") && !skipBuild) {
     run(moon, ["check", "--target", "native", "--deny-warn", ...buildOptions]);
@@ -438,6 +455,7 @@ async function main() {
     fs.writeFileSync(lockState, lockDigest);
   }
   if (!skipBuild) npm("run", "build", "--", "--outDir", dist, "--emptyOutDir");
+  const buildInfo = skipBuild ? assertBuildMatchesSource(process.cwd(), buildPaths) : writeBuildManifest(process.cwd(), buildPaths);
   const index = fs.readFileSync(path.join(dist, "index.html"), "utf8");
   const js = index.match(/src="(\/assets\/[\w-]+\.js)"/)?.[1],
     css = index.match(/href="(\/assets\/[\w-]+\.css)"/)?.[1];
@@ -460,9 +478,12 @@ async function main() {
     PGDATABASE: database,
     PGUSER: login,
     PGPASSWORD: dbPassword,
-    MB_LIBPQ: path.join(pgBin, "libpq.dll"),
+    MB_LIBPQ: libpqPath,
     MB_MODE: "test",
     MB_BUILD_VERSION: "1.0.0",
+    MB_BUILD_COMMIT: buildInfo?.sourceCommit || "",
+    MB_BUILD_TIME: buildInfo?.builtAt || "",
+    MB_BUILD_DIRTY: buildInfo?.sourceDirty ? "1" : "0",
     MB_LOCAL_DEMO: "1",
     MB_LOCAL_DIST: dist,
     MB_LISTEN: host + ":" + port,

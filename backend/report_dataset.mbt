@@ -1240,12 +1240,6 @@ fn report_project_detail_rows(
       columns.push(field)
     }
   }
-  let metricMap : Map[String, Json] = Map([])
-  for item in arr(get(context, "metrics")) {
-    if report_metric_source_key(item) == primarySource {
-      metricMap[s(item, "code")] = get(item, "metric")
-    }
-  }
   let dimensionMap : Map[String, Json] = Map([])
   for item in arr(get(context, "dimensions")) {
     let descriptor = get(item, "dimension")
@@ -1259,15 +1253,6 @@ fn report_project_detail_rows(
     for column in columns {
       if dimensionMap.contains(column) {
         let value = report_dimension_value(row, dimensionMap[column], entity, interfaceId)
-        projected[column] = @json.to_json(value)
-      } else if metricMap.contains(column) {
-        let metric = metricMap[column]
-        let value = if report_metric_row_filter_ok(row, metric) &&
-          report_metric_field_values_present(row, metric) {
-          report_metric_value(row, metric)
-        } else {
-          0.0
-        }
         projected[column] = @json.to_json(value)
       } else if get(row, column) != @json.null &&
         report_field_allowed(detailFields, column) {
@@ -1402,12 +1387,23 @@ async fn report_execute_context(
     let fetched = interfaceCache[cacheKey]
     if !flag(fetched, "ok") {
       failedMetricCodes.push(s(metricCtx, "code"))
+      let errorCode = s(fetched, "error")
       partialErrors.push({
         "metric": s(metricCtx, "code"),
+        "label": s(get(metricCtx, "metric"), "label"),
         "agentId": s(metricCtx, "agentId"),
         "interfaceId": interfaceId,
-        "error": s(fetched, "error"),
-        "message": "指标 " + s(get(metricCtx, "metric"), "label") + " 获取失败，请稍后重试或联系部门负责人",
+        "executionId": s(fetched, "executionId"),
+        "stage": "FETCH_OR_SCOPE",
+        "error": errorCode,
+        "hint": if errorCode.contains("DENIED") || errorCode.contains("FORBIDDEN") {
+          "当前权限或数据范围不允许，请联系负责人确认授权"
+        } else if errorCode.contains("FILTER") || errorCode.contains("INPUT") || errorCode.contains("PARAM") {
+          "请检查筛选条件和接口参数映射"
+        } else {
+          "来源接口或数据返回异常，可携带执行编号重试"
+        },
+        "message": "指标 " + s(get(metricCtx, "metric"), "label") + " 获取失败",
       })
       continue
     }
@@ -1554,6 +1550,41 @@ async fn report_execute_context(
   let truncated = detailRows.length() < totalRows
   let empty = totalRows == 0 || aggregatedRows.is_empty()
   let schema = report_dataset_schema(detailRows, context)
+  let detailDatasets : Array[Json] = []
+  let seenDetailSources : Array[String] = []
+  for metricCtx in successfulMetrics {
+    let sourceKey = report_metric_source_key(metricCtx)
+    if seenDetailSources.contains(sourceKey) { continue }
+    seenDetailSources.push(sourceKey)
+    let cacheKey = report_interface_cache_key(
+      s(metricCtx, "interfaceId"),
+      s(get(metricCtx, "entity"), "code"),
+      s(metricCtx, "agentId"),
+    )
+    let fetched = interfaceCache[cacheKey]
+    let rawRows = arr(get(fetched, "rows"))
+    let projected = report_project_detail_rows(
+      rawRows,
+      spec,
+      context,
+      metricCtx,
+      strings(get(context, "allowedFields")),
+    )
+    let max = if projected.length() < REPORT_DATASET_ROW_LIMIT { projected.length() } else { REPORT_DATASET_ROW_LIMIT }
+    let sourceRows : Array[Json] = []
+    for index in 0..<max { sourceRows.push(projected[index]) }
+    detailDatasets.push({
+      "sourceKey": sourceKey,
+      "agentId": s(metricCtx, "agentId"),
+      "interfaceId": s(metricCtx, "interfaceId"),
+      "entity": s(get(metricCtx, "entity"), "code"),
+      "entityLabel": s(get(metricCtx, "entity"), "label"),
+      "schema": report_dataset_schema(sourceRows, context),
+      "rows": Json::array(sourceRows),
+      "totalRows": rawRows.length(),
+      "truncated": Json::boolean(sourceRows.length() < rawRows.length()),
+    })
+  }
   let dataAsOf = str(db("select to_jsonb(now())"))
   {
     "state": state,
@@ -1561,7 +1592,7 @@ async fn report_execute_context(
     "errorMessage": if partialErrors.is_empty() {
       ""
     } else {
-      "部分指标获取失败：" + partialErrors.map(item => s(item, "message")).join("；")
+      "部分指标获取失败：" + partialErrors.map(item => s(item, "message") + "（" + s(item, "error") + "）").join("；")
     },
     "schema": schema,
     "rows": Json::array(detailRows),
@@ -1573,6 +1604,7 @@ async fn report_execute_context(
     "partialErrors": Json::array(partialErrors),
     "failedMetricCodes": Json::array(failedMetricCodes.map(x => Json::string(x))),
     "sourceExecutions": Json::array(sourceExecutions),
+    "detailDatasets": Json::array(detailDatasets),
     "dataAsOf": dataAsOf,
     "empty": empty,
     "truncated": truncated,

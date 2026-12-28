@@ -22,6 +22,7 @@ fn claim() -> Json raise {
   if state != "UNKNOWN" {
     if flag(candidate, "expired") {
       ignore(change(candidate, "EXPIRED", result, "worker"))
+      report_template_draft_sync_job_terminal(s(candidate, "id"))
       return @json.null
     }
     let valid = try {
@@ -36,6 +37,7 @@ fn claim() -> Json raise {
     }
     if !valid || n(candidate, "attempts") >= 3 {
       ignore(change(candidate, "INVALIDATED", result, "worker"))
+      report_template_draft_sync_job_terminal(s(candidate, "id"))
       return @json.null
     }
   }
@@ -111,7 +113,9 @@ fn complete(job : Json, answer : Json) -> Json raise {
   }
   if s(answer, "error") != "" {
     fail_orchestration(r, s(answer, "error"))
-    return change(r, "FAILED", answer, "worker")
+    let failed = change(r, "FAILED", answer, "worker")
+    report_template_draft_sync_job_terminal(id)
+    return failed
   }
   if s(r, "kind") == "runs" {
     return change(r, s(answer, "status"), answer, "worker")
@@ -289,6 +293,26 @@ pub async fn worker() -> Unit {
           _ => log_event("alert.dispatch.error", "INTERNAL")
         }
         @async.sleep(ALERT_DISPATCH_INTERVAL_MS)
+      }
+    })
+    group.spawn_bg(no_wait=true, () => {
+      while true {
+        rag_vector_maintenance_tick() catch {
+          Reject(_, code) => log_event("rag.vector.cleanup.error", code)
+          _ => log_event("rag.vector.cleanup.error", "INTERNAL")
+        }
+        @async.sleep(RAG_VECTOR_CLEANUP_INTERVAL_MS)
+      }
+    })
+    // Report export MinIO offload and expired object cleanup run on their own
+    // coroutine so slow object storage never blocks task execution.
+    group.spawn_bg(no_wait=true, () => {
+      while true {
+        report_object_storage_tick() catch {
+          Reject(_, code) => log_event("report.export.storage.error", code)
+          _ => log_event("report.export.storage.error", "INTERNAL")
+        }
+        @async.sleep(REPORT_OBJECT_STORAGE_INTERVAL_MS)
       }
     })
     // Periodic maintenance runs on its own scheduler coroutine. A long-running

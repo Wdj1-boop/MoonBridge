@@ -156,12 +156,22 @@ const parseFilterValue = (operator: string, raw: string, previous: unknown) => {
 };
 
 const dateInputValue = (value: unknown) => String(value ?? "").match(/^\d{4}-\d{2}-\d{2}/)?.[0] || "";
-const manualDateTime = (value: string, endOfDay = false) => value ? `${value}T${endOfDay ? "23:59:59" : "00:00:00"}+08:00` : "";
+const shiftDate = (value: string, days: number) => {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return value;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+const exclusiveEndDisplay = (value: unknown) => {
+  const text = String(value ?? "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? shiftDate(text, -1) : dateInputValue(value);
+};
 const isDateFilter = (field: string, dataType?: string) => /date|time/i.test(dataType || "") || /(At|Date|Time|Day)$/i.test(field);
-const supportsManualDate = (operator: string) => ["BETWEEN", "GTE", "LTE", "GT", "LT"].includes(operator);
+const supportsManualDate = (operator: string) => operator === "BETWEEN";
 const currentYearRange = () => {
   const year = new Date().getFullYear();
-  return [`${year}-01-01T00:00:00+08:00`, `${year}-12-31T23:59:59+08:00`];
+  return [`${year}-01-01`, `${year + 1}-01-01`];
 };
 
 export function ReportConfigPanel({ catalog, spec, setSpec, selectedTemplate, onPreview, busy }: ConfigProps) {
@@ -456,12 +466,12 @@ export function ReportConfigPanel({ catalog, spec, setSpec, selectedTemplate, on
               </div>}
               {filter.operator === "BETWEEN" ? (
                 <div className="report-filter-range">
-                  {manualDate ? <input type="date" aria-label="开始日期" max={dateInputValue(valueArray[1]) || undefined} value={dateInputValue(valueArray[0])} onChange={event => updateFilter(index, { value: [manualDateTime(event.target.value), valueArray[1] ?? ""] })} /> : <input aria-label="起始值" value={asText(valueArray[0])} onChange={event => updateFilter(index, { value: [parseFilterValue("BETWEEN", event.target.value, valueArray)[0], valueArray[1] ?? ""] })} placeholder="起始值，如 {{currentYearStart}}" />}
+                  {manualDate ? <input type="date" aria-label="开始日期" max={exclusiveEndDisplay(valueArray[1]) || undefined} value={dateInputValue(valueArray[0])} onChange={event => updateFilter(index, { value: [event.target.value, valueArray[1] ?? ""] })} /> : <input aria-label="起始值" value={asText(valueArray[0])} onChange={event => updateFilter(index, { value: [parseFilterValue("BETWEEN", event.target.value, valueArray)[0], valueArray[1] ?? ""] })} placeholder="起始值，如 {{currentYearStart}}" />}
                   <span>至</span>
-                  {manualDate ? <input type="date" aria-label="结束日期" min={dateInputValue(valueArray[0]) || undefined} value={dateInputValue(valueArray[1])} onChange={event => updateFilter(index, { value: [valueArray[0] ?? "", manualDateTime(event.target.value, true)] })} /> : <input aria-label="结束值" value={asText(valueArray[1])} onChange={event => updateFilter(index, { value: [valueArray[0] ?? "", event.target.value] })} placeholder="结束值，如 {{currentYearEnd}}" />}
+                  {manualDate ? <input type="date" aria-label="结束日期" min={dateInputValue(valueArray[0]) || undefined} value={exclusiveEndDisplay(valueArray[1])} onChange={event => updateFilter(index, { value: [valueArray[0] ?? "", shiftDate(event.target.value, 1)] })} /> : <input aria-label="结束值" value={asText(valueArray[1])} onChange={event => updateFilter(index, { value: [valueArray[0] ?? "", event.target.value] })} placeholder="结束值，如 {{currentYearEnd}}" />}
                 </div>
               ) : manualDate ? (
-                <input type="date" aria-label="筛选日期" value={dateInputValue(filter.value)} onChange={event => updateFilter(index, { value: manualDateTime(event.target.value, filter.operator === "LTE") })} />
+                <input type="date" aria-label="筛选日期" value={dateInputValue(filter.value)} onChange={event => updateFilter(index, { value: event.target.value })} />
               ) : (
                 <input
                   aria-label="筛选值"
@@ -470,7 +480,7 @@ export function ReportConfigPanel({ catalog, spec, setSpec, selectedTemplate, on
                   placeholder={filter.operator === "IN" ? "多个值用逗号分隔" : definition?.defaultValue != null ? asText(definition.defaultValue) : "输入筛选值"}
                 />
               )}
-              <small>{manualDate ? "手动日期按系统时区查询，结束日期包含当天。" : "支持服务端变量：{{currentUser}}、{{currentYearStart}}、{{currentYearEnd}}、{{currentMonth}}"}</small>
+              <small>{manualDate ? "手动日期由服务端按业务时区解析，结束日期包含当天。" : "支持服务端变量：{{currentUser}}、{{currentYearStart}}、{{currentYearEnd}}、{{currentMonth}}"}</small>
             </div>
           );
         })}

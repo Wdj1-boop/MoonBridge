@@ -77,19 +77,28 @@ async fn preflight(options : DrillOptions) -> Int32 raise DrillError {
   let names = @fs.readdir(migrations_dir, sort=true) catch {
     _ => raise DrillRejected("DRILL_MIGRATIONS_UNREADABLE")
   }
-  let files : Array[String] = []
+  let versions : Array[Int32] = []
   for name in names {
-    if migration_version(name) is Some(_) {
-      let path = join_path(migrations_dir, name)
-      let entry_kind = @fs.kind(path, follow_symlink=false) catch {
-        _ => Unknown
+    if !name.has_suffix(".sql") {
+      continue
+    }
+    let path = join_path(migrations_dir, name)
+    let entry_kind = @fs.kind(path, follow_symlink=false) catch {
+      _ => Unknown
+    }
+    if entry_kind is Regular {
+      let raw = @fs.read_binary(path) catch {
+        _ => raise DrillRejected("DRILL_MIGRATIONS_UNREADABLE")
       }
-      if entry_kind is Regular {
-        files.push(name)
+      let content = @utf8.decode(raw) catch {
+        _ => raise DrillRejected("DRILL_MIGRATIONS_UNREADABLE")
+      }
+      for version in migration_versions_from_content(name, content) {
+        versions.push(version)
       }
     }
   }
-  let total = validate_migration_files(files)
+  let total = validate_migration_inventory(versions)
   let migrate_kind = @fs.kind(
     join_path(options.root, options.migrate),
     follow_symlink=false,

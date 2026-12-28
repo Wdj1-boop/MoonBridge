@@ -703,6 +703,18 @@ fn report_dataset_schema_visible(schema : Json, context : Json) -> Json {
   Json::array(columns)
 }
 
+fn report_detail_datasets_visible(items : Json, context : Json) -> Json {
+  if !(items is Array(_)) { return Json::array([]) }
+  let visible : Array[Json] = []
+  for item in arr(items) {
+    visible.push(join(item, {
+      "rows": Json::array(report_dataset_rows_visible(arr(get(item, "rows")), context)),
+      "schema": report_dataset_schema_visible(get(item, "schema"), context),
+    }))
+  }
+  Json::array(visible)
+}
+
 ///|
 fn report_dataset_rows_within_context(rows : Array[Json], context : Json) -> Bool {
   let keys = report_visible_dataset_keys(context)

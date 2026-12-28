@@ -49,7 +49,7 @@ import { ReportTemplateList } from "./ReportTemplateList";
 import { ReportHistory } from "./ReportHistory";
 import { VisualReportTemplateEditor, type VisualTemplateEditorValue } from "./VisualReportTemplateEditor";
 import { TemplateConversation, type TemplateDraft, type TemplateDraftMessage, type TemplateDraftPhase } from "./TemplateConversation";
-import { fieldsForAgent, reconcileTemplateSpec, safeDetailField } from "./templateSpecAI";
+import type { ExportPreviewPayload } from "./ReportExportPreview";
 import "./report.css";
 
 type Api = <T = any>(path: string, body?: unknown, rev?: number, signal?: AbortSignal) => Promise<T>;
@@ -60,6 +60,20 @@ type Props = {
 };
 
 type TemplateEditorState = VisualTemplateEditorValue;
+type ServerTemplateDraft = {
+  draftId: string;
+  status: string;
+  revision: number;
+  sourcePrompt: string;
+  instruction: string;
+  resolvedSpec?: ReportSpec;
+  plannerMode?: string;
+  previewRun?: ReportRun;
+  errorMessage?: string;
+  notice?: string;
+  canApply: boolean;
+  updatedAt?: string;
+};
 
 type SavedReportEditorState = {
   id?: string;
@@ -96,90 +110,6 @@ const templateMessage = (role: TemplateDraftMessage["role"], content: string): T
 const initialTemplateMessages = () => [templateMessage("agent", "告诉我你想分析什么业务、使用哪些指标和图表。我会生成可编辑的模板草案，并展示当前权限内的真实数据预览。")];
 const isAbortError = (reason: unknown) => (reason instanceof DOMException || reason instanceof Error) && reason.name === "AbortError";
 
-const draftRegenerateQuestion = (draft: TemplateDraft, instruction: string) => {
-  const spec = draft.spec;
-  const visualizations = spec.visualizations.map(item => `${item.type}${item.x ? `(${item.x})` : ""}`).join("、");
-  const filters = spec.filters.map(item => `${item.field} ${item.operator} ${Array.isArray(item.value) ? item.value.join("~") : item.value}`).join("；") || "无";
-  const comparisons = (spec.comparisons || []).map(item => `${item.metric}:${item.type}`).join("、") || "无";
-  return [
-    "请基于当前模板草案生成一个完整的新版本，保留未要求修改的配置。",
-    `原始需求：${draft.sourcePrompt}`,
-    `当前草案：名称=${spec.name}；指标=${spec.metrics.map(item => item.code).join("、")}；维度=${spec.dimensions.join("、") || "无"}；图表=${visualizations}；对比=${comparisons}；筛选=${filters}；数据范围=${spec.dataScope.type}`,
-    `修改要求：${instruction}`,
-  ].join("\n").slice(0, 1800);
-};
-
-const detailFieldRequest = (instruction: string) => /明细|字段|列|基础信息/.test(instruction) && /缺少|不足|补充|添加|增加|完善|自动|填充|需要/.test(instruction);
-
-const detailFieldScore = (field: string, instruction: string) => {
-  const text = field.toLowerCase();
-  const rules: [RegExp, RegExp][] = [
-    [/物料|商品|产品|存货|sku/i, /material|item|product|sku|goods/i],
-    [/编码|编号|单号/i, /id|code|no|number/i],
-    [/名称/i, /name|label|title/i],
-    [/规格|型号/i, /spec|model|type/i],
-    [/单位/i, /unit|uom/i],
-    [/客户/i, /customer/i],
-    [/供应商/i, /supplier/i],
-    [/仓库|库存/i, /warehouse|stock|inventory/i],
-    [/数量/i, /qty|quantity|count/i],
-    [/金额|价格|单价/i, /amount|price|revenue|value/i],
-    [/时间|日期/i, /at$|date|time/i],
-    [/状态/i, /state|status/i],
-    [/业务员|人员|员工/i, /owner|employee|salesperson|salesrep/i],
-  ];
-  let score = 0;
-  for (const [requested, candidate] of rules) if (requested.test(instruction) && candidate.test(text)) score += 10;
-  if (/id|code|name|no$/i.test(text)) score += 1;
-  return score;
-};
-
-const completeDetailColumns = (spec: ReportSpec, catalog: ReportCatalog | undefined, instruction: string) => {
-  const boundAgents = (catalog?.agents || []).filter(agent => spec.agentBindings.some(binding => binding.agentId === agent.agentId));
-  const allowed = [...new Set(boundAgents.flatMap(fieldsForAgent))].filter(safeDetailField);
-  const selected = new Set([...spec.metrics.map(item => item.code), ...spec.dimensions]);
-  const ranked = allowed.map((field, index) => ({ field, index, score: detailFieldScore(field, instruction) })).sort((left, right) => right.score - left.score || left.index - right.index);
-  let hasTable = false;
-  const visualizations = spec.visualizations.map(visualization => {
-    if (visualization.type !== "TABLE") return visualization;
-    hasTable = true;
-    const used = new Set<string>();
-    const columns = (visualization.columns || []).filter(column => {
-      if (used.has(column) || (!selected.has(column) && !allowed.includes(column))) return false;
-      used.add(column);
-      return true;
-    });
-    for (const item of ranked) {
-      if (columns.length >= 12) break;
-      if (!used.has(item.field)) {
-        used.add(item.field);
-        columns.push(item.field);
-      }
-    }
-    return { ...visualization, columns };
-  });
-  if (!hasTable && ranked.length) {
-    const used = new Set<string>();
-    const columns = [...selected, ...ranked.map(item => item.field)].filter(column => {
-      if (used.has(column)) return false;
-      used.add(column);
-      return true;
-    }).slice(0, 12);
-    visualizations.push({ type: "TABLE", columns });
-    hasTable = true;
-  }
-  const changed = JSON.stringify(visualizations) !== JSON.stringify(spec.visualizations);
-  const specializedMatch = [
-    [/物料|商品|产品|存货|sku/i, /material|item|product|sku|goods/i],
-    [/仓库|库存/i, /warehouse|stock|inventory/i],
-    [/供应商/i, /supplier/i],
-    [/客户/i, /customer/i],
-    [/规格|型号/i, /spec|model|type/i],
-    [/单位/i, /unit|uom/i],
-  ].every(([requested, candidate]) => !requested.test(instruction) || allowed.some(field => candidate.test(field.toLowerCase())));
-  const exactMatch = specializedMatch && ranked.some(item => item.score >= 10);
-  return { spec: { ...spec, visualizations }, changed, canProvide: hasTable && allowed.length > 0, exactMatch };
-};
 
 const saveTextFile = (text: string | Blob, filename: string) => {
   const blob = typeof text === "string" ? new Blob([text], { type: "text/csv;charset=utf-8" }) : text;
@@ -197,6 +127,7 @@ const saveTextFile = (text: string | Blob, filename: string) => {
 export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const [tab, setTab] = useState<"workbench" | "reports" | "templates" | "history">("workbench");
   const [catalog, setCatalog] = useState<ReportCatalog>();
+  const [storageOptions, setStorageOptions] = useState<{ id: string; label: string }[]>([]);
   const [templates, setTemplates] = useState<ReportTemplateSummary[]>([]);
   const [myReports, setMyReports] = useState<ReportSaved[]>([]);
   const [myTotal, setMyTotal] = useState(0);
@@ -237,8 +168,10 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const [draftInput, setDraftInput] = useState("");
   const [draftPhase, setDraftPhase] = useState<TemplateDraftPhase>("IDLE");
   const [draftError, setDraftError] = useState("");
+  const [recentDrafts, setRecentDrafts] = useState<ServerTemplateDraft[]>([]);
   const draftRequestRef = useRef<{ token: number; controller: AbortController; runId?: string } | undefined>(undefined);
   const draftSequenceRef = useRef(0);
+  const draftTaskRef = useRef("");
   const [savedEditor, setSavedEditor] = useState<SavedReportEditorState>();
   const [scheduleEditor, setScheduleEditor] = useState<ScheduleEditorState>();
   const [compareResult, setCompareResult] = useState<any>();
@@ -349,6 +282,9 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
       setLoading(true);
       setError("");
       try {
+        void api<{ backends?: { id: string; label: string }[] }>("report-storage-options")
+          .then(result => { if (mounted.current) setStorageOptions(result.backends || []); })
+          .catch(() => { if (mounted.current) setStorageOptions([]); });
         await Promise.all([loadCatalog(), loadTemplates(), loadMyReports(1)]);
       } catch (reason) {
         if (mounted.current) setError(errorInfo(reason).message);
@@ -518,8 +454,14 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
   const openCreateTemplate = (mode: "manual" | "conversation" = "manual") => {
     draftSequenceRef.current += 1;
     draftRequestRef.current?.controller.abort();
+    if (draftTaskRef.current) {
+      const taskId = draftTaskRef.current;
+      void api(`report-template-drafts/${taskId}/cancel`, { id: taskId, draftId: taskId }).catch(() => undefined);
+    }
+    draftTaskRef.current = "";
     draftRequestRef.current = undefined;
     setTemplateMode(mode);
+    if (mode === "conversation") void loadRecentDrafts();
     setManualApplyAfterSave(false);
     setDraft(undefined);
     setDraftMessages(initialTemplateMessages());
@@ -574,147 +516,113 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     draftSequenceRef.current += 1;
     active?.controller.abort();
     draftRequestRef.current = undefined;
-    if (active?.runId) {
-      void api("reports/cancel", { id: active.runId, runId: active.runId }).catch(() => undefined);
+    const taskId = draftTaskRef.current;
+    draftTaskRef.current = "";
+    if (taskId) {
+      void api(`report-template-drafts/${taskId}/cancel`, { id: taskId, draftId: taskId }).catch(() => undefined);
     }
     setDraftError("");
     setDraftPhase("CANCELLED");
-    setDraftMessages(current => [...current, templateMessage("agent", "已停止本次生成。当前草案和输入内容仍保留，可以修改需求后重新生成。")]);
+    setDraftMessages(current => [...current, templateMessage("agent", "已请求服务端停止本次生成。已取消的任务不会再创建预览运行；当前草案和输入内容仍保留。")]);
   };
 
-  const generateDraft = async () => {
-    const regenerate = !!draft;
-    const instruction = draftInput.trim() || (regenerate ? "保持当前需求，重新生成一版模板" : "");
-    if (!instruction) {
-      setDraftError("请先描述模板需求，包括业务对象、指标或图表形式。");
-      return;
-    }
-    let baseDraft = draft;
-    if (baseDraft && templateEditor) {
-      let currentSpec = templateEditor.spec;
-      try { currentSpec = JSON.parse(templateEditor.specText) as ReportSpec; } catch { /* The controlled editor keeps the last valid Spec. */ }
-      baseDraft = { ...baseDraft, spec: currentSpec, previewRun: templateEditor.previewRun || baseDraft.previewRun };
-    }
-    const sourcePrompt = baseDraft?.sourcePrompt || instruction;
-    const question = baseDraft ? draftRegenerateQuestion(baseDraft, instruction) : instruction;
-    const revision = (baseDraft?.revision || 0) + 1;
-    const token = ++draftSequenceRef.current;
-    const controller = new AbortController();
-    draftRequestRef.current = { token, controller };
-    setDraftError("");
-    setDraftPhase("PLANNING");
-    setDraftMessages(current => [...current, templateMessage("user", instruction)]);
+  const loadRecentDrafts = async () => {
     try {
-      let queued: ReportRun;
-      try {
-        queued = await api<ReportRun>("reports/assistant:generate", { question, templateId: "", conversationId: "" }, undefined, controller.signal);
-      } catch (reason) {
-        if (isAbortError(reason) || draftSequenceRef.current !== token) throw reason;
-        const fallback = await api<ReportRun>("reports/preview", {
-          templateId: "",
-          reportId: "",
-          spec: null,
-          question,
-          filters: null,
-          metrics: null,
-          dimensions: null,
-          visualizations: null,
-          dataScope: null,
-          name: "",
-        }, undefined, controller.signal);
-        queued = { ...fallback, plannerMode: "rules", degraded: true, degradationReason: "REPORT_MODEL_UNAVAILABLE" };
+      const data = await api<{ items?: ServerTemplateDraft[] }>("report-template-drafts?page=1&pageSize=5");
+      if (mounted.current) setRecentDrafts(data.items || []);
+    } catch { /* recent draft history is best-effort and must not block template creation */ }
+  };
+
+  type DraftTrackMeta = { sourcePrompt: string; instruction: string; revision: number; fallbackName?: string };
+
+  const applyDraftTaskResult = (task: ServerTemplateDraft, meta: DraftTrackMeta, resumed = false) => {
+    if (task.status === "READY" && task.previewRun && task.resolvedSpec) {
+      const completed = task.previewRun;
+      let draftName = task.resolvedSpec.name;
+      if (!draftName || draftName.includes("请基于") || draftName.length > 50) draftName = meta.fallbackName || "业务报表模板";
+      draftName = draftName.replace(/^业务接口执行 Agent\s*·\s*/, "").slice(0, 60);
+      const namedSpec: ReportSpec = { ...task.resolvedSpec, name: draftName };
+      const nextDraft: TemplateDraft = {
+        draftId: task.draftId,
+        runId: completed.runId,
+        canApply: true,
+        revision: task.revision || meta.revision,
+        sourcePrompt: task.sourcePrompt || meta.sourcePrompt,
+        instruction: task.instruction || meta.instruction,
+        spec: namedSpec,
+        previewRun: completed,
+        plannerMode: task.plannerMode,
+        degraded: !!task.plannerMode?.includes("rules"),
+        notice: task.notice || (task.plannerMode?.includes("rules") ? "模型未返回可用规划，已由后端确定性规则生成并通过权限校验。" : undefined),
+      };
+      setDraft(nextDraft);
+      setTemplateEditor(editor => ({
+        ownerType: canManage ? "DEPARTMENT" : "PERSONAL",
+        changeNote: `对话草案 v${nextDraft.revision}`,
+        jsonMode: false,
+        ...(editor || {}),
+        name: !resumed && editor?.name ? editor.name : draftName,
+        description: namedSpec.description || editor?.description || "",
+        spec: namedSpec,
+        specText: JSON.stringify(namedSpec, null, 2),
+        previewRun: completed,
+      } as VisualTemplateEditorValue));
+      setDraftPhase("READY");
+      setDraftMessages(messages => [...messages, templateMessage("agent", resumed
+        ? `已恢复服务端保存的草案 v${nextDraft.revision}，预览状态为已完成，可直接应用或继续调整。`
+        : `草案 v${nextDraft.revision} 已生成并完成真实数据预览，包含 ${namedSpec.metrics.length} 项指标、${namedSpec.dimensions.length} 个维度和 ${namedSpec.visualizations.length} 个视图。你可以直接应用、继续编辑或重新生成。`)]);
+      setDraftInput("");
+    } else if (task.status === "PARTIAL" && task.previewRun && task.resolvedSpec) {
+      const nextDraft: TemplateDraft = {
+        draftId: task.draftId,
+        runId: task.previewRun.runId,
+        canApply: false,
+        revision: task.revision || meta.revision,
+        sourcePrompt: task.sourcePrompt || meta.sourcePrompt,
+        instruction: task.instruction || meta.instruction,
+        spec: task.resolvedSpec,
+        previewRun: task.previewRun,
+        plannerMode: task.plannerMode,
+        notice: "部分指标获取失败，本草案只能继续调整，不能直接应用为正式模板。",
+      };
+      setDraft(nextDraft);
+      setTemplateEditor(editor => editor ? { ...editor, spec: task.resolvedSpec!, specText: JSON.stringify(task.resolvedSpec, null, 2), previewRun: task.previewRun } : editor);
+      setDraftPhase("PARTIAL");
+      setDraftError("部分指标获取失败，当前草案不能直接应用。请检查指标来源后重新生成。");
+      setDraftMessages(messages => [...messages, templateMessage("agent", nextDraft.notice || "部分指标获取失败")]);
+    } else {
+      const nextPhase: TemplateDraftPhase = task.status === "NEEDS_INPUT" ? "NEEDS_INPUT" : task.status === "PERMISSION_DENIED" ? "PERMISSION_DENIED" : task.status === "CANCELLED" ? "CANCELLED" : "FAILED";
+      const message = task.errorMessage || (nextPhase === "NEEDS_INPUT" ? "请补充业务对象、统计时间或指标后重新生成。" : nextPhase === "PERMISSION_DENIED" ? "当前账号缺少所需报表权限，请联系部门负责人授权后重试。" : "本次未能生成有效模板，请调整需求后重试。");
+      setDraftPhase(nextPhase);
+      setDraftError(message);
+      setDraftMessages(messages => [...messages, templateMessage("agent", message)]);
+    }
+  };
+
+  const trackServerDraftTask = async (initialTask: ServerTemplateDraft, token: number, controller: AbortController, meta: DraftTrackMeta, resumed = false) => {
+    let task = initialTask;
+    draftTaskRef.current = task.draftId;
+    const terminalDraftStates = ["READY", "PARTIAL", "NEEDS_INPUT", "PERMISSION_DENIED", "FAILED", "CANCELLED"];
+    const deadline = Date.now() + 180000;
+    try {
+      while (!terminalDraftStates.includes(task.status) && Date.now() < deadline && draftSequenceRef.current === token) {
+        setDraftPhase(task.status === "PLANNING" ? "PLANNING" : "RUNNING");
+        await wait(700);
+        if (draftSequenceRef.current !== token) return;
+        task = await api<ServerTemplateDraft>(`report-template-drafts/${task.draftId}`, undefined, undefined, controller.signal);
       }
       if (draftSequenceRef.current !== token) return;
-      const pollRun = async (initial: ReportRun) => {
-        draftRequestRef.current = { token, controller, runId: initial.runId };
-        let current = initial;
-        if (!terminalStates.includes(current.state)) setDraftPhase("RUNNING");
-        const deadline = Date.now() + 65000;
-        while (!terminalStates.includes(current.state) && Date.now() < deadline && draftSequenceRef.current === token) {
-          await wait(650);
-          if (draftSequenceRef.current !== token) return current;
-          current = await api<ReportRun>(`reports/runs/${current.runId}`, undefined, undefined, controller.signal);
-        }
-        return current;
-      };
-      let current = await pollRun(queued);
-      let nextSpec = current.resolvedSpec || current.spec;
-      let draftNotice = "";
-      const previewControlledSpec = async (controlledSpec: ReportSpec) => {
-        const recovering = !["COMPLETED", "PARTIAL"].includes(current.state);
-        const completedQueued = await api<ReportRun>("reports/preview", {
-          templateId: "",
-          reportId: "",
-          spec: sanitizeReportSpec(controlledSpec),
-          question: `AI 调整模板：${instruction}`,
-          filters: {},
-          metrics: [],
-          dimensions: [],
-          visualizations: [],
-          dataScope: controlledSpec.dataScope,
-          name: controlledSpec.name,
-        }, undefined, controller.signal);
-        current = await pollRun(completedQueued);
-        nextSpec = current.resolvedSpec || controlledSpec;
-        queued = { ...completedQueued, plannerMode: "controlled", degraded: queued.degraded || recovering };
-        if (recovering && !draftNotice) draftNotice = "模型未能直接完成本次调整，已按当前授权能力自动完成可执行配置。";
-      };
-      const controlSource = nextSpec?.metrics?.length ? nextSpec : baseDraft?.spec;
-      if (controlSource) {
-        const reconciliation = reconcileTemplateSpec(controlSource, catalog, instruction);
-        if (reconciliation.changed && reconciliation.canProvide) await previewControlledSpec(reconciliation.spec);
-        if (reconciliation.notices.length) draftNotice = reconciliation.notices.join("；");
-      }
-      if (detailFieldRequest(instruction)) {
-        const successful = ["COMPLETED", "PARTIAL"].includes(current.state) && nextSpec?.metrics?.length && nextSpec.agentBindings?.length;
-        const recoverable = successful || (!!baseDraft && ["PERMISSION_DENIED", "FAILED", "NEEDS_INPUT"].includes(current.state));
-        const sourceSpec = successful ? nextSpec : baseDraft?.spec;
-        if (recoverable && sourceSpec) {
-          const completion = completeDetailColumns(sourceSpec, catalog, instruction);
-          if (completion.canProvide && (completion.changed || !successful)) {
-            await previewControlledSpec(completion.spec);
-          }
-          if (completion.canProvide && !completion.exactMatch) draftNotice = "当前接口未提供完全匹配的专用字段，已自动使用权限内最接近的基础字段补齐明细，未虚构业务数据。";
-        }
-      }
-      if (draftSequenceRef.current !== token) return;
-      if (!terminalStates.includes(current.state)) {
-        setDraftPhase("FAILED");
-        setDraftError("本次生成时间较长，请稍后重试；当前草案未受影响。");
+      if (!terminalDraftStates.includes(task.status)) {
+        // Keep draftTaskRef so Stop still cancels the real server job, and offer
+        // recent-draft resume so a slow server job is never orphaned in the UI.
+        setDraftError("任务仍在服务端后台执行。你可以继续点击停止，或在“最近服务端草案”中稍后恢复进度。");
+        setDraftMessages(messages => [...messages, templateMessage("agent", "本次等待时间较长，服务端任务尚未结束；已保留停止入口和恢复入口。")]);
+        void loadRecentDrafts();
         return;
       }
-      const completedSpec = nextSpec;
-      if (["COMPLETED", "PARTIAL"].includes(current.state) && completedSpec?.metrics?.length && completedSpec.agentBindings?.length) {
-        const nextDraft: TemplateDraft = {
-          runId: current.runId,
-          revision,
-          sourcePrompt,
-          instruction,
-          spec: completedSpec,
-          previewRun: current,
-          plannerMode: queued.plannerMode,
-          degraded: queued.degraded,
-          notice: draftNotice || undefined,
-        };
-        setDraft(nextDraft);
-        setTemplateEditor(editor => editor ? {
-          ...editor,
-          name: completedSpec.name,
-          description: completedSpec.description,
-          spec: completedSpec,
-          specText: JSON.stringify(completedSpec, null, 2),
-          previewRun: current,
-        } : editor);
-        setDraftPhase("READY");
-        setDraftMessages(messages => [...messages, templateMessage("agent", `草案 v${revision} 已生成，包含 ${completedSpec.metrics.length} 项指标、${completedSpec.dimensions.length} 个维度和 ${completedSpec.visualizations.length} 个可视化区域。${detailFieldRequest(instruction) ? "明细字段已自动选择、去重并补齐。" : ""}${draftNotice ? "存在字段替代说明，请查看提示。" : "你可以直接应用、继续编辑或重新生成。"}`)]);
-        setDraftInput("");
-      } else {
-        const nextPhase: TemplateDraftPhase = current.state === "NEEDS_INPUT" ? "NEEDS_INPUT" : current.state === "PERMISSION_DENIED" ? "PERMISSION_DENIED" : current.state === "CANCELLED" ? "CANCELLED" : "FAILED";
-        const message = current.message || current.errorMessage || (nextPhase === "NEEDS_INPUT" ? "请补充业务对象、统计时间或指标后重新生成。" : "本次未能生成有效模板，请调整需求后重试。");
-        setDraftPhase(nextPhase);
-        setDraftError(message);
-        setDraftMessages(messages => [...messages, templateMessage("agent", message)]);
-      }
+      draftTaskRef.current = "";
+      applyDraftTaskResult(task, meta, resumed);
+      void loadRecentDrafts();
     } catch (reason) {
       if (isAbortError(reason) || draftSequenceRef.current !== token) return;
       const message = errorInfo(reason).message;
@@ -725,6 +633,119 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
       if (draftSequenceRef.current === token) draftRequestRef.current = undefined;
     }
   };
+
+  const resumeServerDraft = (draftId: string) => {
+    void (async () => {
+      draftSequenceRef.current += 1;
+      draftRequestRef.current?.controller.abort();
+      const token = draftSequenceRef.current;
+      const controller = new AbortController();
+      draftRequestRef.current = { token, controller };
+      setDraftError("");
+      setDraftPhase("PLANNING");
+      try {
+        const task = await api<ServerTemplateDraft>(`report-template-drafts/${draftId}`, undefined, undefined, controller.signal);
+        if (draftSequenceRef.current !== token) return;
+        setDraftMessages([...initialTemplateMessages(), templateMessage("agent", `正在恢复服务端草案 v${task.revision}…`)]);
+        if (task.resolvedSpec && task.previewRun) {
+          setTemplateEditor(editor => ({
+            name: task.resolvedSpec?.name || "业务报表模板",
+            description: task.resolvedSpec?.description || "",
+            ownerType: editor?.ownerType || (canManage ? "DEPARTMENT" : "PERSONAL"),
+            spec: task.resolvedSpec!,
+            specText: JSON.stringify(task.resolvedSpec, null, 2),
+            changeNote: editor?.changeNote || "",
+            jsonMode: false,
+            previewRun: task.previewRun,
+          }));
+        }
+        await trackServerDraftTask(task, token, controller, {
+          sourcePrompt: task.sourcePrompt || task.instruction || "恢复草案",
+          instruction: task.instruction || task.sourcePrompt || "",
+          revision: task.revision || 1,
+          fallbackName: task.resolvedSpec?.name,
+        }, true);
+      } catch (reason) {
+        if (isAbortError(reason) || draftSequenceRef.current !== token) return;
+        draftRequestRef.current = undefined;
+        setDraftPhase("FAILED");
+        setDraftError(errorInfo(reason).message);
+      }
+    })();
+  };
+
+  const generateDraft = async () => {
+    const baseDraft = draft?.draftId ? draft : undefined;
+    const instruction = draftInput.trim() || (baseDraft ? "保持当前需求，重新生成一版模板" : "");
+    if (!instruction) {
+      setDraftError("请先描述模板需求，包括业务对象、指标或图表形式。");
+      return;
+    }
+    let currentSpec = templateEditor?.spec;
+    try { if (templateEditor) currentSpec = JSON.parse(templateEditor.specText) as ReportSpec; } catch { /* keep last valid spec */ }
+    const sourcePrompt = baseDraft?.sourcePrompt || instruction;
+    const revision = (baseDraft?.revision || 0) + 1;
+    const token = ++draftSequenceRef.current;
+    const controller = new AbortController();
+    draftRequestRef.current = { token, controller };
+    setDraftError("");
+    setDraftPhase("PLANNING");
+    setDraftMessages(current => [...current, templateMessage("user", instruction)]);
+    try {
+      const task = await api<ServerTemplateDraft>("report-template-drafts", {
+        question: sourcePrompt,
+        instruction: baseDraft ? instruction : "",
+        baseDraftId: baseDraft?.draftId || "",
+        baseSpec: baseDraft ? currentSpec || baseDraft.spec : null,
+        forceRules: false,
+      }, undefined, controller.signal);
+      await trackServerDraftTask(task, token, controller, {
+        sourcePrompt,
+        instruction: baseDraft ? instruction : "",
+        revision,
+        fallbackName: currentSpec?.name || baseDraft?.spec.name || templateEditor?.name,
+      });
+    } catch (reason) {
+      if (isAbortError(reason) || draftSequenceRef.current !== token) return;
+      const message = errorInfo(reason).message;
+      setDraftPhase("FAILED");
+      setDraftError(message);
+      setDraftMessages(messages => [...messages, templateMessage("agent", `生成失败：${message}。你可以重试、修改需求或改用手动设计。`)]);
+    } finally {
+      if (draftSequenceRef.current === token) draftRequestRef.current = undefined;
+    }
+  };
+
+  const submitDraftApply = () => runAction(async () => {
+    if (!draft || !templateEditor || draft.canApply === false) return;
+    setDraftPhase("APPLYING");
+    try {
+      const response = await api<{ template: ReportTemplateSummary; run: ReportRun; draft: ServerTemplateDraft }>(`report-template-drafts/${draft.draftId}/apply`, {
+        id: draft.draftId,
+        draftId: draft.draftId,
+        name: templateEditor.name,
+        description: templateEditor.description,
+        ownerType: templateEditor.ownerType,
+        spec: { ...templateEditor.spec, name: templateEditor.name, description: templateEditor.description },
+        changeNote: `对话草案 v${draft.revision} 应用`,
+      });
+      setTemplateEditor(undefined);
+      setTemplateMode("manual");
+      setManualApplyAfterSave(false);
+      await loadTemplates();
+      await loadCatalog();
+      setSelectedTemplateId(response.template.id);
+      if (response.template.spec) setSpec(response.template.spec);
+      setTab("workbench");
+      setQuestion(`应用模板：${response.template.name}`);
+      setCurrentRun(response.run);
+      await followRun(response.run.runId);
+      setNotice("模板已保存并应用");
+    } catch (reason) {
+      setDraftPhase("READY");
+      throw reason;
+    }
+  }, "模板已保存并应用");
 
   const closeTemplateWorkspace = () => {
     if (["PLANNING", "RUNNING"].includes(draftPhase)) stopDraftGeneration();
@@ -1002,9 +1023,9 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
     void runAction(() => handleExport(report.lastRunId));
   };
 
-  const handleExport = async (runId: string, fileType = "CSV") => {
+  const handleExport = async (runId: string, fileType = "CSV", storageBackend = "") => {
     setError("");
-    const exportRow = await api<any>(`reports/runs/${runId}/export`, { fileType, note: "" });
+    const exportRow = await api<any>(`reports/runs/${runId}/export`, { fileType, note: "", ...(storageBackend ? { storageBackend } : {}) });
     const url = exportRow.downloadUrl || `/api/v1/report-exports/${exportRow.id}/download`;
     const file = await downloadReportExport(url);
     saveTextFile(file.csv, file.filename || exportRow.filename || `report.${fileType.toLowerCase()}`);
@@ -1281,7 +1302,18 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
               busy={busy || generating}
               loadDatasetPage={async (page, pageSize) => currentRun ? api<any>(`reports/runs/${currentRun.runId}/dataset?page=${page}&pageSize=${pageSize}`) : { rows: [] }}
               onRefresh={currentRun ? handlePreview : undefined}
-              onExport={currentRun ? (fileType => void runAction(() => handleExport(currentRun.runId, fileType))) : undefined}
+              storageOptions={storageOptions}
+              onExport={currentRun ? ((fileType, exportId, storageBackend) => void runAction(async () => {
+                if (exportId) {
+                  const file = await downloadReportExport(`/api/v1/report-exports/${exportId}/download`);
+                  saveTextFile(file.csv, file.filename || `report.${fileType.toLowerCase()}`);
+                  setNotice("已下载预览对应的导出文件");
+                  void loadHistory(runPage);
+                } else {
+                  await handleExport(currentRun.runId, fileType, storageBackend || "");
+                }
+              })) : undefined}
+              loadPreview={currentRun ? ((fileType, storageBackend) => api<ExportPreviewPayload>(`reports/runs/${currentRun.runId}/export-preview`, { fileType, ...(storageBackend ? { storageBackend } : {}) })) : undefined}
               onSaveReport={spec ? openSaveReport : undefined}
               onSaveTemplate={openCreateTemplate}
               onDrilldown={handleDrilldown}
@@ -1406,7 +1438,7 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
         <Modal title={templateEditor.id ? "编辑报表模板" : "新建报表模板"} close={closeTemplateWorkspace}>
           <div className="template-creation-workspace">
             {!templateEditor.id && <div className="template-creation-modes" role="tablist" aria-label="模板创建方式">
-              <button type="button" role="tab" aria-selected={templateMode === "conversation"} className={templateMode === "conversation" ? "active" : ""} onClick={() => setTemplateMode("conversation")}><Sparkles />对话生成</button>
+              <button type="button" role="tab" aria-selected={templateMode === "conversation"} className={templateMode === "conversation" ? "active" : ""} onClick={() => { setTemplateMode("conversation"); void loadRecentDrafts(); }}><Sparkles />对话生成</button>
               <button type="button" role="tab" aria-selected={templateMode === "manual"} className={templateMode === "manual" ? "active" : ""} onClick={() => { setManualApplyAfterSave(false); setTemplateMode("manual"); }}><SlidersHorizontal />手动设计</button>
             </div>}
             {templateMode === "conversation" ? <TemplateConversation
@@ -1417,13 +1449,15 @@ export function ReportCenter({ api, me, downloadReportExport }: Props) {
               phase={draftPhase}
               error={draftError}
               canManage={canManage}
+              recentDrafts={recentDrafts}
+              onResumeDraft={resumeServerDraft}
               onEditorChange={setTemplateEditor}
               onInput={setDraftInput}
               onGenerate={() => void generateDraft()}
               onRegenerate={() => void generateDraft()}
               onStop={stopDraftGeneration}
               onEditApply={editDraftForApply}
-              onApply={() => void submitTemplateEditor(true)}
+              onApply={() => void submitDraftApply()}
               onCancel={closeTemplateWorkspace}
               onManual={() => { setManualApplyAfterSave(false); setTemplateMode("manual"); }}
             /> : <VisualReportTemplateEditor
