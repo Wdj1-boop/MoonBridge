@@ -128,7 +128,10 @@ async function provision() {
       "-l",
       path.join(root, "db.log"),
       "-o",
-      "-h 127.0.0.1 -p " + pgPort,
+      // Debian/Ubuntu defaults point Unix sockets at /var/run/postgresql,
+      // which is not writable by an unprivileged CI runner. Keep the socket
+      // inside the isolated, writable root; clients still use loopback TCP.
+      "-h 127.0.0.1 -p " + pgPort + (win ? "" : " -k " + root),
       "-w",
       "start",
     ], path.join(root, "db.log"));
