@@ -84,7 +84,7 @@ try {
   const zsLogin = await login("zhangsan", "Zhang12345");
   assert.ok(zsLogin.token.length >= 32);
   const zsMe = await api(zsLogin.token, "sales-east", "GET", "me");
-  assert.equal(zsMe.name, "zhangsan");
+  assert.equal(zsMe.name, "ZhangSan");
   assert.equal(zsMe.displayName, "张伟");
   assert.ok(!zsMe.rights.includes("catalog"));
   assert.ok(zsMe.capabilities.length > 0, "new employee receives role capability scopes");
@@ -92,7 +92,7 @@ try {
   await api(zsLogin.token, "sales-east", "GET", "org/roles", undefined, 403);
 
   // Password hash is bcrypt and token encrypted at rest.
-  const hashCheck = await pgClient.query("select password_hash, token_encrypted is not null as has_tok from bridge.personnel where subject='zhangsan'");
+  const hashCheck = await pgClient.query("select password_hash, token_encrypted is not null as has_tok from bridge.personnel where subject='ZhangSan'");
   assert.ok(hashCheck.rows[0].password_hash.startsWith("$2"), "password must be stored as bcrypt hash");
   assert.notEqual(hashCheck.rows[0].password_hash, "Zhang12345");
   assert.equal(hashCheck.rows[0].has_tok, true);
@@ -221,8 +221,13 @@ try {
       throw waitError;
     }
     await adminPage.getByLabel("搜索人员", { exact: true }).fill("王小芳");
+    const searchResponse = adminPage.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith("/org/personnel") && url.searchParams.get("q") === "王小芳" && response.status() === 200;
+    }, { timeout: 20000 });
     await adminPage.locator(".personnel-filter-bar").getByRole("button", { name: "查询", exact: true }).click();
-    await adminPage.locator(".personnel-table tbody tr").filter({ hasText: "王小芳" }).first().waitFor({ timeout: 15000 });
+    await searchResponse;
+    await adminPage.waitForFunction(() => document.querySelectorAll(".personnel-table tbody tr").length === 1, undefined, { timeout: 20000 });
     assert.equal(await adminPage.locator(".personnel-table tbody tr").count(), 1, "keyword filter should narrow list to Wang Xiaofang");
     if (shotDir) await adminPage.screenshot({ path: path.join(shotDir, "personnel-list-admin.png") });
 

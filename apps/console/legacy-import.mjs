@@ -133,8 +133,8 @@ try {
     const role = candidates[0]?.role_id;
     if (!role) { await track("user", user.id, "QUARANTINED", "ROLE_REQUIRED"); continue; }
     await migrate("user", user.id, async () => {
-      await db.query(`insert into bridge.bindings(subject,department,client,agent,person_scopes,client_scopes,agent_scopes,active,valid_until)
-        values($1,$2,'console','','{}','{}','{}',false,now()+interval '1 year') on conflict(subject,department,client,agent) do nothing`,
+      await db.query(`insert into bridge.bindings(subject,department,client,agent,base_scopes,base_scopes_initialized,person_scopes,client_scopes,agent_scopes,active,valid_until)
+        values($1,$2,'console','','{}',true,'{}','{}','{}',false,now()+interval '1 year') on conflict(subject,department,client,agent) do nothing`,
         [user.username, user.department_id]);
       await db.query(`insert into bridge.org_assignments(subject,department,role_id,updated_by)
         values($1,$2,$3,'legacy-import') on conflict(subject,department) do nothing`,
@@ -144,8 +144,8 @@ try {
     }, { ...user, role });
     for (const extra of rows("user_org_assignments").filter(item => item.user_id === user.id && item.department_id !== user.department_id && !item.revoked_at))
       await migrate("membership", extra.id, async () => {
-        await db.query(`insert into bridge.bindings(subject,department,client,agent,person_scopes,client_scopes,agent_scopes,active,valid_until)
-          values($1,$2,'console','','{}','{}','{}',false,now()+interval '1 year') on conflict(subject,department,client,agent) do nothing`,
+        await db.query(`insert into bridge.bindings(subject,department,client,agent,base_scopes,base_scopes_initialized,person_scopes,client_scopes,agent_scopes,active,valid_until)
+          values($1,$2,'console','','{}',true,'{}','{}','{}',false,now()+interval '1 year') on conflict(subject,department,client,agent) do nothing`,
           [user.username, extra.department_id]);
         await db.query(`insert into bridge.org_assignments(subject,department,role_id,updated_by)
           values($1,$2,$3,'legacy-import') on conflict(subject,department) do nothing`,

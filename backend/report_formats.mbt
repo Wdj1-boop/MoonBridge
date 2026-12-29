@@ -1,13 +1,71 @@
 ///| Binary report formats implemented without external runtime dependencies.
 
 ///|
-fn report_zip_crc32(data : Bytes) -> UInt {
-  let mut crc = 0xffffffffU
-  for byte in data {
-    crc = crc ^ byte.to_int().reinterpret_as_uint()
+/// IEEE 802.3 CRC-32 base table (reflected polynomial 0xedb88320).
+fn report_zip_crc32_table() -> FixedArray[UInt] {
+  let table : FixedArray[UInt] = FixedArray::make(256, 0U)
+  for i in 0..<256 {
+    let mut crc = i.reinterpret_as_uint()
     for _ in 0..<8 {
       crc = if (crc & 1U) == 1U { (crc >> 1) ^ 0xedb88320U } else { crc >> 1 }
     }
+    table[i] = crc
+  }
+  table
+}
+
+///|
+/// Slicing-by-8 CRC-32 tables built once from the base table. Processing eight
+/// bytes per iteration with eight lookups cuts loop overhead for large report
+/// sheets while producing the exact same reflected CRC-32 value.
+let report_zip_crc32_tables : FixedArray[FixedArray[UInt]] = {
+  let base = report_zip_crc32_table()
+  let tables : FixedArray[FixedArray[UInt]] = FixedArray::make(8, base)
+  for k in 1..<8 {
+    let prev = tables[k - 1]
+    let next : FixedArray[UInt] = FixedArray::make(256, 0U)
+    for i in 0..<256 {
+      let c = prev[i]
+      next[i] = base[(c & 0xffU).reinterpret_as_int()] ^ (c >> 8)
+    }
+    tables[k] = next
+  }
+  tables
+}
+
+///|
+fn report_zip_crc32(data : Bytes) -> UInt {
+  let t0 = report_zip_crc32_tables[0]
+  let t1 = report_zip_crc32_tables[1]
+  let t2 = report_zip_crc32_tables[2]
+  let t3 = report_zip_crc32_tables[3]
+  let t4 = report_zip_crc32_tables[4]
+  let t5 = report_zip_crc32_tables[5]
+  let t6 = report_zip_crc32_tables[6]
+  let t7 = report_zip_crc32_tables[7]
+  let n = data.length()
+  let mut crc = 0xffffffffU
+  let mut i = 0
+  while i + 8 <= n {
+    let w0 = data[i].to_int() | (data[i + 1].to_int() << 8) |
+      (data[i + 2].to_int() << 16) | (data[i + 3].to_int() << 24)
+    let w1 = data[i + 4].to_int() | (data[i + 5].to_int() << 8) |
+      (data[i + 6].to_int() << 16) | (data[i + 7].to_int() << 24)
+    let one = crc ^ w0.reinterpret_as_uint()
+    crc = t7[(one & 0xffU).reinterpret_as_int()] ^
+      t6[((one >> 8) & 0xffU).reinterpret_as_int()] ^
+      t5[((one >> 16) & 0xffU).reinterpret_as_int()] ^
+      t4[((one >> 24) & 0xffU).reinterpret_as_int()] ^
+      t3[w1 & 255] ^
+      t2[(w1 >> 8) & 255] ^
+      t1[(w1 >> 16) & 255] ^
+      t0[(w1 >> 24) & 255]
+    i += 8
+  }
+  while i < n {
+    let index = ((crc ^ data[i].to_int().reinterpret_as_uint()) & 0xffU).reinterpret_as_int()
+    crc = t0[index] ^ (crc >> 8)
+    i += 1
   }
   crc ^ 0xffffffffU
 }
@@ -27,57 +85,62 @@ fn report_zip_le32(buf : @buffer.Buffer, value : UInt) -> Unit {
 }
 
 ///|
+/// Builds a stored (uncompressed) ZIP archive. Local headers, entry payloads and
+/// central-directory records are written straight into their final buffers with
+/// one pre-sized allocation each, so every entry's payload is copied once instead
+/// of passing through per-entry scratch buffers.
 fn report_zip(entries : Array[(String, Bytes)]) -> Bytes {
-  let localHeaders : Array[Bytes] = []
-  let centrals : Array[Bytes] = []
-  let offsets : Array[Int] = []
-  let body = @buffer.Buffer()
+  let names : Array[Bytes] = []
+  let mut bodyCapacity = 22
+  let mut centralCapacity = 0
   for entry in entries {
-    let (name, data) = entry
-    let nameBytes = @utf8.encode(name)
+    let nameBytes = @utf8.encode(entry.0)
+    names.push(nameBytes)
+    bodyCapacity += 30 + 2 * nameBytes.length() + entry.1.length()
+    centralCapacity += 46 + nameBytes.length()
+  }
+  let body = @buffer.Buffer(capacity=bodyCapacity)
+  let centrals = @buffer.Buffer(capacity=centralCapacity)
+  for i in 0..<entries.length() {
+    let data = entries[i].1
+    let nameBytes = names[i]
     let crc = report_zip_crc32(data)
-    offsets.push(body.length())
-    let localHeader = @buffer.Buffer()
-    report_zip_le32(localHeader, 0x04034b50U)
-    report_zip_le16(localHeader, 20)
-    report_zip_le16(localHeader, 0)
-    report_zip_le16(localHeader, 0)
-    report_zip_le16(localHeader, 0)
-    report_zip_le16(localHeader, 0)
-    report_zip_le32(localHeader, crc)
-    report_zip_le32(localHeader, data.length().reinterpret_as_uint())
-    report_zip_le32(localHeader, data.length().reinterpret_as_uint())
-    report_zip_le16(localHeader, nameBytes.length())
-    report_zip_le16(localHeader, 0)
-    localHeader.write_bytesview(nameBytes)
-    localHeader.write_bytesview(data)
-    let localBytes = localHeader.to_bytes()
-    localHeaders.push(localBytes)
-    body.write_bytesview(localBytes)
-    let central = @buffer.Buffer()
-    report_zip_le32(central, 0x02014b50U)
-    report_zip_le16(central, 20)
-    report_zip_le16(central, 20)
-    report_zip_le16(central, 0)
-    report_zip_le16(central, 0)
-    report_zip_le16(central, 0)
-    report_zip_le16(central, 0)
-    report_zip_le32(central, crc)
-    report_zip_le32(central, data.length().reinterpret_as_uint())
-    report_zip_le32(central, data.length().reinterpret_as_uint())
-    report_zip_le16(central, nameBytes.length())
-    report_zip_le16(central, 0)
-    report_zip_le16(central, 0)
-    report_zip_le16(central, 0)
-    report_zip_le16(central, 0)
-    report_zip_le32(central, 0U)
-    report_zip_le32(central, offsets[offsets.length() - 1].reinterpret_as_uint())
-    central.write_bytesview(nameBytes)
-    centrals.push(central.to_bytes())
+    let offset = body.length()
+    report_zip_le32(body, 0x04034b50U)
+    report_zip_le16(body, 20)
+    report_zip_le16(body, 0)
+    report_zip_le16(body, 0)
+    report_zip_le16(body, 0)
+    report_zip_le16(body, 0)
+    report_zip_le32(body, crc)
+    report_zip_le32(body, data.length().reinterpret_as_uint())
+    report_zip_le32(body, data.length().reinterpret_as_uint())
+    report_zip_le16(body, nameBytes.length())
+    report_zip_le16(body, 0)
+    body.write_bytesview(nameBytes)
+    body.write_bytesview(data)
+    report_zip_le32(centrals, 0x02014b50U)
+    report_zip_le16(centrals, 20)
+    report_zip_le16(centrals, 20)
+    report_zip_le16(centrals, 0)
+    report_zip_le16(centrals, 0)
+    report_zip_le16(centrals, 0)
+    report_zip_le16(centrals, 0)
+    report_zip_le32(centrals, crc)
+    report_zip_le32(centrals, data.length().reinterpret_as_uint())
+    report_zip_le32(centrals, data.length().reinterpret_as_uint())
+    report_zip_le16(centrals, nameBytes.length())
+    report_zip_le16(centrals, 0)
+    report_zip_le16(centrals, 0)
+    report_zip_le16(centrals, 0)
+    report_zip_le16(centrals, 0)
+    report_zip_le32(centrals, 0U)
+    report_zip_le32(centrals, offset.reinterpret_as_uint())
+    centrals.write_bytesview(nameBytes)
   }
   let centralOffset = body.length()
-  for item in centrals { body.write_bytesview(item) }
-  let centralSize = body.length() - centralOffset
+  let centralSize = centrals.length()
+  body.write_bytesview(centrals.to_bytes())
   report_zip_le32(body, 0x06054b50U)
   report_zip_le16(body, 0)
   report_zip_le16(body, 0)
@@ -90,8 +153,76 @@ fn report_zip(entries : Array[(String, Bytes)]) -> Bytes {
 }
 
 ///|
-fn report_xml_text(value : String) -> String {
-  value.replace(old="&", new="&amp;").replace(old="<", new="&lt;").replace(old=">", new="&gt;").replace(old="\"", new="&quot;").replace(old="'", new="&apos;")
+/// Standard (non-URL-safe, padded) Base64 encoder tuned for large report
+/// payloads. It uses a 64-character lookup table and three input bytes per
+/// four output characters; output matches `@base64.encode` byte for byte.
+fn report_base64_encode(data : Bytes) -> String {
+  let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  let table : FixedArray[Char] = FixedArray::make(64, 'A')
+  for i in 0..<64 {
+    table[i] = alphabet.get_char(i).unwrap_or('A')
+  }
+  let n = data.length()
+  let out = StringBuilder(capacity=((n + 2) / 3) * 4)
+  let mut i = 0
+  while i + 2 < n {
+    let b0 = data[i].to_int() & 255
+    let b1 = data[i + 1].to_int() & 255
+    let b2 = data[i + 2].to_int() & 255
+    let triple = (b0 << 16) | (b1 << 8) | b2
+    out.write_char(table[(triple >> 18) & 63])
+    out.write_char(table[(triple >> 12) & 63])
+    out.write_char(table[(triple >> 6) & 63])
+    out.write_char(table[triple & 63])
+    i += 3
+  }
+  let remaining = n - i
+  if remaining == 1 {
+    let triple = (data[i].to_int() & 255) << 16
+    out.write_char(table[(triple >> 18) & 63])
+    out.write_char(table[(triple >> 12) & 63])
+    out.write_string("==")
+  } else if remaining == 2 {
+    let triple = ((data[i].to_int() & 255) << 16) |
+      ((data[i + 1].to_int() & 255) << 8)
+    out.write_char(table[(triple >> 18) & 63])
+    out.write_char(table[(triple >> 12) & 63])
+    out.write_char(table[(triple >> 6) & 63])
+    out.write_char('=')
+  }
+  out.to_string()
+}
+
+///|
+priv struct ReportXmlBytes {
+  rowOpen : Bytes
+  rowTagEnd : Bytes
+  numOpen : Bytes
+  numClose : Bytes
+  strOpen : Bytes
+  strClose : Bytes
+  rowClose : Bytes
+  amp : Bytes
+  lt : Bytes
+  gt : Bytes
+  quot : Bytes
+  apos : Bytes
+}
+
+///|
+let report_xml_bytes : ReportXmlBytes = {
+  rowOpen: @utf8.encode("<row r=\""),
+  rowTagEnd: @utf8.encode("\">"),
+  numOpen: @utf8.encode("\"><v>"),
+  numClose: @utf8.encode("</v></c>"),
+  strOpen: @utf8.encode("\" t=\"inlineStr\"><is><t>"),
+  strClose: @utf8.encode("</t></is></c>"),
+  rowClose: @utf8.encode("</row>"),
+  amp: @utf8.encode("&amp;"),
+  lt: @utf8.encode("&lt;"),
+  gt: @utf8.encode("&gt;"),
+  quot: @utf8.encode("&quot;"),
+  apos: @utf8.encode("&apos;"),
 }
 
 ///|
@@ -107,28 +238,135 @@ fn report_xlsx_column(index : Int) -> String {
 }
 
 ///|
-fn report_xlsx_row(rowIndex : Int, cells : Array[Json]) -> String {
-  let parts = StringBuilder()
-  parts.write_string("<row r=\"" + rowIndex.to_string() + "\">")
-  for i in 0..<cells.length() {
-    let cell = cells[i]
-    let reference = report_xlsx_column(i) + rowIndex.to_string()
-    if cell is Number(_) {
-      parts.write_string("<c r=\"" + reference + "\"><v>" + report_value_text(cell) + "</v></c>")
-    } else {
-      let text = if cell == @json.null { "" } else if cell is String(_) { str(cell) } else { cell.stringify() }
-      parts.write_string("<c r=\"" + reference + "\" t=\"inlineStr\"><is><t>" + report_xml_text(text) + "</t></is></c>")
+/// Writes XML-escaped text as UTF-8 bytes straight into the destination buffer.
+/// Plain text takes the bulk `write_string_utf8` path; only values containing
+/// XML metacharacters fall back to the per-character escape loop.
+fn report_xml_text_into(out : @buffer.Buffer, value : String) -> Unit {
+  let mut needsEscape = false
+  for c in value {
+    if c == '&' || c == '<' || c == '>' || c == '"' || c == '\'' {
+      needsEscape = true
+      break
     }
   }
-  parts.write_string("</row>")
-  parts.to_string()
+  if !needsEscape {
+    out.write_string_utf8(value)
+    return
+  }
+  for c in value {
+    match c {
+      '&' => out.write_bytesview(report_xml_bytes.amp)
+      '<' => out.write_bytesview(report_xml_bytes.lt)
+      '>' => out.write_bytesview(report_xml_bytes.gt)
+      '"' => out.write_bytesview(report_xml_bytes.quot)
+      '\'' => out.write_bytesview(report_xml_bytes.apos)
+      _ => out.write_char_utf8(c)
+    }
+  }
 }
 
 ///|
-fn report_xlsx(rows : Array[Array[Json]]) -> Bytes {
-  let sheetRows : Array[String] = []
-  for i in 0..<rows.length() { sheetRows.push(report_xlsx_row(i + 1, rows[i])) }
-  let sheet = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" + sheetRows.join("") + "</sheetData></worksheet>"
+fn report_xlsx_column_prefixes(maxColumns : Int) -> Array[Bytes] {
+  let prefixes : Array[Bytes] = []
+  for i in 0..<maxColumns {
+    prefixes.push(@utf8.encode("<c r=\"" + report_xlsx_column(i)))
+  }
+  prefixes
+}
+
+///|
+fn report_xlsx_column_prefix(
+  index : Int,
+  columnPrefixes : Array[Bytes],
+) -> Bytes {
+  if index < columnPrefixes.length() {
+    columnPrefixes[index]
+  } else {
+    @utf8.encode("<c r=\"" + report_xlsx_column(index))
+  }
+}
+
+///|
+fn report_xlsx_cell_into_prepared(
+  parts : @buffer.Buffer,
+  prefix : Bytes,
+  rowText : String,
+  cell : Json,
+) -> Unit {
+  parts.write_bytesview(prefix)
+  parts.write_string_utf8(rowText)
+  if cell is Number(_) {
+    parts.write_bytesview(report_xml_bytes.numOpen)
+    parts.write_string_utf8(report_value_text(cell))
+    parts.write_bytesview(report_xml_bytes.numClose)
+  } else {
+    let text = if cell == @json.null { "" } else if cell is String(_) { str(cell) } else { cell.stringify() }
+    parts.write_bytesview(report_xml_bytes.strOpen)
+    report_xml_text_into(parts, text)
+    parts.write_bytesview(report_xml_bytes.strClose)
+  }
+}
+
+///|
+/// Appends one worksheet row straight into the shared UTF-8 sheet buffer to
+/// avoid a per-row intermediate string, a separate String -> Bytes encode pass
+/// and repeated per-cell row-number formatting. The row number text is built
+/// once per row and reused for the row tag and every cell coordinate.
+fn report_xlsx_row_into_prepared(
+  parts : @buffer.Buffer,
+  rowIndex : Int,
+  cells : Array[Json],
+  columnPrefixes : Array[Bytes],
+) -> Unit {
+  let rowText = rowIndex.to_string()
+  parts.write_bytesview(report_xml_bytes.rowOpen)
+  parts.write_string_utf8(rowText)
+  parts.write_bytesview(report_xml_bytes.rowTagEnd)
+  for i in 0..<cells.length() {
+    report_xlsx_cell_into_prepared(
+      parts,
+      report_xlsx_column_prefix(i, columnPrefixes),
+      rowText,
+      cells[i],
+    )
+  }
+  parts.write_bytesview(report_xml_bytes.rowClose)
+}
+
+///|
+/// Appends one worksheet row read directly from a source object by column key,
+/// so export paths stream rows without materializing a per-row values array.
+fn report_xlsx_row_from_columns_into_prepared(
+  parts : @buffer.Buffer,
+  rowIndex : Int,
+  row_ : Json,
+  columns : Array[String],
+  columnPrefixes : Array[Bytes],
+) -> Unit {
+  let rowText = rowIndex.to_string()
+  parts.write_bytesview(report_xml_bytes.rowOpen)
+  parts.write_string_utf8(rowText)
+  parts.write_bytesview(report_xml_bytes.rowTagEnd)
+  for i in 0..<columns.length() {
+    report_xlsx_cell_into_prepared(
+      parts,
+      report_xlsx_column_prefix(i, columnPrefixes),
+      rowText,
+      get(row_, columns[i]),
+    )
+  }
+  parts.write_bytesview(report_xml_bytes.rowClose)
+}
+
+///|
+fn report_xlsx_sheet_begin(rowCount : Int, totalCells : Int) -> @buffer.Buffer {
+  let sheetBuf = @buffer.Buffer(capacity=1024 + rowCount * 16 + totalCells * 40)
+  sheetBuf.write_string_utf8("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>")
+  sheetBuf
+}
+
+///|
+fn report_xlsx_archive(sheet : Bytes) -> Bytes {
   let workbook = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"报表\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
   let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>"
   let packageRels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
@@ -138,8 +376,60 @@ fn report_xlsx(rows : Array[Array[Json]]) -> Bytes {
     ("_rels/.rels", @utf8.encode(packageRels)),
     ("xl/workbook.xml", @utf8.encode(workbook)),
     ("xl/_rels/workbook.xml.rels", @utf8.encode(workbookRels)),
-    ("xl/worksheets/sheet1.xml", @utf8.encode(sheet)),
+    ("xl/worksheets/sheet1.xml", sheet),
   ])
+}
+
+///|
+/// Reference materialized-row writer. Production XLSX exports stream source
+/// rows through `report_xlsx_table`; this wrapper keeps the row-array contract
+/// for equivalence tests.
+#warnings("-unused_value")
+fn report_xlsx(rows : Array[Array[Json]]) -> Bytes {
+  let mut maxColumns = 0
+  let mut totalCells = 0
+  for row in rows {
+    totalCells += row.length()
+    if row.length() > maxColumns { maxColumns = row.length() }
+  }
+  let columnPrefixes = report_xlsx_column_prefixes(maxColumns)
+  let sheetBuf = report_xlsx_sheet_begin(rows.length(), totalCells)
+  for i in 0..<rows.length() {
+    report_xlsx_row_into_prepared(sheetBuf, i + 1, rows[i], columnPrefixes)
+  }
+  sheetBuf.write_string_utf8("</sheetData></worksheet>")
+  report_xlsx_archive(sheetBuf.to_bytes())
+}
+
+///|
+/// Streams a worksheet whose leading rows are prebuilt (metadata and header) and
+/// whose data rows come from source objects read by `columns` in order. Output
+/// is byte-for-byte identical to materializing each row's values and calling
+/// `report_xlsx`, without the per-row arrays or row-number allocations.
+fn report_xlsx_table(
+  prefixRows : Array[Array[Json]],
+  rows : Array[Json],
+  columns : Array[String],
+) -> Bytes {
+  let mut maxColumns = columns.length()
+  let mut totalCells = rows.length() * columns.length()
+  for row in prefixRows {
+    totalCells += row.length()
+    if row.length() > maxColumns { maxColumns = row.length() }
+  }
+  let columnPrefixes = report_xlsx_column_prefixes(maxColumns)
+  let sheetBuf = report_xlsx_sheet_begin(prefixRows.length() + rows.length(), totalCells)
+  for i in 0..<prefixRows.length() {
+    report_xlsx_row_into_prepared(sheetBuf, i + 1, prefixRows[i], columnPrefixes)
+  }
+  let rowOffset = prefixRows.length()
+  for i in 0..<rows.length() {
+    report_xlsx_row_from_columns_into_prepared(
+      sheetBuf, rowOffset + i + 1, rows[i], columns, columnPrefixes,
+    )
+  }
+  sheetBuf.write_string_utf8("</sheetData></worksheet>")
+  report_xlsx_archive(sheetBuf.to_bytes())
 }
 
 ///|
@@ -187,18 +477,35 @@ fn report_pdf_offset_text(value : Int) -> String {
 }
 
 ///|
-fn report_pdf(rows : Array[Array[Json]], title : String) -> Bytes {
+/// The PDF format renders a single fixed page; only the first 42 rows fit.
+const REPORT_PDF_MAX_ROWS : Int32 = 42
+
+///|
+/// Builds the single-page PDF from the first `REPORT_PDF_MAX_ROWS` rows of a
+/// table. `totalRows` is the full table row count, so a truncated `rows`
+/// prefix still emits the "use CSV/XLSX" continuation note and the exact
+/// same bytes as passing the complete table.
+fn report_pdf_rows(
+  rows : Array[Array[Json]],
+  totalRows : Int32,
+  title : String,
+) -> Bytes {
   let content = StringBuilder()
   content.write_string(report_pdf_text_line(title, 45, 800, 14))
   let mut y = 770
-  let maxRows = if rows.length() > 42 { 42 } else { rows.length() }
-  for i in 0..<maxRows {
+  let maxRows = if totalRows > REPORT_PDF_MAX_ROWS {
+    REPORT_PDF_MAX_ROWS
+  } else {
+    totalRows
+  }
+  let available = if rows.length() < maxRows { rows.length() } else { maxRows }
+  for i in 0..<available {
     let cells = rows[i]
     let text = cells.map(cell => if cell == @json.null { "" } else if cell is String(_) { str(cell) } else { cell.stringify() }).join("  |  ")
     content.write_string(report_pdf_text_line(if text.length() > 160 { text[:160].to_owned() } else { text }, 45, y, 8))
     y -= 17
   }
-  if rows.length() > maxRows {
+  if totalRows > maxRows {
     content.write_string(report_pdf_text_line("其余数据请使用 CSV 或 XLSX 导出。", 45, y, 8))
   }
   let contentText = content.to_string()
@@ -226,6 +533,12 @@ fn report_pdf(rows : Array[Array[Json]], title : String) -> Bytes {
   for offset in offsets { pdf.write_string(report_pdf_offset_text(offset)) }
   pdf.write_string("trailer\n<< /Size " + (objects.length() + 1).to_string() + " /Root 1 0 R /Info 7 0 R >>\nstartxref\n" + xref.to_string() + "\n%%EOF")
   @utf8.encode(pdf.to_string())
+}
+
+///|
+#warnings("-unused_value")
+fn report_pdf(rows : Array[Array[Json]], title : String) -> Bytes {
+  report_pdf_rows(rows, rows.length(), title)
 }
 
 ///|

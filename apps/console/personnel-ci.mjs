@@ -167,10 +167,12 @@ try {
     finally { await client.end(); }
   };
   await resetLimits();
-  const script = "apps/console/personnel-smoke.mjs";
-  const result = spawnSync(process.execPath, [script], { env: scriptEnv, stdio: "inherit", windowsHide: true });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw Error(script + " failed with status " + result.status);
+  for (const script of ["apps/console/personnel-smoke.mjs", "apps/console/security-lifecycle-smoke.mjs"]) {
+    const result = spawnSync(process.execPath, [script], { env: scriptEnv, stdio: "inherit", windowsHide: true });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw Error(script + " failed with status " + result.status);
+    await resetLimits();
+  }
   exitCode = 0;
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

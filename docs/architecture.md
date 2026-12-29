@@ -880,6 +880,21 @@ DSL 示例：
 
 - **人员主表 `bridge.personnel`**：以 `subject`（登录账号）为主键，与 `org_assignments`、`bindings` 中的 `subject` 对齐；保存中文姓名 `display_name`、主属部门 `department`、账号状态（`active`/`disabled`）、`pgcrypto` bcrypt 密码哈希（`crypt`/`gen_salt('bf')`）和加密登录令牌（`pgp_sym_encrypt`）。列表与详情接口绝不返回密码哈希或令牌密文。迁移会幂等回填已有 console 绑定人员；本地演示启动也会补齐内置 `admin`/`sales`/`finance` 目录行（默认密码哈希为空，保持原环境变量令牌登录方式不变）。
 - **登录与绑定签发**：本地登录优先匹配 `personnel` 密码哈希，验证通过后从加密字段解密该人员的稳定令牌（首次按需生成并条件写入，避免并发覆盖），并按角色闭包为各授权部门同步 `bridge.bindings`（`person_scopes`、`client_scopes`、`agent_scopes` 与 `denied`），因此跨部门多角色授权仍遵循 `effective_scopes` 交集规则。密码重置会同时轮换 `token_encrypted` 并更新所有绑定 `token_hash`，使旧密码与旧登录会话同步失效。
-- **启停用即时生效**：`actor()` 统一排除 `personnel.status='disabled'` 的主体，停用后所有既有令牌/OIDC/代理身份请求立即被拒绝，重新登录返回 403 `ACCOUNT_DISABLED`；启用后按现有授权恢复绑定。主部门迁移会删除原主部门授权并停用旧部门绑定；`成员授权` 撤销非主部门授权时同步停用该部门绑定。
-- **角色范围与防绕过**：系统管理员（`allowed(a, "catalog")`）可跨部门管理人员；部门负责人（`allowed(a, "org.manage")`）只能查看和管理本部门人员，主部门不可修改，只能委派自身权限闭包覆盖的角色（不能委派含 `catalog` 的角色）。内置主管理员 `admin` 与所有持有 `catalog` 的角色/绑定被视为受保护账号：非管理员在人员管理、成员授权的新增/编辑/重置密码/启停用/保存授权/撤销授权接口中一律 403，且前端不渲染对应按钮与下拉选项。任何人都不能停用本人当前账号或停用主账号 `admin`。
+- **启停用即时生效**：`actor()` 统一排除 `personnel.status='disabled'` 的主体，停用后所有既有令牌/OIDC/代理身份请求立即被拒绝，重新登录返回 403 `ACCOUNT_DISABLED`；启用后按现有授权恢复绑定。主部门迁移会删除原主部门授权并停用旧部门绑定；`成员授权` 撤销任意部门（包括主部门）授权时同步停用对应绑定。
+- **角色范围与防绕过**：内置根管理员 `admin` 与持有 `catalog` 的配置管理员可跨部门管理普通人员，非根配置管理员不能修改根账号或其他高权限账号、不能授予 `catalog`；部门负责人（`allowed(a, "org.manage")`）只能查看和管理本部门普通人员，主部门不可修改，只能委派自身权限闭包覆盖的角色（不能委派含 `catalog` 的角色）。内置主管理员 `admin` 与所有持有 `catalog` 的角色/绑定被视为受保护账号：非管理员在人员管理、成员授权的新增/编辑/重置密码/启停用/保存授权/撤销授权接口中一律 403，且前端不渲染对应按钮与下拉选项。任何人都不能停用本人当前账号或停用主账号 `admin`。
 - **前端与菜单权限**：`me` 返回 `org.manage` 与 `displayName`；“组织与授权”菜单对 `catalog` 或 `org.manage` 可见。部门负责人进入该页面默认落在“人员管理”，不展示“角色管理/新增角色”入口；人员列表提供姓名/账号、部门、状态、角色筛选与服务端分页（固定分页窗口高度），以及新增/编辑、独立重置密码、启停用操作。受保护行显示“受保护账号”而不显示操作按钮，直接调用接口仍由后端拒绝。
+- **人员列表查询合并**：`GET /api/v1/org/personnel` 把分页行、筛选总数、部门汇总统计与角色/授权/受保护绑定/可管理部门参考数据合并为单条 SQL 查询：分页与总数共享同一 `filtered` CTE，角色、授权与绑定侧连接只求值一次，分页位置由同一条 SQL 按筛选总数夹取（空结果与越界页语义与原先一致）；原实现每次请求执行 5 次（部门负责人）或 6 次（系统管理员）数据库往返，现固定 1 次，响应字段、每行 `privileged`/`canEdit`/`canDisable` 判定与中文错误码不变。
+- **角色目录查询合并**：`GET /api/v1/org/roles` 把角色、全部授权、成员、可管理部门与受保护绑定主体合并为单条 SQL 查询；部门负责人视角在内存中按本部门过滤已排序的全量授权，受保护账号仍基于全量授权判定（跨部门特权账号保持受保护）。原实现每次请求执行 4 次（部门负责人）或 5 次（系统管理员）数据库往返并重复读取 `org_roles`/`org_assignments`，现固定 1 次（-75% / -80%），响应字段、角色可见性、可分配角色与 `protectedSubjects` 语义不变。
+- **人员保存预检合并**：`POST /api/v1/org/personnel/save` 在写入前把既有人事行、目标账号授权、全部角色与绑定存在性/特权标记合并为 1 条只读 SQL；新建路径的 4 次、更新路径的 3 次数据库往返合并为 1 次（-75% / -66.7%），`bridge.org_roles` 不再重复全表扫描；创建/更新判定、`PERSONNEL_SUBJECT_EXISTS` 等错误码、角色委派闭包校验与响应字段不变。
+- **会话消息刷新批处理**：`GET /api/v1/conversations/{id}/messages` 与助手回复返回的 `conversation_messages` 原来先校验会话、再查消息、对每条含 `runId`/`operationId` 的消息各执行 1 次 `row(id)` 查询（`FOR UPDATE`）、逐条提交状态更新，最后再重查一次消息表；现在把会话归属校验与消息读取合并为 1 条 SQL，按消息顺序去重后以 1 条批量 SQL 读取全部关联资源，状态变化汇总为 1 条 `UPDATE ... FROM jsonb_array_elements(...)`（同一消息的 run/operation 保留最后一次写入），并直接复用已更新内存行构建响应；每次调用的数据库往返由 `R + U + 3` 条（R 为含状态引用的消息数、U 为待写更新数）降为最多 3 条且与历史长度无关（例如 5 条已同步任务消息 8→2、5 条刚完成任务消息 13→3），`POLICY_CHANGED` 隐藏规则、终态同步文案与响应字段不变；批量资源读取失败时不再被逐条 `catch` 吞掉并误写为权限变化，而是直接失败返回。
+
+## 身份、角色与绑定生命周期加固（迁移 063）
+
+- `bridge.bindings.base_scopes` 单独保存登记时的基础授权，`base_scopes_initialized` 区分“未初始化”和“明确为空的基础授权”，避免空基线吸收旧角色权限。console 绑定的 `person_scopes`、`client_scopes`、`agent_scopes` 统一按“基础授权 + 当前 `org_assignments` 角色闭包”重算，角色升级、降级和角色定义编辑不再只更新其中一个数组。 `deploy/enroll.sql` 同步写入登记基线；历史外部绑定首次同步即使有效权限不变也会固化基线，仅元数据初始化不递增 epoch；后续无变化同步不再更新绑定，降级不会把旧角色权限残留为基线。
+- `bridge.apply_console_role_binding` 只从当前授权和角色表计算闭包，不接受调用方提交任意权限数组；`activate_console_binding` 只允许显式授权后的外部 console 身份恢复访问；`revoke_console_binding` 与 `personnel_sync_console_state` 只停用绑定，不放大权限。撤权主部门授权时同样停用绑定，旧 Bearer/OIDC 身份不再可用。
+- 根管理员身份为 `system_admin(a)`（console 且 `subject='admin'`），不再与 `catalog` 业务配置权限混同。非根配置管理员只能管理普通账号，不能修改 `admin` 或其他高权限账号，不能授予 `catalog`，也不能编辑超出自身委派上限的角色。部门负责人仍只能管理本部门普通成员。
+- 密码修改/重置会轮换登录 token，并在同一事务中删除该用户的 `oidc_sessions`。生产模式人员密码由企业 SSO 管理，控制台不再提供无效的生产密码设置和重置入口；本地演示保留 bcrypt 密码登录。
+- `personnel.subject` 保留 IdP 原始大小写并支持常见 `sub` 格式，长度 2–128、以字母或数字开头、不能包含空格或控制字符；`lower(subject)` 唯一索引避免本地登录别名歧义。OIDC 原生登录与 MCP JWT 默认均使用 `sub`，Compose 增加 `OAUTH2_PROXY_OIDC_USER_ID_CLAIM=sub`，代理的 `X-Auth-Request-User` 与原生登录主体保持一致。
+- 已有外部 console 绑定可通过“人员管理”纳管；非 console（MCP/Agent）同名绑定不再阻止人员创建。仅 active 且未过期的 `catalog` 绑定参与受保护账号判定，失效历史绑定不会永久锁定普通员工。
+- 人员保存后绑定同步改为集合查询加状态收敛两次数据库往返。人员/角色目录的特权计算使用轻量字段，部门负责人目录查询继续在 SQL 中限定本部门，避免为页面展示拉取全部完整授权行。
+- 新增 `apps/console/security-lifecycle-smoke.mjs`，由 `npm run test:personnel` 在隔离实例中执行，覆盖非根 `catalog` 提权拒绝、主部门撤权、SSO 角色升级/降级/角色编辑、首次无变化同步的登记基线、显式空基线与后续降级、OIDC 会话撤销、失效绑定、外部身份纳管及大小写敏感主体。

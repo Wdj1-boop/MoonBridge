@@ -1,31 +1,42 @@
 ///| Minimal S3-compatible client for MinIO with AWS Signature V4.
 
+let minio_hex_lower_digits : ReadOnlyArray[Char] = [
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+]
+
+let minio_hex_upper_digits : ReadOnlyArray[Char] = [
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+]
+
 fn hmac_sha256(key : Bytes, data : Bytes) -> Bytes {
-  let keyBytes : Array[Int] = []
-  for b in key { keyBytes.push(b.to_int() & 255) }
-  if keyBytes.length() > 64 {
-    let digest = @kernel.sha256_digest(key[:])
-    keyBytes.clear()
-    for b in digest { keyBytes.push(b.to_int() & 255) }
+  let effectiveKey = if key.length() > 64 {
+    @kernel.sha256_digest(key[:])
+  } else {
+    key
   }
-  while keyBytes.length() < 64 { keyBytes.push(0) }
-  let innerBuf = @buffer.Buffer()
-  for k in keyBytes { innerBuf.write_byte((k ^ 0x36).to_int64().to_byte()) }
+  let keyLen = effectiveKey.length()
+  let innerBuf = @buffer.Buffer(capacity=64 + data.length())
+  for i in 0..<64 {
+    let b = if i < keyLen { effectiveKey[i] ^ 0x36 } else { 0x36 }
+    innerBuf.write_byte(b)
+  }
   innerBuf.write_bytesview(data[:])
   let innerHash = @kernel.sha256_digest(innerBuf.to_bytes()[:])
-  let outerBuf = @buffer.Buffer()
-  for k in keyBytes { outerBuf.write_byte((k ^ 0x5c).to_int64().to_byte()) }
+  let outerBuf = @buffer.Buffer(capacity=96)
+  for i in 0..<64 {
+    let b = if i < keyLen { effectiveKey[i] ^ 0x5c } else { 0x5c }
+    outerBuf.write_byte(b)
+  }
   outerBuf.write_bytesview(innerHash[:])
   @kernel.sha256_digest(outerBuf.to_bytes()[:])
 }
 
 fn bytes_hex_lower(data : Bytes) -> String {
-  let digits = "0123456789abcdef".to_array()
-  let out = StringBuilder()
+  let out = StringBuilder(capacity=data.length() * 2)
   for b in data {
     let v = b.to_int() & 255
-    out.write_char(digits[(v >> 4) & 15])
-    out.write_char(digits[v & 15])
+    out.write_char(minio_hex_lower_digits[(v >> 4) & 15])
+    out.write_char(minio_hex_lower_digits[v & 15])
   }
   out.to_string()
 }
@@ -105,16 +116,15 @@ fn s3_is_uri_unreserved(b : Int, preserveSlash : Bool) -> Bool {
 }
 
 fn s3_uri_encode(text : String, preserveSlash : Bool) -> String {
-  let upperHex = "0123456789ABCDEF".to_array()
-  let out = StringBuilder()
+  let out = StringBuilder(capacity=text.length())
   for byte in @utf8.encode(text) {
     let v = byte.to_int() & 255
     if s3_is_uri_unreserved(v, preserveSlash) {
       out.write_char((v).to_char().unwrap_or('a'))
     } else {
       out.write_char('%')
-      out.write_char(upperHex[(v >> 4) & 15])
-      out.write_char(upperHex[v & 15])
+      out.write_char(minio_hex_upper_digits[(v >> 4) & 15])
+      out.write_char(minio_hex_upper_digits[v & 15])
     }
   }
   out.to_string()

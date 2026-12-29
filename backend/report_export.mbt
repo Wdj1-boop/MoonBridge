@@ -6,30 +6,71 @@
 const REPORT_EXPORT_MAX_ROWS : Int32 = 50000
 
 ///|
-fn report_csv_cell(value : String) -> String {
-  let mut text = value
-  if !text.is_empty() {
-    let first = text.to_array()[0]
-    if first == '=' || first == '+' || first == '-' || first == '@' ||
-      first == '\t' || first == '\r' {
-      text = "'" + text
+/// Streams one CSV cell into `buf` with the same formula neutralization and
+/// quoting rules as `report_csv_cell`, avoiding an intermediate cell string per
+/// quoted or neutralized cell during report export.
+fn report_csv_write_cell(buf : StringBuilder, value : String) -> Unit {
+  if value.is_empty() {
+    return
+  }
+  let neutral = match value.get_char(0) {
+    Some(first) =>
+      first == '=' || first == '+' || first == '-' || first == '@' ||
+      first == '\t' || first == '\r'
+    None => false
+  }
+  let mut needsQuote = false
+  for c in value {
+    if c == '"' || c == ',' || c == '\n' || c == '\r' {
+      needsQuote = true
+      break
     }
   }
-  if text.contains(",") || text.contains("\"") || text.contains("\n") ||
-    text.contains("\r") {
-    "\"" + text.replace(old="\"", new="\"\"") + "\""
+  if !neutral && !needsQuote {
+    buf.write_string(value)
+    return
+  }
+  if needsQuote { buf.write_char('"') }
+  if neutral { buf.write_char('\'') }
+  if needsQuote {
+    for c in value {
+      if c == '"' {
+        buf.write_string("\"\"")
+      } else {
+        buf.write_char(c)
+      }
+    }
+    buf.write_char('"')
   } else {
-    text
+    buf.write_string(value)
   }
 }
 
 ///|
-fn report_csv_line(cells : Array[String]) -> String {
-  let encoded : Array[String] = []
-  for cell in cells {
-    encoded.push(report_csv_cell(cell))
+#warnings("-unused_value")
+fn report_csv_cell(value : String) -> String {
+  let out = StringBuilder(capacity=value.length() + 4)
+  report_csv_write_cell(out, value)
+  out.to_string()
+}
+
+///|
+/// Appends one comma-separated CSV row straight into `buf`; callers streaming
+/// large exports avoid a per-row `Array[String]` and intermediate line string.
+fn report_csv_write_row(buf : StringBuilder, cells : Array[String]) -> Unit {
+  for i in 0..<cells.length() {
+    if i > 0 { buf.write_char(',') }
+    report_csv_write_cell(buf, cells[i])
   }
-  encoded.join(",") + "\r\n"
+  buf.write_string("\r\n")
+}
+
+///|
+#warnings("-unused_value")
+fn report_csv_line(cells : Array[String]) -> String {
+  let line = StringBuilder()
+  report_csv_write_row(line, cells)
+  line.to_string()
 }
 
 ///|
@@ -125,6 +166,37 @@ fn report_export_row(id : String) -> Json raise {
 }
 
 ///|
+/// Resolves the exported columns and headers under the current context. Schema
+/// columns are filtered by the same key set as row projection, and when no
+/// schema exists the fallback derives columns from the first source row's
+/// visible keys, so an export never exposes a field the requester cannot read.
+fn report_export_columns(
+  schema : Json,
+  sourceRows : Array[Json],
+  context : Json,
+) -> (Array[String], Array[String], Map[String, Bool]) {
+  let allowed = report_visible_dataset_key_set(context)
+  let columns : Array[String] = []
+  let header : Array[String] = []
+  for column in arr(schema) {
+    let key = s(column, "key")
+    if !allowed.contains(key) {
+      continue
+    }
+    columns.push(key)
+    let label = s(column, "label")
+    header.push(if label.is_empty() { key } else { label })
+  }
+  if columns.is_empty() && !sourceRows.is_empty() {
+    for key, _ in obj(report_dataset_row_visible(sourceRows[0], allowed)) {
+      columns.push(key)
+      header.push(key)
+    }
+  }
+  (columns, header, allowed)
+}
+
+///|
 fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   console_only(a)
   exact(b, ["fileType", "note", "storageBackend"])
@@ -168,8 +240,10 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
     // request transaction back, so no UPDATE belongs in this branch.
     raise Reject(409, "REPORT_EXPIRED")
   }
-  let rows = report_dataset_rows_visible(arr(get(dataset, "rows")), context)
-  if rows.length() > REPORT_EXPORT_MAX_ROWS {
+  let sourceRows = arr(get(dataset, "rows"))
+  // Field visibility filters keys, never rows, so the row limit can be checked
+  // on the source rows before any per-row projection is materialized.
+  if sourceRows.length() > REPORT_EXPORT_MAX_ROWS {
     raise Reject(413, "REPORT_EXPORT_LIMIT")
   }
   let spec = get(run_, "resolved_spec")
@@ -195,63 +269,77 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
       " v" + s(metric, "formulaVersion") + ")",
     )
   }
+  let wantCsv = fileType == "CSV"
   let csvBuf = StringBuilder()
-  csvBuf.write_string("\uFEFF")
-  let exportRows : Array[Array[Json]] = [
-    [Json::string("报表名称"), Json::string(name), Json::string("生成时间"), Json::string(generatedAt), Json::string("数据截止"), Json::string(dataAsOf)],
-    [Json::string("完整性"), Json::string(completeness), Json::string("数据范围"), Json::string(rowPolicy), Json::string("导出时间"), str(db("select to_jsonb(now())"))],
-    [Json::string("统计口径"), Json::string(definitionParts.join("；"))],
-  ]
-  csvBuf.write_string(report_csv_line(["报表名称", name, "生成时间", generatedAt, "数据截止", dataAsOf]))
-  csvBuf.write_string(report_csv_line(["完整性", completeness, "数据范围", rowPolicy, "导出时间", str(db("select to_jsonb(now())"))]))
-  csvBuf.write_string(report_csv_line(["统计口径", definitionParts.join("；")]))
+  if wantCsv { csvBuf.write_string("\uFEFF") }
+  let exportRows : Array[Array[Json]] = []
+  let exportTime = str(db("select to_jsonb(now())"))
+  let definitionText = definitionParts.join("；")
   let partialText = if partialErrors.is_empty() {
     "无"
   } else {
     partialErrors.map(item => s(item, "message")).join("；")
   }
-  csvBuf.write_string(report_csv_line(["部分成功说明", partialText, "导出说明", note]))
-  exportRows.push([Json::string("部分成功说明"), Json::string(partialText), Json::string("导出说明"), Json::string(note)])
-  csvBuf.write_string("\r\n")
-  let schema = arr(report_dataset_schema_visible(get(dataset, "schema"), context))
-  let columns : Array[String] = []
-  let header : Array[String] = []
-  for column in schema {
-    columns.push(s(column, "key"))
-    header.push(if !s(column, "label").is_empty() { s(column, "label") } else { s(column, "key") })
+  if wantCsv {
+    report_csv_write_row(csvBuf, ["报表名称", name, "生成时间", generatedAt, "数据截止", dataAsOf])
+    report_csv_write_row(csvBuf, ["完整性", completeness, "数据范围", rowPolicy, "导出时间", exportTime])
+    report_csv_write_row(csvBuf, ["统计口径", definitionText])
+    report_csv_write_row(csvBuf, ["部分成功说明", partialText, "导出说明", note])
+    csvBuf.write_string("\r\n")
+  } else {
+    exportRows.push([Json::string("报表名称"), Json::string(name), Json::string("生成时间"), Json::string(generatedAt), Json::string("数据截止"), Json::string(dataAsOf)])
+    exportRows.push([Json::string("完整性"), Json::string(completeness), Json::string("数据范围"), Json::string(rowPolicy), Json::string("导出时间"), Json::string(exportTime)])
+    exportRows.push([Json::string("统计口径"), Json::string(definitionText)])
+    exportRows.push([Json::string("部分成功说明"), Json::string(partialText), Json::string("导出说明"), Json::string(note)])
   }
-  if columns.is_empty() && !rows.is_empty() {
-    for key, _ in obj(rows[0]) {
-      columns.push(key)
-      header.push(key)
-    }
-  }
-  csvBuf.write_string(report_csv_line(header))
-  exportRows.push(header.map(item => Json::string(item)))
-  for row_ in rows {
-    let cells : Array[String] = []
-    let values : Array[Json] = []
-    for column in columns {
-      let value = get(row_, column)
-      values.push(value)
-      let text = if value == @json.null {
-        ""
-      } else if value is String(_) {
-        str(value)
-      } else if value is Number(_) || value is True || value is False {
-        report_value_text(value)
-      } else {
-        value.stringify()
+  let (columns, header, allowed) = report_export_columns(
+    get(dataset, "schema"),
+    sourceRows,
+    context,
+  )
+  if wantCsv {
+    report_csv_write_row(csvBuf, header)
+    for row_ in sourceRows {
+      for i in 0..<columns.length() {
+        if i > 0 { csvBuf.write_char(',') }
+        // Every exported column key is already authorized, so reading it
+        // straight from the source row matches the former projected row.
+        let value = get(row_, columns[i])
+        let text = if value == @json.null {
+          ""
+        } else if value is String(_) {
+          str(value)
+        } else if value is Number(_) || value is True || value is False {
+          report_value_text(value)
+        } else {
+          value.stringify()
+        }
+        report_csv_write_cell(csvBuf, text)
       }
-      cells.push(text)
+      csvBuf.write_string("\r\n")
     }
-    exportRows.push(values)
-    csvBuf.write_string(report_csv_line(cells))
+  } else {
+    exportRows.push(header.map(item => Json::string(item)))
+    // XLSX streams source rows by column key in `report_xlsx_table`; only the
+    // single-page PDF materializes rows, and only up to the page cap.
+    if fileType == "PDF" {
+      for row_ in sourceRows {
+        if exportRows.length() >= REPORT_PDF_MAX_ROWS {
+          break
+        }
+        let visibleRow = report_dataset_row_visible(row_, allowed)
+        let values : Array[Json] = []
+        for column in columns {
+          values.push(get(visibleRow, column))
+        }
+        exportRows.push(values)
+      }
+    }
   }
   let content = if fileType == "XLSX" {
-    @base64.encode(report_xlsx(exportRows))
+    report_base64_encode(report_xlsx_table(exportRows, sourceRows, columns))
   } else if fileType == "PDF" {
-    @base64.encode(report_pdf(exportRows, name))
+    report_base64_encode(report_pdf_rows(exportRows, 5 + sourceRows.length(), name))
   } else {
     csvBuf.to_string()
   }
@@ -271,7 +359,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
       "filename": "report-" + runId[:8].to_owned() + "." + report_export_extension(fileType),
       "content": content,
       "columns": Json::array(columns.map(x => Json::string(x))),
-      "rowCount": rows.length(),
+      "rowCount": sourceRows.length(),
       "objectStoreId": storageChoice.1,
       "objectSyncStatus": storageChoice.0,
     },
@@ -279,7 +367,7 @@ fn report_export_create(a : Json, runId : String, b : Json) -> Json raise {
   event(s(a, "subject"), runId, "report.export", details={
     "exportId": exportId,
     "fileType": fileType,
-    "rowCount": rows.length(),
+    "rowCount": sourceRows.length(),
     "fileStatus": "READY",
     "objectSyncStatus": storageChoice.0,
   })
@@ -451,6 +539,24 @@ fn report_export_view(a : Json, id : String) -> Json raise {
 }
 
 ///|
+/// One statement returns the export page together with the filtered total.
+/// The shared `filtered` CTE is scanned once for both the ordered page and the
+/// count, so the owner/auditor/department/status predicate is evaluated once
+/// instead of twice per request. The effective status projection (`__expired`)
+/// is computed only for the rows that survive pagination.
+fn report_export_list_sql(predicate : String) -> String {
+  "with filtered as (select * from bridge.report_exports where " + predicate +
+  "),paged as (select * from filtered order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int) select jsonb_build_object('rows',coalesce((select jsonb_agg((to_jsonb(e) || jsonb_build_object('__expired',coalesce(e.expires_at<=now(),true))) order by e.created_at desc) from paged e),'[]'::jsonb),'total',(select count(*) from filtered))"
+}
+
+///|
+/// Extract the page rows and filtered total from the merged list statement,
+/// keeping the same empty-page defaults as the previous two-query path.
+fn report_export_list_rows_total(result : Json) -> (Array[Json], Int32) {
+  (arr(get(result, "rows")), n(result, "total"))
+}
+
+///|
 fn report_export_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
@@ -464,15 +570,21 @@ fn report_export_list(a : Json, query : String) -> Json raise {
     "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
   let predicate = report_export_list_status_predicate()
-  let rows = arr(db(
-    "select coalesce(jsonb_agg((to_jsonb(e) || jsonb_build_object('__expired',coalesce(e.expires_at<=now(),true))) order by e.created_at desc),'[]') from (select * from bridge.report_exports where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)e",
-    args=args,
-  ))
-  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_exports where " + predicate, args=args), "count")
+  let (rows, total) = report_export_list_rows_total(
+    db(report_export_list_sql(predicate), args=args),
+  )
   let items : Array[Json] = []
   // A page has at most 50 rows; cache the per-run/column permission result so
   // multiple exports of the same run never repeat the full source re-check.
   let sourceCache : Map[String, Bool] = Map([])
+  // One request-scoped memo shares resolver lookups and prefetched run/dataset
+  // rows across every re-authorized export on this page.
+  let memo : Map[String, Json] = Map([])
+  report_export_prefetch_runs(memo, report_export_list_source_run_ids(a, rows))
+  report_export_prefetch_datasets(
+    memo,
+    report_export_list_legacy_run_ids(a, rows),
+  )
   for row_ in rows {
     let base = report_export_public_with_expired(row_, flag(row_, "__expired"))
     let mut sourceAllowed = true
@@ -483,7 +595,7 @@ fn report_export_list(a : Json, query : String) -> Json raise {
         Some(cached) => cached
         None => {
           let allowed = try {
-            ignore(report_export_source_context(a, row_))
+            ignore(report_export_source_context_memo(a, row_, memo))
             true
           } catch {
             _ => false
@@ -531,10 +643,60 @@ fn report_export_view_needs_source_check(a : Json, row_ : Json) -> Bool {
 /// dataset column boundary). Raises `REPORT_SCOPE_CHANGED` for a narrowed data
 /// scope and `REPORT_EXPORT_DENIED` for every other denial.
 fn report_export_source_context(a : Json, row_ : Json) -> Json raise {
-  let run_ = report_run_view_row(s(row_, "run_id"))
+  report_export_source_context_memo(a, row_, Map([]))
+}
+
+///|
+/// Run row lookup for the export list memo; a prefetched null entry keeps the
+/// same `404 REPORT_RUN_NOT_FOUND` contract as `report_run_view_row`.
+fn report_export_run_view_memo(
+  runId : String,
+  memo : Map[String, Json],
+) -> Json raise {
+  check(valid_uuid(runId), 404, "REPORT_RUN_NOT_FOUND")
+  let key = "runview:" + runId
+  let row_ = match memo.get(key) {
+    Some(row) => row
+    None => {
+      let row = report_run_view_row(runId)
+      memo[key] = row
+      row
+    }
+  }
+  check(row_ != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  row_
+}
+
+///|
+fn report_export_dataset_row_memo(
+  runId : String,
+  memo : Map[String, Json],
+) -> Json raise {
+  let key = "dataset:" + runId
+  match memo.get(key) {
+    Some(row) => row
+    None => {
+      let row = report_dataset_row(runId)
+      memo[key] = row
+      row
+    }
+  }
+}
+
+///|
+/// Memo-aware source re-authorization: shares resolver lookups (agent,
+/// interface, time context, data scope) and prefetched run/dataset rows across
+/// all exports of one list page without changing authorization decisions.
+fn report_export_source_context_memo(
+  a : Json,
+  row_ : Json,
+  memo : Map[String, Json],
+) -> Json raise {
+  let runId = s(row_, "run_id")
+  let run_ = report_export_run_view_memo(runId, memo)
   let mut context : Json = @json.null
   try {
-    context = report_check_run_access(a, run_)
+    context = report_check_run_access_memo(a, run_, memo)
   } catch {
     Reject(_, code) => raise Reject(403, report_export_source_error_code(code))
     _ => raise Reject(403, "REPORT_EXPORT_DENIED")
@@ -548,7 +710,7 @@ fn report_export_source_context(a : Json, row_ : Json) -> Json raise {
       "REPORT_EXPORT_DENIED",
     )
   } else {
-    let dataset = report_dataset_row(s(row_, "run_id"))
+    let dataset = report_export_dataset_row_memo(runId, memo)
     check(
       report_export_legacy_columns_within_context(dataset, context),
       403,
@@ -627,7 +789,7 @@ fn report_export_download(a : Json, id : String) -> Json raise {
       }
     }
     check(!s(row_, "object_sha256").is_empty() && @kernel.sha256_hex(bytes[:]) == s(row_, "object_sha256"), 502, "REPORT_EXPORT_STORAGE_CORRUPT")
-    if s(row_, "file_type") == "CSV" { @utf8.decode(bytes) } else { @base64.encode(bytes) }
+    if s(row_, "file_type") == "CSV" { @utf8.decode(bytes) } else { report_base64_encode(bytes) }
   }
   check(!resolvedContent.is_empty(), 503, "REPORT_EXPORT_STORAGE_UNAVAILABLE")
   {
@@ -675,4 +837,114 @@ fn report_export_preview(a : Json, runId : String, b : Json) -> Json raise {
     "preview": true,
     "downloadUrl": "/api/v1/report-exports/" + exportId + "/download",
   })
+}
+
+///|
+/// Run ids whose source run must be re-authorized for this export list page:
+/// owner rows whose effective status is READY, deduplicated in row order.
+fn report_export_list_source_run_ids(
+  a : Json,
+  rows : Array[Json],
+) -> Array[String] {
+  let ids : Array[String] = []
+  for row_ in rows {
+    let status = report_export_effective_status(
+      s(row_, "file_status"),
+      flag(row_, "__expired"),
+    )
+    if report_export_owner_matches(a, row_) && status == "READY" {
+      let runId = s(row_, "run_id")
+      if !runId.is_empty() && !ids.contains(runId) {
+        ids.push(runId)
+      }
+    }
+  }
+  ids
+}
+
+///|
+/// Legacy exports without recorded column keys need the latest dataset row for
+/// the column-boundary check; deduplicate their run ids for one batch query.
+fn report_export_list_legacy_run_ids(
+  a : Json,
+  rows : Array[Json],
+) -> Array[String] {
+  let ids : Array[String] = []
+  for row_ in rows {
+    let status = report_export_effective_status(
+      s(row_, "file_status"),
+      flag(row_, "__expired"),
+    )
+    if report_export_owner_matches(a, row_) && status == "READY" &&
+      strings(get(row_, "column_keys")).is_empty() {
+      let runId = s(row_, "run_id")
+      if !runId.is_empty() && !ids.contains(runId) {
+        ids.push(runId)
+      }
+    }
+  }
+  ids
+}
+
+///|
+fn report_export_prefetch_runs_sql() -> String {
+  "select coalesce(jsonb_object_agg(r.id::text, to_jsonb(r)),'{}'::jsonb) from bridge.report_runs r where r.id in (select (jsonb_array_elements_text($1::jsonb->'ids'))::uuid)"
+}
+
+///|
+fn report_export_prefetch_datasets_sql() -> String {
+  "select coalesce(jsonb_object_agg(t.run_id, t.row),'{}'::jsonb) from (select distinct on (d.run_id) d.run_id::text as run_id, to_jsonb(d)||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false)) as row from bridge.report_datasets d where d.run_id in (select (jsonb_array_elements_text($1::jsonb->'ids'))::uuid) order by d.run_id, d.created_at desc) t"
+}
+
+///|
+/// Prefetch the source run rows of the page in one query and seed the memo keys
+/// used by `report_export_run_view_memo`; ids missing from the result keep the
+/// live lookup path (and its 404 contract) instead of caching a sentinel.
+fn report_export_prefetch_runs(
+  memo : Map[String, Json],
+  ids : Array[String],
+) -> Unit raise {
+  let valid : Array[String] = []
+  for id in ids {
+    if valid_uuid(id) && !valid.contains(id) {
+      valid.push(id)
+    }
+  }
+  if valid.is_empty() {
+    return
+  }
+  let fetched = obj(db(report_export_prefetch_runs_sql(), args={
+    "ids": Json::array(valid.map(x => Json::string(x))),
+  }))
+  for id in valid {
+    match fetched.get(id) {
+      Some(value) => memo["runview:" + id] = value
+      None => ()
+    }
+  }
+}
+
+///|
+fn report_export_prefetch_datasets(
+  memo : Map[String, Json],
+  ids : Array[String],
+) -> Unit raise {
+  let valid : Array[String] = []
+  for id in ids {
+    if valid_uuid(id) && !valid.contains(id) {
+      valid.push(id)
+    }
+  }
+  if valid.is_empty() {
+    return
+  }
+  let fetched = obj(db(report_export_prefetch_datasets_sql(), args={
+    "ids": Json::array(valid.map(x => Json::string(x))),
+  }))
+  for id in valid {
+    match fetched.get(id) {
+      Some(value) => memo["dataset:" + id] = value
+      None => ()
+    }
+  }
 }

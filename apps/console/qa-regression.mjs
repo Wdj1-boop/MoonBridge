@@ -327,8 +327,10 @@ server.example ssh-ed25519 ${publicKey}
   console.log(JSON.stringify({ ok: true, results }, null, 2));
 } finally {
   for (const child of children) {
-    if (child.kill) child.kill();
-    else if (child.close) child.close();
+    try {
+      if (child.kill) child.kill();
+      else if (child.close) child.close();
+    } catch {}
   }
   for (const name of databases) await admin.query("drop database if exists " + name).catch(() => {});
   for (const role of roles) await admin.query("drop role if exists " + role).catch(() => {});

@@ -11,7 +11,21 @@ fn enterprise_admin(a : Json) -> Unit raise {
 const ROLE_HIERARCHY_MAX_ROLES : Int32 = 12
 
 ///|
-fn role_closure(roles : Array[Json], id : String) -> Json raise {
+/// Build a role-id lookup once for repeated closure evaluation. Duplicate ids
+/// keep the first definition, matching the former linear filter scan.
+fn role_index(roles : Array[Json]) -> Map[String, Json] {
+  let index : Map[String, Json] = Map([])
+  for role in roles {
+    let id = s(role, "id")
+    if !index.contains(id) {
+      index[id] = role
+    }
+  }
+  index
+}
+
+///|
+fn role_closure_indexed(index : Map[String, Json], id : String) -> Json raise {
   let scopes : Array[String] = []
   let denied : Array[String] = []
   let seen : Array[String] = []
@@ -21,9 +35,10 @@ fn role_closure(roles : Array[Json], id : String) -> Json raise {
     check(!seen.contains(current), 422, "ROLE_HIERARCHY_CYCLE")
     seen.push(current)
     check(seen.length() <= ROLE_HIERARCHY_MAX_ROLES, 422, "ROLE_HIERARCHY_DEPTH")
-    let found = roles.filter(role => s(role, "id") == current)
-    check(!found.is_empty(), 422, "ROLE_HIERARCHY_BROKEN")
-    let role = found[0]
+    let role = match index.get(current) {
+      Some(found) => found
+      None => raise Reject(422, "ROLE_HIERARCHY_BROKEN")
+    }
     if seen.length() == 1 && s(role, "status") != "active" { rootDisabled = true }
     if s(role, "status") == "active" {
       for scope in strings(get(role, "scopes")) {
@@ -36,6 +51,46 @@ fn role_closure(roles : Array[Json], id : String) -> Json raise {
     current = s(role, "parent_id")
   }
   if rootDisabled { { "scopes": [], "denied": denied } } else { { "scopes": scopes, "denied": denied } }
+}
+
+///|
+fn role_closure(roles : Array[Json], id : String) -> Json raise {
+  role_closure_indexed(role_index(roles), id)
+}
+
+///|
+/// Role definitions are privileged objects too: a configuration administrator
+/// may only create/edit roles whose complete allow/deny closure is within their
+/// own delegation ceiling, and may never delegate `catalog` itself.
+fn role_definition_delegable(a : Json, closure : Json) -> Bool {
+  if system_admin(a) { return true }
+  let scopes = strings(get(closure, "scopes"))
+  let denied = strings(get(closure, "denied"))
+  if scopes.contains("catalog") || denied.contains("catalog") { return false }
+  scopes.iter().all(scope => allowed(a, scope)) &&
+  denied.iter().all(scope => allowed(a, scope))
+}
+
+///|
+/// The built-in root account must always keep catalog and must never be denied
+/// it through a role or an inherited role chain.
+fn admin_role_bindings_safe(
+  roles : Array[Json],
+  adminAssignments : Array[Json],
+) -> Bool {
+  let index = role_index(roles)
+  for assignment in adminAssignments {
+    let closure = try {
+      role_closure_indexed(index, s(assignment, "role_id"))
+    } catch {
+      _ => return false
+    }
+    if !strings(get(closure, "scopes")).contains("catalog") ||
+      strings(get(closure, "denied")).contains("catalog") {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -156,12 +211,13 @@ fn manager_visible_roles(
   assignments : Array[Json],
   allow : (String) -> Bool,
 ) -> Array[Json] {
+  let roleById = role_index(roles)
   let visible : Array[String] = []
   for role in roles {
     let id = s(role, "id")
     if s(role, "status") == "active" && !visible.contains(id) {
       let allowed_role = try {
-        role_within_delegation(role_closure(roles, id), allow)
+        role_within_delegation(role_closure_indexed(roleById, id), allow)
       } catch {
         _ => false
       }
@@ -175,11 +231,12 @@ fn manager_visible_roles(
   let mut index = 0
   while index < visible.length() {
     let id = visible[index]
-    for role in roles {
-      if s(role, "id") == id {
+    match roleById.get(id) {
+      Some(role) => {
         let parent = s(role, "parent_id")
         if !parent.is_empty() && !visible.contains(parent) { visible.push(parent) }
       }
+      None => ()
     }
     index += 1
   }
@@ -196,20 +253,20 @@ fn apply_role_closure_to_bindings(
   subject : String,
   department : String,
 ) -> Int32 raise {
-  let changed = db(
-    "with target as (select b.id,array(select distinct scope from (select scope from unnest(b.client_scopes) as scope where scope<>'org.manage' union select jsonb_array_elements_text($1::jsonb->'scopes')) x) as person_scopes,array(select jsonb_array_elements_text($1::jsonb->'denied')) as denied from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department'),updated as (update bridge.bindings b set person_scopes=t.person_scopes,denied=t.denied from target t where b.id=t.id and not (b.person_scopes @> t.person_scopes and t.person_scopes @> b.person_scopes and coalesce(b.denied,'{}'::text[]) @> t.denied and t.denied @> coalesce(b.denied,'{}'::text[])) returning b.id) select coalesce(jsonb_agg(id),'[]') from updated",
-    args=join(closure, { "subject": subject, "department": department }),
-  )
-  arr(changed).length()
+  ignore(closure)
+  n(db(
+    "select jsonb_build_object('affected',bridge.apply_console_role_binding($1::jsonb->>'subject',$1::jsonb->>'department'))",
+    args={ "subject": subject, "department": department },
+  ), "affected")
 }
 
-///|
 fn refresh_assigned_bindings() -> Int32 raise {
   let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+  let roleById = role_index(roles)
   let assignments = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.org_assignments a"))
   let mut affected = 0
   for assignment in assignments {
-    let closure = role_closure(roles, s(assignment, "role_id"))
+    let closure = role_closure_indexed(roleById, s(assignment, "role_id"))
     affected += apply_role_closure_to_bindings(
       closure,
       s(assignment, "subject"),
@@ -220,17 +277,42 @@ fn refresh_assigned_bindings() -> Int32 raise {
 }
 
 ///|
-fn org_roles(a : Json) -> Json raise {
-  console_only(a)
-  check(allowed(a, "catalog") || allowed(a, "org.manage"), 403, "ORG_SCOPE_DENIED")
-  let allRoles = arr(db("select coalesce(jsonb_agg(to_jsonb(r) order by level,name),'[]') from bridge.org_roles r"))
-  let assignments = if allowed(a, "catalog") {
-    arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by subject,department),'[]') from bridge.org_assignments a"))
+///|
+/// Single read query for the organization role page: roles, every assignment
+/// (the scoped view and protected-subject computation both derive from it),
+/// visible members, manageable departments and catalog-bound subjects. The
+/// previous implementation issued five queries for administrators and four
+/// for department managers, re-reading roles and assignments.
+fn org_roles_directory_sql() -> String {
+  "select jsonb_build_object(" +
+  "'roles',coalesce((select jsonb_agg(to_jsonb(r) order by r.level,r.name) from bridge.org_roles r),'[]'::jsonb)," +
+  "'assignments',coalesce((select jsonb_agg(to_jsonb(a) order by a.subject,a.department) from bridge.org_assignments a where ($1::jsonb->>'allScope')::boolean or a.department=$1::jsonb->>'department'),'[]'::jsonb)," +
+  "'privilegedAssignments',coalesce((select jsonb_agg(jsonb_build_object('subject',a.subject,'department',a.department,'role_id',a.role_id) order by a.subject,a.department) from bridge.org_assignments a),'[]'::jsonb)," +
+  "'members',coalesce((select jsonb_agg(jsonb_build_object('subject',subject,'department',department,'displayName',display_name) order by department,subject) from (select p.subject,p.department,p.display_name as display_name from bridge.personnel p where p.status='active' and (($1::jsonb->>'allScope')::boolean or p.department=$1::jsonb->>'department') union select b.subject,b.department,coalesce(p2.display_name,b.subject) from bridge.bindings b left join bridge.personnel p2 on p2.subject=b.subject where b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() and (($1::jsonb->>'allScope')::boolean or b.department=$1::jsonb->>'department')) m limit 500),'[]'::jsonb)," +
+  "'departments',case when ($1::jsonb->>'allScope')::boolean then coalesce((select jsonb_agg(d order by d) from (select distinct department as d from bridge.personnel union select distinct department from bridge.org_assignments union select distinct department from bridge.bindings where client='console') t),'[]'::jsonb) else jsonb_build_array($1::jsonb->>'department') end," +
+  "'bindingSubjects',coalesce((select jsonb_agg(s.subject order by s.subject) from (select distinct subject from bridge.bindings where client='console' and agent='' and active and valid_until>clock_timestamp() and ('catalog'=any(person_scopes) or 'catalog'=any(client_scopes))) s),'[]'::jsonb)" +
+  ")"
+}
+
+///|
+/// Map one merged directory row to the existing `/org/roles` response. The
+/// scoped assignment view filters the pre-sorted full list so order matches
+/// the former department-filtered query, while protected subjects still see
+/// every assignment (including other departments) to keep admin protection
+/// fail-closed.
+fn org_roles_payload(a : Json, row : Json) -> Json {
+  let isCatalog = allowed(a, "catalog")
+  let department = s(a, "department")
+  let allRoles = arr(get(row, "roles"))
+  let allAssignments = arr(get(row, "assignments"))
+  let assignments = if isCatalog {
+    allAssignments
   } else {
-    arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by subject,department),'[]') from bridge.org_assignments a where department=$1::jsonb->>'department'", args={ "department": s(a, "department") }))
+    allAssignments.filter(item => s(item, "department") == department)
   }
-    let members = arr(db("select coalesce(jsonb_agg(jsonb_build_object('subject',subject,'department',department,'displayName',display_name) order by department,subject),'[]'::jsonb) from (select p.subject,p.department,p.display_name as display_name from bridge.personnel p where p.status='active' and (($1::jsonb->>'allScope')::boolean or p.department=$1::jsonb->>'department') union select b.subject,b.department,coalesce(p2.display_name,b.subject) from bridge.bindings b left join bridge.personnel p2 on p2.subject=b.subject where b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() and (($1::jsonb->>'allScope')::boolean or b.department=$1::jsonb->>'department')) m limit 500", args={ "department": s(a, "department"), "allScope": allowed(a, "catalog") }))
-let roles = if allowed(a, "catalog") {
+  let privilegedAssignments = arr(get(row, "privilegedAssignments"))
+  let members = arr(get(row, "members"))
+  let roles = if isCatalog {
     allRoles
   } else {
     manager_visible_roles(allRoles, assignments, scope => allowed(a, scope))
@@ -241,11 +323,33 @@ let roles = if allowed(a, "catalog") {
     assignableIds.push(rid)
   }
   let protectedIds : Array[Json] = []
-  for subject in personnel_privileged_subjects() {
+  for subject in personnel_privileged_subjects_from(
+    allRoles,
+    privilegedAssignments,
+    strings(get(row, "bindingSubjects")),
+  ) {
     let item : Json = Json::string(subject)
     protectedIds.push(item)
   }
-  { "roles": roles, "assignments": assignments, "members": members, "departments": personnel_manageable_departments(a), "assignableRoleIds": Json::array(assignableIds), "protectedSubjects": Json::array(protectedIds) }
+  {
+    "roles": roles,
+    "assignments": assignments,
+    "members": members,
+    "departments": get(row, "departments"),
+    "assignableRoleIds": Json::array(assignableIds),
+    "protectedSubjects": Json::array(protectedIds),
+  }
+}
+
+///|
+fn org_roles(a : Json) -> Json raise {
+  console_only(a)
+  check(allowed(a, "catalog") || allowed(a, "org.manage"), 403, "ORG_SCOPE_DENIED")
+  let row = db(
+    org_roles_directory_sql(),
+    args={ "department": s(a, "department"), "allScope": allowed(a, "catalog") },
+  )
+  org_roles_payload(a, row)
 }
 
 ///|
@@ -255,7 +359,7 @@ let roles = if allowed(a, "catalog") {
 /// would be rejected as missing.
 fn org_target_binding(subject : String, department : String) -> Json raise {
   let binding = db(
-    "select to_jsonb(b)-'token_hash' from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department' and b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() limit 1 for share",
+    "select to_jsonb(b)-'token_hash' from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department' and b.client='console' and b.agent='' limit 1 for share",
     args={ "subject": subject, "department": department },
   )
   check(binding != @json.null, 404, "NOT_FOUND")
@@ -286,6 +390,22 @@ fn save_org_role(a : Json, b : Json) -> Json raise {
     ignore(role_chain_depth(roles, id, parentId))
   }
   let input = join(b, { "id": id })
+  let existingRoles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+  let candidateRoles : Array[Json] = []
+  let mut replaced = false
+  for role in existingRoles {
+    if s(role, "id") == id {
+      candidateRoles.push(input)
+      replaced = true
+    } else {
+      candidateRoles.push(role)
+    }
+  }
+  if !replaced { candidateRoles.push(input) }
+  let candidateClosure = role_closure(candidateRoles, id)
+  check(role_definition_delegable(a, candidateClosure), 403, "ROLE_GRANT_EXCEEDS_MANAGER")
+  let adminAssignments = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.org_assignments a where a.subject='admin'"))
+  check(admin_role_bindings_safe(candidateRoles, adminAssignments), 422, "PERSONNEL_PROTECTED_ACCOUNT")
   ignore(db(
     "insert into bridge.org_roles(id,parent_id,name,level,scopes,denied,status) select $1::jsonb->>'id',nullif($1::jsonb->>'parentId',''),$1::jsonb->>'name',($1::jsonb->>'level')::int,array(select jsonb_array_elements_text(coalesce($1::jsonb->'scopes','[]'::jsonb))),array(select jsonb_array_elements_text(coalesce($1::jsonb->'denied','[]'::jsonb))),$1::jsonb->>'status' on conflict(id) do update set parent_id=excluded.parent_id,name=excluded.name,level=excluded.level,scopes=excluded.scopes,denied=excluded.denied,status=excluded.status,updated=now()",
     args=input,
@@ -301,6 +421,11 @@ fn delete_org_role(a : Json, b : Json) -> Json raise {
   ignore(db("select jsonb_build_object('locked',true) from (select pg_advisory_xact_lock(20261223)) l"))
   exact(b, ["id"])
   let id = required(b, "id")
+  let allRoles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+  let existing = allRoles.filter(role => s(role, "id") == id)
+  check(existing.length() == 1, 404, "NOT_FOUND")
+  let closure = role_closure(allRoles, id)
+  check(role_definition_delegable(a, closure), 403, "ROLE_GRANT_EXCEEDS_MANAGER")
   check(db("select to_jsonb(not exists(select 1 from bridge.org_assignments where role_id=$1::jsonb->>'id') and not exists(select 1 from bridge.org_roles where parent_id=$1::jsonb->>'id'))", args={ "id": id }) == Json::boolean(true), 409, "ROLE_IN_USE")
   ignore(db("delete from bridge.org_roles where id=$1::jsonb->>'id'", args={ "id": id }))
   event(s(a, "subject"), id, "org.role.delete")
@@ -314,9 +439,10 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
   let subject = required(b, "subject")
   let department = required(b, "department")
   let roleId = required(b, "roleId")
-  let manager = allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department)
+  let isRootAdmin = system_admin(a)
+  let manager = isRootAdmin || allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department)
   check(manager, 403, "ORG_SCOPE_DENIED")
-  if !allowed(a, "catalog") {
+  if !isRootAdmin {
     check(!personnel_target_privileged(subject) && subject != "admin", 403, "PERSONNEL_ADMIN_PROTECTED")
   }
   let existingBinding = db("select to_jsonb(b)-'token_hash' from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department' and b.client='console' and b.agent='' limit 1", args={ "subject": subject, "department": department })
@@ -327,13 +453,12 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
   let roles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
   ignore(assignable_role(roles, roleId))
   let closure = role_closure(roles, roleId)
-  if !allowed(a, "catalog") {
-    check(
-      role_within_delegation(closure, scope => allowed(a, scope)),
-      403,
-      "ROLE_GRANT_EXCEEDS_MANAGER",
-    )
+  check(role_definition_delegable(a, closure), 403, "ROLE_GRANT_EXCEEDS_MANAGER")
+  if subject == "admin" {
+    check(strings(get(closure, "scopes")).contains("catalog") && !strings(get(closure, "denied")).contains("catalog"), 422, "PERSONNEL_PROTECTED_ACCOUNT")
   }
+  let targetDisabled = db("select to_jsonb(coalesce((select p.status='disabled' from bridge.personnel p where p.subject=$1::jsonb->>'subject'),false))", args={ "subject": subject })
+  check(targetDisabled != Json::boolean(true), 403, "ACCOUNT_DISABLED")
   ignore(db(
     "insert into bridge.org_assignments(subject,department,role_id,updated_by) values($1::jsonb->>'subject',$1::jsonb->>'department',$1::jsonb->>'roleId',$1::jsonb->>'actor') on conflict(subject,department) do update set role_id=excluded.role_id,updated_by=excluded.updated_by,updated=now()",
     args=join(b, { "actor": s(a, "subject") }),
@@ -343,7 +468,11 @@ fn assign_org_role(a : Json, b : Json) -> Json raise {
     personnel_sync_all_bindings(subject)
     1
   } else {
-    apply_role_closure_to_bindings(closure, subject, department)
+    ignore(apply_role_closure_to_bindings(closure, subject, department))
+    // Explicit role assignment reactivates an external console identity; a
+    // disabled personnel account was rejected above and never reaches this path.
+    ignore(db("select to_jsonb(bridge.activate_console_binding($1::jsonb->>'subject',$1::jsonb->>'department'))", args={ "subject": subject, "department": department }))
+    1
   }
   let refId = if existingBinding != @json.null { s(existingBinding, "id") } else { subject }
   event(s(a, "subject"), refId, "org.assignment.save", details={ "roleId": roleId, "subject": subject, "department": department, "affectedBindings": affected })
@@ -356,13 +485,21 @@ fn delete_org_assignment(a : Json, b : Json) -> Json raise {
   exact(b, ["subject", "department"])
   let subject = required(b, "subject")
   let department = required(b, "department")
-  check(allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department), 403, "ORG_SCOPE_DENIED")
-  if !allowed(a, "catalog") {
+  let isRootAdmin = system_admin(a)
+  check(isRootAdmin || allowed(a, "catalog") || (allowed(a, "org.manage") && s(a, "department") == department), 403, "ORG_SCOPE_DENIED")
+  if !isRootAdmin {
     check(!personnel_target_privileged(subject) && subject != "admin", 403, "PERSONNEL_ADMIN_PROTECTED")
+  }
+  if subject == "admin" {
+    // The built-in root account must not lock itself out through the generic
+    // assignment-revocation endpoint, including legacy state with no rows.
+    let allRoles = arr(db("select coalesce(jsonb_agg(to_jsonb(r)),'[]') from bridge.org_roles r"))
+    let remaining = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.org_assignments a where a.subject='admin' and a.department<>$1::jsonb->>'department'", args={ "department": department }))
+    check(isRootAdmin && remaining.length() > 0 && admin_role_bindings_safe(allRoles, remaining), 403, "PERSONNEL_PROTECTED_ACCOUNT")
   }
   let target = org_target_binding(subject, department)
   ignore(db("delete from bridge.org_assignments where subject=$1::jsonb->>'subject' and department=$1::jsonb->>'department'", args=b))
-  ignore(db("with target as (select b.id,array(select scope from unnest(b.client_scopes) as scope where scope<>'org.manage') as person_scopes from bridge.bindings b where b.subject=$1::jsonb->>'subject' and b.department=$1::jsonb->>'department'),updated as (update bridge.bindings b set person_scopes=t.person_scopes,denied='{}'::text[] from target t where b.id=t.id and not (b.person_scopes @> t.person_scopes and t.person_scopes @> b.person_scopes and coalesce(b.denied,'{}'::text[]) = '{}'::text[]) returning b.id) select coalesce(jsonb_agg(id),'[]') from updated", args=b))
+  ignore(db("select to_jsonb(bridge.revoke_console_binding($1::jsonb->>'subject',$1::jsonb->>'department'))", args=b))
   let personnelManaged = db("select to_jsonb(exists(select 1 from bridge.personnel p where p.subject=$1::jsonb->>'subject' and p.token_encrypted is not null))", args={ "subject": subject }) == Json::boolean(true)
   if personnelManaged { personnel_sync_all_bindings(subject) }
   event(s(a, "subject"), s(target, "id"), "org.assignment.delete", details={ "subject": subject, "department": department })

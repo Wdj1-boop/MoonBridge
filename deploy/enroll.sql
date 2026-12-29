@@ -19,11 +19,11 @@ WITH policy(profile,grants) AS (VALUES
  ('designer',ARRAY['catalog','sales.customer_month','model']),
  ('publisher',ARRAY['catalog','publish'])
 ), enrolled AS (
- INSERT INTO bridge.bindings(subject,department,client,agent,person_scopes,client_scopes,agent_scopes,valid_until)
- SELECT :'subject', :'department', :'client', :'agent',grants,grants,grants,now()+make_interval(days=>:'days'::int)
+ INSERT INTO bridge.bindings(subject,department,client,agent,base_scopes,base_scopes_initialized,person_scopes,client_scopes,agent_scopes,valid_until)
+ SELECT :'subject', :'department', :'client', :'agent',grants,true,grants,grants,grants,now()+make_interval(days=>:'days'::int)
  FROM policy WHERE profile=:'profile' AND :'days'::int BETWEEN 1 AND 365 AND length(:'subject')>0 AND length(:'department')>0
   AND ((:'client'='console' AND :'agent'='') OR (:'client'<>'console' AND :'agent'<>'' AND :'profile' IN ('sales','procurement')))
- ON CONFLICT(subject,department,client,agent) DO UPDATE SET person_scopes=excluded.person_scopes,
+ ON CONFLICT(subject,department,client,agent) DO UPDATE SET base_scopes=excluded.base_scopes,base_scopes_initialized=true,person_scopes=excluded.person_scopes,
  client_scopes=excluded.client_scopes,agent_scopes=excluded.agent_scopes,active=true,valid_until=excluded.valid_until,token_hash=null
  RETURNING id,epoch
 )

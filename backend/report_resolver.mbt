@@ -157,12 +157,67 @@ fn report_entity_for_metric(
 }
 
 ///|
+let report_sensitive_keywords : ReadOnlyArray[String] = [
+  "password", "passwd", "secret", "token", "credential", "apikey",
+  "api_key", "private_key", "connection_string",
+]
+
+///|
+/// ASCII case-insensitive substring scan used by the sensitive-field fast
+/// path. Both inputs are already known to be ASCII and `needle` is lowercase.
+fn report_ascii_contains_ci(haystack : String, needle : String) -> Bool {
+  let hlen = haystack.length()
+  let nlen = needle.length()
+  if nlen == 0 {
+    return true
+  }
+  if nlen > hlen {
+    return false
+  }
+  let mut start = 0
+  while start + nlen <= hlen {
+    let mut matched = true
+    for offset in 0..<nlen {
+      let mut hc = haystack[start + offset].to_int()
+      if hc >= 65 && hc <= 90 {
+        hc += 32
+      }
+      if hc != needle[offset].to_int() {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      return true
+    }
+    start += 1
+  }
+  false
+}
+
+///|
 fn report_sensitive_field(name : String) -> Bool {
+  // Field names are overwhelmingly ASCII. Scan them in place without
+  // allocating a lowercase copy or keyword array; anything containing a
+  // non-ASCII code unit keeps the exact `to_lower` semantics below.
+  let len = name.length()
+  let mut ascii = true
+  for index in 0..<len {
+    if name[index].to_int() > 127 {
+      ascii = false
+      break
+    }
+  }
+  if ascii {
+    for keyword in report_sensitive_keywords {
+      if report_ascii_contains_ci(name, keyword) {
+        return true
+      }
+    }
+    return false
+  }
   let lower = name.to_lower()
-  [
-    "password", "passwd", "secret", "token", "credential", "apikey",
-    "api_key", "private_key", "connection_string",
-  ].iter().any(item => lower.contains(item))
+  report_sensitive_keywords.iter().any(item => lower.contains(item))
 }
 
 ///|
@@ -228,16 +283,39 @@ fn report_policy_snapshot(a : Json) -> Json raise {
 
 ///|
 fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
+  report_resolve_spec_memo(a, spec, Map([]))
+}
+
+///|
+/// Memoized resolution for callers that resolve several run specs in one
+/// request (for example the export list source re-authorization pass). The
+/// memo caches only read-only lookups that depend on the single acting
+/// identity `a` and the resolved JSON result for a scope type; callers must
+/// create one memo per request/identity and never share it across requests.
+/// Keys are prefixed: `agent:`, `interface:`, `time`, `datascope:`, `policy`.
+fn report_resolve_spec_memo(
+  a : Json,
+  spec : Json,
+  memo : Map[String, Json],
+) -> Json raise {
   report_validate_spec_shape(spec)
   // 1. Resolve agents and report capabilities.
   let agentBindings = arr(get(spec, "agentBindings"))
   let agents : Array[Json] = []
   for binding in agentBindings {
     let agentId = s(binding, "agentId")
-    let agent = db(
-      "select to_jsonb(a) from bridge.agent_registry a where a.id=$1::jsonb->>'id' and a.status='active'",
-      args={ "id": agentId },
-    )
+    let agentKey = "agent:" + agentId
+    let agent = match memo.get(agentKey) {
+      Some(row) => row
+      None => {
+        let row = db(
+          "select to_jsonb(a) from bridge.agent_registry a where a.id=$1::jsonb->>'id' and a.status='active'",
+          args={ "id": agentId },
+        )
+        memo[agentKey] = row
+        row
+      }
+    }
     check(agent != @json.null, 403, "REPORT_AGENT_DENIED")
     let capability = get(agent, "report_capability")
     check(
@@ -362,9 +440,32 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
       "REPORT_DATA_SCOPE_DENIED",
     )
   }
-  let scopeSnapshot = report_data_scope_context(a, requestedScope)
+  let scopeKey = "datascope:" + requestedScope
+  let scopeSnapshot = match memo.get(scopeKey) {
+    Some(value) => value
+    None => {
+      let value = report_data_scope_context(a, requestedScope)
+      memo[scopeKey] = value
+      value
+    }
+  }
   let permittedSubjects = strings(get(scopeSnapshot, "permittedSubjects"))
-  let timeContext = report_time_context()
+  let timeContext = match memo.get("time") {
+    Some(value) => value
+    None => {
+      let value = report_time_context()
+      memo["time"] = value
+      value
+    }
+  }
+  let policySnapshot = match memo.get("policy") {
+    Some(value) => value
+    None => {
+      let value = report_policy_snapshot(a)
+      memo["policy"] = value
+      value
+    }
+  }
   // 4. Resolve filters against every Agent whose metrics are selected.
   let selectedMetricAgents : Array[String] = []
   for item in arr(get(spec, "metrics")) {
@@ -445,10 +546,18 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
     )
     let interfaceId = report_metric_interface_id(metric, capability)
     check(!interfaceId.is_empty(), 422, "REPORT_METRIC_UNAVAILABLE")
-    let interfaceRow = db(
-      "select to_jsonb(i)||jsonb_build_object('service_status',s.status,'service_name',s.name) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active' and i.action='read'",
-      args={ "id": interfaceId },
-    )
+    let interfaceKey = "interface:" + interfaceId
+    let interfaceRow = match memo.get(interfaceKey) {
+      Some(row) => row
+      None => {
+        let row = db(
+          "select to_jsonb(i)||jsonb_build_object('service_status',s.status,'service_name',s.name) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active' and i.action='read'",
+          args={ "id": interfaceId },
+        )
+        memo[interfaceKey] = row
+        row
+      }
+    }
     check(interfaceRow != @json.null, 422, "REPORT_METRIC_UNAVAILABLE")
     let interfaceScope = s(interfaceRow, "scope")
     check(agentScopes.contains(interfaceScope), 403, "REPORT_AGENT_DENIED")
@@ -543,7 +652,7 @@ fn report_resolve_spec(a : Json, spec : Json) -> Json raise {
     "allowedFields": Json::array(allowedFields.map(x => Json::string(x))),
     "dataScope": scopeSnapshot,
     "timeContext": timeContext,
-    "policy": report_policy_snapshot(a),
+    "policy": policySnapshot,
   }
 }
 
@@ -645,21 +754,25 @@ fn report_visible_dataset_keys(context : Json) -> Array[String] {
   if !(context is Object(_)) {
     return keys
   }
+  let seen : Map[String, Bool] = Map([])
   for field in report_context_source_allowed_fields(context) {
     if report_safe_id(field) && !report_sensitive_field(field) &&
-      !keys.contains(field) {
+      !seen.contains(field) {
+      seen[field] = true
       keys.push(field)
     }
   }
   for item in arr(get(context, "metrics")) {
     let code = s(item, "code")
-    if !code.is_empty() && !keys.contains(code) {
+    if !code.is_empty() && !seen.contains(code) {
+      seen[code] = true
       keys.push(code)
     }
   }
   for item in arr(get(context, "dimensions")) {
     let code = s(item, "code")
-    if !code.is_empty() && !keys.contains(code) {
+    if !code.is_empty() && !seen.contains(code) {
+      seen[code] = true
       keys.push(code)
     }
   }
@@ -667,35 +780,102 @@ fn report_visible_dataset_keys(context : Json) -> Array[String] {
 }
 
 ///|
-fn report_dataset_row_visible(row_ : Json, keys : Array[String]) -> Json {
-  let projected : Map[String, Json] = Map([])
+/// Hash-set view of `report_visible_dataset_keys`, so row, schema and column
+/// checks test membership once per field instead of scanning the key array for
+/// every field of every row.
+fn report_visible_dataset_key_set(context : Json) -> Map[String, Bool] {
+  let allowed : Map[String, Bool] = Map([])
+  for key in report_visible_dataset_keys(context) {
+    allowed[key] = true
+  }
+  allowed
+}
+
+///|
+fn report_dataset_row_visible(row_ : Json, allowed : Map[String, Bool]) -> Json {
   if row_ is Object(_) {
+    let mut allVisible = true
+    for key, _ in obj(row_) {
+      if !allowed.contains(key) {
+        allVisible = false
+        break
+      }
+    }
+    if allVisible {
+      // Every key is authorized: the immutable projection equals the source
+      // object (same keys, same insertion order), so reuse it instead of
+      // allocating a per-row Map.
+      return row_
+    }
+    let projected : Map[String, Json] = Map([])
     for key, value in obj(row_) {
-      if keys.contains(key) {
+      if allowed.contains(key) {
         projected[key] = value
       }
     }
+    return Json::object(projected)
   }
-  Json::object(projected)
+  Json::object(Map([]))
 }
 
 ///|
 fn report_dataset_rows_visible(rows : Array[Json], context : Json) -> Array[Json] {
-  let keys = report_visible_dataset_keys(context)
+  let allowed = report_visible_dataset_key_set(context)
   let output : Array[Json] = []
   for row_ in rows {
-    output.push(report_dataset_row_visible(row_, keys))
+    output.push(report_dataset_row_visible(row_, allowed))
   }
   output
 }
 
 ///|
+/// Filters `rows` by `dimension == value`, applies field visibility and
+/// returns `(totalVisible, pageRows)`. Equivalent to filtering, projecting the
+/// whole array with `report_dataset_rows_visible` and then slicing with
+/// `report_page_items`, but it never allocates the intermediate arrays and
+/// only projects the rows that land on the requested page.
+fn report_dataset_rows_visible_page(
+  rows : Array[Json],
+  context : Json,
+  dimension : String,
+  value : String,
+  page : Int32,
+  pageSize : Int32,
+) -> (Int32, Array[Json]) {
+  let allowed = report_visible_dataset_key_set(context)
+  let output : Array[Json] = []
+  let normalizedPage = if page < 1 { 1 } else { page }
+  if pageSize <= 0 {
+    let mut total = 0
+    for row_ in rows {
+      if report_value_text(get(row_, dimension)) != value {
+        continue
+      }
+      total += 1
+    }
+    return (total, output)
+  }
+  let start = report_page_offset(normalizedPage, pageSize)
+  let mut total = 0
+  for row_ in rows {
+    if report_value_text(get(row_, dimension)) != value {
+      continue
+    }
+    if total >= start && output.length() < pageSize {
+      output.push(report_dataset_row_visible(row_, allowed))
+    }
+    total += 1
+  }
+  (total, output)
+}
+
+///|
 fn report_dataset_schema_visible(schema : Json, context : Json) -> Json {
-  let keys = report_visible_dataset_keys(context)
+  let allowed = report_visible_dataset_key_set(context)
   let columns : Array[Json] = []
   if schema is Array(items) {
     for item in items {
-      if keys.contains(s(item, "key")) {
+      if allowed.contains(s(item, "key")) {
         columns.push(item)
       }
     }
@@ -717,14 +897,14 @@ fn report_detail_datasets_visible(items : Json, context : Json) -> Json {
 
 ///|
 fn report_dataset_rows_within_context(rows : Array[Json], context : Json) -> Bool {
-  let keys = report_visible_dataset_keys(context)
-  if keys.is_empty() {
+  let allowed = report_visible_dataset_key_set(context)
+  if allowed.is_empty() {
     return rows.is_empty()
   }
   for row_ in rows {
     if row_ is Object(_) {
       for key, _ in obj(row_) {
-        if !keys.contains(key) {
+        if !allowed.contains(key) {
           return false
         }
       }
@@ -737,11 +917,11 @@ fn report_dataset_rows_within_context(rows : Array[Json], context : Json) -> Boo
 
 ///|
 fn report_dataset_schema_within_context(schema : Json, context : Json) -> Bool {
-  let keys = report_visible_dataset_keys(context)
+  let allowed = report_visible_dataset_key_set(context)
   if schema is Array(items) {
     for item in items {
       let key = s(item, "key")
-      if key.is_empty() || !keys.contains(key) {
+      if key.is_empty() || !allowed.contains(key) {
         return false
       }
     }
@@ -766,9 +946,9 @@ fn report_dataset_visible_unit_metadata(unitMeta : Json, context : Json) -> Json
 }
 ///|
 fn report_columns_within_context(columns : Array[String], context : Json) -> Bool {
-  let keys = report_visible_dataset_keys(context)
+  let allowed = report_visible_dataset_key_set(context)
   for column in columns {
-    if !keys.contains(column) {
+    if !allowed.contains(column) {
       return false
     }
   }

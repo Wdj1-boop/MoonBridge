@@ -31,5 +31,17 @@ test "SigV4 authorization headers are deterministic and structurally complete" {
   let h2 = minio_s3_authorization_headers("AKID", "SECRET", "us-east-1", "PUT", "127.0.0.1:9000", "/my-bucket/a.csv", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "20240101T000000Z", "20240101", "application/octet-stream")
   assert_eq(h1["Authorization"], h2["Authorization"])
   assert_true(h1["Authorization"].has_prefix("AWS4-HMAC-SHA256 Credential=AKID/20240101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="))
+  assert_eq(h1["Authorization"], "AWS4-HMAC-SHA256 Credential=AKID/20240101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=8aa0799d65ef78637bc6cb8f546d813027b01f17965c552755c915cc7c335bd5")
   assert_eq(h1["x-amz-date"], "20240101T000000Z")
+}
+
+test "lowercase hex encoding covers every byte value and empty input" {
+  assert_eq(bytes_hex_lower(b""), "")
+  assert_eq(bytes_hex_lower(b"\x00\x0f\x10\x7f\x80\xff"), "000f107f80ff")
+  let all = Bytes::makei(256, i => (i & 255).to_byte())
+  let hex = bytes_hex_lower(all)
+  assert_eq(hex.length(), 512)
+  assert_eq(hex[:32].to_owned(), "000102030405060708090a0b0c0d0e0f")
+  assert_eq(hex[128:160].to_owned(), "404142434445464748494a4b4c4d4e4f")
+  assert_eq(hex[480:512].to_owned(), "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
 }

@@ -33,11 +33,11 @@ fn audit_chain_hash(prev_hash : String, event : Json) -> String raise {
     "action": s(event, "action"),
     "details": s(event, "details"),
   }
-  let canonical = match @kernel.canonicalize_jcs(payload) {
+  let canonical = match @kernel.canonicalize_jcs_bytes(payload) {
     Ok(value) => value
     Err(_) => raise Reject(500, "AUDIT_CHAIN_HASH_FAILED")
   }
-  @kernel.sha256_hex(@utf8.encode(canonical)[:])
+  @kernel.sha256_hex(canonical)
 }
 
 ///|

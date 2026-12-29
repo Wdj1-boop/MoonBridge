@@ -262,7 +262,10 @@ test "report row filters isolate valid orders and posted gross profit" {
     "entity": { "code": "order" },
     "interfaceId": "demo.sales.orders",
   }
-  assert_eq(report_aggregate_all_rows(orders, countCtx, {}), 2.0)
+  assert_eq(
+    report_aggregate_metrics(orders, [countCtx], Json::empty_object())[0].value,
+    2.0,
+  )
   let postings : Array[Json] = [
     { "entryId": "F1", "state": "POSTED", "currency": "CNY", "netRevenue": "1000.00", "cost": "600.00" },
     { "entryId": "F2", "state": "POSTED", "currency": "CNY", "netRevenue": "700.00", "cost": "450.00" },
@@ -281,7 +284,10 @@ test "report row filters isolate valid orders and posted gross profit" {
     "entity": { "code": "posting" },
     "interfaceId": "demo.finance.postings",
   }
-  assert_eq(report_aggregate_all_rows(postings, profitCtx, {}), 650.0)
+  assert_eq(
+    report_aggregate_metrics(postings, [profitCtx], Json::empty_object())[0].value,
+    650.0,
+  )
 }
 
 ///|
@@ -1581,9 +1587,15 @@ test "report count and distinct count aggregations preserve row cardinality" {
     "entity": Json::empty_object(),
     "interfaceId": "",
   }
-  assert_eq(report_aggregate_all_rows(rows, countCtx, Json::empty_object()), 3.0)
-  assert_eq(report_aggregate_all_rows(rows, distinctCtx, Json::empty_object()), 2.0)
-  let grouped = report_metric_group_values(rows, countCtx, { "dimensions": [] })
+  assert_eq(
+    report_aggregate_metrics(rows, [countCtx], Json::empty_object())[0].value,
+    3.0,
+  )
+  assert_eq(
+    report_aggregate_metrics(rows, [distinctCtx], Json::empty_object())[0].value,
+    2.0,
+  )
+  let grouped = report_aggregate_metrics(rows, [countCtx], { "dimensions": [] })[0].aggregation
   let groupedValues = obj(get(grouped, "values"))
   let groupKeys = groupedValues.keys().collect()
   assert_eq(groupKeys.length(), 1)
@@ -2095,7 +2107,7 @@ test "report saved report last run summary stays scoped to its owner" {
   assert_true(predicate.contains("r.id=p.last_run_id"))
   assert_true(predicate.contains("r.requested_by=p.owner"))
   assert_true(predicate.contains("r.department=p.department"))
-  let pageSql = report_my_list_page_sql("p.owner=$1::jsonb->>'owner'")
+  let pageSql = report_my_list_sql("owner=$1::jsonb->>'owner' and department=$1::jsonb->>'department'")
   assert_true(pageSql.contains("left join bridge.report_runs r on"))
   assert_true(pageSql.contains("case when r.id is null then null else"))
   assert_true(pageSql.contains("'__effective_state'"))
@@ -4705,7 +4717,7 @@ test "report aggregate grouping ignores foreign agent and entity dimensions" {
       "customerName": "ACME-undeclared",
     },
   ]
-  let grouped = report_metric_group_values(rows, primary, context)
+  let grouped = report_aggregate_metrics(rows, [primary], context)[0].aggregation
   let dimensionGroups = obj(get(grouped, "dimensions"))
   assert_eq(dimensionGroups.length(), 1)
   let groupKeys = dimensionGroups.keys().collect()
@@ -6163,4 +6175,296 @@ test "report capability row filter value matches operator shape" {
       ),
     )
   }
+}
+
+///|
+fn report_test_xml_text(value : String) -> String {
+  let buf = @buffer.Buffer()
+  report_xml_text_into(buf, value)
+  @utf8.decode_lossy(buf.to_bytes())
+}
+
+///|
+test "report format helpers preserve escaping and binary integrity" {
+  assert_eq(report_test_xml_text("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f")
+  assert_eq(report_test_xml_text("&&<>''\"\""), "&amp;&amp;&lt;&gt;&apos;&apos;&quot;&quot;")
+  assert_eq(report_test_xml_text("纯文本内容"), "纯文本内容")
+  assert_eq(report_test_xml_text(""), "")
+  assert_eq(report_csv_cell(""), "")
+  assert_eq(report_csv_cell("plain"), "plain")
+  assert_eq(report_csv_cell("\tvalue"), "'\tvalue")
+  assert_eq(report_csv_cell("a\nb"), "\"a\nb\"")
+  assert_eq(report_csv_cell("=1,2"), "\"'=1,2\"")
+  assert_eq(report_csv_cell("a\"b,c"), "\"a\"\"b,c\"")
+  assert_eq(report_csv_cell("a\"b\"c"), "\"a\"\"b\"\"c\"")
+  assert_eq(report_csv_line(["a", "b,c"]), "a,\"b,c\"\r\n")
+  assert_eq(report_csv_line([]), "\r\n")
+  assert_eq(report_xlsx_column(0), "A")
+  assert_eq(report_xlsx_column(25), "Z")
+  assert_eq(report_xlsx_column(26), "AA")
+  assert_eq(report_xlsx_column(51), "AZ")
+  assert_eq(report_xlsx_column(702), "AAA")
+  assert_eq(report_zip_crc32(@utf8.encode("")), 0U)
+  assert_eq(report_zip_crc32(@utf8.encode("a")), 0xe8b7be43U)
+  assert_eq(report_zip_crc32(@utf8.encode("abc")), 0x352441c2U)
+  assert_eq(report_zip_crc32(@utf8.encode("123456789")), 0xcbf43926U)
+}
+
+///|
+/// Whitebox entry point used by direct filter tests. Production dataset scans
+/// prepare each filter once before iterating rows via `report_prepare_filter`.
+fn report_filter_matches(row : Json, filter : Json, descriptor : Json, entity : Json, interfaceId : String) -> Bool {
+  let field = report_primary_desc_source_field(descriptor, entity, interfaceId)
+  report_prepared_filter_matches(row, report_prepare_filter(filter, field))
+}
+
+///|
+test "report dataset visibility preserves row key order and drops hidden fields" {
+  let context : Json = {
+    "allowedFields": ["orderId", "amount", "status", "ownerId"],
+    "metrics": [],
+    "dimensions": [],
+  }
+  let rows : Array[Json] = [
+    { "status": "DONE", "orderId": "O1", "amount": 12.5, "ownerId": "u1" },
+    {
+      "orderId": "O2",
+      "secret": "hidden",
+      "status": "OPEN",
+      "ownerId": "u2",
+    },
+    {},
+    Json::number(7),
+  ]
+  let visible = report_dataset_rows_visible(rows, context)
+  assert_eq(visible.length(), 4)
+  // Fully authorized rows keep the exact source object and insertion order.
+  assert_eq(visible[0].stringify(), rows[0].stringify())
+  assert_eq(
+    visible[1].stringify(),
+    "{\"orderId\":\"O2\",\"status\":\"OPEN\",\"ownerId\":\"u2\"}",
+  )
+  assert_true(get(visible[1], "secret") == @json.null)
+  assert_eq(visible[2].stringify(), "{}")
+  assert_eq(visible[3].stringify(), "{}")
+  // Null context keeps failing closed for rows, schema and columns.
+  let hidden = report_dataset_rows_visible(rows, @json.null)
+  assert_eq(hidden[0].stringify(), "{}")
+  assert_false(report_dataset_rows_within_context(rows, @json.null))
+  assert_false(report_dataset_rows_within_context([{}], @json.null))
+  assert_true(report_dataset_rows_within_context([], @json.null))
+  assert_true(report_columns_within_context(["orderId", "status"], context))
+  assert_false(report_columns_within_context(["orderId", "secret"], context))
+}
+///|
+fn report_test_drilldown_reference(
+  rows : Array[Json],
+  context : Json,
+  dimension : String,
+  value : String,
+  page : Int32,
+  pageSize : Int32,
+) -> (Int32, Array[Json]) {
+  let filtered : Array[Json] = []
+  for row_ in rows {
+    if report_value_text(get(row_, dimension)) != value {
+      continue
+    }
+    filtered.push(row_)
+  }
+  let visibleRows = report_dataset_rows_visible(filtered, context)
+  let pageRows = report_page_items(visibleRows, if page < 1 { 1 } else { page }, pageSize)
+  (visibleRows.length(), pageRows)
+}
+
+///|
+test "report drilldown visible page matches full projection pipeline" {
+  let context : Json = {
+    "allowedFields": ["status", "orderId", "amount"],
+    "metrics": [],
+    "dimensions": [],
+  }
+  let rows : Array[Json] = [
+    { "status": "DONE", "orderId": "O1", "amount": 12.5 },
+    { "status": "OPEN", "orderId": "O2", "secret": "hidden", "amount": 3 },
+    { "status": "DONE", "orderId": "O3", "amount": 7, "secret": "x" },
+    { "status": "DONE", "orderId": "O4", "amount": 8 },
+    Json::number(7),
+  ]
+  let cases : Array[(Int32, Int32, String)] = [
+    (1, 2, "DONE"),
+    (2, 2, "DONE"),
+    (0, 2, "DONE"),
+    (-3, 2, "DONE"),
+    (99, 2, "DONE"),
+    (1, 100, "DONE"),
+    (1, 2, "OPEN"),
+    (1, 2, "MISSING"),
+    (1, 0, "DONE"),
+    (1, 10, ""),
+  ]
+  for (page, pageSize, value) in cases {
+    let (oldTotal, oldRows) = report_test_drilldown_reference(
+      rows, context, "status", value, page, pageSize,
+    )
+    let (newTotal, newRows) = report_dataset_rows_visible_page(
+      rows, context, "status", value, page, pageSize,
+    )
+    assert_eq(newTotal, oldTotal)
+    assert_eq(Json::array(newRows).stringify(), Json::array(oldRows).stringify())
+  }
+  // Hidden fields are projected for page rows only; the page window counts
+  // visible matches regardless of projection allocation.
+  let (doneTotal, donePage) = report_dataset_rows_visible_page(
+    rows, context, "status", "DONE", 1, 2,
+  )
+  assert_eq(doneTotal, 3)
+  assert_eq(donePage.length(), 2)
+  assert_eq(
+    donePage[1].stringify(),
+    "{\"status\":\"DONE\",\"orderId\":\"O3\",\"amount\":7}",
+  )
+  // Null context fails closed exactly like report_dataset_rows_visible.
+  let (nullTotal, nullPage) = report_dataset_rows_visible_page(
+    rows, @json.null, "status", "DONE", 1, 2,
+  )
+  assert_eq(nullTotal, 3)
+  assert_eq(Json::array(nullPage).stringify(), "[{},{}]")
+}///|
+test "report row scope prepared plan preserves policy boundaries" {
+  let actor : Json = { "subject": "u-1", "department": "sales-east" }
+  let capability : Json = {
+    "fields": ["department", "ownerId", "owner_id", "deptCode"],
+    "allowedDataScopes": ["CURRENT_USER", "CURRENT_DEPARTMENT", "AUTHORIZED_SUBORDINATES"],
+  }
+  let entity : Json = { "code": "order" }
+  let subordinateScope : Json = {
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": ["u-1", "u-2"],
+  }
+  let plan = report_prepare_row_scope(actor, subordinateScope, capability, entity)
+  assert_true(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-2" },
+      plan,
+    ),
+  )
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-3" },
+      plan,
+    ),
+  )
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "finance-only", "ownerId": "u-2" },
+      plan,
+    ),
+  )
+  // Missing default department field is tolerated only for non-department
+  // policies; an explicitly configured department field still fails closed.
+  assert_true(report_row_in_scope_prepared({ "ownerId": "u-2" }, plan))
+  let explicitCapability = join(capability, { "departmentField": "deptCode" })
+  let explicitPlan = report_prepare_row_scope(
+    actor,
+    subordinateScope,
+    explicitCapability,
+    entity,
+  )
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-2" },
+      explicitPlan,
+    ),
+  )
+  assert_true(
+    report_row_in_scope_prepared(
+      { "deptCode": "sales-east", "ownerId": "u-2" },
+      explicitPlan,
+    ),
+  )
+  // Empty or non-array permittedSubjects deny every owner instead of failing open.
+  let emptyPlan = report_prepare_row_scope(actor, {
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": [],
+  }, capability, entity)
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-1" },
+      emptyPlan,
+    ),
+  )
+  let invalidPlan = report_prepare_row_scope(actor, {
+    "rowPolicy": "AUTHORIZED_SUBORDINATES",
+    "permittedSubjects": "u-1",
+  }, capability, entity)
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-1" },
+      invalidPlan,
+    ),
+  )
+  // A declared ownerField restricts lookup to that field; without one the
+  // documented fallback order applies (ownerId before owner_id).
+  let declaredCapability = join(capability, { "ownerField": "owner_id" })
+  let declaredPlan = report_prepare_row_scope(
+    actor,
+    subordinateScope,
+    declaredCapability,
+    entity,
+  )
+  assert_true(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-3", "owner_id": "u-2" },
+      declaredPlan,
+    ),
+  )
+  assert_true(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": @json.null, "owner_id": "u-2" },
+      plan,
+    ),
+  )
+  // CURRENT_USER_ONLY and CURRENT_DEPARTMENT retain their exact boundaries.
+  let userPlan = report_prepare_row_scope(actor, {
+    "rowPolicy": "CURRENT_USER_ONLY",
+  }, capability, entity)
+  assert_true(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-1" },
+      userPlan,
+    ),
+  )
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-2" },
+      userPlan,
+    ),
+  )
+  let departmentPlan = report_prepare_row_scope(actor, {
+    "rowPolicy": "CURRENT_DEPARTMENT",
+  }, capability, entity)
+  assert_true(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-9" },
+      departmentPlan,
+    ),
+  )
+  assert_false(report_row_in_scope_prepared({ "ownerId": "u-9" }, departmentPlan))
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "finance-only", "ownerId": "u-1" },
+      departmentPlan,
+    ),
+  )
+  // Unknown policies stay fail-closed.
+  let unknownPlan = report_prepare_row_scope(actor, {
+    "rowPolicy": "ALL_ROWS",
+  }, capability, entity)
+  assert_false(
+    report_row_in_scope_prepared(
+      { "department": "sales-east", "ownerId": "u-1" },
+      unknownPlan,
+    ),
+  )
 }

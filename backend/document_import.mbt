@@ -190,7 +190,7 @@ fn analyze_remote_static(document : String, warning : String) -> Json raise {
 
 ///|
 fn parse_model_payload(raw : String) -> Json raise {
-  let cleaned = raw.replace(old="```json", new="").replace(old="```JSON", new="").replace(old="```", new="").trim().to_owned()
+  let cleaned = raw.replace_all(old="```json", new="").replace_all(old="```JSON", new="").replace_all(old="```", new="").trim().to_owned()
   let direct = try { @json.parse(cleaned, reject_duplicate_keys=true) } catch { _ => @json.null }
   if direct != @json.null { return direct }
   let chars = cleaned.to_array()

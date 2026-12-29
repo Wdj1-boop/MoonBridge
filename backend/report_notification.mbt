@@ -37,6 +37,41 @@ fn report_notification_create(scheduleId : String, runId : String, kind : String
 }
 
 ///|
+///|
+/// Caller-visible notification predicate: only the current console binding's
+/// rows in the current department, optionally filtered by status.
+fn report_notification_list_predicate() -> String {
+  "n.binding=($1::jsonb->>'binding')::uuid and n.department=$1::jsonb->>'department' and ($1::jsonb->>'status'='' or n.status=$1::jsonb->>'status')"
+}
+
+///|
+/// One statement returns the notification page together with the filtered
+/// total and the caller's unread count. The previous implementation issued
+/// three separate round trips and evaluated the filtered predicate twice; the
+/// shared `filtered` CTE serves both the page and the total so the request now
+/// costs one round trip while the response envelope stays identical.
+fn report_notification_list_sql() -> String {
+  "with filtered as (select * from bridge.report_notifications n where " +
+  report_notification_list_predicate() +
+  "),paged as (select n.*,s.name as schedule_name,coalesce(o.enabled,true) as subscribed from filtered n left join bridge.report_schedules s on s.id=n.schedule_id left join bridge.report_subscription_overrides o on o.schedule_id=n.schedule_id and o.binding=n.binding order by n.created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int),counts as (select (select count(*) from filtered) as total,(select count(*) from bridge.report_notifications n where n.binding=($1::jsonb->>'binding')::uuid and n.department=$1::jsonb->>'department' and n.status='UNREAD') as unread) select jsonb_build_object('rows',coalesce((select jsonb_agg(jsonb_build_object('id',id,'notificationId',id,'scheduleId',schedule_id,'scheduleName',schedule_name,'runId',run_id,'kind',kind,'title',title,'content',content,'payload',payload,'status',status,'createdAt',created_at,'readAt',read_at,'subscribed',subscribed) order by created_at desc) from paged),'[]'::jsonb),'total',(select total from counts),'unread',(select unread from counts))"
+}
+
+///|
+fn report_notification_list_payload(
+  result : Json,
+  page : Int32,
+  pageSize : Int32,
+) -> Json {
+  let rows = arr(get(result, "rows"))
+  let total = n(result, "total")
+  let unread = n(result, "unread")
+  join(
+    report_page_envelope(rows, total, page, pageSize, "notifications"),
+    { "unread": unread },
+  )
+}
+
+///|
 fn report_notification_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
@@ -48,14 +83,11 @@ fn report_notification_list(a : Json, query : String) -> Json raise {
     "binding": s(a, "id"), "department": s(a, "department"), "status": status,
     "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
-  let predicate = "n.binding=($1::jsonb->>'binding')::uuid and n.department=$1::jsonb->>'department' and ($1::jsonb->>'status'='' or n.status=$1::jsonb->>'status')"
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(jsonb_build_object('id',n.id,'notificationId',n.id,'scheduleId',n.schedule_id,'scheduleName',s.name,'runId',n.run_id,'kind',n.kind,'title',n.title,'content',n.content,'payload',n.payload,'status',n.status,'createdAt',n.created_at,'readAt',n.read_at,'subscribed',coalesce(o.enabled,true)) order by n.created_at desc),'[]') from (select * from bridge.report_notifications n where " + predicate + " order by created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)n left join bridge.report_schedules s on s.id=n.schedule_id left join bridge.report_subscription_overrides o on o.schedule_id=n.schedule_id and o.binding=n.binding",
-    args=args,
-  ))
-  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_notifications n where " + predicate, args=args), "count")
-  let unread = n(db("select jsonb_build_object('count',count(*)) from bridge.report_notifications n where n.binding=($1::jsonb->>'binding')::uuid and n.department=$1::jsonb->>'department' and n.status='UNREAD'", args=args), "count")
-  join(report_page_envelope(rows, total, page, pageSize, "notifications"), { "unread": unread })
+  report_notification_list_payload(
+    db(report_notification_list_sql(), args=args),
+    page,
+    pageSize,
+  )
 }
 
 ///|

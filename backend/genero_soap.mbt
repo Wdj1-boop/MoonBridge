@@ -8,12 +8,12 @@ fn xml_local_name(name : String) -> String {
 
 ///|
 fn xml_unescape(value : String) -> String {
-  value.replace(old="&lt;", new="<").replace(old="&gt;", new=">").replace(old="&quot;", new="\"").replace(old="&apos;", new="'").replace(old="&amp;", new="&")
+  value.replace_all(old="&lt;", new="<").replace_all(old="&gt;", new=">").replace_all(old="&quot;", new="\"").replace_all(old="&apos;", new="'").replace_all(old="&amp;", new="&")
 }
 
 ///|
 fn xml_escape(value : String) -> String {
-  value.replace(old="&", new="&amp;").replace(old="<", new="&lt;").replace(old=">", new="&gt;").replace(old="\"", new="&quot;").replace(old="'", new="&apos;")
+  value.replace_all(old="&", new="&amp;").replace_all(old="<", new="&lt;").replace_all(old=">", new="&gt;").replace_all(old="\"", new="&quot;").replace_all(old="'", new="&apos;")
 }
 
 ///|

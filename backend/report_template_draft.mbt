@@ -47,17 +47,54 @@ fn report_draft_operations(baseSpec : Json, nextSpec : Json) -> Array[Json] {
   operations
 }
 
+///|
+/// Shared terminal-job projection for drafting rows: maps a cancelled,
+/// invalidated/expired or failed job to the draft status, error code and
+/// Chinese message. Used by both the single-draft read path and the owner-wide
+/// list batch sync so the two never drift.
+fn report_draft_job_sync_set_sql() -> String {
+  "set status=case when j.state='CANCELLED' then 'CANCELLED' when j.state in ('INVALIDATED','EXPIRED') then 'PERMISSION_DENIED' else 'FAILED' end,error_code=case when j.state='CANCELLED' then 'REPORT_CANCELLED' when j.state in ('INVALIDATED','EXPIRED') then 'REPORT_PERMISSION_CHANGED' else coalesce(nullif(j.result->>'errorCode',''),nullif(j.result->>'error',''),'REPORT_DRAFT_WORKER_FAILED') end,error_message=case when j.state='CANCELLED' then '模板草案生成已取消' when j.state in ('INVALIDATED','EXPIRED') then '当前账号权限已变化，请重新登录或联系管理员确认权限' else '模板生成任务执行失败，请稍后重试' end,completed_at=now(),updated_at=now()"
+}
+
+///|
 fn report_template_draft_sync_job_terminal(jobId : String) -> Unit raise {
   if !valid_uuid(jobId) { return }
   ignore(db(
-    "update bridge.report_template_drafts d set status=case when j.state='CANCELLED' then 'CANCELLED' when j.state in ('INVALIDATED','EXPIRED') then 'PERMISSION_DENIED' else 'FAILED' end,error_code=case when j.state='CANCELLED' then 'REPORT_CANCELLED' when j.state in ('INVALIDATED','EXPIRED') then 'REPORT_PERMISSION_CHANGED' else coalesce(nullif(j.result->>'errorCode',''),nullif(j.result->>'error',''),'REPORT_DRAFT_WORKER_FAILED') end,error_message=case when j.state='CANCELLED' then '模板草案生成已取消' when j.state in ('INVALIDATED','EXPIRED') then '当前账号权限已变化，请重新登录或联系管理员确认权限' else '模板生成任务执行失败，请稍后重试' end,completed_at=now(),updated_at=now() from bridge.resources j where d.job_id=j.id and j.id=($1::jsonb->>'id')::uuid and d.preview_run_id is null and d.status in ('PLANNING','RUNNING') and j.state in ('FAILED','CANCELLED','INVALIDATED','EXPIRED')",
+    "update bridge.report_template_drafts d " +
+    report_draft_job_sync_set_sql() +
+    " from bridge.resources j where d.job_id=j.id and j.id=($1::jsonb->>'id')::uuid and d.preview_run_id is null and d.status in ('PLANNING','RUNNING') and j.state in ('FAILED','CANCELLED','INVALIDATED','EXPIRED')",
     args={ "id": jobId },
   ))
 }
 
+///|
+/// Owner-scoped batch sync for draft lists: replaces the per-row update+reload
+/// that used to run inside `report_draft_public` for every active draft on the
+/// page, keeping the same terminal mapping and guard predicates.
+fn report_draft_batch_sync_sql() -> String {
+  "update bridge.report_template_drafts d " +
+  report_draft_job_sync_set_sql() +
+  " from bridge.resources j where d.job_id=j.id and d.requested_by=$1::jsonb->>'subject' and d.department=$1::jsonb->>'department' and d.expires_at>now() and d.preview_run_id is null and d.status in ('PLANNING','RUNNING') and j.state in ('FAILED','CANCELLED','INVALIDATED','EXPIRED')"
+}
+
 fn report_draft_public(a : Json, row_ : Json) -> Json raise {
+  report_draft_public_memo(a, row_, Map([]))
+}
+
+///|
+/// Memo-aware draft view. The list path batch-syncs terminal job states before
+/// the page query and prefetches the preview runs/datasets, then marks the memo
+/// as synced (`draft:synced`) so each row reuses those reads instead of issuing
+/// per-row queries. Authorization, status mapping and response fields are
+/// unchanged.
+fn report_draft_public_memo(
+  a : Json,
+  row_ : Json,
+  memo : Map[String, Json],
+) -> Json raise {
   let mut row_ = row_
-  if ["PLANNING", "RUNNING"].contains(s(row_, "status")) &&
+  if memo.get("draft:synced") != Some(Json::boolean(true)) &&
+    ["PLANNING", "RUNNING"].contains(s(row_, "status")) &&
     s(row_, "preview_run_id").is_empty() && !s(row_, "job_id").is_empty() {
     report_template_draft_sync_job_terminal(s(row_, "job_id"))
     row_ = report_draft_row(s(row_, "id"))
@@ -66,7 +103,7 @@ fn report_draft_public(a : Json, row_ : Json) -> Json raise {
   let runId = s(row_, "preview_run_id")
   let mut previewRun : Json = @json.null
   if !runId.is_empty() && status != "CANCELLED" && status != "APPLIED" {
-    previewRun = report_run_view(a, runId)
+    previewRun = report_run_view_memo(a, runId, memo)
     let runState = s(previewRun, "state")
     status = match runState {
       "COMPLETED" => "READY"
@@ -109,6 +146,152 @@ fn report_template_draft_view(a : Json, id : String) -> Json raise {
   report_draft_public(a, row_)
 }
 
+///|
+/// Effective draft status projection used by list filtering; kept as its own
+/// builder so the shared `filtered` CTE predicate stays readable.
+fn report_draft_effective_state_sql() -> String {
+  "case when d.status not in ('CANCELLED','APPLIED') and d.preview_run_id is not null then case r.state when 'COMPLETED' then 'READY' when 'PARTIAL' then 'PARTIAL' when 'QUEUED' then 'RUNNING' when 'RUNNING' then 'RUNNING' else r.state end when d.status in ('PLANNING','RUNNING') and d.preview_run_id is null and j.state='CANCELLED' then 'CANCELLED' when d.status in ('PLANNING','RUNNING') and d.preview_run_id is null and j.state in ('INVALIDATED','EXPIRED') then 'PERMISSION_DENIED' when d.status in ('PLANNING','RUNNING') and d.preview_run_id is null and j.state='FAILED' then 'FAILED' else d.status end"
+}
+
+///|
+/// Single-statement draft list query: the `filtered` CTE is evaluated once and
+/// shared by the page rows and the total count, instead of two round trips that
+/// repeated the owner/department, expiry and effective-status predicates.
+fn report_template_draft_list_sql() -> String {
+  "with filtered as (select d.* from bridge.report_template_drafts d left join bridge.report_runs r on r.id=d.preview_run_id left join bridge.resources j on j.id=d.job_id where d.requested_by=$1::jsonb->>'subject' and d.department=$1::jsonb->>'department' and d.expires_at>now() and ($1::jsonb->>'status'='' or " +
+  report_draft_effective_state_sql() +
+  "=$1::jsonb->>'status')), paged as (select d.* from filtered d order by d.created_at desc limit ($1::jsonb->>'limit')::int offset ($1::jsonb->>'offset')::int) select jsonb_build_object('rows',coalesce((select jsonb_agg(to_jsonb(d) order by d.created_at desc) from paged d),'[]'::jsonb),'total',(select count(*) from filtered))"
+}
+
+///|
+/// Preview run ids whose run view the list payload will render: non-empty
+/// `preview_run_id` on drafts whose stored status is not CANCELLED/APPLIED,
+/// deduplicated for one batch prefetch.
+fn report_draft_preview_run_ids(rows : Array[Json]) -> Array[String] {
+  let ids : Array[String] = []
+  for row_ in rows {
+    let status = s(row_, "status")
+    let runId = s(row_, "preview_run_id")
+    if !runId.is_empty() && status != "CANCELLED" && status != "APPLIED" &&
+      !ids.contains(runId) {
+      ids.push(runId)
+    }
+  }
+  ids
+}
+
+///|
+/// Linked job ids still needed for active prefetched preview runs (state
+/// `QUEUED`/`RUNNING` with a job id). Only these consult the job row during
+/// `report_run_sync_job_state_memo`/`report_run_projected_job_view_memo`.
+fn report_draft_preview_job_ids(
+  memo : Map[String, Json],
+  runIds : Array[String],
+) -> Array[String] {
+  let ids : Array[String] = []
+  for runId in runIds {
+    match memo.get("runview:" + runId) {
+      Some(run_) => {
+        let jobId = s(run_, "job_id")
+        if report_run_sync_required(s(run_, "state"), jobId) &&
+          valid_uuid(jobId) && !ids.contains(jobId) {
+          ids.push(jobId)
+        }
+      }
+      None => ()
+    }
+  }
+  ids
+}
+
+///|
+fn report_draft_prefetch_runs_sql() -> String {
+  "select coalesce(jsonb_object_agg(r.id::text, to_jsonb(r)),'{}'::jsonb) from bridge.report_runs r where r.id in (select (jsonb_array_elements_text($1::jsonb->'ids'))::uuid)"
+}
+
+///|
+/// Latest dataset preview page (first `REPORT_PREVIEW_ROW_LIMIT` rows) per run,
+/// matching `report_dataset_page_sql` for the run preview, in one query.
+fn report_draft_prefetch_datasets_sql() -> String {
+  "select coalesce(jsonb_object_agg(t.run_id, t.row),'{}'::jsonb) from (select distinct on (d.run_id) d.run_id::text as run_id, (to_jsonb(d)-'rows')||jsonb_build_object('expired',coalesce(d.expires_at<=now(),false),'rows',coalesce((select jsonb_agg(page.item order by page.ord) from (select item,ord from jsonb_array_elements(d.rows) with ordinality as entries(item,ord) order by ord limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int) page),'[]'::jsonb),'totalRows',jsonb_array_length(d.rows)) as row from bridge.report_datasets d where d.run_id in (select (jsonb_array_elements_text($1::jsonb->'ids'))::uuid) order by d.run_id, d.created_at desc) t"
+}
+
+///|
+fn report_draft_prefetch_jobs_sql() -> String {
+  "select coalesce(jsonb_object_agg(j.id::text, to_jsonb(j)),'{}'::jsonb) from bridge.resources j where j.id in (select (jsonb_array_elements_text($1::jsonb->'ids'))::uuid)"
+}
+
+///|
+fn report_draft_valid_ids(ids : Array[String]) -> Array[String] {
+  let valid : Array[String] = []
+  for id in ids {
+    if valid_uuid(id) && !valid.contains(id) {
+      valid.push(id)
+    }
+  }
+  valid
+}
+
+///|
+fn report_draft_id_args(ids : Array[String]) -> Json {
+  { "ids": Json::array(ids.map(x => Json::string(x))) }
+}
+
+///|
+/// Prefetch preview run rows in one query; every requested valid id is seeded
+/// (missing rows as `null`) so the view raises the same
+/// `404 REPORT_RUN_NOT_FOUND` contract without a per-row fallback query.
+fn report_draft_prefetch_runs(
+  memo : Map[String, Json],
+  ids : Array[String],
+) -> Unit raise {
+  let valid = report_draft_valid_ids(ids)
+  if valid.is_empty() {
+    return
+  }
+  let fetched = obj(db(report_draft_prefetch_runs_sql(), args=report_draft_id_args(valid)))
+  for id in valid {
+    memo["runview:" + id] = fetched.get(id).unwrap_or(@json.null)
+  }
+}
+
+///|
+/// Prefetch the preview dataset page per run; runs without a dataset are seeded
+/// as `null` so `report_dataset_page_row_memo` never falls back to a query.
+fn report_draft_prefetch_datasets(
+  memo : Map[String, Json],
+  ids : Array[String],
+) -> Unit raise {
+  let valid = report_draft_valid_ids(ids)
+  if valid.is_empty() {
+    return
+  }
+  let fetched = obj(db(report_draft_prefetch_datasets_sql(), args={
+    "ids": Json::array(valid.map(x => Json::string(x))),
+    "pageSize": REPORT_PREVIEW_ROW_LIMIT,
+    "offset": 0,
+  }))
+  for id in valid {
+    memo["datasetpage:" + id] = fetched.get(id).unwrap_or(@json.null)
+  }
+}
+
+///|
+fn report_draft_prefetch_jobs(
+  memo : Map[String, Json],
+  ids : Array[String],
+) -> Unit raise {
+  let valid = report_draft_valid_ids(ids)
+  if valid.is_empty() {
+    return
+  }
+  let fetched = obj(db(report_draft_prefetch_jobs_sql(), args=report_draft_id_args(valid)))
+  for id in valid {
+    memo["job:" + id] = fetched.get(id).unwrap_or(@json.null)
+  }
+}
+
+///|
 fn report_template_draft_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_map(query)
@@ -122,20 +305,61 @@ fn report_template_draft_list(a : Json, query : String) -> Json raise {
   // Keep list filtering/pagination aligned with the effective preview status in
   // report_draft_public instead of filtering raw draft.status (which stays
   // RUNNING while a preview run is active or already completed).
-  let effective = "case when d.status not in ('CANCELLED','APPLIED') and d.preview_run_id is not null then case r.state when 'COMPLETED' then 'READY' when 'PARTIAL' then 'PARTIAL' when 'QUEUED' then 'RUNNING' when 'RUNNING' then 'RUNNING' else r.state end when d.status in ('PLANNING','RUNNING') and d.preview_run_id is null and j.state='CANCELLED' then 'CANCELLED' when d.status in ('PLANNING','RUNNING') and d.preview_run_id is null and j.state in ('INVALIDATED','EXPIRED') then 'PERMISSION_DENIED' when d.status in ('PLANNING','RUNNING') and d.preview_run_id is null and j.state='FAILED' then 'FAILED' else d.status end"
   let subject = s(a, "subject")
   let department = s(a, "department")
-  let queryArgs : Json = { "subject": subject, "department": department, "status": status, "limit": pageSize, "offset": (page - 1) * pageSize }
-  let totalRow = db(
-    "select to_jsonb(count(*)) from bridge.report_template_drafts d left join bridge.report_runs r on r.id=d.preview_run_id left join bridge.resources j on j.id=d.job_id where d.requested_by=$1::jsonb->>'subject' and d.department=$1::jsonb->>'department' and d.expires_at>now() and ($1::jsonb->>'status'='' or " + effective + "=$1::jsonb->>'status')",
-    args=queryArgs,
-  )
-  let rows = db(
-    "select coalesce(jsonb_agg(to_jsonb(d) order by d.created_at desc),'[]'::jsonb) from (select d.* from bridge.report_template_drafts d left join bridge.report_runs r on r.id=d.preview_run_id left join bridge.resources j on j.id=d.job_id where d.requested_by=$1::jsonb->>'subject' and d.department=$1::jsonb->>'department' and d.expires_at>now() and ($1::jsonb->>'status'='' or " + effective + "=$1::jsonb->>'status') order by d.created_at desc limit ($1::jsonb->>'limit')::int offset ($1::jsonb->>'offset')::int) d",
-    args=queryArgs,
-  )
-  let items = arr(rows).map(row_ => report_draft_public(a, row_))
-  let total = n({ "v": totalRow }, "v")
+  let args : Json = {
+    "subject": subject, "department": department, "status": status,
+    "limit": pageSize, "offset": (page - 1) * pageSize,
+  }
+  ignore(db(report_draft_batch_sync_sql(), args=args))
+  let result = db(report_template_draft_list_sql(), args=args)
+  let rows = arr(get(result, "rows"))
+  let total = n(result, "total")
+  // One request-scoped memo shares the prefetched preview runs/datasets/jobs and
+  // the resolver lookups (agent, interface, time, data scope, policy) across all
+  // rows of the page instead of re-querying per draft.
+  let memo : Map[String, Json] = Map([])
+  let previewRunIds = report_draft_preview_run_ids(rows)
+  if !previewRunIds.is_empty() {
+    let validRunIds = report_draft_valid_ids(previewRunIds)
+    if !validRunIds.is_empty() {
+      ignore(db(
+        report_run_batch_sync_sql() +
+        " and r.requested_by=$1::jsonb->>'subject' and r.department=$1::jsonb->>'department' and r.id in (select (jsonb_array_elements_text($1::jsonb->'ids'))::uuid)",
+        args=join(
+          join(args, report_run_batch_sync_messages()),
+          report_draft_id_args(validRunIds),
+        ),
+      ))
+      report_draft_prefetch_runs(memo, validRunIds)
+      report_draft_prefetch_datasets(memo, validRunIds)
+      report_draft_prefetch_jobs(
+        memo,
+        report_draft_preview_job_ids(memo, validRunIds),
+      )
+    }
+  }
+  memo["draft:synced"] = Json::boolean(true)
+  report_template_draft_list_payload(a, rows, total, page, pageSize, memo)
+}
+
+///|
+/// Maps the combined list query rows to the existing response envelope. The
+/// memo is marked as batch-synced so rows reuse the prefetched preview
+/// runs/datasets instead of re-querying per draft.
+fn report_template_draft_list_payload(
+  a : Json,
+  rows : Array[Json],
+  total : Int32,
+  page : Int32,
+  pageSize : Int32,
+  memo : Map[String, Json],
+) -> Json raise {
+  memo["draft:synced"] = Json::boolean(true)
+  let items : Array[Json] = []
+  for row_ in rows {
+    items.push(report_draft_public_memo(a, row_, memo))
+  }
   { "items": Json::array(items), "total": total, "page": page, "pageSize": pageSize }
 }
 
@@ -364,11 +588,11 @@ fn report_rule_patch_merge(a : Json, baseSpec : Json, patchSpec : Json, instruct
   let text = instruction.trim().to_owned()
   let keepOnly = text.contains("只保留") || text.contains("仅保留")
   let normalized = text
-    .replace(old="，", new=",")
-    .replace(old="；", new=",")
-    .replace(old=";", new=",")
-    .replace(old="。", new=",")
-    .replace(old="\n", new=",")
+    .replace_all(old="，", new=",")
+    .replace_all(old="；", new=",")
+    .replace_all(old=";", new=",")
+    .replace_all(old="。", new=",")
+    .replace_all(old="\n", new=",")
   let segments = normalized.split(",").to_array().map(seg => seg.to_owned()).filter(seg => !seg.trim().is_empty())
   let groupable : Array[Json] = []
   let authorizedMetrics : Array[Json] = []

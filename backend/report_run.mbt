@@ -29,6 +29,52 @@ fn report_run_view_row(id : String) -> Json raise {
 }
 
 ///|
+/// Request-scoped memo variant of `report_run_view_row`. Callers seed
+/// `runview:<id>` from a batch prefetch; a seeded `null` keeps the same
+/// `404 REPORT_RUN_NOT_FOUND` contract as the live lookup.
+fn report_run_view_row_memo(
+  id : String,
+  memo : Map[String, Json],
+) -> Json raise {
+  check(valid_uuid(id), 404, "REPORT_RUN_NOT_FOUND")
+  let key = "runview:" + id
+  let row_ = match memo.get(key) {
+    Some(row) => row
+    None => {
+      let row = db(
+        "select to_jsonb(r) from bridge.report_runs r where r.id=($1::jsonb->>'id')::uuid",
+        args={ "id": id },
+      )
+      memo[key] = row
+      row
+    }
+  }
+  check(row_ != @json.null, 404, "REPORT_RUN_NOT_FOUND")
+  row_
+}
+
+///|
+/// Request-scoped memo variant of the linked job lookup (`bridge.resources`),
+/// seeded by batch prefetch under `job:<id>`.
+fn report_run_job_row_memo(
+  jobId : String,
+  memo : Map[String, Json],
+) -> Json raise {
+  let key = "job:" + jobId
+  match memo.get(key) {
+    Some(job) => job
+    None => {
+      let job = db(
+        "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
+        args={ "id": jobId },
+      )
+      memo[key] = job
+      job
+    }
+  }
+}
+
+///|
 /// A report run may only transition while it is still active. Cancellation or
 /// another terminal state must never be overwritten by a late Worker result.
 fn report_run_active_state(state : String) -> Bool {
@@ -137,16 +183,17 @@ fn report_run_projected_job_state(run_ : Json, job : Json) -> Json {
 }
 
 ///|
-/// Loads the linked job (if any) and projects its terminal state onto the run
-/// without persisting anything. Callers must have verified visibility first.
-fn report_run_projected_job_view(run_ : Json) -> Json raise {
+/// Memo-aware read-only job projection; reuses a prefetched job row instead of
+/// issuing one query per run on list pages. Callers must have verified
+/// visibility first.
+fn report_run_projected_job_view_memo(
+  run_ : Json,
+  memo : Map[String, Json],
+) -> Json raise {
   if !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
     return run_
   }
-  let job = db(
-    "select to_jsonb(r) from bridge.resources r where r.id=($1::jsonb->>'id')::uuid",
-    args={ "id": s(run_, "job_id") },
-  )
+  let job = report_run_job_row_memo(s(run_, "job_id"), memo)
   report_run_projected_job_state(run_, job)
 }
 
@@ -195,6 +242,42 @@ fn report_run_sync_job_state(id : String, run_ : Json) -> Json raise {
       // metadata always reflects the persisted terminal row.
       let fresh = report_run_view_row(id) catch { _ => @json.null }
       if fresh != @json.null {
+        fresh
+      } else {
+        run_
+      }
+    }
+    None => run_
+  }
+}
+
+///|
+/// Memo-aware variant of `report_run_sync_job_state`: reads the linked job from
+/// the request memo (`job:<id>`) and refreshes the prefetched run row after a
+/// persisted transition. Same terminal mapping and owner-only call contract.
+fn report_run_sync_job_state_memo(
+  id : String,
+  run_ : Json,
+  memo : Map[String, Json],
+) -> Json raise {
+  if !report_run_sync_required(s(run_, "state"), s(run_, "job_id")) {
+    return run_
+  }
+  let job = report_run_job_row_memo(s(run_, "job_id"), memo)
+  if job == @json.null {
+    return run_
+  }
+  match report_run_job_sync_transition(s(job, "state")) {
+    Some((nextState, errorCode)) => {
+      ignore(db(report_run_job_sync_sql(), args={
+        "id": id,
+        "state": nextState,
+        "code": errorCode,
+        "message": report_error_message_for(errorCode),
+      }))
+      let fresh = report_run_view_row(id) catch { _ => @json.null }
+      if fresh != @json.null {
+        memo["runview:" + id] = fresh
         fresh
       } else {
         run_
@@ -376,6 +459,25 @@ fn report_dataset_page_row(
 }
 
 ///|
+/// Memo-aware preview page lookup: a prefetched `datasetpage:<id>` entry (even a
+/// `null` entry for runs without a dataset) avoids one query per run on list
+/// pages; other page sizes keep the live SQL path.
+fn report_dataset_page_row_memo(
+  runId : String,
+  page : Int32,
+  pageSize : Int32,
+  memo : Map[String, Json],
+) -> Json raise {
+  if page == 1 && pageSize == REPORT_PREVIEW_ROW_LIMIT {
+    let key = "datasetpage:" + runId
+    if memo.get(key) is Some(dataset) {
+      return dataset
+    }
+  }
+  report_dataset_page_row(runId, page, pageSize)
+}
+
+///|
 /// Comparison needs KPI metadata and expiry only, never detail rows. Avoid
 /// detaching and decoding both full datasets for this read-only operation.
 fn report_dataset_metadata_sql() -> String {
@@ -439,6 +541,18 @@ fn report_run_visible(a : Json, run : Json) -> Bool {
 
 ///|
 fn report_check_run_access(a : Json, run : Json) -> Json raise {
+  report_check_run_access_memo(a, run, Map([]))
+}
+
+///|
+/// Memo-aware variant used when one request re-authorizes several runs (the
+/// export list source pass). The memo must be scoped to one request and one
+/// acting identity; authorization checks and error codes are unchanged.
+fn report_check_run_access_memo(
+  a : Json,
+  run : Json,
+  memo : Map[String, Json],
+) -> Json raise {
   check(
     s(run, "requested_by") == s(a, "subject") &&
     s(run, "department") == s(a, "department"),
@@ -447,7 +561,7 @@ fn report_check_run_access(a : Json, run : Json) -> Json raise {
   )
   let spec = get(run, "resolved_spec")
   check(spec is Object(_) && !obj(spec).is_empty(), 409, "REPORT_RUN_NOT_READY")
-  let context = report_resolve_spec(a, spec)
+  let context = report_resolve_spec_memo(a, spec, memo)
   // A historical dataset keeps the row scope it was generated with. Once the
   // current data scope no longer covers that snapshot (narrowed subordinate
   // set, lost department scope or changed identity), fail closed instead of
@@ -1386,8 +1500,21 @@ fn report_create_run(a : Json, b : Json) -> Json raise {
 
 ///|
 fn report_run_view(a : Json, id : String) -> Json raise {
+  report_run_view_memo(a, id, Map([]))
+}
+
+///|
+/// Memo-aware run detail view used by the report center draft list: reuses
+/// prefetched run rows/jobs/dataset preview pages and a request-scoped resolver
+/// memo instead of querying per row. Visibility, owner-only sync, expiry, access
+/// checks and the response shape are unchanged.
+fn report_run_view_memo(
+  a : Json,
+  id : String,
+  memo : Map[String, Json],
+) -> Json raise {
   console_only(a)
-  let original = report_run_view_row(id)
+  let original = report_run_view_row_memo(id, memo)
   if !report_run_visible(a, original) {
     raise Reject(403, "REPORT_RUN_FORBIDDEN")
   }
@@ -1397,15 +1524,20 @@ fn report_run_view(a : Json, id : String) -> Json raise {
   // write. The helper reloads the row after any terminal job-state sync so
   // summary and evidence never expose the pre-sync QUEUED/RUNNING snapshot.
   let run_ = if report_run_owner_matches(a, original) {
-    report_run_sync_job_state(id, original)
+    report_run_sync_job_state_memo(id, original, memo)
   } else {
-    report_run_projected_job_view(original)
+    report_run_projected_job_view_memo(original, memo)
   }
   let mut state = s(run_, "state")
   let owner = report_run_owner_matches(a, run_)
   // The detail response includes only a bounded preview. Reuse the SQL page
   // query so polling a completed run never ships the full dataset to the API.
-  let dataset = report_dataset_page_row(id, 1, REPORT_PREVIEW_ROW_LIMIT)
+  let dataset = report_dataset_page_row_memo(
+    id,
+    1,
+    REPORT_PREVIEW_ROW_LIMIT,
+    memo,
+  )
   // Effective state mirrors the list view and maintenance sweep: only a
   // COMPLETED/PARTIAL run whose latest dataset expired becomes EXPIRED, and a
   // persisted EXPIRED run stays expired even after its dataset is purged.
@@ -1429,7 +1561,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     } else if ["COMPLETED", "PARTIAL"].contains(state) {
       if owner {
         context = try {
-          report_check_run_access(a, run_)
+          report_check_run_access_memo(a, run_, memo)
         } catch {
           Reject(_, _) => {
             accessDenied = true
@@ -1449,7 +1581,7 @@ fn report_run_view(a : Json, id : String) -> Json raise {
     !["NEEDS_INPUT", "PERMISSION_DENIED", "FAILED", "CANCELLED", "EXPIRED", "QUEUED", "RUNNING"].contains(state) &&
     context == @json.null && get(run_, "resolved_spec") is Object(_) &&
     !obj(get(run_, "resolved_spec")).is_empty() {
-    context = report_check_run_access(a, run_) catch {
+    context = report_check_run_access_memo(a, run_, memo) catch {
       _ => {
         accessDenied = true
         @json.null
@@ -1680,23 +1812,17 @@ fn report_run_drilldown(a : Json, id : String, b : Json) -> Json raise {
     requestedSize
   }
   let rows = arr(get(dataset, "rows"))
-  let filtered : Array[Json] = []
-  for row_ in rows {
-    if report_value_text(get(row_, dimension)) != value {
-      continue
-    }
-    filtered.push(row_)
-  }
-  let visibleRows = report_dataset_rows_visible(filtered, context)
-  let pageRows = report_page_items(visibleRows, if page < 1 { 1 } else { page }, pageSize)
-  let total = visibleRows.length()
+  let normalizedPage = if page < 1 { 1 } else { page }
+  let (total, pageRows) = report_dataset_rows_visible_page(
+    rows, context, dimension, value, normalizedPage, pageSize,
+  )
   let pageCount = report_page_count(total, pageSize)
   {
     "runId": id,
     "datasetId": s(dataset, "id"),
     "dimension": dimension,
     "value": value,
-    "page": if page < 1 { 1 } else { page },
+    "page": normalizedPage,
     "pageSize": pageSize,
     "totalRows": total,
     "totalPages": pageCount,
@@ -1745,6 +1871,33 @@ fn report_run_cancel(a : Json, b : Json, routeId~ : String = "") -> Json raise {
 }
 
 ///|
+/// Single-statement run list query: the `filtered` CTE is evaluated once and
+/// shared by the page rows and the total count, instead of issuing a second
+/// round trip that repeats the visibility, keyword and effective-state
+/// filters. The effective-state projection still runs only for returned page
+/// rows (at most 50).
+fn report_run_list_sql() -> String {
+  "with filtered as (select r.* from bridge.report_runs r where " +
+  report_run_list_predicate() +
+  "), paged as (select r.* from filtered r order by r.created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int) select jsonb_build_object('rows',coalesce((select jsonb_agg(to_jsonb(r)||jsonb_build_object('__effective_state'," +
+  report_run_effective_state_sql() +
+  ") order by r.created_at desc) from paged r),'[]'::jsonb),'total',(select count(*) from filtered))"
+}
+
+///|
+/// Maps the combined run list result to the existing response envelope.
+fn report_run_list_payload(
+  result : Json,
+  page : Int32,
+  pageSize : Int32,
+) -> Json {
+  let rows = arr(get(result, "rows"))
+  let total = n(result, "total")
+  let items = rows.map(report_run_summary)
+  report_page_envelope(items, total, page, pageSize, "runs")
+}
+
+///|
 fn report_run_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
@@ -1758,20 +1911,13 @@ fn report_run_list(a : Json, query : String) -> Json raise {
     "auditor": report_auditor(a), "state": stateFilter, "keyword": keyword,
     "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
-  let predicate = report_run_list_predicate()
   ignore(db(
     report_run_batch_sync_sql() +
     " and r.requested_by=$1::jsonb->>'subject' and r.department=$1::jsonb->>'department'",
     args=join(args, report_run_batch_sync_messages()),
   ))
-  let effectiveStateSql = report_run_effective_state_sql()
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(r) || jsonb_build_object('__effective_state'," + effectiveStateSql + ") order by r.created_at desc),'[]') from (select * from bridge.report_runs r where " + predicate + " order by r.created_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)r",
-    args=args,
-  ))
-  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_runs r where " + predicate, args=args), "count")
-  let items = rows.map(report_run_summary)
-  report_page_envelope(items, total, page, pageSize, "runs")
+  let result = db(report_run_list_sql(), args=args)
+  report_run_list_payload(result, page, pageSize)
 }
 
 ///|
@@ -1931,15 +2077,41 @@ fn report_my_last_run_projection() -> String {
 }
 
 ///|
-/// Fetch the page and every owner-scoped last-run summary in one round trip.
-/// The join is on the report primary key, so it cannot multiply page rows.
-fn report_my_list_page_sql(predicate : String) -> String {
-  "select coalesce(jsonb_agg(jsonb_build_object('report',to_jsonb(p),'lastRun',case when r.id is null then null else " +
-  report_my_last_run_projection() +
-  " end) order by p.updated_at desc),'[]') from (select * from bridge.reports where " +
+/// Single-statement saved-report list query: the `filtered` CTE is evaluated
+/// once and shared by the page rows (joined to each owner's latest run) and the
+/// total count, instead of issuing a second round trip that repeats the
+/// owner/department/businessType/status/keyword predicate.
+fn report_my_list_sql(predicate : String) -> String {
+  "with filtered as (select * from bridge.reports where " +
   predicate +
-  " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int) p left join bridge.report_runs r on " +
-  report_my_last_run_predicate()
+  "), paged as (select * from filtered order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int) select jsonb_build_object('rows',coalesce((select jsonb_agg(jsonb_build_object('report',to_jsonb(p),'lastRun',case when r.id is null then null else " +
+  report_my_last_run_projection() +
+  " end) order by p.updated_at desc) from paged p left join bridge.report_runs r on " +
+  report_my_last_run_predicate() +
+  "),'[]'::jsonb),'total',(select count(*) from filtered))"
+}
+
+///|
+/// Maps the combined saved-report list result to the existing page envelope.
+fn report_my_list_payload(
+  result : Json,
+  page : Int32,
+  pageSize : Int32,
+) -> Json {
+  let rows = arr(get(result, "rows"))
+  let total = n(result, "total")
+  let items : Array[Json] = []
+  for row_ in rows {
+    let item = report_my_report_public(get(row_, "report"))
+    let lastRun = get(row_, "lastRun")
+    let lastSummary = if lastRun == @json.null {
+      @json.null
+    } else {
+      report_run_summary(lastRun)
+    }
+    items.push(join(item, { "lastRun": lastSummary }))
+  }
+  report_page_envelope(items, total, page, pageSize, "reports")
 }
 
 ///|
@@ -1963,19 +2135,8 @@ fn report_my_list(a : Json, query : String) -> Json raise {
     " and r.requested_by=$1::jsonb->>'owner' and r.department=$1::jsonb->>'department'",
     args=join(args, report_run_batch_sync_messages()),
   ))
-  let rows = arr(db(
-    report_my_list_page_sql(predicate),
-    args=args,
-  ))
-  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.reports where " + predicate, args=args), "count")
-  let items : Array[Json] = []
-  for row_ in rows {
-    let item = report_my_report_public(get(row_, "report"))
-    let lastRun = get(row_, "lastRun")
-    let lastSummary = if lastRun == @json.null { @json.null } else { report_run_summary(lastRun) }
-    items.push(join(item, { "lastRun": lastSummary }))
-  }
-  report_page_envelope(items, total, page, pageSize, "reports")
+  let result = db(report_my_list_sql(predicate), args=args)
+  report_my_list_payload(result, page, pageSize)
 }
 
 ///|

@@ -118,7 +118,7 @@ fn remote_endpoint_valid(value : String) -> Bool {
 
 ///|
 fn remote_public_error(reason : String, secret~ : String = "") -> String {
-  let redacted = if secret.is_empty() { reason } else { reason.replace(old=secret, new="***") }
+  let redacted = if secret.is_empty() { reason } else { reason.replace_all(old=secret, new="***") }
   let lower = redacted.to_lower()
   if lower.contains("connect ") || lower.contains("ora-") || lower.contains("sp2-") {
     "T100_METADATA_CONNECTION_FAILED"

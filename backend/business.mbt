@@ -49,7 +49,10 @@ fn metric_codes(spec : Json) -> Array[String] {
 
 ///|
 fn metric_allowed(a : Json, capability : String, metric : String) -> Bool {
-  !strings(get(a, "denied")).contains(capability + "#" + metric)
+  !permission_string_list_contains(
+    get(a, "denied"),
+    capability + "#" + metric,
+  )
 }
 
 ///|

@@ -180,3 +180,23 @@ test "audit chain replay detects tampering deletion gaps and broken links" {
   assert_eq(n(second_batch, "checked"), 2)
   assert_eq(s(second_batch, "lastHash"), s(rows[2], "entryHash"))
 }
+
+///|
+test "audit chain hash golden vector stays stable across canonicalization changes" {
+  let e1 = audit_chain_test_event(
+    "1",
+    "00000000-0000-0000-0000-000000000001",
+    "admin",
+    "{\"a\":1,\"b\":2}",
+  )
+  let h0 = audit_chain_hash("", e1)
+  let h1 = audit_chain_hash("abc", e1)
+  assert_eq(
+    h0,
+    "f26dea6e13ed028d1686ac8a8811a22c82dabaf3db02948ad6b80759b3552b92",
+  )
+  assert_eq(
+    h1,
+    "726884bc734835c8bc8726fbd0332ba4638e49ff3604d192ae99373343ca9011",
+  )
+}

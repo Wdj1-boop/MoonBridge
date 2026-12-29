@@ -19,8 +19,8 @@ fn report_query_map(query : String) -> Map[String, String] {
     } else {
       ""
     }
-    let key = @percent.decode(rawKey.replace(old="+", new=" ")) catch { _ => "" }
-    let value = @percent.decode(rawValue.replace(old="+", new=" ")) catch { _ => "" }
+    let key = @percent.decode(rawKey.replace_all(old="+", new=" ")) catch { _ => "" }
+    let value = @percent.decode(rawValue.replace_all(old="+", new=" ")) catch { _ => "" }
     if !key.is_empty() {
       map[key] = value
     }
@@ -45,9 +45,9 @@ fn report_keyword_pattern(raw : String) -> String {
     return "%%"
   }
   let escaped = text
-    .replace(old="\\", new="\\\\")
-    .replace(old="%", new="\\%")
-    .replace(old="_", new="\\_")
+    .replace_all(old="\\", new="\\\\")
+    .replace_all(old="%", new="\\%")
+    .replace_all(old="_", new="\\_")
   "%" + escaped.to_owned() + "%"
 }
 
@@ -99,6 +99,10 @@ fn report_page_count(total : Int32, pageSize : Int32) -> Int32 {
 }
 
 ///|
+/// Production drilldown now pages directly inside
+/// `report_dataset_rows_visible_page`; this slice helper stays as the reference
+/// contract for whitebox tests.
+#warnings("-unused_value")
 fn report_page_items(items : Array[Json], page : Int32, pageSize : Int32) -> Array[Json] {
   let output : Array[Json] = []
   let start = report_page_offset(page, pageSize)
@@ -251,13 +255,26 @@ fn report_template_grants_action_map_sql() -> String {
 }
 
 ///|
+/// Decode the batched grant JSON (`{templateId: [action]}`) shared by the
+/// standalone grant lookup and the single-statement template list.
+fn report_template_grant_action_map_from_json(
+  granted : Json,
+) -> Map[String, Array[String]] {
+  let output : Map[String, Array[String]] = Map([])
+  for templateId, actions in obj(granted) {
+    output[templateId] = strings(actions)
+  }
+  output
+}
+
+///|
 fn report_template_grants_action_map(
   rows : Array[Json],
   a : Json,
 ) -> Map[String, Array[String]] raise {
-  let output : Map[String, Array[String]] = Map([])
   if rows.is_empty() {
-    return output
+    let empty : Map[String, Array[String]] = Map([])
+    return empty
   }
   let ids = rows.map(row_ => Json::string(s(row_, "id")))
   let granted = db(
@@ -268,23 +285,17 @@ fn report_template_grants_action_map(
       "department": s(a, "department"),
     },
   )
-  for templateId, actions in obj(granted) {
-    output[templateId] = strings(actions)
-  }
-  output
+  report_template_grant_action_map_from_json(granted)
 }
 
 ///|
-/// Build all summaries from one grant query. `accessibleOnly` is used by the
-/// assistant catalog; the management list deliberately keeps visible rows even
-/// when their current action list is empty.
-fn report_template_summaries_with_grants(
+fn report_template_summaries_from_grant_map(
   rows : Array[Json],
   a : Json,
+  grants : Map[String, Array[String]],
   accessibleOnly : Bool,
   currentOnly : Bool,
-) -> Array[Json] raise {
-  let grants = report_template_grants_action_map(rows, a)
+) -> Array[Json] {
   let output : Array[Json] = []
   for row_ in rows {
     let actions = report_template_actions_from_grants(
@@ -302,6 +313,26 @@ fn report_template_summaries_with_grants(
     output.push(report_template_summary_actions(row_, actions))
   }
   output
+}
+
+///|
+/// Build all summaries from one grant query. `accessibleOnly` is used by the
+/// assistant catalog; the management list deliberately keeps visible rows even
+/// when their current action list is empty.
+fn report_template_summaries_with_grants(
+  rows : Array[Json],
+  a : Json,
+  accessibleOnly : Bool,
+  currentOnly : Bool,
+) -> Array[Json] raise {
+  let grants = report_template_grants_action_map(rows, a)
+  report_template_summaries_from_grant_map(
+    rows,
+    a,
+    grants,
+    accessibleOnly,
+    currentOnly,
+  )
 }
 
 ///|
@@ -554,11 +585,46 @@ fn report_template_list_filter_predicate() -> String {
 /// callers cannot assemble a malformed statement.
 fn report_template_list_visible_sql() -> String {
   report_template_role_closure_sql() +
-  ", visible as (select t.*,(select count(*) from bridge.report_runs r where r.template_id=t.id) as usage_count from bridge.report_templates t where " +
+  ", visible as (select t.* from bridge.report_templates t where " +
   report_template_list_visibility_predicate() +
   " and " +
   report_template_list_filter_predicate() +
   ")"
+}
+
+///|
+/// Single-statement template list query: page rows, total count and explicit
+/// grant actions for the page all come back from one round trip. The recursive
+/// role closure and the visibility/filter scan are evaluated once, and the
+/// per-template `usage_count` correlated subquery only runs for page rows
+/// instead of every visible template.
+fn report_template_list_sql() -> String {
+  report_template_list_visible_sql() +
+  ", paged as (select v.*,(select count(*) from bridge.report_runs r where r.template_id=v.id) as usage_count from (select * from visible order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)v)" +
+  ", grants as (select coalesce(jsonb_object_agg(g.template_id,g.actions),'{}') as actions from (select g.template_id::text as template_id,jsonb_agg(distinct x.action) as actions from bridge.report_template_grants g cross join lateral unnest(g.actions) x(action) where g.template_id in (select id from paged) and g.department in ('',$1::jsonb->>'department') and ((g.subject_type='USER' and g.subject_id=$1::jsonb->>'subject') or (g.subject_type='DEPARTMENT' and g.subject_id=$1::jsonb->>'department') or (g.subject_type='ROLE' and g.subject_id in (select role_id from active_roles))) group by g.template_id) g)" +
+  " select jsonb_build_object('rows',coalesce((select jsonb_agg(to_jsonb(p) order by p.updated_at desc) from paged p),'[]'::jsonb),'total',(select count(*) from visible),'grants',(select actions from grants))"
+}
+
+///|
+/// Maps the combined template list result to the existing response envelope
+/// using the grant actions aggregated in the same statement.
+fn report_template_list_payload(
+  result : Json,
+  a : Json,
+  page : Int32,
+  pageSize : Int32,
+) -> Json {
+  let rows = arr(get(result, "rows"))
+  let total = n(result, "total")
+  let grants = report_template_grant_action_map_from_json(get(result, "grants"))
+  let items = report_template_summaries_from_grant_map(
+    rows,
+    a,
+    grants,
+    false,
+    false,
+  )
+  report_page_envelope(items, total, page, pageSize, "templates")
 }
 
 ///|
@@ -605,14 +671,8 @@ fn report_template_list(a : Json, query : String) -> Json raise {
     "status": status, "keyword": keyword, "pageSize": pageSize,
     "offset": report_page_offset(page, pageSize),
   }
-  let visible = report_template_list_visible_sql()
-  let rows = arr(db(
-    visible + " select coalesce(jsonb_agg(to_jsonb(v) order by v.updated_at desc),'[]') from (select * from visible order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)v",
-    args=args,
-  ))
-  let total = n(db(visible + " select jsonb_build_object('count',count(*)) from visible", args=args), "count")
-  let items = report_template_summaries_with_grants(rows, a, false, false)
-  report_page_envelope(items, total, page, pageSize, "templates")
+  let result = db(report_template_list_sql(), args=args)
+  report_template_list_payload(result, a, page, pageSize)
 }
 
 ///|

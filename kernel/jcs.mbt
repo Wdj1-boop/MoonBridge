@@ -29,36 +29,61 @@ pub fn is_valid_utf16_string(value : String) -> Bool {
 
 ///|
 fn jcs_append_string(buf : @buffer.Buffer, value : String) -> Result[Unit, ErrorCode] {
-  if !is_valid_utf16_string(value) {
-    return Err(SCHEMA_INVALID)
-  }
+  let units = value.code_units()
+  let len = units.length()
   let hex_digits = "0123456789abcdef"
   buf.write_byte(34)
-  for ch in value.iter() {
-    let code = ch.to_int()
-    if code == 34 {
-      buf.write_bytesview(b"\\\"")
-    } else if code == 92 {
-      buf.write_bytesview(b"\\\\")
-    } else if code == 8 {
-      buf.write_bytesview(b"\\b")
-    } else if code == 9 {
-      buf.write_bytesview(b"\\t")
-    } else if code == 10 {
-      buf.write_bytesview(b"\\n")
-    } else if code == 12 {
-      buf.write_bytesview(b"\\f")
-    } else if code == 13 {
-      buf.write_bytesview(b"\\r")
-    } else if code < 32 {
-      buf.write_bytesview(b"\\u00")
-      let high = ((code >> 4) & 0x0F)
-      let low = code & 0x0F
-      buf.write_char_utf8(hex_digits.get_char(high).unwrap())
-      buf.write_char_utf8(hex_digits.get_char(low).unwrap())
-    } else {
-      buf.write_char_utf8(ch)
+  let mut start = 0
+  let mut i = 0
+  while i < len {
+    let code = units[i].to_int()
+    if code >= 0xD800 && code <= 0xDBFF {
+      if i + 1 >= len {
+        return Err(SCHEMA_INVALID)
+      }
+      let low = units[i + 1].to_int()
+      if low < 0xDC00 || low > 0xDFFF {
+        return Err(SCHEMA_INVALID)
+      }
+      i += 2
+      continue
     }
+    if code >= 0xDC00 && code <= 0xDFFF {
+      return Err(SCHEMA_INVALID)
+    }
+    if code == 34 || code == 92 || code < 32 {
+      if i > start {
+        buf.write_string_utf8(value[start:i])
+      }
+      if code == 34 {
+        buf.write_bytesview(b"\\\"")
+      } else if code == 92 {
+        buf.write_bytesview(b"\\\\")
+      } else if code == 8 {
+        buf.write_bytesview(b"\\b")
+      } else if code == 9 {
+        buf.write_bytesview(b"\\t")
+      } else if code == 10 {
+        buf.write_bytesview(b"\\n")
+      } else if code == 12 {
+        buf.write_bytesview(b"\\f")
+      } else if code == 13 {
+        buf.write_bytesview(b"\\r")
+      } else {
+        buf.write_bytesview(b"\\u00")
+        let high = (code >> 4) & 0x0F
+        let low = code & 0x0F
+        buf.write_char_utf8(hex_digits.get_char(high).unwrap())
+        buf.write_char_utf8(hex_digits.get_char(low).unwrap())
+      }
+      i += 1
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  if start < len {
+    buf.write_string_utf8(value[start:len])
   }
   buf.write_byte(34)
   Ok(())
@@ -117,7 +142,7 @@ fn jcs_write_value(
         keys.push(key)
       }
       keys.sort_by(fn(a : String, b : String) -> Int32 {
-        a.code_units().lexical_compare(b.code_units())
+        a.lexical_compare(b)
       })
       let mut first = true
       for key in keys {
@@ -146,16 +171,28 @@ fn jcs_write_value(
 }
 
 ///|
-pub fn canonicalize_jcs(value : Json) -> Result[String, ErrorCode] {
+/// Canonical UTF-8 bytes for RFC 8785 hashing callers. Avoids decoding the
+/// canonical buffer to a String only to re-encode it for the hash.
+pub fn canonicalize_jcs_bytes(value : Json) -> Result[Bytes, ErrorCode] {
   let buf = @buffer.Buffer::Buffer(capacity=128)
   match jcs_write_value(buf, value, 0) {
     Ok(_) => ()
     Err(err) => return Err(err)
   }
-  try {
-    Ok(@utf8.decode(buf.to_bytes()))
-  } catch {
-    _ => Err(SCHEMA_INVALID)
+  Ok(buf.to_bytes())
+}
+
+///|
+pub fn canonicalize_jcs(value : Json) -> Result[String, ErrorCode] {
+  match canonicalize_jcs_bytes(value) {
+    Ok(bytes) => {
+      try {
+        Ok(@utf8.decode(bytes))
+      } catch {
+        _ => Err(SCHEMA_INVALID)
+      }
+    }
+    Err(err) => Err(err)
   }
 }
 
@@ -229,18 +266,18 @@ pub fn[N : NormalizerPort, H : Hasher] canonical_params_hash(
     Ok(value) => value
     Err(err) => return Err(err)
   }
-  let canonical = match canonicalize_jcs(normalized) {
+  let canonical = match canonicalize_jcs_bytes(normalized) {
     Ok(value) => value
     Err(err) => return Err(err)
   }
-  Ok(Hasher::digest(hasher, @utf8.encode(canonical)))
+  Ok(Hasher::digest(hasher, canonical))
 }
 
 ///|
 pub fn[H : Hasher] canonical_json_hash(hasher : H, value : Json) -> Result[String, ErrorCode] {
-  let canonical = match canonicalize_jcs(value) {
+  let canonical = match canonicalize_jcs_bytes(value) {
     Ok(value) => value
     Err(err) => return Err(err)
   }
-  Ok(Hasher::digest(hasher, @utf8.encode(canonical)))
+  Ok(Hasher::digest(hasher, canonical))
 }

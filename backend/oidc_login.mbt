@@ -144,7 +144,7 @@ fn oidc_login_config() -> OidcLoginConfig raise {
   }
   let subject_claim = oidc_env_or(
     "MB_OIDC_LOGIN_SUBJECT_CLAIM",
-    "preferred_username",
+    "sub",
   )
   let post_path = match @env.get_env_var("MB_OIDC_LOGIN_POST_PATH") {
     Some(value) if !value.trim().is_empty() => value.trim().to_owned()

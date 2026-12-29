@@ -373,6 +373,29 @@ fn report_validate_anomaly(input : Json) -> Json raise {
 }
 
 ///|
+/// Single-statement schedule list read: the department/manager predicate is
+/// evaluated once in `filtered` and shared by the paged rows (with the current
+/// binding's `last_state`) and the total count. The paged query limits rows
+/// before joining schedule states, mirroring the previous two-query read.
+fn report_schedule_list_sql(predicate : String) -> String {
+  "with filtered as (select * from bridge.report_schedules where " +
+  predicate +
+  ") select jsonb_build_object('rows',coalesce((select jsonb_agg(to_jsonb(s) || jsonb_build_object('last_state',coalesce(st.last_state,'')) order by s.updated_at desc) from (select * from filtered order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)s left join bridge.report_schedule_states st on st.schedule_id=s.id and st.binding=($1::jsonb->>'binding')::uuid),'[]'),'total',(select count(*) from filtered))"
+}
+
+///|
+fn report_schedule_list_payload(
+  result : Json,
+  page : Int32,
+  pageSize : Int32,
+) -> Json {
+  let rows = arr(get(result, "rows"))
+  let total = n(result, "total")
+  let items = rows.map(report_schedule_public)
+  report_page_envelope(items, total, page, pageSize, "schedules")
+}
+
+///|
 fn report_schedule_list(a : Json, query : String) -> Json raise {
   console_only(a)
   let params = report_query_checked(query)
@@ -382,16 +405,14 @@ fn report_schedule_list(a : Json, query : String) -> Json raise {
   let manager = report_schedule_can_manage(a)
   let args : Json = {
     "department": s(a, "department"), "subject": s(a, "subject"),
-    "manager": manager, "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
+    "manager": manager, "binding": s(a, "id"),
+    "pageSize": pageSize, "offset": report_page_offset(page, pageSize),
   }
-  let predicate = report_schedule_list_predicate()
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(s) || jsonb_build_object('last_state',coalesce(st.last_state,'')) order by s.updated_at desc),'[]') from (select * from bridge.report_schedules where " + predicate + " order by updated_at desc limit ($1::jsonb->>'pageSize')::int offset ($1::jsonb->>'offset')::int)s left join bridge.report_schedule_states st on st.schedule_id=s.id and st.binding=($1::jsonb->>'binding')::uuid",
-    args=join(args, { "binding": s(a, "id") }),
-  ))
-  let total = n(db("select jsonb_build_object('count',count(*)) from bridge.report_schedules where " + predicate, args=args), "count")
-  let items = rows.map(report_schedule_public)
-  report_page_envelope(items, total, page, pageSize, "schedules")
+  let result = db(
+    report_schedule_list_sql(report_schedule_list_predicate()),
+    args=args,
+  )
+  report_schedule_list_payload(result, page, pageSize)
 }
 
 ///|

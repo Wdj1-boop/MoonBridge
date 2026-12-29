@@ -46,11 +46,11 @@ fn graph_node_index(nodes : Array[Json], id : String) -> Int32 {
 
 ///|
 fn graph_hash(nodes : Json, edges : Json) -> String raise {
-  let canonical = match @kernel.canonicalize_jcs({ "nodes": nodes, "edges": edges }) {
+  let canonical = match @kernel.canonicalize_jcs_bytes({ "nodes": nodes, "edges": edges }) {
     Ok(value) => value
     Err(_) => raise Reject(500, "AGENT_FLOW_HASH_FAILED")
   }
-  "sha256:" + @kernel.sha256_hex(@utf8.encode(canonical)[:])
+  "sha256:" + @kernel.sha256_hex(canonical)
 }
 
 ///|

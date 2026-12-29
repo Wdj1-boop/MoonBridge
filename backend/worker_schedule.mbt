@@ -27,6 +27,29 @@ const ALERT_DISPATCH_INTERVAL_MS : Int32 = 30000
 const REPORT_SCHEDULER_INTERVAL_MS : UInt64 = 5000UL
 
 ///|
+/// Idle polling cadence for the Worker claim loop. The first idle poll stays
+/// responsive at 200ms, then backs off stepwise to 1s so an idle Worker issues
+/// about one claim transaction per second instead of five. A processed job or
+/// delivered outbox event resets the counter to the responsive interval.
+const WORKER_IDLE_SLEEP_MS : Int32 = 200
+
+///|
+const WORKER_IDLE_MAX_SLEEP_MS : Int32 = 1000
+
+///|
+fn worker_idle_sleep_ms(consecutive_idle : Int32) -> Int32 {
+  if consecutive_idle <= 1 {
+    WORKER_IDLE_SLEEP_MS
+  } else if consecutive_idle == 2 {
+    WORKER_IDLE_SLEEP_MS * 2
+  } else if consecutive_idle == 3 {
+    WORKER_IDLE_SLEEP_MS * 4
+  } else {
+    WORKER_IDLE_MAX_SLEEP_MS
+  }
+}
+
+///|
 /// True when a periodic action is due at `now_ms` given the previous run time
 /// `last_ms`. A zero `last_ms` means the action has not run yet and is due
 /// immediately. The comparison tolerates a backwards clock by waiting for the

@@ -145,9 +145,9 @@ fn complete(job : Json, answer : Json) -> Json raise {
 }
 
 ///|
-async fn deliver(endpoint : EventsEndpoint) -> Unit {
+async fn deliver(endpoint : EventsEndpoint) -> Bool {
   if endpoint.url.is_empty() {
-    return
+    return false
   }
   let ev = db(
     (
@@ -159,7 +159,7 @@ async fn deliver(endpoint : EventsEndpoint) -> Unit {
     ),
   )
   if ev == @json.null {
-    return
+    return false
   }
   let ok = try {
     let reply = post(endpoint.url, endpoint.token, ev)
@@ -173,15 +173,14 @@ async fn deliver(endpoint : EventsEndpoint) -> Unit {
       args=join(ev, { "ok": ok }),
     ),
   )
+  true
 }
 
 ///|
-async fn tick(endpoint : EventsEndpoint) -> Unit {
+async fn tick(endpoint : EventsEndpoint) -> Bool {
   let job = transaction(claim)
   if job == @json.null {
-    deliver(endpoint)
-    @async.sleep(200)
-    return
+    return deliver(endpoint)
   }
   let id = s(job, "id")
   log_event(s(job, "state"), id)
@@ -203,10 +202,11 @@ async fn tick(endpoint : EventsEndpoint) -> Unit {
     // Graceful shutdown cancelled the in-flight attempt; keep the durable
     // COMMITTING/UNKNOWN record for lease recovery instead of overwriting it
     // with a transport error that was caused by our own cancellation.
-    return
+    return true
   }
   let result = transaction(() => complete(job, answer))
   log_event(s(result, "state"), id)
+  true
 }
 
 ///|
@@ -407,16 +407,29 @@ pub async fn worker() -> Unit {
         }
       })
     }
+    let mut idle = 0
     while true {
-      tick(eventsEndpoint) catch {
+      let result : (Bool, Int32) = try {
+        (tick(eventsEndpoint), 0)
+      } catch {
         Reject(_, code) => {
           log_event("worker.error", code)
-          @async.sleep(500)
+          (false, 500)
         }
         _ => {
           log_event("worker.error", "INTERNAL")
-          @async.sleep(1000)
+          (false, 1000)
         }
+      }
+      let (worked, errorDelay) = result
+      if errorDelay > 0 {
+        idle = 0
+        @async.sleep(errorDelay)
+      } else if worked {
+        idle = 0
+      } else {
+        idle += 1
+        @async.sleep(worker_idle_sleep_ms(idle))
       }
     }
   })

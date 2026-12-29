@@ -19,34 +19,50 @@ fn vector_int(value : Json) -> Int32 {
 }
 
 ///|
+/// Query vector parsed once into integers together with its Euclidean norm.
+/// Retrieval scores hundreds to thousands of chunks against the same query,
+/// so reparsing the query vector per row wastes most of the scoring time.
+priv struct PreparedVector {
+  values : Array[Int32]
+  norm : Double
+}
 
 ///|
-fn vector_norm_sq(value : Json) -> Int64 {
-  let mut total = 0L
+fn prepare_vector(value : Json) -> PreparedVector {
+  let values : Array[Int32] = []
+  let mut normSq = 0L
   for item in arr(value) {
     let number = vector_int(item)
-    total += (number * number).to_int64()
+    values.push(number)
+    normSq += (number * number).to_int64()
   }
-  total
+  { values: values, norm: @math.pow(normSq.to_double(), 0.5) }
 }
 
 ///|
-fn similarity_score(left : Json, right : Json, lexical : Bool) -> Int32 {
-  let norm = @math.pow(vector_norm_sq(left).to_double(), 0.5) * @math.pow(vector_norm_sq(right).to_double(), 0.5)
-  let semantic = if norm == 0.0 { 0 } else { (vector_dot(left, right).to_double() / norm * 80.0).to_int() }
+/// Single-pass cosine similarity against a prepared query vector. The chunk
+/// embedding is parsed once while accumulating both the dot product and its
+/// squared norm. Output matches the former two-norm implementation exactly.
+fn similarity_score_prepared(query : PreparedVector, right : Json, lexical : Bool) -> Int32 {
+  let items = arr(right)
+  let left = query.values
+  let qlen = left.length()
+  let size = if items.length() < qlen { items.length() } else { qlen }
+  let mut dot = 0L
+  let mut rightNormSq = 0L
+  for i in 0..<size {
+    let y = vector_int(items[i])
+    dot += (left[i] * y).to_int64()
+    rightNormSq += (y * y).to_int64()
+  }
+  for i in size..<items.length() {
+    let y = vector_int(items[i])
+    rightNormSq += (y * y).to_int64()
+  }
+  let norm = query.norm * @math.pow(rightNormSq.to_double(), 0.5)
+  let semantic = if norm == 0.0 { 0 } else { (dot.to_double() / norm * 80.0).to_int() }
   let score = semantic + (if lexical { 20 } else { 0 })
   if score < 0 { 0 } else if score > 100 { 100 } else { score }
-}
-
-fn vector_dot(a : Json, b : Json) -> Int64 {
-  let left = arr(a)
-  let right = arr(b)
-  let mut total = 0L
-  let size = if left.length() < right.length() { left.length() } else { right.length() }
-  for i in 0..<size {
-    total += (vector_int(left[i]) * vector_int(right[i])).to_int64()
-  }
-  total
 }
 
 ///|
@@ -71,39 +87,94 @@ fn overlap_suffix(text : String, size : Int32) -> String {
 }
 
 ///|
-fn hybrid_chunks(text : String) -> Array[String] {
-  let normalized = text
-    .replace(old="\r\n", new="\n")
-    .replace(old="\r", new="\n")
-    .replace(old="。", new="。\n")
-    .replace(old="！", new="！\n")
-    .replace(old="？", new="？\n")
-    .replace(old="；", new="；\n")
-    .replace(old=". ", new=". \n")
-  let output : Array[String] = []
-  let mut current = ""
-  for raw in normalized.split("\n").to_array() {
-    let unit = raw.trim().to_owned()
-    if unit.is_empty() { continue }
-    if unit.length() > 900 {
-      if !current.is_empty() {
-        output.push(current)
-        current = ""
+///|
+/// Normalizes line endings and sentence boundaries in one pass over the
+/// payload. The former chain of full-document `replace_all` merges copied the
+/// whole upload text once per rule before chunking even started.
+fn chunk_normalized_text(text : String, hybrid : Bool) -> String {
+  let len = text.length()
+  let out = StringBuilder(capacity=len + len / 8 + 16)
+  let mut i = 0
+  let mut runStart = 0
+  while i < len {
+    let c = text[i]
+    if c == '\r' && (hybrid || (i + 1 < len && text[i + 1] == '\n')) {
+      out.write_substring(text, runStart, i - runStart)
+      out.write_char('\n')
+      if i + 1 < len && text[i + 1] == '\n' {
+        i += 2
+      } else {
+        i += 1
       }
-      for piece in fixed_chunks(unit) { output.push(piece) }
-      continue
-    }
-    if !current.is_empty() && current.length() + unit.length() + 1 > 900 {
-      output.push(current)
-      let available = 900 - unit.length() - 1
-      let overlapSize = if available < 0 { 0 } else if available < 150 { available } else { 150 }
-      let overlap = overlap_suffix(current, overlapSize)
-      current = if overlap.is_empty() { unit } else { overlap + "\n" + unit }
+      runStart = i
+    } else if c == '。' || c == '；' || (hybrid && (c == '！' || c == '？')) {
+      out.write_substring(text, runStart, i + 1 - runStart)
+      out.write_char('\n')
+      i += 1
+      runStart = i
+    } else if hybrid && c == '.' && i + 1 < len && text[i + 1] == ' ' {
+      out.write_substring(text, runStart, i - runStart)
+      out.write_char('.')
+      out.write_char(' ')
+      out.write_char('\n')
+      i += 2
+      runStart = i
     } else {
-      current = if current.is_empty() { unit } else { current + "\n" + unit }
+      i += 1
     }
   }
-  if !current.is_empty() { output.push(current) }
+  if runStart < len {
+    out.write_substring(text, runStart, len - runStart)
+  }
+  out.to_string()
+}
+
+///|
+fn hybrid_chunks(text : String) -> Array[String] {
+  let normalized = chunk_normalized_text(text, true)
+  let output : Array[String] = []
+  let current = StringBuilder(capacity=1024)
+  let mut currentLen = 0
+  for raw in normalized.split("\n") {
+    let unit = raw.trim()
+    let unitLen = unit.length()
+    if unitLen == 0 { continue }
+    if unitLen > 900 {
+      if currentLen > 0 {
+        output.push(current.to_string())
+        current.reset()
+        currentLen = 0
+      }
+      let unitText = unit.to_owned()
+      for piece in fixed_chunks(unitText) { output.push(piece) }
+      continue
+    }
+    if currentLen > 0 && currentLen + unitLen + 1 > 900 {
+      let previous = current.to_string()
+      output.push(previous)
+      let available = 900 - unitLen - 1
+      let overlapSize = if available < 0 { 0 } else if available < 150 { available } else { 150 }
+      let overlap = overlap_suffix(previous, overlapSize)
+      current.reset()
+      if overlap.is_empty() {
+        current.write_view(unit)
+        currentLen = unitLen
+      } else {
+        current.write_string(overlap)
+        current.write_char('\n')
+        current.write_view(unit)
+        currentLen = overlap.length() + 1 + unitLen
+      }
+    } else if currentLen > 0 {
+      current.write_char('\n')
+      current.write_view(unit)
+      currentLen += unitLen + 1
+    } else {
+      current.write_view(unit)
+      currentLen = unitLen
+    }
+  }
+  if currentLen > 0 { output.push(current.to_string()) }
   if output.is_empty() { fixed_chunks(text) } else { output }
 }
 
@@ -111,23 +182,37 @@ fn hybrid_chunks(text : String) -> Array[String] {
 fn split_chunks(text : String, splitMethod : String) -> Array[String] {
   if splitMethod == "fixed" { return fixed_chunks(text) }
   if splitMethod == "hybrid" { return hybrid_chunks(text) }
-  let normalized = text.replace(old="\r\n", new="\n").replace(old="。", new="。\n").replace(old="；", new="；\n")
+  let normalized = chunk_normalized_text(text, false)
   let output : Array[String] = []
-  let mut current = ""
-  for raw in normalized.split("\n").to_array() {
-    let part = raw.trim().to_owned()
-    if part.is_empty() { continue }
-    if part.length() > 900 {
-      if !current.is_empty() { output.push(current); current = "" }
-      for chunk in fixed_chunks(part) { output.push(chunk) }
-    } else if current.length() + part.length() > 700 && !current.is_empty() {
-      output.push(current)
-      current = part
+  let current = StringBuilder(capacity=1024)
+  let mut currentLen = 0
+  for raw in normalized.split("\n") {
+    let part = raw.trim()
+    let partLen = part.length()
+    if partLen == 0 { continue }
+    if partLen > 900 {
+      if currentLen > 0 {
+        output.push(current.to_string())
+        current.reset()
+        currentLen = 0
+      }
+      let partText = part.to_owned()
+      for chunk in fixed_chunks(partText) { output.push(chunk) }
+    } else if currentLen > 0 && currentLen + partLen > 700 {
+      output.push(current.to_string())
+      current.reset()
+      current.write_view(part)
+      currentLen = partLen
+    } else if currentLen > 0 {
+      current.write_char('\n')
+      current.write_view(part)
+      currentLen += partLen + 1
     } else {
-      current = if current.is_empty() { part } else { current + "\n" + part }
+      current.write_view(part)
+      currentLen = partLen
     }
   }
-  if !current.is_empty() { output.push(current) }
+  if currentLen > 0 { output.push(current.to_string()) }
   if output.is_empty() { fixed_chunks(text) } else { output }
 }
 
@@ -474,7 +559,7 @@ fn rag_import(req : @http.RequestHeader, input : Json) -> Json raise {
 fn knowledge_authorized_rows(a : Json, scope : String) -> Array[Json] raise {
   let granted = strings(get(a, "person_scopes")).filter(item => allowed(a, item))
   arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope,d.embedding_model,d.embedding_config_id,d.vector_status,d.vector_store_id,d.vector_info,d.created,d.revision,d.index_version,(d.created<now()-interval '365 days') as stale from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready' and ($1::jsonb->>'systemAdmin'='true' or d.scope in (select jsonb_array_elements_text($1::jsonb->'granted'))) and ($1::jsonb->>'scope'='' or d.scope=$1::jsonb->>'scope') limit 5000)x",
+    "select coalesce(jsonb_agg(to_jsonb(x)),'[]') from (select c.document_id,c.seq,c.content,c.embedding,d.title,d.file_name,d.scope,d.embedding_model,d.embedding_config_id,d.vector_status,d.vector_store_id,d.vector_info,d.created,d.revision,d.index_version,(d.created<now()-interval '365 days') as stale from bridge.rag_chunks c join bridge.rag_documents d on d.id=c.document_id where d.department=$1::jsonb->>'department' and d.status='ready' and ($1::jsonb->>'systemAdmin'='true' or d.scope in (select jsonb_array_elements_text($1::jsonb->'granted'))) and ($1::jsonb->>'scope'='' or d.scope=$1::jsonb->>'scope') order by d.id,c.seq limit 5000)x",
     args={ "department": s(a, "department"), "granted": granted, "scope": scope, "systemAdmin": system_admin(a) },
   ))
 }
@@ -483,6 +568,8 @@ fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, quer
   let rows = knowledge_authorized_rows(a, scope)
 
   let vector = if queryVector == @json.null { keyword_embedding(query) } else { queryVector }
+  let preparedVector = prepare_vector(vector)
+  let queryKeywords = rag_query_keywords(query)
   let contentVariants : Map[String, Array[String]] = Map([])
   let seenDocuments : Map[String, Bool] = Map([])
   for row in rows {
@@ -498,11 +585,10 @@ fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, quer
   }
   let scored : Array[Json] = []
   for row in rows {
-    let haystack = s(row, "title") + s(row, "content")
     let conflict = contentVariants.get(s(row, "scope") + "\n" + s(row, "title")).unwrap_or([]).length() > 1
-    let lexical = embedding_keywords.iter().any(keyword => query.contains(keyword) && haystack.contains(keyword))
+    let lexical = rag_lexical_hit_keywords(row, queryKeywords)
     let score = if s(row, "embedding_model") == queryModel {
-      similarity_score(vector, get(row, "embedding"), lexical)
+      similarity_score_prepared(preparedVector, get(row, "embedding"), lexical)
     } else if lexical {
       20
     } else {
@@ -522,11 +608,46 @@ fn knowledge_query(a : Json, query : String, scope : String, limit : Int32, quer
 }
 
 ///|
-
-fn rag_lexical_hit(row : Json, query : String) -> Bool {
-  let haystack = s(row, "title") + s(row, "content")
+/// Keywords present in the query, computed once per retrieval instead of
+/// rescanning the whole query for every candidate chunk.
+fn rag_query_keywords(query : String) -> Array[String] {
+  let matched : Array[String] = []
   for keyword in embedding_keywords {
-    if query.contains(keyword) && haystack.contains(keyword) { return true }
+    if query.contains(keyword) { matched.push(keyword) }
+  }
+  matched
+}
+
+///|
+/// Tests whether `needle` occurs in `left + right` without materializing the
+/// concatenated string. Matches wholly inside one side take the normal fast
+/// path; only a match straddling the join needs a short suffix/prefix compare.
+fn rag_joined_contains(left : String, right : String, needle : String) -> Bool {
+  if left.contains(needle) || right.contains(needle) { return true }
+  let n = needle.length()
+  if n <= 1 { return false }
+  let leftLen = left.length()
+  let rightLen = right.length()
+  if n > leftLen + rightLen { return false }
+  let minLeft = if n > rightLen { n - rightLen } else { 1 }
+  let maxLeft = if leftLen < n - 1 { leftLen } else { n - 1 }
+  if minLeft > maxLeft { return false }
+  for split in minLeft..<(maxLeft + 1) {
+    if left[leftLen - split:] == needle[:split] &&
+      right[:n - split] == needle[split:] {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn rag_lexical_hit_keywords(row : Json, keywords : Array[String]) -> Bool {
+  if keywords.is_empty() { return false }
+  let title = s(row, "title")
+  let content = s(row, "content")
+  for keyword in keywords {
+    if rag_joined_contains(title, content, keyword) { return true }
   }
   false
 }
@@ -584,8 +705,14 @@ async fn knowledge_query_with_stores(
     }
   }
 
+  let queryKeywords = rag_query_keywords(query)
+  let groupPrepared : Map[String, PreparedVector] = Map([])
+  for gKey, gVector in groupVectors {
+    groupPrepared[gKey] = prepare_vector(gVector)
+  }
   let rowMap : Map[String, Json] = Map([])
   let scoreMap : Map[String, Int32] = Map([])
+  let lexicalMap : Map[String, Bool] = Map([])
   let pointToChunk : Map[String, String] = Map([])
   let collectionOrder : Array[String] = []
   let collectionGroup : Map[String, String] = Map([])
@@ -594,9 +721,10 @@ async fn knowledge_query_with_stores(
     let key = chunk_row_key(row)
     rowMap[key] = row
     let gKey = rag_embedding_group_key(row)
-    let lexical = rag_lexical_hit(row, query)
-    let pgScore = match groupVectors.get(gKey) {
-      Some(v) => similarity_score(v, get(row, "embedding"), lexical)
+    let lexical = rag_lexical_hit_keywords(row, queryKeywords)
+    lexicalMap[key] = lexical
+    let pgScore = match groupPrepared.get(gKey) {
+      Some(prepared) => similarity_score_prepared(prepared, get(row, "embedding"), lexical)
       None => if lexical { 20 } else { 0 }
     }
     scoreMap[key] = pgScore
@@ -641,8 +769,7 @@ async fn knowledge_query_with_stores(
       let pointId = s(item, "id")
       let chunkKey = pointToChunk.get(pointId).unwrap_or("")
       if chunkKey.is_empty() || !rowMap.contains(chunkKey) { continue }
-      let row = rowMap.get(chunkKey).unwrap_or(@json.null)
-      let qScore = rag_cosine_qdrant_score(rag_score_double(get(item, "score")), rag_lexical_hit(row, query))
+      let qScore = rag_cosine_qdrant_score(rag_score_double(get(item, "score")), lexicalMap.get(chunkKey).unwrap_or(false))
       if qScore > scoreMap.get(chunkKey).unwrap_or(0) { scoreMap[chunkKey] = qScore }
       qdrantHit[chunkKey] = true
     }
@@ -725,6 +852,63 @@ fn delete_rag_document(a : Json, b : Json) -> Json raise {
 }
 
 ///|
+/// Chunk rows per INSERT statement. A document can split into up to 500
+/// chunks; one statement per chunk meant up to 500 synchronous round trips on
+/// the shared connection. Bounded batches keep each JSON parameter small while
+/// replacing the per-chunk loop with a handful of set-based inserts.
+const RAG_CHUNK_INSERT_BATCH : Int32 = 100
+
+///|
+fn rag_chunk_insert_sql() -> String {
+  "insert into bridge.rag_chunks(document_id,seq,content,embedding) select ($1::jsonb->>'document')::uuid,(value->>'seq')::int,value->>'content',value->'embedding' from jsonb_array_elements($1::jsonb->'chunks') as e(value)"
+}
+
+///|
+/// Split indexed chunks into bounded INSERT payloads, preserving `seq` order
+/// and the exact content/embedding values produced by the indexer.
+fn rag_chunk_insert_batches(
+  documentId : String,
+  chunks : Array[String],
+  vectors : Array[Json],
+) -> Array[Json] {
+  let count = chunks.length()
+  let batches : Array[Json] = []
+  let mut offset = 0
+  while offset < count {
+    let end = if offset + RAG_CHUNK_INSERT_BATCH < count {
+      offset + RAG_CHUNK_INSERT_BATCH
+    } else {
+      count
+    }
+    let rows : Array[Json] = []
+    for i in offset..<end {
+      let row : Json = {
+        "seq": i,
+        "content": chunks[i],
+        "embedding": vectors[i],
+      }
+      rows.push(row)
+    }
+    let batch : Json = { "document": documentId, "chunks": Json::array(rows) }
+    batches.push(batch)
+    offset = end
+  }
+  batches
+}
+
+///|
+fn rag_insert_chunks(
+  documentId : String,
+  chunks : Array[String],
+  vectors : Array[Json],
+) -> Unit raise {
+  let sql = rag_chunk_insert_sql()
+  for payload in rag_chunk_insert_batches(documentId, chunks, vectors) {
+    ignore(db(sql, args=payload))
+  }
+}
+
+///|
 fn validate_chunk_count(chunks : Array[String]) -> Unit raise {
   check(!chunks.is_empty() && chunks.length() <= 500, 422, "CHUNK_LIMIT")
 }
@@ -755,9 +939,7 @@ async fn execute_rag_import(r : Json) -> Json {
       let current = db("select to_jsonb(d) from bridge.rag_documents d where id=($1::jsonb->>'document')::uuid and status='processing' for update", args={ "document": documentId })
       check(current != @json.null, 409, "DOCUMENT_STATE_CHANGED")
       ignore(db("delete from bridge.rag_chunks where document_id=($1::jsonb->>'document')::uuid", args={ "document": documentId }))
-      for i in 0..<chunks.length() {
-        ignore(db("insert into bridge.rag_chunks(document_id,seq,content,embedding) select ($1::jsonb->>'document')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'content',$1::jsonb->'embedding'", args={ "document": documentId, "seq": i, "content": chunks[i], "embedding": vectors[i] }))
-      }
+      rag_insert_chunks(documentId, chunks, vectors)
       ignore(db(
         "update bridge.rag_documents set status='ready',embedding_model=$1::jsonb->>'model',embedding_config_id=$1::jsonb->>'configId',vector_status='postgres',vector_error='',index_version=gen_random_uuid(),error='' where id=($1::jsonb->>'document')::uuid",
         args={ "document": documentId, "model": s(embedded, "model"), "configId": if s(embedded, "configId") == "local" { "" } else { s(embedded, "configId") } },

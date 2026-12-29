@@ -28,3 +28,31 @@ test "worker maintenance cadence stays well inside alert and stale windows" {
   assert_true(OVERDUE_NOTIFY_INTERVAL_MS > 0UL)
   assert_true(ALERT_DISPATCH_INTERVAL_MS > 0)
 }
+
+///|
+test "worker idle polling backs off and caps while keeping the first poll responsive" {
+  assert_eq(worker_idle_sleep_ms(0), WORKER_IDLE_SLEEP_MS)
+  assert_eq(worker_idle_sleep_ms(1), WORKER_IDLE_SLEEP_MS)
+  assert_eq(worker_idle_sleep_ms(2), WORKER_IDLE_SLEEP_MS * 2)
+  assert_eq(worker_idle_sleep_ms(3), WORKER_IDLE_SLEEP_MS * 4)
+  assert_eq(worker_idle_sleep_ms(4), WORKER_IDLE_MAX_SLEEP_MS)
+  assert_eq(worker_idle_sleep_ms(1_000_000), WORKER_IDLE_MAX_SLEEP_MS)
+  assert_true(WORKER_IDLE_SLEEP_MS > 0)
+  assert_true(WORKER_IDLE_SLEEP_MS * 4 <= WORKER_IDLE_MAX_SLEEP_MS)
+}
+
+///|
+test "idle worker polling cuts claim transactions over a minute by more than 75%" {
+  let mut idle = 0
+  let mut elapsed = 0
+  let mut polls = 0
+  while elapsed < 60000 {
+    polls += 1
+    idle += 1
+    elapsed += worker_idle_sleep_ms(idle)
+  }
+  let legacyPolls = 60000 / 200
+  assert_eq(legacyPolls, 300)
+  assert_true(polls >= 55 && polls <= 65)
+  assert_true(polls * 4 <= legacyPolls)
+}

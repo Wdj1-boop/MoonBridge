@@ -98,11 +98,11 @@ fn intent_is_general(message : String) -> Bool {
 ///|
 fn intent_segments(message : String) -> Array[String] {
   let normalized = message
-    .replace(old="；", new="。")
-    .replace(old=";", new="。")
-    .replace(old="另外", new="。另外")
-    .replace(old="同时", new="。同时")
-    .replace(old="还有", new="。还有")
+    .replace_all(old="；", new="。")
+    .replace_all(old=";", new="。")
+    .replace_all(old="另外", new="。另外")
+    .replace_all(old="同时", new="。同时")
+    .replace_all(old="还有", new="。还有")
   let output : Array[String] = []
   for raw in normalized.split("。").to_array() {
     let part = raw.trim().to_owned()
@@ -569,7 +569,7 @@ fn resolve_intent_followup(message : String, history : Array[Json]) -> String {
     if s(row, "role") == "user" && !s(row, "content").trim().is_empty() {
       let previous = sanitize_untrusted_text(s(row, "content"), 1500)
       if previous != message {
-        let context = previous.replace(old="。", new="，").replace(old="；", new="，").replace(old="另外", new="并").replace(old="同时", new="并").replace(old="还有", new="并")
+        let context = previous.replace_all(old="。", new="，").replace_all(old="；", new="，").replace_all(old="另外", new="并").replace_all(old="同时", new="并").replace_all(old="还有", new="并")
         return context + "，当前追问：" + message
       }
     }

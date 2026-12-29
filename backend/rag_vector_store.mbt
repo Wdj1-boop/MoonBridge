@@ -20,45 +20,57 @@ fn rag_embedding_group_key(row : Json) -> String {
   "model:" + model
 }
 
-fn hex_nibble_value(c : Char) -> Int {
-  let code = c.to_int()
-  if code >= '0'.to_int() && code <= '9'.to_int() { code - '0'.to_int() }
-  else if code >= 'a'.to_int() && code <= 'f'.to_int() { code - 'a'.to_int() + 10 }
-  else { 0 }
-}
-
-fn hex_digit_char(value : Int) -> Char {
-  let digits = "0123456789abcdef".to_array()
-  digits[value % 16]
+fn hex_char_from_nibble(value : Int) -> Char {
+  let nibble = value & 15
+  if nibble < 10 {
+    (48 + nibble).to_char().unwrap_or('0')
+  } else {
+    (87 + nibble).to_char().unwrap_or('a')
+  }
 }
 
 ///|
 /// Deterministic point UUID derived from the document UUID nibbles XORed with
 /// the chunk sequence (bijective per seq within a document, zero DB dependency).
 /// Set version=5 and variant=8 nibbles to form a valid UUID for Qdrant.
+///
+/// Qdrant-backed retrieval derives one point id per candidate chunk and the
+/// indexer derives one per stored chunk, so this runs thousands of times per
+/// request. Parse the first 32 lowercase hex digits straight into a fixed
+/// nibble array and format once with a pre-sized builder: no per-call digit
+/// table, intermediate slice arrays or string concatenations.
 fn rag_point_id(documentId : String, seq : Int32) -> String {
-  let clean : Array[Char] = []
-  for c in documentId.to_array() {
+  let nibbles : FixedArray[Int] = FixedArray::make(32, 0)
+  let mut count = 0
+  for c in documentId {
+    if count >= 32 {
+      break
+    }
     let code = c.to_int()
-    if (code >= '0'.to_int() && code <= '9'.to_int()) || (code >= 'a'.to_int() && code <= 'f'.to_int()) {
-      clean.push(c)
+    if code >= 48 && code <= 57 {
+      nibbles[count] = code - 48
+      count += 1
+    } else if code >= 97 && code <= 102 {
+      nibbles[count] = code - 87
+      count += 1
     }
   }
-  while clean.length() < 32 { clean.push('0') }
   let seqCode = seq.to_int() & 0xffff
   for k in 0..<4 {
-    let pos = 28 + k
+    let position = 28 + k
     let shift = (3 - k) * 4
-    let seqNibble = (seqCode >> shift) & 15
-    clean[pos] = hex_digit_char(hex_nibble_value(clean[pos]) ^ seqNibble)
+    nibbles[position] = nibbles[position] ^ ((seqCode >> shift) & 15)
   }
-  clean[12] = '5'
-  clean[16] = '8'
-  String::from_array(clean[:8].to_owned()) + "-" +
-    String::from_array(clean[8:12].to_owned()) + "-" +
-    String::from_array(clean[12:16].to_owned()) + "-" +
-    String::from_array(clean[16:20].to_owned()) + "-" +
-    String::from_array(clean[20:32].to_owned())
+  nibbles[12] = 5
+  nibbles[16] = 8
+  let out = StringBuilder(capacity=36)
+  for i in 0..<32 {
+    if i == 8 || i == 12 || i == 16 || i == 20 {
+      out.write_char('-')
+    }
+    out.write_char(hex_char_from_nibble(nibbles[i]))
+  }
+  out.to_string()
 }
 
 ///|

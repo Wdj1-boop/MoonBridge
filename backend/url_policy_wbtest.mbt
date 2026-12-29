@@ -168,3 +168,24 @@ test "connector, remote endpoint and worker urls reuse the same host policy" {
     None => @env.unset_env_var("MB_MODE")
   }
 }
+
+///|
+test "url parsing normalizes hosts and preserves scheme and port" {
+  match parse_url_target("HTTPS://API.EXAMPLE.COM.:443/v1") {
+    Some(target) => {
+      assert_eq(target.scheme, "https")
+      assert_eq(target.host, "api.example.com")
+      assert_eq(target.port, 443)
+    }
+    None => fail("expected valid url")
+  }
+  match parse_url_target("https://[2001:DB8::1]:8443/x") {
+    Some(target) => {
+      assert_eq(target.host, "2001:db8::1")
+      assert_eq(target.port, 8443)
+    }
+    None => fail("expected valid ipv6 url")
+  }
+  assert_true(parse_url_target("https://user:pass@api.example.com/v1") is None)
+  assert_true(parse_url_target("https://api.example.com:70000/v1") is None)
+}

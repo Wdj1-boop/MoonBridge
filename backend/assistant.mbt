@@ -276,79 +276,223 @@ fn run_answer(run : Json) -> String {
 }
 
 ///|
-fn refresh_assistant_messages(a : Json, conversation : String) -> Unit raise {
-  ignore(conversation_row(a, conversation))
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(to_jsonb(m) order by id),'[]') from bridge.assistant_messages m where conversation=($1::jsonb->>'conversation')::uuid",
-    args={ "conversation": conversation },
-  ))
+/// Distinct resource ids referenced by assistant message payloads (`runId` and
+/// `operationId`) in message order. The refresh pass fetches them in one batch
+/// instead of issuing one `row(id)` statement per message.
+fn assistant_message_resource_ids(rows : Array[Json]) -> Array[String] {
+  let ids : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
   for message in rows {
     let payload = get(message, "payload")
-    let runId = s(payload, "runId")
-    if runId != "" {
-      let run = try {
-        let current = row(runId)
-        accessible(a, current)
-        current
-      } catch {
-        _ => @json.null
-      }
-      if run == @json.null {
-        ignore(db(
-          "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
-          args={ "id": n(message, "id"), "content": "历史任务结果已因权限变化隐藏，您可以在当前权限范围内继续提问。", "payload": { "plannerMode": s(payload, "plannerMode"), "state": "POLICY_CHANGED", "knowledge": [] } },
-        ))
-      } else {
-        let state = s(run, "state")
-        if ["COMPLETED", "SUCCEEDED", "PARTIAL", "FAILED", "MANUAL_REQUIRED"].contains(state) && s(payload, "state") != state {
-          let next = join(payload, { "state": state, "run": run })
-          let content = if ["COMPLETED", "SUCCEEDED"].contains(state) { run_answer(run) } else { "任务当前状态为 " + state + "，请查看执行证据，不要重复提交。" }
-          ignore(db(
-            "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
-            args={ "id": n(message, "id"), "content": content, "payload": next },
-          ))
-        }
+    for key in ["runId", "operationId"] {
+      let id = s(payload, key)
+      if !id.is_empty() && !seen.contains(id) {
+        seen[id] = true
+        ids.push(id)
       }
     }
-    let operationId = s(payload, "operationId")
-    if operationId != "" {
-      let operation = try {
-        let current = row(operationId)
+  }
+  ids
+}
+
+///|
+/// One statement combines conversation ownership validation with the message
+/// list. Previously `conversation_row` and the message select were two round
+/// trips before the refresh pass even started.
+fn assistant_conversation_messages_sql() -> String {
+  "select jsonb_build_object('messages',coalesce((select jsonb_agg(to_jsonb(m) order by m.id) from bridge.assistant_messages m where m.conversation=c.id),'[]'::jsonb)) from bridge.conversations c where c.id=($1::jsonb->>'conversation')::uuid and c.binding=($1::jsonb->>'binding')::uuid and c.department=$1::jsonb->>'department' and not c.deleted"
+}
+
+///|
+/// Batch form of `row(id)` with the same `expired` projection and row lock, so
+/// N referenced resources cost one round trip instead of N.
+fn assistant_message_resource_sql() -> String {
+  "select coalesce(jsonb_agg(to_jsonb(r)||jsonb_build_object('expired',coalesce(r.expires<=clock_timestamp(),false))),'[]'::jsonb) from (select * from bridge.resources where id::text in (select jsonb_array_elements_text($1::jsonb->'ids')) order by id for update) r"
+}
+
+///|
+fn assistant_message_resources(ids : Array[String]) -> Map[String, Json] raise {
+  let resources : Map[String, Json] = Map([])
+  if ids.is_empty() {
+    return resources
+  }
+  let rows = arr(db(
+    assistant_message_resource_sql(),
+    args={ "ids": Json::array(ids.map(id => Json::string(id))) },
+  ))
+  for resource in rows {
+    resources[s(resource, "id")] = resource
+  }
+  resources
+}
+
+///|
+/// Same visibility/accessibility decision as the previous `try { row(id);
+/// accessible(a, current); current } catch { _ => null }` loop, evaluated
+/// against the prefetched resource map.
+fn assistant_message_accessible_resource(
+  a : Json,
+  resources : Map[String, Json],
+  id : String,
+) -> Json {
+  match resources.get(id) {
+    Some(current) => {
+      let checked = try {
         accessible(a, current)
         current
       } catch {
         _ => @json.null
       }
-      if operation == @json.null {
-        ignore(db(
-          "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
-          args={ "id": n(message, "id"), "content": "历史预检已因权限变化隐藏，AI 未直接提交任何写入。", "payload": { "plannerMode": s(payload, "plannerMode"), "state": "POLICY_CHANGED", "knowledge": [] } },
-        ))
-      } else {
-        let state = s(operation, "state")
-        if s(payload, "state") != state {
-          ignore(db(
-            "update bridge.assistant_messages set content=$1::jsonb->>'content',payload=$1::jsonb->'payload' where id=($1::jsonb->>'id')::bigint",
-            args={ "id": n(message, "id"), "content": "预检状态已更新为 " + state + "。AI 未直接提交写入，请按审批流程继续。", "payload": join(payload, { "state": state, "operation": operation }) },
-          ))
-        }
-      }
+      checked
+    }
+    None => @json.null
+  }
+}
+
+///|
+/// Queue one message refresh write, replacing any earlier pending write for the
+/// same message id so a message touched by both its run and operation keeps the
+/// last write exactly like the former sequential UPDATE statements.
+fn assistant_message_queue_update(
+  updates : Array[Json],
+  indexById : Map[String, Int32],
+  id : Int32,
+  content : String,
+  payload : Json,
+) -> Unit {
+  let record : Json = { "id": id, "content": content, "payload": payload }
+  match indexById.get("\{id}") {
+    Some(index) => updates[index] = record
+    None => {
+      indexById["\{id}"] = updates.length()
+      updates.push(record)
     }
   }
 }
 
 ///|
-fn conversation_messages(a : Json, conversation : String) -> Json raise {
-  refresh_assistant_messages(a, conversation)
-  let rows = arr(db(
-    "select coalesce(jsonb_agg(jsonb_build_object('id',id,'role',role,'content',content,'payload',payload,'createdAt',created) order by id),'[]') from bridge.assistant_messages where conversation=($1::jsonb->>'conversation')::uuid",
-    args={ "conversation": conversation },
-  ))
-  Json::array(rows.map(message => {
+/// Pure refresh planner: decides which message rows need rewriting against the
+/// prefetched resource map and computes the updated rows returned to the
+/// caller, so `conversation_messages` no longer re-reads the table.
+fn assistant_message_refresh_plan(
+  a : Json,
+  rows : Array[Json],
+  resources : Map[String, Json],
+) -> (Array[Json], Array[Json]) {
+  let updatedRows : Array[Json] = []
+  let updates : Array[Json] = []
+  let indexById : Map[String, Int32] = Map([])
+  for message in rows {
     let payload = get(message, "payload")
-    let knowledge = arr(get(payload, "knowledge")).filter(document => allowed(a, s(document, "scope")))
-    join(message, { "payload": join(payload, { "knowledge": knowledge }) })
-  }))
+    let mut content = s(message, "content")
+    let mut nextPayload = payload
+    let mut changed = false
+    let runId = s(payload, "runId")
+    if runId != "" {
+      let run = assistant_message_accessible_resource(a, resources, runId)
+      if run == @json.null {
+        content = "历史任务结果已因权限变化隐藏，您可以在当前权限范围内继续提问。"
+        nextPayload = {
+          "plannerMode": s(payload, "plannerMode"),
+          "state": "POLICY_CHANGED",
+          "knowledge": [],
+        }
+        changed = true
+      } else {
+        let state = s(run, "state")
+        if ["COMPLETED", "SUCCEEDED", "PARTIAL", "FAILED", "MANUAL_REQUIRED"].contains(state) &&
+          s(payload, "state") != state {
+          nextPayload = join(payload, { "state": state, "run": run })
+          content = if ["COMPLETED", "SUCCEEDED"].contains(state) {
+            run_answer(run)
+          } else {
+            "任务当前状态为 " + state + "，请查看执行证据，不要重复提交。"
+          }
+          changed = true
+        }
+      }
+    }
+    let operationId = s(payload, "operationId")
+    if operationId != "" {
+      let operation = assistant_message_accessible_resource(a, resources, operationId)
+      if operation == @json.null {
+        content = "历史预检已因权限变化隐藏，AI 未直接提交任何写入。"
+        nextPayload = {
+          "plannerMode": s(payload, "plannerMode"),
+          "state": "POLICY_CHANGED",
+          "knowledge": [],
+        }
+        changed = true
+      } else {
+        let state = s(operation, "state")
+        if s(payload, "state") != state {
+          content = "预检状态已更新为 " + state + "。AI 未直接提交写入，请按审批流程继续。"
+          nextPayload = join(payload, { "state": state, "operation": operation })
+          changed = true
+        }
+      }
+    }
+    if changed {
+      assistant_message_queue_update(updates, indexById, n(message, "id"), content, nextPayload)
+      updatedRows.push(join(message, { "content": content, "payload": nextPayload }))
+    } else {
+      updatedRows.push(message)
+    }
+  }
+  (updatedRows, updates)
+}
+
+///|
+/// Batch form of the per-message refresh UPDATE.
+fn assistant_message_updates_sql() -> String {
+  "update bridge.assistant_messages m set content=e.item->>'content',payload=e.item->'payload' from jsonb_array_elements($1::jsonb->'updates') as e(item) where m.id=(e.item->>'id')::bigint"
+}
+
+///|
+/// Validate the conversation, read its messages, refresh run/operation state
+/// and return the up-to-date rows. The previous implementation issued one
+/// `row(id)` query per referenced run/operation, one UPDATE per changed message,
+/// and then `conversation_messages` re-read the table; now ownership, messages,
+/// the resource batch and the write batch cost at most three round trips
+/// regardless of conversation length.
+fn refresh_assistant_messages(a : Json, conversation : String) -> Array[Json] raise {
+  console_only(a)
+  check(valid_uuid(conversation), 404, "NOT_FOUND")
+  let result = db(
+    assistant_conversation_messages_sql(),
+    args={
+      "conversation": conversation,
+      "binding": s(a, "id"),
+      "department": s(a, "department"),
+    },
+  )
+  check(result != @json.null, 404, "NOT_FOUND")
+  let rows = arr(get(result, "messages"))
+  let resources = assistant_message_resources(assistant_message_resource_ids(rows))
+  let (updatedRows, updates) = assistant_message_refresh_plan(a, rows, resources)
+  if !updates.is_empty() {
+    ignore(db(assistant_message_updates_sql(), args={ "updates": Json::array(updates) }))
+  }
+  updatedRows
+}
+
+///|
+fn assistant_message_view(a : Json, message : Json) -> Json {
+  let payload = get(message, "payload")
+  let knowledge = arr(get(payload, "knowledge")).filter(document => allowed(a, s(document, "scope")))
+  {
+    "id": get(message, "id"),
+    "role": get(message, "role"),
+    "content": get(message, "content"),
+    "payload": join(payload, { "knowledge": knowledge }),
+    "createdAt": get(message, "created"),
+  }
+}
+
+///|
+fn conversation_messages(a : Json, conversation : String) -> Json raise {
+  let rows = refresh_assistant_messages(a, conversation)
+  Json::array(rows.map(message => assistant_message_view(a, message)))
 }
 
 ///|
@@ -367,9 +511,9 @@ fn knowledge_matches(a : Json, question : String, scope : String) -> Array[Json]
 
 ///|
 fn find_target(message : String, capability : Json) -> String {
-  let normalized = message.replace(old="，",new=" ").replace(old="。",new=" ").replace(old="：",new=" ").replace(old=":",new=" ").replace(old="、",new=" ")
+  let normalized = message.replace_all(old="，",new=" ").replace_all(old="。",new=" ").replace_all(old="：",new=" ").replace_all(old=":",new=" ").replace_all(old="、",new=" ")
   for raw in normalized.split(" ").to_array() {
-    let token = raw.trim().replace(old="?",new="").replace(old="？",new="")
+    let token = raw.trim().replace_all(old="?",new="").replace_all(old="？",new="")
     if token.contains("-") && token.length() >= 3 && token.length() <= 128 {
       return token.to_owned()
     }
@@ -436,7 +580,7 @@ fn local_chat_plan(message : String, capabilities : Array[Json]) -> Json raise {
     }
   }
   let note = if write {
-    let parts = message.replace(old="改成",new="改为").split("改为").to_array()
+    let parts = message.replace_all(old="改成",new="改为").split("改为").to_array()
     if parts.length() > 1 { parts[1].trim().to_owned() } else { "" }
   } else {
     ""
@@ -449,8 +593,8 @@ fn local_chat_plan(message : String, capabilities : Array[Json]) -> Json raise {
 
 ///|
 fn normalized_month(message : String) -> String {
-  for raw in message.replace(old="年",new="-").replace(old="月",new="").replace(old="/",new="-").split(" ").to_array() {
-    let token = raw.trim().replace(old="，",new="").replace(old="。",new="")
+  for raw in message.replace_all(old="年",new="-").replace_all(old="月",new="").replace_all(old="/",new="-").split(" ").to_array() {
+    let token = raw.trim().replace_all(old="，",new="").replace_all(old="。",new="")
     if valid_month(token.to_owned()) {
       return token.to_owned()
     }

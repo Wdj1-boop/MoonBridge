@@ -308,7 +308,7 @@ fn rendered_path(path : String, input : Json) -> String {
   let mut output = path
   for key, value in obj(input) {
     let raw = if str(value).is_empty() { value.stringify() } else { str(value) }
-    output = output.replace(old="{" + key + "}", new=@percent.encode(raw))
+    output = output.replace_all(old="{" + key + "}", new=@percent.encode(raw))
   }
   output
 }

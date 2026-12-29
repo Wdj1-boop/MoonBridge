@@ -384,17 +384,41 @@ fn permission_scope(code : String) -> String raise {
 }
 
 ///|
-fn allowed(a : Json, scope : String) -> Bool {
-  if system_admin(a) {
-    return !strings(get(a, "denied")).contains(scope)
+/// Exact `strings(value).contains(needle)` without materializing the mapped
+/// array: `strings` maps every non-array input to `[]` and every non-string
+/// element to `""`, which only matters when `needle` is empty.
+fn permission_string_list_contains(value : Json, needle : String) -> Bool {
+  match value {
+    Array(items) => {
+      for item in items {
+        match item {
+          String(text) => if text == needle { return true }
+          _ => if needle.is_empty() { return true }
+        }
+      }
+      false
+    }
+    _ => false
   }
-  !strings(get(a, "denied")).contains(scope) &&
-  @kernel.effective_scopes(
-    strings(get(a, "person_scopes")),
-    strings(get(a, "agent_scopes")),
-    strings(get(a, "client_scopes")),
-    [scope],
-  ).contains(scope)
+}
+
+///|
+/// `effective_scopes(person, agent, client, [scope])` contains `scope`
+/// exactly when all three scope lists contain it, so the single-scope
+/// authorization check is a direct membership test. This runs on every
+/// permission check (catalog projection, report resolution, row visibility,
+/// route guards), so avoiding the four `strings()` array allocations and the
+/// kernel intersection output keeps hot request paths allocation-free.
+fn allowed(a : Json, scope : String) -> Bool {
+  if permission_string_list_contains(get(a, "denied"), scope) {
+    return false
+  }
+  if system_admin(a) {
+    return true
+  }
+  permission_string_list_contains(get(a, "person_scopes"), scope) &&
+  permission_string_list_contains(get(a, "agent_scopes"), scope) &&
+  permission_string_list_contains(get(a, "client_scopes"), scope)
 }
 
 ///|

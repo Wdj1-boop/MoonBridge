@@ -22,14 +22,14 @@ priv struct UrlTarget {
 }
 
 ///|
-fn parse_port(chars : Array[Char], start : Int32, end : Int32) -> Int32? {
+fn parse_port(units : ArrayView[UInt16], start : Int32, end : Int32) -> Int32? {
   if start >= end || end - start > 5 {
     return None
   }
   let mut value = 0
   let mut i = start
   while i < end {
-    let code = chars[i].to_int()
+    let code = units[i].to_int()
     if code < 48 || code > 57 {
       return None
     }
@@ -43,74 +43,81 @@ fn parse_port(chars : Array[Char], start : Int32, end : Int32) -> Int32? {
 }
 
 ///|
-fn parse_ipv4_part(part : String) -> Int64? {
-  let chars = part.to_array()
-  if chars.length() == 0 || chars.length() > 32 {
-    return None
-  }
-  let mut radix = 10
-  let mut start = 0
-  if chars.length() >= 2 &&
-    chars[0] == '0' &&
-    (chars[1] == 'x' || chars[1] == 'X') {
-    radix = 16
-    start = 2
-  } else if chars.length() > 1 && chars[0] == '0' {
-    radix = 8
-    start = 1
-  }
-  if start >= chars.length() {
-    return None
-  }
-  let mut value = 0L
-  let mut i = start
-  while i < chars.length() {
-    let code = chars[i].to_int()
-    let digit = if code >= 48 && code <= 57 {
-      code - 48
-    } else if radix == 16 && code >= 97 && code <= 102 {
-      code - 87
-    } else if radix == 16 && code >= 65 && code <= 70 {
-      code - 55
-    } else {
-      return None
-    }
-    if digit >= radix {
-      return None
-    }
-    value = value * radix.to_int64() + digit.to_int64()
-    if value > 4294967295L {
-      return None
-    }
-    i += 1
-  }
-  Some(value)
-}
-
-///|
 fn pow256(power : Int32) -> Int64 {
-  let mut factor = 1L
-  let mut i = 0
-  while i < power {
-    factor = factor * 256L
-    i += 1
+  if power == 0 {
+    1L
+  } else if power == 1 {
+    256L
+  } else if power == 2 {
+    65536L
+  } else {
+    16777216L
   }
-  factor
 }
 
 ///|
 fn parse_ipv4(host : String) -> Int64? {
-  let parts = host.split(".").to_array()
-  let count = parts.length()
-  if count < 1 || count > 4 {
-    return None
+  let units = host.code_units()
+  let len = units.length()
+  let mut dots = 0
+  let mut d = 0
+  while d < len {
+    if units[d].to_int() == 46 {
+      dots += 1
+      if dots > 3 {
+        return None
+      }
+    }
+    d += 1
   }
+  let count = dots + 1
   let mut address = 0L
+  let mut part_start = 0
   let mut i = 0
   while i < count {
-    let value = match parse_ipv4_part(parts[i].to_owned()) {
-      Some(v) => v
-      None => return None
+    let mut part_end = part_start
+    while part_end < len && units[part_end].to_int() != 46 {
+      part_end += 1
+    }
+    let plen = part_end - part_start
+    if plen == 0 || plen > 32 {
+      return None
+    }
+    let mut radix = 10
+    let mut start = part_start
+    if plen >= 2 &&
+      units[start].to_int() == 48 &&
+      (units[start + 1].to_int() == 120 || units[start + 1].to_int() == 88) {
+      radix = 16
+      start += 2
+    } else if plen > 1 && units[start].to_int() == 48 {
+      radix = 8
+      start += 1
+    }
+    if start >= part_end {
+      return None
+    }
+    let mut value = 0L
+    let mut k = start
+    while k < part_end {
+      let code = units[k].to_int()
+      let digit = if code >= 48 && code <= 57 {
+        code - 48
+      } else if radix == 16 && code >= 97 && code <= 102 {
+        code - 87
+      } else if radix == 16 && code >= 65 && code <= 70 {
+        code - 55
+      } else {
+        return None
+      }
+      if digit >= radix {
+        return None
+      }
+      value = value * radix.to_int64() + digit.to_int64()
+      if value > 4294967295L {
+        return None
+      }
+      k += 1
     }
     if i + 1 == count {
       let max = if count == 1 {
@@ -132,6 +139,7 @@ fn parse_ipv4(host : String) -> Int64? {
       }
       address = address + value * pow256(3 - i)
     }
+    part_start = part_end + 1
     i += 1
   }
   Some(address)
@@ -335,63 +343,120 @@ fn ipv6_exposure(groups : Array[Int32]) -> Int32 {
 
 ///|
 fn numeric_host_candidate(host : String) -> Bool {
-  let chars = host.to_array()
-  if chars.length() == 0 {
+  let units = host.code_units()
+  let len = units.length()
+  if len == 0 {
     return false
   }
-  let starts_hex = chars.length() >= 2 &&
-    chars[0] == '0' &&
-    (chars[1] == 'x' || chars[1] == 'X')
+  let starts_hex = len >= 2 &&
+    units[0].to_int() == 48 &&
+    (units[1].to_int() == 120 || units[1].to_int() == 88)
   let mut only_digits_dots = true
   let mut only_hex_digits_dots = true
-  for ch in chars {
-    let digit = ch >= '0' && ch <= '9'
-    let dot = ch == '.'
+  let mut i = 0
+  while i < len {
+    let code = units[i].to_int()
+    let digit = code >= 48 && code <= 57
+    let dot = code == 46
     if !(digit || dot) {
       only_digits_dots = false
     }
     let hex = digit ||
-      (ch >= 'a' && ch <= 'f') ||
-      (ch >= 'A' && ch <= 'F')
-    if !(hex || dot || ch == 'x' || ch == 'X') {
+      (code >= 97 && code <= 102) ||
+      (code >= 65 && code <= 70)
+    if !(hex || dot || code == 120 || code == 88) {
       only_hex_digits_dots = false
     }
+    if !only_digits_dots && !(starts_hex && only_hex_digits_dots) {
+      return false
+    }
+    i += 1
   }
-  if only_digits_dots {
-    return true
-  }
-  starts_hex && only_hex_digits_dots
+  only_digits_dots || (starts_hex && only_hex_digits_dots)
 }
 
 ///|
-fn normalize_host(raw : String) -> String? {
-  let mut host = raw.to_lower()
-  if host.has_suffix(".") {
-    host = host[:host.length() - 1].to_owned()
+fn normalize_host(raw : StringView) -> String? {
+  let mut view = raw
+  if view.length() > 0 && view.at(view.length() - 1).to_int() == 46 {
+    let cut = raw.length() - 1
+    view = raw[:cut]
   }
-  if host.is_empty() || host.length() > 253 {
+  let len = view.length()
+  if len == 0 || len > 253 {
     return None
   }
-  for ch in host.to_array() {
-    let ok = (ch >= 'a' && ch <= 'z') ||
-      (ch >= '0' && ch <= '9') ||
-      ch == '-' ||
-      ch == '.' ||
-      ch == '_'
-    if !ok {
+  let units = view.code_units()
+  let mut has_upper = false
+  let mut label_len = 0
+  let mut prev_dash = false
+  let mut i = 0
+  while i < len {
+    let code = units[i].to_int()
+    let lower = if code >= 65 && code <= 90 {
+      has_upper = true
+      code + 32
+    } else {
+      code
+    }
+    let alnum = (lower >= 97 && lower <= 122) ||
+      (lower >= 48 && lower <= 57) ||
+      lower == 95
+    if alnum {
+      label_len += 1
+      prev_dash = false
+    } else if lower == 45 {
+      if label_len == 0 {
+        return None
+      }
+      label_len += 1
+      prev_dash = true
+    } else if lower == 46 {
+      if label_len == 0 || label_len > 63 || prev_dash {
+        return None
+      }
+      label_len = 0
+      prev_dash = false
+    } else {
       return None
     }
+    if label_len > 63 {
+      return None
+    }
+    i += 1
   }
-  for label in host.split(".").to_array() {
-    let text = label.to_owned()
-    if text.is_empty() || text.length() > 63 {
-      return None
-    }
-    if text.has_prefix("-") || text.has_suffix("-") {
-      return None
-    }
+  if label_len == 0 || prev_dash {
+    return None
   }
-  Some(host)
+  if has_upper {
+    Some(view.to_owned().to_lower())
+  } else {
+    Some(view.to_owned())
+  }
+}
+
+///|
+fn url_prefix_ci(
+  units : ArrayView[UInt16],
+  len : Int32,
+  prefix : StringView,
+) -> Bool {
+  let plen = prefix.length()
+  if len < plen {
+    return false
+  }
+  let mut i = 0
+  while i < plen {
+    let mut a = units[i].to_int()
+    if a >= 65 && a <= 90 {
+      a += 32
+    }
+    if a != prefix.at(i).to_int() {
+      return false
+    }
+    i += 1
+  }
+  true
 }
 
 ///|
@@ -400,66 +465,58 @@ fn parse_url_target(raw : String) -> UrlTarget? {
   if len < 8 || len > 2048 {
     return None
   }
-  let chars = raw.to_array()
-  for ch in chars {
-    let code = ch.to_int()
-    if code <= 32 || code == 127 || code == 92 {
-      return None
-    }
-  }
-  let lower = raw.to_lower()
-  let (scheme, offset) = if lower.has_prefix("https://") {
+  let units = raw.code_units()
+  let (scheme, offset) = if url_prefix_ci(units, len, "https://") {
     ("https", 8)
-  } else if lower.has_prefix("http://") {
+  } else if url_prefix_ci(units, len, "http://") {
     ("http", 7)
   } else {
     return None
   }
-  let mut end = chars.length()
-  let mut i = offset
-  while i < chars.length() {
-    let ch = chars[i]
-    if ch == '/' || ch == '?' || ch == '#' {
+  let mut end = len
+  let mut i = 0
+  while i < len {
+    let code = units[i].to_int()
+    if code <= 32 || code == 127 || code == 92 {
+      return None
+    }
+    if i >= offset && end == len && (code == 47 || code == 63 || code == 35) {
       end = i
-      break
     }
     i += 1
   }
-  let authorityChars = chars[offset:end]
-  if authorityChars.length() == 0 {
+  if end <= offset {
     return None
   }
-  for ch in authorityChars {
-    if ch == '@' {
+  let mut j = offset
+  while j < end {
+    if units[j].to_int() == 64 {
       return None
     }
+    j += 1
   }
   let mut host = ""
   let mut port = 0
-  if authorityChars[0] == '[' {
+  if units[offset].to_int() == 91 {
     let mut close = -1
-    let mut j = 1
-    while j < authorityChars.length() {
-      if authorityChars[j] == ']' {
-        close = j
+    let mut k = offset + 1
+    while k < end {
+      if units[k].to_int() == 93 {
+        close = k
         break
       }
-      j += 1
+      k += 1
     }
     if close < 0 {
       return None
     }
-    host = String::from_array(authorityChars[1:close]).to_lower()
-    let rest = authorityChars.length() - close - 1
+    host = raw[offset + 1:close].to_owned().to_lower()
+    let rest = end - close - 1
     if rest > 0 {
-      if authorityChars[close + 1] != ':' || rest < 2 {
+      if units[close + 1].to_int() != 58 || rest < 2 {
         return None
       }
-      match parse_port(
-        authorityChars.to_owned(),
-        close + 2,
-        authorityChars.length(),
-      ) {
+      match parse_port(units, close + 2, end) {
         Some(p) => port = p
         None => return None
       }
@@ -470,33 +527,26 @@ fn parse_url_target(raw : String) -> UrlTarget? {
   } else {
     let mut colon = -1
     let mut colons = 0
-    let mut j = 0
-    while j < authorityChars.length() {
-      if authorityChars[j] == ':' {
+    let mut k = offset
+    while k < end {
+      if units[k].to_int() == 58 {
         colons += 1
-        colon = j
+        colon = k
       }
-      j += 1
+      k += 1
     }
     if colons > 1 {
       return None
     }
-    let rawHost = if colons == 1 {
-      match parse_port(
-        authorityChars.to_owned(),
-        colon + 1,
-        authorityChars.length(),
-      ) {
-        Some(p) => {
-          port = p
-          String::from_array(authorityChars[0:colon])
-        }
+    let mut host_view : StringView = raw[offset:end]
+    if colons == 1 {
+      match parse_port(units, colon + 1, end) {
+        Some(p) => port = p
         None => return None
       }
-    } else {
-      String::from_array(authorityChars)
+      host_view = raw[offset:colon]
     }
-    match normalize_host(rawHost) {
+    match normalize_host(host_view) {
       Some(value) => host = value
       None => return None
     }
@@ -526,14 +576,12 @@ fn host_exposure(host : String) -> Int32 {
     host == "localhost.localdomain" {
     return EXPOSURE_LOOPBACK
   }
-  if [
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.internal",
-    "instance-data",
-    "instance-data.ec2.internal",
-  ].contains(host) {
+  if host == "metadata" ||
+    host == "metadata.google.internal" ||
+    host == "metadata.goog" ||
+    host == "metadata.azure.internal" ||
+    host == "instance-data" ||
+    host == "instance-data.ec2.internal" {
     return EXPOSURE_LINK_LOCAL
   }
   0

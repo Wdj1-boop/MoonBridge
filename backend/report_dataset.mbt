@@ -45,23 +45,39 @@ fn report_compare_ints(left : Int64, right : Int64) -> Int32 {
 /// Plain code-point lexicographic order. `String.compare` is shortlex (length
 /// first), which would order `"b"` before `"aa"` and break text range filters.
 fn report_compare_text(left : String, right : String) -> Int32 {
-  let a = left.to_array()
-  let b = right.to_array()
-  let short = if a.length() < b.length() { a.length() } else { b.length() }
-  for i in 0..<short {
-    let x = a[i].to_int()
-    let y = b[i].to_int()
-    if x < y {
-      return -1
+  let leftLen = left.length()
+  let rightLen = right.length()
+  let mut i = 0
+  let mut j = 0
+  while i < leftLen && j < rightLen {
+    let mut lc = left[i].to_int()
+    let mut rc = right[j].to_int()
+    let mut lStep = 1
+    let mut rStep = 1
+    if lc >= 0xD800 && lc <= 0xDBFF && i + 1 < leftLen {
+      let low = left[i + 1].to_int()
+      if low >= 0xDC00 && low <= 0xDFFF {
+        lc = 0x10000 + ((lc - 0xD800) << 10) + (low - 0xDC00)
+        lStep = 2
+      }
     }
-    if x > y {
-      return 1
+    if rc >= 0xD800 && rc <= 0xDBFF && j + 1 < rightLen {
+      let low = right[j + 1].to_int()
+      if low >= 0xDC00 && low <= 0xDFFF {
+        rc = 0x10000 + ((rc - 0xD800) << 10) + (low - 0xDC00)
+        rStep = 2
+      }
     }
+    if lc != rc {
+      return if lc < rc { -1 } else { 1 }
+    }
+    i += lStep
+    j += rStep
   }
-  if a.length() < b.length() {
-    -1
-  } else if a.length() > b.length() {
+  if i < leftLen {
     1
+  } else if j < rightLen {
+    -1
   } else {
     0
   }
@@ -84,11 +100,10 @@ fn report_aggregate_sort_compare(left : String, right : String, descending : Boo
 /// Strict decimal number parser used only for filter comparison. Unlike
 /// `report_parse_double`, invalid text is rejected instead of becoming 0.0.
 fn report_try_parse_number(text : String) -> Double? {
-  let trimmed = text.trim()
-  if trimmed.is_empty() {
+  let chars = text.trim()
+  if chars.is_empty() {
     return None
   }
-  let chars = trimmed.to_array()
   let len = chars.length()
   let mut index = 0
   let mut negative = false
@@ -164,13 +179,13 @@ fn report_try_parse_number(text : String) -> Double? {
 }
 
 ///|
-fn report_digits_at(chars : Array[Char], start : Int32, count : Int32) -> Int32? {
-  if start < 0 || count <= 0 || start + count > chars.length() {
+fn report_digits_at(text : StringView, start : Int32, count : Int32) -> Int32? {
+  if start < 0 || count <= 0 || start + count > text.length() {
     return None
   }
   let mut value = 0
   for offset in 0..<count {
-    let c = chars[start + offset]
+    let c = text[start + offset]
     if c < '0' || c > '9' {
       return None
     }
@@ -185,7 +200,7 @@ fn report_digits_at(chars : Array[Char], start : Int32, count : Int32) -> Int32?
 /// instead of by string length. Date/time without an explicit offset uses the
 /// platform business timezone (Asia/Shanghai, UTC+8).
 fn report_parse_timestamp_millis(text : String) -> Int64? {
-  let chars = text.trim().to_array()
+  let chars = text.trim()
   let len = chars.length()
   if len < 7 || chars[4] != '-' {
     return None
@@ -331,21 +346,92 @@ fn report_numeric_value(value : Json) -> Double? {
 }
 
 ///|
+/// Pre-parsed right-hand operand of a report comparison. Filter bounds are
+/// fixed for the whole row scan, so parsing them once per filter instead of
+/// once per row avoids repeated date/number scans on every dataset row.
+priv struct PreparedCompareValue {
+  json : Json
+  dateMillis : Int64?
+  number : Double?
+  text : String
+}
+
+///|
+fn report_prepare_compare_value(value : Json) -> PreparedCompareValue {
+  {
+    json: value,
+    dateMillis: report_date_millis(value),
+    number: report_numeric_value(value),
+    text: report_value_text(value),
+  }
+}
+
+///|
 /// Filters compare according to the value domain: dates chronologically,
 /// numeric strings/numbers numerically, and other text lexicographically.
-fn report_compare_values(left : Json, right : Json) -> Int32 {
-  match (left, right) {
+/// Comparing against a prepared operand preserves that order exactly.
+fn report_compare_values_prepared(left : Json, right : PreparedCompareValue) -> Int32 {
+  match (left, right.json) {
     (Number(x, ..), Number(y, ..)) => report_compare_doubles(x, y)
-    _ =>
-      match (report_date_millis(left), report_date_millis(right)) {
-        (Some(a), Some(b)) => report_compare_ints(a, b)
-        _ =>
-          match (report_numeric_value(left), report_numeric_value(right)) {
-            (Some(a), Some(b)) => report_compare_doubles(a, b)
-            _ =>
-              report_compare_text(report_value_text(left), report_value_text(right))
-          }
+    _ => {
+      if right.dateMillis is Some(rightDate) {
+        if report_date_millis(left) is Some(leftDate) {
+          return report_compare_ints(leftDate, rightDate)
+        }
       }
+      if right.number is Some(rightNumber) {
+        if report_numeric_value(left) is Some(leftNumber) {
+          return report_compare_doubles(leftNumber, rightNumber)
+        }
+      }
+      report_compare_text(report_value_text(left), right.text)
+    }
+  }
+}
+
+///|
+/// Row-side operand of a multi-operand filter (BETWEEN/IN), parsed at most
+/// once per row instead of once per comparison bound. Date and numeric parsing
+/// is only performed when the filter's constant operands require that domain.
+priv struct PreparedLeftValue {
+  json : Json
+  dateMillis : Int64?
+  number : Double?
+}
+
+///|
+fn report_prepare_left_value(
+  value : Json,
+  needsDate : Bool,
+  needsNumber : Bool,
+) -> PreparedLeftValue {
+  {
+    json: value,
+    dateMillis: if needsDate { report_date_millis(value) } else { None },
+    number: if needsNumber { report_numeric_value(value) } else { None },
+  }
+}
+
+///|
+fn report_compare_left_prepared(
+  left : PreparedLeftValue,
+  right : PreparedCompareValue,
+) -> Int32 {
+  match (left.json, right.json) {
+    (Number(x, ..), Number(y, ..)) => report_compare_doubles(x, y)
+    _ => {
+      if right.dateMillis is Some(rightDate) {
+        if left.dateMillis is Some(leftDate) {
+          return report_compare_ints(leftDate, rightDate)
+        }
+      }
+      if right.number is Some(rightNumber) {
+        if left.number is Some(leftNumber) {
+          return report_compare_doubles(leftNumber, rightNumber)
+        }
+      }
+      report_compare_text(report_value_text(left.json), right.text)
+    }
   }
 }
 
@@ -374,6 +460,7 @@ fn report_desc_source_field(descriptor : Json, entity : Json, interfaceId : Stri
 }
 
 ///|
+#warnings("-unused_value")
 fn report_dimension_value(row : Json, dimension : Json, entity : Json, interfaceId : String) -> String {
   let field = report_primary_desc_source_field(dimension, entity, interfaceId)
   if field.is_empty() || report_sensitive_field(field) {
@@ -426,47 +513,22 @@ fn report_metric_field_values_present(row : Json, metric : Json) -> Bool {
 }
 
 ///|
-fn report_metric_row_filter_ok(row : Json, metric : Json) -> Bool {
-  let rowFilter = get(metric, "rowFilter")
-  if !(rowFilter is Object(_)) || s(rowFilter, "field").is_empty() {
-    return true
-  }
-  let field = s(rowFilter, "field")
-  if get(row, field) == @json.null {
-    return false
-  }
-  report_filter_matches(row, rowFilter, rowFilter, {}, "")
+priv struct PreparedFilter {
+  field : String
+  fieldSensitive : Bool
+  shapeOk : Bool
+  operator_ : String
+  containsText : String
+  upperExclusive : Bool
+  compares : Array[PreparedCompareValue]
+  needsDate : Bool
+  needsNumber : Bool
 }
 
 ///|
-fn report_is_date_like(value : Json) -> Bool {
-  if value is String(_) {
-    let text = str(value).trim()
-    if text.length() < 7 {
-      return false
-    }
-    let chars = text.to_array()
-    chars[0] >= '0' && chars[0] <= '9' && chars[1] >= '0' && chars[1] <= '9' &&
-    chars[2] >= '0' && chars[2] <= '9' && chars[3] >= '0' && chars[3] <= '9' &&
-    chars[4] == '-'
-  } else {
-    false
-  }
-}
-
-///|
-fn report_filter_matches(row : Json, filter : Json, descriptor : Json, entity : Json, interfaceId : String) -> Bool {
-  let field = report_primary_desc_source_field(descriptor, entity, interfaceId)
-  if field.is_empty() {
-    return false
-  }
-  if report_sensitive_field(field) {
-    return false
-  }
-  let value = get(row, field)
-  if value == @json.null {
-    return false
-  }
+/// Validates the filter value shape and pre-parses its comparison operands
+/// once, so the row loop does not repeat shape checks and constant parsing.
+fn report_prepare_filter(filter : Json, field : String) -> PreparedFilter {
   let operator_ = s(filter, "operator")
   let expected = get(filter, "value")
   // Fail closed on a value whose shape does not match its operator (for
@@ -489,32 +551,173 @@ fn report_filter_matches(row : Json, filter : Json, descriptor : Json, entity : 
       }
     _ => report_filter_value_scalar(expected)
   }
-  if !shapeOk {
+  let compares : Array[PreparedCompareValue] = []
+  let mut upperExclusive = false
+  let mut containsText = ""
+  if shapeOk {
+    match operator_ {
+      "BETWEEN" => {
+        let items = arr(expected)
+        compares.push(report_prepare_compare_value(items[0]))
+        compares.push(report_prepare_compare_value(items[1]))
+        upperExclusive = report_is_date_like(items[1])
+      }
+      "IN" => {
+        for item in arr(expected) {
+          compares.push(report_prepare_compare_value(item))
+        }
+      }
+      "CONTAINS" => {
+        containsText = report_value_text(expected)
+      }
+      _ => {
+        compares.push(report_prepare_compare_value(expected))
+      }
+    }
+  }
+  let mut needsDate = false
+  let mut needsNumber = false
+  for item in compares {
+    if item.dateMillis is Some(_) {
+      needsDate = true
+    }
+    if item.number is Some(_) {
+      needsNumber = true
+    }
+  }
+  {
+    field: field,
+    fieldSensitive: report_sensitive_field(field),
+    shapeOk: shapeOk,
+    operator_: operator_,
+    containsText: containsText,
+    upperExclusive: upperExclusive,
+    compares: compares,
+    needsDate: needsDate,
+    needsNumber: needsNumber,
+  }
+}
+
+///|
+fn report_prepared_filter_matches(row : Json, plan : PreparedFilter) -> Bool {
+  if plan.field.is_empty() {
     return false
   }
-  match operator_ {
+  if plan.fieldSensitive {
+    return false
+  }
+  let value = get(row, plan.field)
+  if value == @json.null {
+    return false
+  }
+  if !plan.shapeOk {
+    return false
+  }
+  match plan.operator_ {
     "BETWEEN" => {
-      let items = arr(expected)
-      if items.length() != 2 {
-        return false
-      }
-      let upper = if report_is_date_like(items[1]) {
-        report_compare_values(value, items[1]) < 0
+      if plan.needsDate || plan.needsNumber {
+        let left = report_prepare_left_value(
+          value,
+          plan.needsDate,
+          plan.needsNumber,
+        )
+        let upper = if plan.upperExclusive {
+          report_compare_left_prepared(left, plan.compares[1]) < 0
+        } else {
+          report_compare_left_prepared(left, plan.compares[1]) <= 0
+        }
+        report_compare_left_prepared(left, plan.compares[0]) >= 0 && upper
       } else {
-        report_compare_values(value, items[1]) <= 0
+        let upper = if plan.upperExclusive {
+          report_compare_values_prepared(value, plan.compares[1]) < 0
+        } else {
+          report_compare_values_prepared(value, plan.compares[1]) <= 0
+        }
+        report_compare_values_prepared(value, plan.compares[0]) >= 0 && upper
       }
-      report_compare_values(value, items[0]) >= 0 && upper
     }
-    "EQ" => report_compare_values(value, expected) == 0
-    "NE" => report_compare_values(value, expected) != 0
-    "IN" => arr(expected).iter().any(item => report_compare_values(value, item) == 0)
-    "GTE" => report_compare_values(value, expected) >= 0
-    "LTE" => report_compare_values(value, expected) <= 0
-    "GT" => report_compare_values(value, expected) > 0
-    "LT" => report_compare_values(value, expected) < 0
-    "CONTAINS" => report_value_text(value).contains(report_value_text(expected))
+    "EQ" => report_compare_values_prepared(value, plan.compares[0]) == 0
+    "NE" => report_compare_values_prepared(value, plan.compares[0]) != 0
+    "IN" =>
+      if plan.needsDate || plan.needsNumber {
+        let left = report_prepare_left_value(
+          value,
+          plan.needsDate,
+          plan.needsNumber,
+        )
+        plan.compares.iter().any(item => report_compare_left_prepared(left, item) == 0)
+      } else {
+        plan.compares.iter().any(item => report_compare_values_prepared(value, item) == 0)
+      }
+    "GTE" => report_compare_values_prepared(value, plan.compares[0]) >= 0
+    "LTE" => report_compare_values_prepared(value, plan.compares[0]) <= 0
+    "GT" => report_compare_values_prepared(value, plan.compares[0]) > 0
+    "LT" => report_compare_values_prepared(value, plan.compares[0]) < 0
+    "CONTAINS" => report_value_text(value).contains(plan.containsText)
     _ => false
   }
+}
+
+///|
+fn report_is_date_like(value : Json) -> Bool {
+  if value is String(_) {
+    let text = str(value).trim()
+    if text.length() < 7 {
+      return false
+    }
+    text[0] >= '0' && text[0] <= '9' && text[1] >= '0' && text[1] <= '9' &&
+    text[2] >= '0' && text[2] <= '9' && text[3] >= '0' && text[3] <= '9' &&
+    text[4] == '-'
+  } else {
+    false
+  }
+}
+
+///|
+priv struct PreparedRowFilter {
+  descriptorValid : Bool
+  sourceField : String
+  plan : PreparedFilter
+}
+
+///|
+priv struct PreparedMetricRowFilter {
+  enabled : Bool
+  checkField : String
+  plan : PreparedFilter
+  key : String
+}
+
+///|
+fn report_prepare_metric_row_filter(metric : Json) -> PreparedMetricRowFilter {
+  let rowFilter = get(metric, "rowFilter")
+  if !(rowFilter is Object(_)) || s(rowFilter, "field").is_empty() {
+    return {
+      enabled: false,
+      checkField: "",
+      plan: report_prepare_filter(@json.null, ""),
+      key: "",
+    }
+  }
+  let checkField = s(rowFilter, "field")
+  let resolved = report_primary_desc_source_field(rowFilter, Json::empty_object(), "")
+  {
+    enabled: true,
+    checkField: checkField,
+    plan: report_prepare_filter(rowFilter, resolved),
+    key: checkField + "|" + resolved + "|" + rowFilter.stringify(),
+  }
+}
+
+///|
+fn report_metric_row_filter_ok_plan(row : Json, plan : PreparedMetricRowFilter) -> Bool {
+  if !plan.enabled {
+    return true
+  }
+  if get(row, plan.checkField) == @json.null {
+    return false
+  }
+  report_prepared_filter_matches(row, plan.plan)
 }
 
 ///|
@@ -559,23 +762,120 @@ fn report_owner_field(capability : Json, entity : Json) -> String {
 }
 
 ///|
-fn report_row_owner(row : Json, capability : Json, entity : Json) -> String? {
+fn report_row_owner_fields(capability : Json, entity : Json) -> Array[String] {
   let declared = report_owner_field(capability, entity)
-  let candidates : Array[String] = if !declared.is_empty() {
+  if !declared.is_empty() {
     [declared]
   } else {
     ["ownerId", "owner_id", "employeeId", "salesperson", "salesRep", "createdBy", "created_by"]
   }
-  for key in candidates {
+}
+
+///|
+fn report_row_owner_from_fields(row : Json, fields : Array[String]) -> String? {
+  for key in fields {
     let value = get(row, key)
-    if value != @json.null && !report_value_text(value).is_empty() {
-      return Some(report_value_text(value))
+    if value != @json.null {
+      let text = report_value_text(value)
+      if !text.is_empty() {
+        return Some(text)
+      }
     }
   }
   None
 }
 
 ///|
+/// Per-row reference wrapper kept for whitebox tests; production scope
+/// filtering uses `report_row_owner_from_fields` with a prepared scope plan.
+#warnings("-unused_value")
+fn report_row_owner(row : Json, capability : Json, entity : Json) -> String? {
+  report_row_owner_from_fields(row, report_row_owner_fields(capability, entity))
+}
+
+///|
+/// Row-invariant parts of row scope filtering, resolved once per fetched
+/// source instead of once per row. A source can hold up to
+/// `REPORT_DATASET_ROW_LIMIT` rows; rebuilding the department field lookup,
+/// owner-field candidates and the permitted-subject list per row dominates
+/// scope filtering on large sources.
+priv struct PreparedRowScope {
+  departmentField : String
+  explicitDepartment : Bool
+  departmentScope : Bool
+  policy : String
+  ownerFields : Array[String]
+  permittedSubjects : Map[String, Bool]
+  subject : String
+  department : String
+}
+
+///|
+fn report_prepare_row_scope(
+  a : Json,
+  scope : Json,
+  capability : Json,
+  entity : Json,
+) -> PreparedRowScope {
+  let policy = s(scope, "rowPolicy")
+  let (departmentField, explicitDepartment) = report_department_field(capability, entity)
+  let permittedSubjects : Map[String, Bool] = Map([])
+  if policy == "AUTHORIZED_SUBORDINATES" {
+    for subject in strings(get(scope, "permittedSubjects")) {
+      permittedSubjects[subject] = true
+    }
+  }
+  {
+    departmentField: departmentField,
+    explicitDepartment: explicitDepartment,
+    departmentScope: policy == "CURRENT_DEPARTMENT",
+    policy: policy,
+    ownerFields: report_row_owner_fields(capability, entity),
+    permittedSubjects: permittedSubjects,
+    subject: s(a, "subject"),
+    department: s(a, "department"),
+  }
+}
+
+///|
+fn report_row_in_scope_prepared(row : Json, plan : PreparedRowScope) -> Bool {
+  let departmentValue = get(row, plan.departmentField)
+  if departmentValue != @json.null {
+    let departmentText = report_value_text(departmentValue)
+    if !departmentText.is_empty() {
+      if departmentText != plan.department {
+        return false
+      }
+    } else if plan.explicitDepartment || plan.departmentScope {
+      // Department-wide rows require a verifiable department value; a missing
+      // or empty value must fail closed instead of being treated as in-scope.
+      return false
+    }
+  } else if plan.explicitDepartment || plan.departmentScope {
+    return false
+  }
+  if plan.policy == "CURRENT_USER_ONLY" {
+    match report_row_owner_from_fields(row, plan.ownerFields) {
+      Some(owner) => owner == plan.subject
+      None => false
+    }
+  } else if plan.policy == "AUTHORIZED_SUBORDINATES" {
+    match report_row_owner_from_fields(row, plan.ownerFields) {
+      Some(owner) => plan.permittedSubjects.get(owner).unwrap_or(false)
+      None => false
+    }
+  } else if plan.policy == "CURRENT_DEPARTMENT" {
+    true
+  } else {
+    false
+  }
+}
+
+///|
+/// Per-row contract wrapper kept for whitebox tests and direct callers.
+/// Production source scoping prepares one plan per fetch with
+/// `report_prepare_row_scope` and calls `report_row_in_scope_prepared`.
+#warnings("-unused_value")
 fn report_row_in_scope(
   row : Json,
   a : Json,
@@ -583,33 +883,10 @@ fn report_row_in_scope(
   capability : Json,
   entity : Json,
 ) -> Bool {
-  let policy = s(scope, "rowPolicy")
-  let (departmentField, explicitDepartment) = report_department_field(capability, entity)
-  let departmentValue = get(row, departmentField)
-  if departmentValue != @json.null && !report_value_text(departmentValue).is_empty() {
-    if report_value_text(departmentValue) != s(a, "department") {
-      return false
-    }
-  } else if explicitDepartment || policy == "CURRENT_DEPARTMENT" {
-    // Department-wide rows require a verifiable department value; a missing
-    // or empty value must fail closed instead of being treated as in-scope.
-    return false
-  }
-  if policy == "CURRENT_USER_ONLY" {
-    match report_row_owner(row, capability, entity) {
-      Some(owner) => owner == s(a, "subject")
-      None => false
-    }
-  } else if policy == "AUTHORIZED_SUBORDINATES" {
-    match report_row_owner(row, capability, entity) {
-      Some(owner) => strings(get(scope, "permittedSubjects")).contains(owner)
-      None => false
-    }
-  } else if policy == "CURRENT_DEPARTMENT" {
-    true
-  } else {
-    false
-  }
+  report_row_in_scope_prepared(
+    row,
+    report_prepare_row_scope(a, scope, capability, entity),
+  )
 }
 
 ///|
@@ -737,7 +1014,8 @@ async fn report_fetch_scoped_rows(
   let rawRows = report_extract_rows(output)
   let scope = get(context, "dataScope")
   let departmentScope = s(scope, "rowPolicy") == "CURRENT_DEPARTMENT"
-  let (departmentField, _) = report_department_field(capability, entity)
+  let rowScope = report_prepare_row_scope(a, scope, capability, entity)
+  let departmentField = rowScope.departmentField
   for row in rawRows {
     let departmentValue = get(row, departmentField)
     let departmentText = report_value_text(departmentValue)
@@ -754,23 +1032,35 @@ async fn report_fetch_scoped_rows(
   let filterDefs = arr(get(context, "filterDefinitions"))
   let rows : Array[Json] = []
   let metricAgentId = s(metricCtx, "agentId")
+  let preparedFilters : Array[PreparedRowFilter] = []
+  for filter in arr(get(spec, "filters")) {
+    let field = s(filter, "field")
+    let descriptor = report_find_filter_def(filterDefs, field, metricAgentId)
+    if descriptor == @json.null {
+      preparedFilters.push({
+        descriptorValid: false,
+        sourceField: "",
+        plan: report_prepare_filter(filter, ""),
+      })
+    } else {
+      let definition = get(descriptor, "definition")
+      let sourceField = report_primary_desc_source_field(definition, entity, interfaceId)
+      preparedFilters.push({
+        descriptorValid: true,
+        sourceField: sourceField,
+        plan: report_prepare_filter(filter, sourceField),
+      })
+    }
+  }
   for row in rawRows {
-    if !report_row_in_scope(row, a, scope, capability, entity) {
+    if !report_row_in_scope_prepared(row, rowScope) {
       continue
     }
     let mut matches = true
-    for filter in arr(get(spec, "filters")) {
-      let field = s(filter, "field")
-      let descriptor = report_find_filter_def(
-        filterDefs,
-        field,
-        metricAgentId,
-      )
-      check(descriptor != @json.null, 422, "REPORT_FILTER_INVALID")
-      let definition = get(descriptor, "definition")
-      let sourceField = report_primary_desc_source_field(definition, entity, interfaceId)
-      check(get(row, sourceField) != @json.null, 502, "REPORT_FILTER_FIELD_MISSING")
-      if !report_filter_matches(row, filter, definition, entity, interfaceId) {
+    for item in preparedFilters {
+      check(item.descriptorValid, 422, "REPORT_FILTER_INVALID")
+      check(get(row, item.sourceField) != @json.null, 502, "REPORT_FILTER_FIELD_MISSING")
+      if !report_prepared_filter_matches(row, item.plan) {
         matches = false
         break
       }
@@ -793,25 +1083,192 @@ async fn report_fetch_scoped_rows(
 }
 
 ///|
-fn report_dimensions_for_row(
-  row : Json,
+fn report_dimension_transform_code(text : String) -> Int32 {
+  if text == "MONTH" {
+    1
+  } else if text == "DAY" {
+    2
+  } else if text == "YEAR" {
+    3
+  } else if text == "QUARTER" {
+    4
+  } else {
+    0
+  }
+}
+
+///|
+fn report_dimension_transform_value(raw : String, transform : Int32) -> String {
+  if raw.is_empty() {
+    return ""
+  }
+  if transform == 1 {
+    raw[:7].to_owned()
+  } else if transform == 2 {
+    raw[:10].to_owned()
+  } else if transform == 3 {
+    raw[:4].to_owned()
+  } else if transform == 4 {
+    let month = if raw.length() >= 7 {
+      let m = @string.parse_int(raw[5:7].to_owned()) catch { _ => 0 }
+      if m <= 0 { 0 } else { (m - 1) / 3 + 1 }
+    } else {
+      0
+    }
+    raw[:4].to_owned() + "-Q" + month.to_string()
+  } else {
+    raw
+  }
+}
+
+///|
+/// Row-invariant projection of one report dimension: whether it belongs to the
+/// current metric source and which row field/transform it reads. Resolving this
+/// once per source instead of per row avoids repeated descriptor lookups and
+/// sensitive-field checks in the 50k-row aggregation loop.
+priv struct PreparedDimension {
+  code : String
+  field : String
+  transform : Int32
+  usable : Bool
+}
+
+///|
+fn report_prepare_dimensions(
   context : Json,
   metricCtx : Json,
-) -> Json {
+) -> Array[PreparedDimension] {
   let entity = get(metricCtx, "entity")
   let interfaceId = s(metricCtx, "interfaceId")
-  let values : Map[String, Json] = Map([])
+  let prepared : Array[PreparedDimension] = []
+  let indexByCode : Map[String, Int32] = Map([])
   for item in arr(get(context, "dimensions")) {
     let code = s(item, "code")
     let descriptor = get(item, "dimension")
-    let value = if report_detail_dimension_matches(descriptor, metricCtx) {
-      report_dimension_value(row, descriptor, entity, interfaceId)
-    } else {
-      ""
+    let mut field = ""
+    let mut usable = false
+    if report_detail_dimension_matches(descriptor, metricCtx) {
+      field = report_primary_desc_source_field(descriptor, entity, interfaceId)
+      usable = !field.is_empty() && !report_sensitive_field(field)
     }
-    values[code] = @json.to_json(value)
+    let transform = report_dimension_transform_code(s(descriptor, "transform"))
+    let dim : PreparedDimension = {
+      code: code,
+      field: field,
+      transform: transform,
+      usable: usable,
+    }
+    // A duplicated dimension code overwrites the earlier value while keeping
+    // its first position in the dimension object; normalize once here so the
+    // ordered values and cached group key follow the same contract.
+    match indexByCode.get(code) {
+      Some(index) => prepared[index] = dim
+      None => {
+        indexByCode[code] = prepared.length()
+        prepared.push(dim)
+      }
+    }
   }
-  Json::object(values)
+  prepared
+}
+
+///|
+fn report_dimension_value_prepared(row : Json, dim : PreparedDimension) -> String {
+  if !dim.usable {
+    return ""
+  }
+  report_dimension_transform_value(
+    report_value_text(get(row, dim.field)),
+    dim.transform,
+  )
+}
+
+///|
+/// Appends one JSON string token for a dimension value. Plain values (the
+/// common case: dates and business codes) are written directly; anything with
+/// JSON-special or control code units falls back to the canonical encoder so
+/// the generated group key stays byte-for-byte identical to JSON.stringify.
+fn report_append_json_string(builder : StringBuilder, text : String) -> Unit {
+  let length = text.length()
+  let mut needsEscaping = false
+  for i in 0..<length {
+    let code = text[i].to_int()
+    if code < 0x20 || code == 0x22 || code == 0x5C {
+      needsEscaping = true
+      break
+    }
+  }
+  if needsEscaping {
+    builder.write_string(@json.to_json(text).stringify())
+  } else {
+    builder.write_char('"')
+    builder.write_string(text)
+    builder.write_char('"')
+  }
+}
+
+///|
+/// Builds one row's dimension object and its stable group key once for the
+/// whole source. Dimension values and the key are rebuilt without allocating
+/// an intermediate Json object/array per row; only a newly seen group
+/// materializes its Json dimension object and caches it by key.
+fn report_row_dimensions_cached(
+  row : Json,
+  dimensions : Array[PreparedDimension],
+  values : Array[String],
+  builder : StringBuilder,
+  cache : Map[String, Json],
+) -> (Json, String) {
+  for i in 0..<dimensions.length() {
+    values[i] = report_dimension_value_prepared(row, dimensions[i])
+  }
+  builder.reset(keep_capacity=true)
+  builder.write_char('[')
+  for i in 0..<values.length() {
+    if i > 0 {
+      builder.write_char(',')
+    }
+    report_append_json_string(builder, values[i])
+  }
+  builder.write_char(']')
+  let key = builder.to_string()
+  match cache.get(key) {
+    Some(dims) => (dims, key)
+    None => {
+      let dimsMap : Map[String, Json] = Map([])
+      for i in 0..<dimensions.length() {
+        dimsMap[dimensions[i].code] = @json.to_json(values[i])
+      }
+      let dims = Json::object(dimsMap)
+      cache[key] = dims
+      (dims, key)
+    }
+  }
+}
+
+///|
+/// Builds one row's dimension object and its stable group key from scratch.
+/// Production aggregation uses `report_row_dimensions_cached`; this wrapper
+/// keeps the original per-row contract for reference and whitebox tests.
+#warnings("-unused_value")
+fn report_row_dimensions(
+  row : Json,
+  dimensions : Array[PreparedDimension],
+) -> (Json, String) {
+  if dimensions.is_empty() {
+    return (Json::empty_object(), "[]")
+  }
+  let values = Array::make(dimensions.length(), "")
+  let builder = StringBuilder(capacity=64)
+  let cache : Map[String, Json] = Map([])
+  let built = report_row_dimensions_cached(
+    row,
+    dimensions,
+    values,
+    builder,
+    cache,
+  )
+  (built.0, report_group_key(built.0))
 }
 
 ///|
@@ -824,173 +1281,436 @@ fn report_group_key(dimensions : Json) -> String {
 }
 
 ///|
-fn report_metric_group_values(
-  rows : Array[Json],
-  metricCtx : Json,
-  context : Json,
-) -> Json {
+priv struct MetricAccumulator {
+  metric : Json
+  aggregation : String
+  kind : Int32
+  field : String
+  fieldEmpty : Bool
+  fieldSensitive : Bool
+  expressionPresent : Bool
+  expressionAdd : Bool
+  expressionBlocked : Bool
+  leftField : String
+  rightField : String
+  rowFilter : PreparedMetricRowFilter
+  sums : Map[String, Double]
+  counts : Map[String, Int32]
+  distincts : Map[String, Map[String, Bool]]
+  maxs : Map[String, Double]
+  mins : Map[String, Double]
+  dimMaps : Map[String, Json]
+  seen : Map[String, Bool]
+  mut allCount : Int32
+  mut allSum : Double
+  mut allMaximum : Double
+  mut allMinimum : Double
+  mut allFirst : Bool
+}
+
+///|
+priv struct MetricAggregationResult {
+  aggregation : Json
+  value : Double
+}
+
+///|
+fn report_metric_kind(aggregation : String) -> Int32 {
+  if aggregation == "COUNT" {
+    1
+  } else if aggregation == "DISTINCT_COUNT" {
+    2
+  } else if aggregation == "SUM" {
+    3
+  } else if aggregation == "AVG" {
+    4
+  } else if aggregation == "MAX" {
+    5
+  } else if aggregation == "MIN" {
+    6
+  } else {
+    0
+  }
+}
+
+///|
+/// Row-invariant metric metadata: aggregation kind, field/expression names and
+/// sensitive-field decisions are resolved once per metric instead of per row.
+fn report_new_metric_accumulator(metricCtx : Json) -> MetricAccumulator {
   let metric = get(metricCtx, "metric")
   let aggregation = s(metricCtx, "aggregation")
-  let sums : Map[String, Double] = Map([])
-  let counts : Map[String, Int32] = Map([])
-  let distincts : Map[String, Map[String, Bool]] = Map([])
-  let maxs : Map[String, Double] = Map([])
-  let mins : Map[String, Double] = Map([])
-  let dimMaps : Map[String, Json] = Map([])
   let field = s(metric, "field")
-  for row in rows {
-    if !report_metric_row_filter_ok(row, metric) {
-      continue
+  let expression = get(metric, "expression")
+  let expressionPresent = expression is Object(_)
+  let leftField = if expressionPresent { s(expression, "left") } else { "" }
+  let rightField = if expressionPresent { s(expression, "right") } else { "" }
+  {
+    metric: metric,
+    aggregation: aggregation,
+    kind: report_metric_kind(aggregation),
+    field: field,
+    fieldEmpty: field.is_empty(),
+    fieldSensitive: !field.is_empty() && report_sensitive_field(field),
+    expressionPresent: expressionPresent,
+    expressionAdd: expressionPresent && s(expression, "op") == "ADD",
+    expressionBlocked: expressionPresent &&
+      (report_sensitive_field(leftField) || report_sensitive_field(rightField)),
+    leftField: leftField,
+    rightField: rightField,
+    rowFilter: report_prepare_metric_row_filter(metric),
+    sums: Map([]),
+    counts: Map([]),
+    distincts: Map([]),
+    maxs: Map([]),
+    mins: Map([]),
+    dimMaps: Map([]),
+    seen: Map([]),
+    allCount: 0,
+    allSum: 0.0,
+    allMaximum: 0.0,
+    allMinimum: 0.0,
+    allFirst: true,
+  }
+}
+
+///|
+fn report_metric_row_field_present(row : Json, field : String) -> Bool {
+  let value = get(row, field)
+  value != @json.null && (!(value is String(_)) || !str(value).is_empty())
+}
+
+///|
+/// Prepared equivalent of `report_metric_field_values_present` with the
+/// expression/field names and sensitive-field gate resolved up front.
+fn report_metric_field_values_present_prepared(
+  row : Json,
+  acc : MetricAccumulator,
+) -> Bool {
+  if acc.expressionPresent {
+    if !report_metric_row_field_present(row, acc.leftField) {
+      return false
     }
-    let dims = report_dimensions_for_row(row, context, metricCtx)
-    let key = report_group_key(dims)
-    if !dimMaps.contains(key) {
-      dimMaps[key] = dims
+    return report_metric_row_field_present(row, acc.rightField)
+  }
+  if acc.fieldEmpty {
+    return true
+  }
+  if acc.fieldSensitive {
+    return false
+  }
+  report_metric_row_field_present(row, acc.field)
+}
+
+///|
+/// Prepared equivalent of `report_metric_value`; only called for non-COUNT
+/// aggregations after the row filter and field-presence check passed.
+fn report_metric_value_prepared(row : Json, acc : MetricAccumulator) -> Double {
+  if acc.expressionPresent {
+    if acc.expressionBlocked {
+      return 0.0
     }
-    if aggregation == "COUNT" {
-      if !field.is_empty() && !report_metric_field_values_present(row, metric) {
-        continue
+    let left = report_json_double(get(row, acc.leftField))
+    let right = report_json_double(get(row, acc.rightField))
+    if acc.expressionAdd {
+      left + right
+    } else {
+      left - right
+    }
+  } else if acc.fieldEmpty {
+    if acc.kind == 1 {
+      1.0
+    } else {
+      0.0
+    }
+  } else if acc.fieldSensitive {
+    0.0
+  } else {
+    report_json_double(get(row, acc.field))
+  }
+}
+
+///|
+/// Accumulates one row into both the grouped aggregation and the all-rows KPI
+/// scalar of a metric. The row loop already verified the row filter, and
+/// field-presence/value parsing runs once instead of once per output.
+fn report_accumulate_metric_row(
+  acc : MetricAccumulator,
+  row : Json,
+  dims : Json,
+  key : String,
+) -> Unit {
+  if !acc.dimMaps.contains(key) {
+    acc.dimMaps[key] = dims
+  }
+  if acc.kind == 1 {
+    if !acc.fieldEmpty && !report_metric_field_values_present_prepared(row, acc) {
+      return
+    }
+    acc.counts[key] = acc.counts.get(key).unwrap_or(0) + 1
+    acc.allCount += 1
+    return
+  }
+  if acc.kind == 2 {
+    if !report_metric_field_values_present_prepared(row, acc) {
+      return
+    }
+    let valueText = if acc.fieldEmpty {
+      row.stringify()
+    } else {
+      report_value_text(get(row, acc.field))
+    }
+    match acc.distincts.get(key) {
+      Some(map) => map[valueText] = true
+      None => {
+        let map : Map[String, Bool] = Map([])
+        map[valueText] = true
+        acc.distincts[key] = map
       }
-      counts[key] = counts.get(key).unwrap_or(0) + 1
-      continue
     }
-    if aggregation == "DISTINCT_COUNT" {
-      if !report_metric_field_values_present(row, metric) {
-        continue
+    acc.counts[key] = acc.counts.get(key).unwrap_or(0) + 1
+    if !acc.seen.contains(valueText) {
+      acc.seen[valueText] = true
+      acc.allCount += 1
+    }
+    return
+  }
+  // Unknown aggregation kinds keep the original reference path; known kinds
+  // use the row-invariant metadata prepared above.
+  let present = if acc.kind == 0 {
+    report_metric_field_values_present(row, acc.metric)
+  } else {
+    report_metric_field_values_present_prepared(row, acc)
+  }
+  if !present {
+    return
+  }
+  let value = if acc.kind == 0 {
+    report_metric_value(row, acc.metric)
+  } else {
+    report_metric_value_prepared(row, acc)
+  }
+  // Each aggregation only reads the accumulators it actually uses. Updating
+  // every map/scalar for every row added three unused map writes per metric
+  // per row (for example MAX/MIN only need one extreme map).
+  match acc.kind {
+    3 => {
+      // SUM
+      acc.sums[key] = acc.sums.get(key).unwrap_or(0.0) + value
+      acc.allSum += value
+    }
+    4 => {
+      // AVG
+      acc.sums[key] = acc.sums.get(key).unwrap_or(0.0) + value
+      acc.counts[key] = acc.counts.get(key).unwrap_or(0) + 1
+      acc.allSum += value
+      acc.allCount += 1
+    }
+    5 => {
+      // MAX
+      match acc.maxs.get(key) {
+        Some(old) => if value > old { acc.maxs[key] = value }
+        None => acc.maxs[key] = value
       }
-      let valueText = if field.is_empty() {
-        row.stringify()
-      } else {
-        report_value_text(get(row, field))
+      if acc.allFirst || value > acc.allMaximum {
+        acc.allMaximum = value
       }
-      let bucket = distincts.get(key)
-      match bucket {
-        Some(map) => map[valueText] = true
-        None => {
-          let map : Map[String, Bool] = Map([])
-          map[valueText] = true
-          distincts[key] = map
-        }
+      acc.allFirst = false
+    }
+    6 => {
+      // MIN
+      match acc.mins.get(key) {
+        Some(old) => if value < old { acc.mins[key] = value }
+        None => acc.mins[key] = value
       }
-      counts[key] = counts.get(key).unwrap_or(0) + 1
-      continue
+      if acc.allFirst || value < acc.allMinimum {
+        acc.allMinimum = value
+      }
+      acc.allFirst = false
     }
-    if !report_metric_field_values_present(row, metric) {
-      continue
-    }
-    let value = report_metric_value(row, metric)
-    counts[key] = counts.get(key).unwrap_or(0) + 1
-    sums[key] = sums.get(key).unwrap_or(0.0) + value
-    match maxs.get(key) {
-      Some(old) => if value > old { maxs[key] = value }
-      None => maxs[key] = value
-    }
-    match mins.get(key) {
-      Some(old) => if value < old { mins[key] = value }
-      None => mins[key] = value
+    _ => {
+      acc.counts[key] = acc.counts.get(key).unwrap_or(0) + 1
+      acc.sums[key] = acc.sums.get(key).unwrap_or(0.0) + value
+      match acc.maxs.get(key) {
+        Some(old) => if value > old { acc.maxs[key] = value }
+        None => acc.maxs[key] = value
+      }
+      match acc.mins.get(key) {
+        Some(old) => if value < old { acc.mins[key] = value }
+        None => acc.mins[key] = value
+      }
+      acc.allCount += 1
+      acc.allSum += value
+      if acc.allFirst || value > acc.allMaximum {
+        acc.allMaximum = value
+      }
+      if acc.allFirst || value < acc.allMinimum {
+        acc.allMinimum = value
+      }
+      acc.allFirst = false
     }
   }
-  let keys = if dimMaps.length() > 0 {
-    dimMaps.keys().collect()
+}
+
+///|
+fn report_metric_group_result(acc : MetricAccumulator) -> Json {
+  let keys = if acc.dimMaps.length() > 0 {
+    acc.dimMaps.keys().collect()
   } else {
     []
   }
   let values : Map[String, Json] = Map([])
   for key in keys {
-    let value = if aggregation == "COUNT" {
-      counts.get(key).unwrap_or(0).to_double()
-    } else if aggregation == "DISTINCT_COUNT" {
-      match distincts.get(key) {
+    let value = if acc.aggregation == "COUNT" {
+      acc.counts.get(key).unwrap_or(0).to_double()
+    } else if acc.aggregation == "DISTINCT_COUNT" {
+      match acc.distincts.get(key) {
         Some(map) => map.length().to_double()
         None => 0.0
       }
-    } else if aggregation == "SUM" {
-      sums.get(key).unwrap_or(0.0)
-    } else if aggregation == "AVG" {
-      let count = counts.get(key).unwrap_or(0)
-      if count == 0 { 0.0 } else { sums.get(key).unwrap_or(0.0) / count.to_double() }
-    } else if aggregation == "MAX" {
-      maxs.get(key).unwrap_or(0.0)
-    } else if aggregation == "MIN" {
-      mins.get(key).unwrap_or(0.0)
+    } else if acc.aggregation == "SUM" {
+      acc.sums.get(key).unwrap_or(0.0)
+    } else if acc.aggregation == "AVG" {
+      let count = acc.counts.get(key).unwrap_or(0)
+      if count == 0 { 0.0 } else { acc.sums.get(key).unwrap_or(0.0) / count.to_double() }
+    } else if acc.aggregation == "MAX" {
+      acc.maxs.get(key).unwrap_or(0.0)
+    } else if acc.aggregation == "MIN" {
+      acc.mins.get(key).unwrap_or(0.0)
     } else {
       0.0
     }
     values[key] = @json.to_json(value)
   }
-  { "values": Json::object(values), "dimensions": Json::object(dimMaps) }
+  { "values": Json::object(values), "dimensions": Json::object(acc.dimMaps) }
 }
 
 ///|
-fn report_aggregate_all_rows(rows : Array[Json], metricCtx : Json, context : Json) -> Double {
-  ignore(context)
-  let metric = get(metricCtx, "metric")
-  let aggregation = s(metricCtx, "aggregation")
-  let field = s(metric, "field")
-  let entity = get(metricCtx, "entity")
-  let interfaceId = s(metricCtx, "interfaceId")
-  ignore(entity)
-  ignore(interfaceId)
-  let seen : Map[String, Bool] = Map([])
-  let mut count = 0
-  let mut sum = 0.0
-  let mut maximum = 0.0
-  let mut minimum = 0.0
-  let mut first = true
-  for row in rows {
-    if !report_metric_row_filter_ok(row, metric) {
-      continue
-    }
-    if aggregation == "COUNT" {
-      if !field.is_empty() && !report_metric_field_values_present(row, metric) {
-        continue
-      }
-      count += 1
-      continue
-    }
-    if aggregation == "DISTINCT_COUNT" {
-      if !report_metric_field_values_present(row, metric) {
-        continue
-      }
-      let valueText = if field.is_empty() {
-        row.stringify()
-      } else {
-        report_value_text(get(row, field))
-      }
-      if !seen.contains(valueText) {
-        seen[valueText] = true
-        count += 1
-      }
-      continue
-    }
-    if !report_metric_field_values_present(row, metric) {
-      continue
-    }
-    let value = report_metric_value(row, metric)
-    count += 1
-    sum += value
-    if first || value > maximum {
-      maximum = value
-    }
-    if first || value < minimum {
-      minimum = value
-    }
-    first = false
-  }
-  if aggregation == "COUNT" || aggregation == "DISTINCT_COUNT" {
-    count.to_double()
-  } else if aggregation == "SUM" {
-    sum
-  } else if aggregation == "AVG" {
-    if count == 0 { 0.0 } else { sum / count.to_double() }
-  } else if aggregation == "MAX" {
-    maximum
-  } else if aggregation == "MIN" {
-    minimum
+fn report_metric_all_rows_value(acc : MetricAccumulator) -> Double {
+  if acc.aggregation == "COUNT" || acc.aggregation == "DISTINCT_COUNT" {
+    acc.allCount.to_double()
+  } else if acc.aggregation == "SUM" {
+    acc.allSum
+  } else if acc.aggregation == "AVG" {
+    if acc.allCount == 0 { 0.0 } else { acc.allSum / acc.allCount.to_double() }
+  } else if acc.aggregation == "MAX" {
+    acc.allMaximum
+  } else if acc.aggregation == "MIN" {
+    acc.allMinimum
   } else {
     0.0
   }
 }
+
+///|
+/// Aggregates all metrics bound to one fetched row source in a single row
+/// scan. Dimensions and group keys are built once per row and shared by every
+/// metric on that source; row filters, field-presence checks and metric value
+/// parsing run once per metric per row for both grouped and KPI outputs.
+fn report_aggregate_metrics(
+  rows : Array[Json],
+  metrics : Array[Json],
+  context : Json,
+) -> Array[MetricAggregationResult] {
+  let accumulators : Array[MetricAccumulator] = []
+  for metricCtx in metrics {
+    accumulators.push(report_new_metric_accumulator(metricCtx))
+  }
+  if accumulators.is_empty() {
+    return []
+  }
+  let dimensions = report_prepare_dimensions(context, metrics[0])
+  // Metrics on one source often share the same rowFilter (or have none).
+  // Resolve each distinct active filter once, then evaluate it once per row
+  // instead of once per metric per row.
+  let filterPlans : Array[PreparedMetricRowFilter] = []
+  let filterSlots : Map[String, Int32] = Map([])
+  let metricFilterSlot : Array[Int32] = []
+  for acc in accumulators {
+    if !acc.rowFilter.enabled {
+      metricFilterSlot.push(-1)
+    } else {
+      match filterSlots.get(acc.rowFilter.key) {
+        Some(slot) => metricFilterSlot.push(slot)
+        None => {
+          let slot = filterPlans.length()
+          filterSlots[acc.rowFilter.key] = slot
+          filterPlans.push(acc.rowFilter)
+          metricFilterSlot.push(slot)
+        }
+      }
+    }
+  }
+  let dimCache : Map[String, Json] = Map([])
+  let dimValues = Array::make(dimensions.length(), "")
+  let keyBuilder = StringBuilder(capacity=64)
+  if filterPlans.is_empty() {
+    for row in rows {
+      let mut dimsReady = false
+      let mut dims : Json = @json.null
+      let mut key = ""
+      for acc in accumulators {
+        if !dimsReady {
+          let built = report_row_dimensions_cached(
+            row,
+            dimensions,
+            dimValues,
+            keyBuilder,
+            dimCache,
+          )
+          dims = built.0
+          key = built.1
+          dimsReady = true
+        }
+        report_accumulate_metric_row(acc, row, dims, key)
+      }
+    }
+  } else {
+    let filterResults : Array[Bool] = []
+    for _ in 0..<filterPlans.length() {
+      filterResults.push(true)
+    }
+    for row in rows {
+      for index in 0..<filterPlans.length() {
+        filterResults[index] = report_metric_row_filter_ok_plan(
+          row,
+          filterPlans[index],
+        )
+      }
+      let mut dimsReady = false
+      let mut dims : Json = @json.null
+      let mut key = ""
+      for index in 0..<accumulators.length() {
+        let slot = metricFilterSlot[index]
+        if slot >= 0 && !filterResults[slot] {
+          continue
+        }
+        let acc = accumulators[index]
+        if !dimsReady {
+          let built = report_row_dimensions_cached(
+            row,
+            dimensions,
+            dimValues,
+            keyBuilder,
+            dimCache,
+          )
+          dims = built.0
+          key = built.1
+          dimsReady = true
+        }
+        report_accumulate_metric_row(acc, row, dims, key)
+      }
+    }
+  }
+  let results : Array[MetricAggregationResult] = []
+  for acc in accumulators {
+    results.push({
+      aggregation: report_metric_group_result(acc),
+      value: report_metric_all_rows_value(acc),
+    })
+  }
+  results
+}
+
 
 ///|
 /// A metric's source is the combination of Agent, interface and entity. Two
@@ -1170,13 +1890,14 @@ fn report_detail_source_fields(
 }
 
 ///|
-fn report_project_detail_rows(
+fn report_project_detail_rows_with_schema(
   rows : Array[Json],
   spec : Json,
   context : Json,
   primaryMetric : Json,
   allowedFields : Array[String],
-) -> Array[Json] {
+  maxRows : Int32,
+) -> (Array[Json], Json) {
   let entity = get(primaryMetric, "entity")
   let interfaceId = s(primaryMetric, "interfaceId")
   let capability = get(primaryMetric, "reportCapability")
@@ -1247,29 +1968,102 @@ fn report_project_detail_rows(
       dimensionMap[s(item, "code")] = descriptor
     }
   }
+  // Resolve every projected column once: dimension source fields/transforms
+  // and the field whitelist/sensitive checks are row-invariant. The row loop
+  // then only reads the row and applies the precomputed transform.
+  let preparedColumns : Array[PreparedDimension] = []
+  for column in columns {
+    if dimensionMap.contains(column) {
+      let descriptor = dimensionMap[column]
+      let field = report_primary_desc_source_field(descriptor, entity, interfaceId)
+      preparedColumns.push({
+        code: column,
+        field: field,
+        transform: report_dimension_transform_code(s(descriptor, "transform")),
+        usable: !field.is_empty() && !report_sensitive_field(field),
+      })
+    } else if report_field_allowed(detailFields, column) {
+      preparedColumns.push({
+        code: column,
+        field: column,
+        transform: -1,
+        usable: true,
+      })
+    }
+  }
+  let rowCount = if rows.length() < maxRows {
+    rows.length()
+  } else {
+    maxRows
+  }
   let output : Array[Json] = []
-  for row in rows {
+  let schemaKeys : Array[String] = []
+  let seenColumns : Array[Bool] = Array::make(preparedColumns.length(), false)
+  for rowIndex in 0..<rowCount {
+    let row = rows[rowIndex]
     let projected : Map[String, Json] = Map([])
-    for column in columns {
-      if dimensionMap.contains(column) {
-        let value = report_dimension_value(row, dimensionMap[column], entity, interfaceId)
-        projected[column] = @json.to_json(value)
-      } else if get(row, column) != @json.null &&
-        report_field_allowed(detailFields, column) {
-        projected[column] = get(row, column)
+    for columnIndex in 0..<preparedColumns.length() {
+      let column = preparedColumns[columnIndex]
+      if column.transform >= 0 {
+        projected[column.code] = @json.to_json(
+          report_dimension_value_prepared(row, column),
+        )
+        if !seenColumns[columnIndex] {
+          seenColumns[columnIndex] = true
+          schemaKeys.push(column.code)
+        }
+      } else {
+        let value = get(row, column.field)
+        if value != @json.null {
+          projected[column.code] = value
+          if !seenColumns[columnIndex] {
+            seenColumns[columnIndex] = true
+            schemaKeys.push(column.code)
+          }
+        }
       }
     }
     output.push(Json::object(projected))
   }
-  output
+  let schemaItems : Array[Json] = []
+  for key in schemaKeys {
+    schemaItems.push({
+      "key": key,
+      "label": key,
+      "type": "string",
+    })
+  }
+  (output, Json::array(schemaItems))
 }
 
 ///|
+#warnings("-unused_value")
+fn report_project_detail_rows(
+  rows : Array[Json],
+  spec : Json,
+  context : Json,
+  primaryMetric : Json,
+  allowedFields : Array[String],
+) -> Array[Json] {
+  report_project_detail_rows_with_schema(
+    rows,
+    spec,
+    context,
+    primaryMetric,
+    allowedFields,
+    rows.length(),
+  ).0
+}
+
+///|
+#warnings("-unused_value")
 fn report_dataset_schema(rows : Array[Json], context : Json) -> Json {
   let keys : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
   for row in rows {
     for key, _ in obj(row) {
-      if !keys.contains(key) {
+      if !seen.contains(key) {
+        seen[key] = true
         keys.push(key)
       }
     }
@@ -1312,6 +2106,7 @@ async fn report_execute_context(
   let sourceExecutions : Array[Json] = []
   let partialErrors : Array[Json] = []
   let successfulMetrics : Array[Json] = []
+  let successfulFetched : Array[Json] = []
   let successfulValues : Array[Json] = []
   let kpiList : Array[Json] = []
   let kpiMap : Map[String, Json] = Map([])
@@ -1407,14 +2202,59 @@ async fn report_execute_context(
       })
       continue
     }
-    let rows = arr(get(fetched, "rows"))
     successfulMetrics.push(metricCtx)
+    successfulFetched.push(fetched)
+  }
+  // Aggregate all metrics that share one fetched row source in a single pass.
+  // Metrics arrive in binding order, so results are stored by index and the
+  // KPI/grouped outputs keep their original deterministic order.
+  let sourceOrder : Array[String] = []
+  let sourceGroups : Map[String, Array[Int32]] = Map([])
+  for index in 0..<successfulMetrics.length() {
+    let metricCtx = successfulMetrics[index]
+    let cacheKey = report_interface_cache_key(
+      s(metricCtx, "interfaceId"),
+      s(get(metricCtx, "entity"), "code"),
+      s(metricCtx, "agentId"),
+    )
+    match sourceGroups.get(cacheKey) {
+      Some(group) => group.push(index)
+      None => {
+        let group : Array[Int32] = [index]
+        sourceGroups[cacheKey] = group
+        sourceOrder.push(cacheKey)
+      }
+    }
+  }
+  let groupedByIndex : Array[Json] = []
+  let valueByIndex : Array[Double] = []
+  for _ in 0..<successfulMetrics.length() {
+    groupedByIndex.push(@json.null)
+    valueByIndex.push(0.0)
+  }
+  for cacheKey in sourceOrder {
+    let group = sourceGroups[cacheKey]
+    let groupMetrics : Array[Json] = []
+    for index in group {
+      groupMetrics.push(successfulMetrics[index])
+    }
+    let rows = arr(get(successfulFetched[group[0]], "rows"))
+    let results = report_aggregate_metrics(rows, groupMetrics, context)
+    for position in 0..<group.length() {
+      let index = group[position]
+      groupedByIndex[index] = results[position].aggregation
+      valueByIndex[index] = results[position].value
+    }
+  }
+  for index in 0..<successfulMetrics.length() {
+    let metricCtx = successfulMetrics[index]
+    let fetched = successfulFetched[index]
     successfulValues.push({
       "metric": metricCtx,
-      "aggregation": report_metric_group_values(rows, metricCtx, context),
+      "aggregation": groupedByIndex[index],
     })
     let metric = get(metricCtx, "metric")
-    let value = report_aggregate_all_rows(rows, metricCtx, context)
+    let value = valueByIndex[index]
     let currency = s(metric, "currency")
     let decimals = if currency.is_empty() { 0 } else { 2 }
     let kpi : Json = {
@@ -1512,8 +2352,9 @@ async fn report_execute_context(
   } else {
     successfulMetrics[0]
   }
-  let detailRows = if primaryMetric == @json.null {
-    []
+  let allowedFields = strings(get(context, "allowedFields"))
+  let detailResult : (Array[Json], Json) = if primaryMetric == @json.null {
+    ([], Json::array([]))
   } else {
     let cacheKey = report_interface_cache_key(
       s(primaryMetric, "interfaceId"),
@@ -1522,21 +2363,17 @@ async fn report_execute_context(
     )
     let fetched = interfaceCache[cacheKey]
     let rawRows = arr(get(fetched, "rows"))
-    let projected = report_project_detail_rows(
+    report_project_detail_rows_with_schema(
       rawRows,
       spec,
       context,
       primaryMetric,
-      strings(get(context, "allowedFields")),
+      allowedFields,
+      REPORT_DATASET_ROW_LIMIT,
     )
-    let limit = REPORT_DATASET_ROW_LIMIT
-    let limited : Array[Json] = []
-    let max = if projected.length() < limit { projected.length() } else { limit }
-    for i in 0..<max {
-      limited.push(projected[i])
-    }
-    limited
   }
+  let detailRows = detailResult.0
+  let schema = detailResult.1
   let totalRows = if primaryMetric == @json.null {
     0
   } else {
@@ -1549,10 +2386,10 @@ async fn report_execute_context(
   }
   let truncated = detailRows.length() < totalRows
   let empty = totalRows == 0 || aggregatedRows.is_empty()
-  let schema = report_dataset_schema(detailRows, context)
   let detailDatasets : Array[Json] = []
   let seenDetailSources : Array[String] = []
-  for metricCtx in successfulMetrics {
+  for detailIndex in 0..<successfulMetrics.length() {
+    let metricCtx = successfulMetrics[detailIndex]
     let sourceKey = report_metric_source_key(metricCtx)
     if seenDetailSources.contains(sourceKey) { continue }
     seenDetailSources.push(sourceKey)
@@ -1563,23 +2400,30 @@ async fn report_execute_context(
     )
     let fetched = interfaceCache[cacheKey]
     let rawRows = arr(get(fetched, "rows"))
-    let projected = report_project_detail_rows(
-      rawRows,
-      spec,
-      context,
-      metricCtx,
-      strings(get(context, "allowedFields")),
-    )
-    let max = if projected.length() < REPORT_DATASET_ROW_LIMIT { projected.length() } else { REPORT_DATASET_ROW_LIMIT }
-    let sourceRows : Array[Json] = []
-    for index in 0..<max { sourceRows.push(projected[index]) }
+    // The first source is the primary metric: both its limited detail rows and
+    // its schema were already built above, so reuse them instead of projecting
+    // and schema-scanning the same rows a second time.
+    let sourceResult : (Array[Json], Json) = if detailIndex == 0 {
+      (detailRows, schema)
+    } else {
+      report_project_detail_rows_with_schema(
+        rawRows,
+        spec,
+        context,
+        metricCtx,
+        allowedFields,
+        REPORT_DATASET_ROW_LIMIT,
+      )
+    }
+    let sourceRows = sourceResult.0
+    let sourceSchema = sourceResult.1
     detailDatasets.push({
       "sourceKey": sourceKey,
       "agentId": s(metricCtx, "agentId"),
       "interfaceId": s(metricCtx, "interfaceId"),
       "entity": s(get(metricCtx, "entity"), "code"),
       "entityLabel": s(get(metricCtx, "entity"), "label"),
-      "schema": report_dataset_schema(sourceRows, context),
+      "schema": sourceSchema,
       "rows": Json::array(sourceRows),
       "totalRows": rawRows.length(),
       "truncated": Json::boolean(sourceRows.length() < rawRows.length()),

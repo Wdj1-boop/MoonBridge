@@ -86,6 +86,7 @@ export function PersonnelPanel({
   onChanged,
   onTotalChange,
   confirmAction,
+  demo,
 }: {
   api: Api;
   me: Actor;
@@ -93,6 +94,7 @@ export function PersonnelPanel({
   onChanged?: () => void;
   onTotalChange?: (total: number) => void;
   confirmAction: (title: string, message: string, action: () => Promise<void>) => void;
+  demo: boolean;
 }) {
   const [data, setData] = useState<PersonnelListResponse>();
   const [qInput, setQInput] = useState("");
@@ -205,25 +207,25 @@ export function PersonnelPanel({
   const submitEditor = async () => {
     if (!editor || busy) return;
     setFormError("");
-    const subject = editor.subject.trim().toLowerCase();
+    const subject = editor.subject.trim();
     const displayName = editor.displayName.trim();
     const dept = editor.department.trim();
-    if (!editing && !/^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/.test(subject)) {
-      setFormError("登录账号需为 2～40 位字母、数字或 . _ - 字符，且以字母或数字开头");
+    if (!editing && !/^[A-Za-z0-9][^\s\u0000-\u001f\u007f]{1,127}$/.test(subject)) {
+      setFormError("登录账号需为 2～128 位，以字母或数字开头，且不能包含空格或控制字符");
       return;
     }
     if (!displayName) { setFormError("请填写人员姓名"); return; }
     if (!dept) { setFormError("请选择或输入所属部门"); return; }
     if (!editor.roleId) { setFormError("请为该人员选择角色"); return; }
-    if (!editing && !isStrongPassword(editor.password)) {
+    if (demo && !editing && !isStrongPassword(editor.password)) {
       setFormError("登录密码需为 8～128 位，且同时包含字母和数字");
       return;
     }
-    if (editing && editor.password && !isStrongPassword(editor.password)) {
+    if (demo && editing && editor.password && !isStrongPassword(editor.password)) {
       setFormError("新密码需为 8～128 位，且同时包含字母和数字（留空则不修改密码）");
       return;
     }
-    if (editor.password !== editor.confirmPassword) {
+    if (demo && editor.password !== editor.confirmPassword) {
       setFormError("两次输入的密码不一致，请重新确认");
       return;
     }
@@ -234,11 +236,11 @@ export function PersonnelPanel({
         displayName,
         department: dept,
         roleId: editor.roleId,
-        password: editor.password,
+        password: demo ? editor.password : "",
         status: editor.status,
       });
       setEditor(undefined);
-      setNotice(editing ? `已保存 ${displayName} 的人员信息` : `已新增人员 ${displayName}，现在即可使用账号与密码登录`);
+      setNotice(editing ? `已保存 ${displayName} 的人员信息` : (demo ? `已新增人员 ${displayName}，现在即可使用账号与密码登录` : `已新增人员 ${displayName}，请确保其企业 SSO 主体标识与登录账号一致`));
       await load();
       onChanged?.();
     } catch (reason) {
@@ -388,7 +390,7 @@ export function PersonnelPanel({
             <td><span className="personnel-last-login">{row.lastLogin ? fmt(row.lastLogin) : "尚未登录"}</span></td>
             <td>{row.canEdit || row.canDisable ? <div className="personnel-row-actions">
               {row.canEdit && <button type="button" onClick={() => openEdit(row)}><Pencil />编辑</button>}
-              {row.canEdit && <button type="button" onClick={() => { setPasswordError(""); setPasswordEditor({ row, password: "", confirmPassword: "", showPassword: false }); }}><KeyRound />重置密码</button>}
+              {demo && row.canEdit && <button type="button" onClick={() => { setPasswordError(""); setPasswordEditor({ row, password: "", confirmPassword: "", showPassword: false }); }}><KeyRound />重置密码</button>}
               {row.canDisable && <button type="button" className={row.status === "active" ? "danger" : ""} onClick={() => changeStatus(row)}>{row.status === "active" ? <><UserX />停用</> : <><UserCheck />启用</>}</button>}
             </div> : <span className="personnel-protected-label"><ShieldCheck />{row.privileged ? "受保护账号" : "仅可查看"}</span>}</td>
           </tr>)}</tbody>
@@ -406,7 +408,7 @@ export function PersonnelPanel({
       <form className="enterprise-form personnel-form" onSubmit={event => { event.preventDefault(); void submitEditor(); }}>
         <div className="form-grid">
           <label>姓名<input aria-label="姓名" required maxLength={60} placeholder="如：张伟" value={editor.displayName} onChange={event => setEditor({ ...editor, displayName: event.target.value })} /></label>
-          <label>登录账号<input aria-label="登录账号" required maxLength={40} placeholder="如：zhangwei" disabled={editing} value={editor.subject} onChange={event => setEditor({ ...editor, subject: event.target.value })} /><small className="permission-help">{editing ? "登录账号为唯一标识，创建后不可修改" : "用于登录与权限归属的唯一账号，支持字母、数字、点、横线"}</small></label>
+          <label>登录账号<input aria-label="登录账号" required maxLength={128} placeholder="如：zhangwei 或 auth0|user-id" disabled={editing} value={editor.subject} onChange={event => setEditor({ ...editor, subject: event.target.value })} /><small className="permission-help">{editing ? "登录账号为唯一标识，创建后不可修改" : "与企业 SSO subject 保持一致，支持邮箱、竖线等常见标识，区分大小写"}</small></label>
         </div>
         <div className="form-grid">
           <label>所属部门
@@ -425,12 +427,16 @@ export function PersonnelPanel({
           </label>
           <label>角色<select aria-label="角色" value={editor.roleId} onChange={event => setEditor({ ...editor, roleId: event.target.value })}><option value="">请选择角色</option>{roleChoices.map(role => <option key={role.id} value={role.id}>{role.name}</option>)}</select><small className="permission-help">{isFullScope ? "授予该人员在本部门的主角色" : "仅列出你当前有权委派的业务角色"}</small></label>
         </div>
-        {!editing ? (
+        {!editing && demo && (
           <div className="form-grid">
               <label>登录密码<div className="password-field"><input aria-label="登录密码" type={editor.showPassword ? "text" : "password"} required placeholder="8～128 位，含字母和数字" autoComplete="new-password" value={editor.password} onChange={event => setEditor({ ...editor, password: event.target.value })} /><button type="button" aria-label={editor.showPassword ? "隐藏密码" : "显示密码"} onClick={() => setEditor({ ...editor, showPassword: !editor.showPassword })}>{editor.showPassword ? <EyeOff /> : <Eye />}</button></div></label>
               <label>确认密码<div className="password-field"><input aria-label="确认密码" type={editor.showPassword ? "text" : "password"} required placeholder="再次输入登录密码" autoComplete="new-password" value={editor.confirmPassword} onChange={event => setEditor({ ...editor, confirmPassword: event.target.value })} /><button type="button" aria-label={editor.showPassword ? "隐藏密码" : "显示密码"} onClick={() => setEditor({ ...editor, showPassword: !editor.showPassword })}>{editor.showPassword ? <EyeOff /> : <Eye />}</button></div></label>
           </div>
-        ) : (
+        )}
+        {!editing && !demo && (
+          <div className="model-security-note"><ShieldCheck /><span>生产环境通过企业 SSO 登录，无需在 MoonBridge 中设置密码；登录账号必须与 IdP 的主体标识完全一致。</span></div>
+        )}
+        {editing && demo && (
           <div className="personnel-password-box">
             <div className="personnel-password-box-head"><strong>修改登录密码（选填）</strong><small>留空保持原密码；填写后原登录会话将失效</small></div>
             <div className="form-grid">
@@ -438,6 +444,9 @@ export function PersonnelPanel({
               <label>确认新密码<div className="password-field"><input aria-label="确认新密码" type={editor.showPassword ? "text" : "password"} required placeholder="再次输入新密码" autoComplete="new-password" value={editor.confirmPassword} onChange={event => setEditor({ ...editor, confirmPassword: event.target.value })} /><button type="button" aria-label={editor.showPassword ? "隐藏密码" : "显示密码"} onClick={() => setEditor({ ...editor, showPassword: !editor.showPassword })}>{editor.showPassword ? <EyeOff /> : <Eye />}</button></div></label>
             </div>
           </div>
+        )}
+        {editing && !demo && (
+          <div className="model-security-note"><ShieldCheck /><span>生产环境密码由企业 SSO 管理，请在身份提供方中重置；MoonBridge 不保存生产登录密码。</span></div>
         )}
         <label className="check"><input type="checkbox" checked={editor.status === "active"} disabled={editing && editor.subject === (data?.selfSubject || me.name)} onChange={event => setEditor({ ...editor, status: event.target.checked ? "active" : "disabled" })} />启用该人员账号{editing && editor.subject === (data?.selfSubject || me.name) && <small className="permission-help">（不能停用本人当前账号）</small>}</label>
         {formError && <p role="alert" className="enterprise-error form-error">{formError}</p>}

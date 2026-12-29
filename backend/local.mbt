@@ -30,7 +30,7 @@ fn identity_department_preference(department : String, demo : Bool) -> String {
 ///|
 fn local_login(input : Json) -> Json raise {
   exact(input, ["username", "password"])
-  let username = required(input, "username", limit=64).trim().to_owned()
+  let username = required(input, "username", limit=128).trim().to_owned()
   if local_demo() {
     let candidate = personnel_login_candidate(username, s(input, "password"))
     if candidate != @json.null && flag(candidate, "hasPassword") {

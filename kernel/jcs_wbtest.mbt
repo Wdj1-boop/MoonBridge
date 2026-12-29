@@ -190,3 +190,45 @@ test "JCS rejects non-finite numbers and NFC port converges composed/decomposed"
     _ => false
   })
 }
+
+///|
+test "JCS bytes API matches canonical string encoding and rejects non-finite" {
+  let samples : Array[Json] = [
+    Json::object({
+      "z": Json::string("plain ascii"),
+      "a": Json::string("line\nfeed\ttab"),
+      "q": Json::string("quote\"slash\\"),
+      "ctl": Json::string("\u{0001}\u{001f}\u{007f}"),
+      "cn": Json::string("中文 € 😂"),
+      "nested": Json::array([Json::number(4.5), Json::boolean(true), Json::null()]),
+    }),
+    Json::object({
+      "peach": Json::string("This sorting order"),
+      "péché": Json::string("is wrong according to French"),
+      "pêche": Json::string("canonicalization MUST"),
+      "sin": Json::string("ignore locale"),
+    }),
+  ]
+  for sample in samples {
+    let text = match canonicalize_jcs(sample) {
+      Ok(value) => value
+      Err(_) => {
+        assert_true(false)
+        ""
+      }
+    }
+    let bytes = match canonicalize_jcs_bytes(sample) {
+      Ok(value) => value
+      Err(_) => {
+        assert_true(false)
+        b""
+      }
+    }
+    assert_true(bytes == @utf8.encode(text))
+  }
+  let nan : Double = 0x7FF8000000000000L.reinterpret_as_double()
+  assert_true(match canonicalize_jcs_bytes(Json::number(nan)) {
+    Err(SCHEMA_INVALID) => true
+    _ => false
+  })
+}

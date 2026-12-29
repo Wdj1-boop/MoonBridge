@@ -26,6 +26,8 @@ pub fn[N : NormalizerPort, H : Hasher] canonical_params_hash(N, H, @json.Json) -
 
 pub fn canonicalize_jcs(@json.Json) -> Result[String, ErrorCode]
 
+pub fn canonicalize_jcs_bytes(@json.Json) -> Result[Bytes, ErrorCode]
+
 pub fn capability_spec(String) -> CapabilitySpec?
 
 pub fn discover_capabilities(TrustedIdentity) -> Array[CapabilitySpec]

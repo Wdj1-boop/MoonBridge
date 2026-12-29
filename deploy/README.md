@@ -307,3 +307,14 @@ moon run --target native apps/backup-drill -- --root .
 - 定时与异常任务按接收人的当前 Binding 执行。`report_notifications` 保存站内通知，`report_subscription_overrides` 保存接收人退订状态，`report_schedule_states` 按 `(schedule_id,binding)` 保存每个接收人自己的异常比较基线；报表列表只返回当前查看者绑定的 `lastState`。
 - 上线验收必须同时执行 `npm run test:report:ci`，覆盖 API、二进制导出、浏览器、权限和调度。该命令默认在一次性临时目录、动态端口和独立 PostgreSQL 实例中启动隔离服务，结束后停止临时数据库并清理文件，不接触日常 `3210`/`55439` 实例；设置 `MB_REPORT_BASE` 时改为针对已有实例执行，并可用 `MB_LOCAL_ROOT`/`MB_LOCAL_PG_PORT` 指定该实例的数据库清理目标。
 - `deploy/openapi.yaml` 包含报表、模板、导出、调度和通知接口契约。
+
+## 身份、角色与绑定生命周期加固（迁移 063）
+
+- `bridge.bindings.base_scopes` 单独保存登记时的基础授权，`base_scopes_initialized` 区分“未初始化”和“明确为空的基础授权”，避免空基线吸收旧角色权限。console 绑定的 `person_scopes`、`client_scopes`、`agent_scopes` 统一按“基础授权 + 当前 `org_assignments` 角色闭包”重算，角色升级、降级和角色定义编辑不再只更新其中一个数组。 `deploy/enroll.sql` 同步写入登记基线；历史外部绑定首次同步即使有效权限不变也会固化基线，仅元数据初始化不递增 epoch；后续无变化同步不再更新绑定，降级不会把旧角色权限残留为基线。
+- `bridge.apply_console_role_binding` 只从当前授权和角色表计算闭包，不接受调用方提交任意权限数组；`activate_console_binding` 只允许显式授权后的外部 console 身份恢复访问；`revoke_console_binding` 与 `personnel_sync_console_state` 只停用绑定，不放大权限。撤权主部门授权时同样停用绑定，旧 Bearer/OIDC 身份不再可用。
+- 根管理员身份为 `system_admin(a)`（console 且 `subject='admin'`），不再与 `catalog` 业务配置权限混同。非根配置管理员只能管理普通账号，不能修改 `admin` 或其他高权限账号，不能授予 `catalog`，也不能编辑超出自身委派上限的角色。部门负责人仍只能管理本部门普通成员。
+- 密码修改/重置会轮换登录 token，并在同一事务中删除该用户的 `oidc_sessions`。生产模式人员密码由企业 SSO 管理，控制台不再提供无效的生产密码设置和重置入口；本地演示保留 bcrypt 密码登录。
+- `personnel.subject` 保留 IdP 原始大小写并支持常见 `sub` 格式，长度 2–128、以字母或数字开头、不能包含空格或控制字符；`lower(subject)` 唯一索引避免本地登录别名歧义。OIDC 原生登录与 MCP JWT 默认均使用 `sub`，Compose 增加 `OAUTH2_PROXY_OIDC_USER_ID_CLAIM=sub`，代理的 `X-Auth-Request-User` 与原生登录主体保持一致。
+- 已有外部 console 绑定可通过“人员管理”纳管；非 console（MCP/Agent）同名绑定不再阻止人员创建。仅 active 且未过期的 `catalog` 绑定参与受保护账号判定，失效历史绑定不会永久锁定普通员工。
+- 人员保存后绑定同步改为集合查询加状态收敛两次数据库往返。人员/角色目录的特权计算使用轻量字段，部门负责人目录查询继续在 SQL 中限定本部门，避免为页面展示拉取全部完整授权行。
+- 新增 `apps/console/security-lifecycle-smoke.mjs`，由 `npm run test:personnel` 在隔离实例中执行，覆盖非根 `catalog` 提权拒绝、主部门撤权、SSO 角色升级/降级/角色编辑、首次无变化同步的登记基线、显式空基线与后续降级、OIDC 会话撤销、失效绑定、外部身份纳管及大小写敏感主体。

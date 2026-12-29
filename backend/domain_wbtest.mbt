@@ -237,9 +237,10 @@ test "hybrid chunks respect structure length and overlap" {
 test "retrieval relevance is a readable bounded percentage" {
   let left = keyword_embedding("订单毛利")
   let right = keyword_embedding("订单")
-  let score = similarity_score(left, right, true)
+  let prepared = prepare_vector(left)
+  let score = similarity_score_prepared(prepared, right, true)
   assert_true(score >= 0 && score <= 100)
-  assert_true(similarity_score(left, right, false) < score)
+  assert_true(similarity_score_prepared(prepared, right, false) < score)
 }
 
 ///|
@@ -1235,4 +1236,60 @@ test "dynamic tool DSL validates projection fields, step order and schema shape"
     _ => "OTHER"
   }
   assert_eq(schemaRejected, "TOOL_SCHEMA_INVALID")
+}
+///|
+fn allowed_legacy_reference(a : Json, scope : String) -> Bool {
+  if system_admin(a) {
+    return !strings(get(a, "denied")).contains(scope)
+  }
+  !strings(get(a, "denied")).contains(scope) &&
+  @kernel.effective_scopes(
+    strings(get(a, "person_scopes")),
+    strings(get(a, "agent_scopes")),
+    strings(get(a, "client_scopes")),
+    [scope],
+  ).contains(scope)
+}
+
+///|
+test "allowed single-scope check matches effective scope intersection" {
+  let base : Json = {
+    "person_scopes": ["sales", "report", "audit", "sales"],
+    "agent_scopes": ["sales", "report", "audit"],
+    "client_scopes": ["sales", "report"],
+  }
+  let actors : Array[Json] = [
+    base,
+    join(base, { "denied": ["audit"] }),
+    join(base, { "denied": ["sales"] }),
+    join(base, { "denied": [] }),
+    join(base, { "denied": "report" }),
+    join(base, { "person_scopes": [] }),
+    join(base, { "agent_scopes": [] }),
+    join(base, { "client_scopes": [] }),
+    join(base, { "client_scopes": ["sales", 7, @json.null] }),
+    join(base, { "person_scopes": ["sales", "", 7] }),
+    join(
+      {
+        "subject": "admin",
+        "client": "console",
+        "denied": ["audit"],
+      },
+      {
+        "person_scopes": ["sales"],
+        "agent_scopes": ["sales"],
+        "client_scopes": ["sales"],
+      },
+    ),
+  ]
+  let scopes = ["", "sales", "report", "audit", "future.business.scope", "7"]
+  for actor in actors {
+    for scope in scopes {
+      assert_eq(allowed(actor, scope), allowed_legacy_reference(actor, scope))
+    }
+  }
+  // Metric-level deny entries keep the exact `capability#metric` key.
+  let denied : Json = join(base, { "denied": ["demo.sales.orders#profit"] })
+  assert_false(metric_allowed(denied, "demo.sales.orders", "profit"))
+  assert_true(metric_allowed(denied, "demo.sales.orders", "orders"))
 }

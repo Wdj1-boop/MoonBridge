@@ -52,3 +52,128 @@ test "rag_error_message maps embedding upstream codes to specific Chinese messag
   assert_true(rag_error_message("EMBEDDING_UPSTREAM").contains("向量模型服务调用失败"))
   assert_true(rag_error_message("OUTBOUND_CONNECT_FAILED").contains("向量模型服务调用失败"))
 }
+test "prepared vector scoring keeps cosine semantics and lexical bonus" {
+  // Exact binary fractions: scaled ints are [500,-250,500] and [250,-500,500].
+  let left : Json = Json::array([Json::number(0.5), Json::number(-0.25), Json::number(0.5)])
+  let right : Json = Json::array([Json::number(0.25), Json::number(-0.5), Json::number(0.5)])
+  let prepared = prepare_vector(left)
+  let plain = similarity_score_prepared(prepared, right, false)
+  let lexical = similarity_score_prepared(prepared, right, true)
+  // dot = 500000; both squared norms = 562500.
+  let expected = (500000.0 / (@math.pow(562500.0, 0.5) * @math.pow(562500.0, 0.5)) * 80.0).to_int()
+  assert_eq(plain, expected)
+  assert_eq(lexical, plain + 20)
+  // Zero vectors and mismatched lengths stay bounded without panicking.
+  let zero : Json = Json::array([0.0, 0.0])
+  assert_eq(similarity_score_prepared(prepared, zero, false), 0)
+  assert_eq(similarity_score_prepared(prepare_vector(zero), right, false), 0)
+  let short : Json = Json::array([Json::number(0.5), Json::number(-0.25)])
+  assert_true(similarity_score_prepared(prepared, short, false) >= 0)
+}
+
+test "query keyword extraction preserves lexical hit semantics" {
+  let keywords = rag_query_keywords("请总结订单与权限说明")
+  assert_eq(keywords, ["订单", "权限"])
+  let hit : Json = { "title": "制度", "content": "权限边界说明" }
+  let miss : Json = { "title": "制度", "content": "其他内容" }
+  assert_true(rag_lexical_hit_keywords(hit, keywords))
+  assert_false(rag_lexical_hit_keywords(miss, keywords))
+  assert_false(rag_lexical_hit_keywords(hit, rag_query_keywords("没有任何命中词")))
+}
+///|
+fn rag_point_id_legacy_reference(documentId : String, seq : Int32) -> String {
+  let clean : Array[Char] = []
+  for c in documentId.to_array() {
+    let code = c.to_int()
+    if (code >= 48 && code <= 57) || (code >= 97 && code <= 102) {
+      clean.push(c)
+    }
+  }
+  while clean.length() < 32 { clean.push('0') }
+  let seqCode = seq.to_int() & 0xffff
+  for k in 0..<4 {
+    let pos = 28 + k
+    let shift = (3 - k) * 4
+    let seqNibble = (seqCode >> shift) & 15
+    let current = clean[pos].to_int()
+    let currentNibble = if current >= 48 && current <= 57 {
+      current - 48
+    } else if current >= 97 && current <= 102 {
+      current - 87
+    } else {
+      0
+    }
+    let next = currentNibble ^ seqNibble
+    clean[pos] = (if next < 10 { 48 + next } else { 87 + next }).to_char().unwrap_or('0')
+  }
+  clean[12] = '5'
+  clean[16] = '8'
+  String::from_array(clean[:8].to_owned()) + "-" +
+    String::from_array(clean[8:12].to_owned()) + "-" +
+    String::from_array(clean[12:16].to_owned()) + "-" +
+    String::from_array(clean[16:20].to_owned()) + "-" +
+    String::from_array(clean[20:32].to_owned())
+}
+
+///|
+test "Qdrant point id preserves every legacy nibble, padding and seq boundary" {
+  let docs = [
+    "11111111-2222-3333-4444-555555555555",
+    "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "",
+    "----",
+    "abcdef",
+    "0123456789abcdefABCDEF",
+    "0123456789abcdef0123456789abcdef-extra-suffix",
+    "x非十六进制XYZ-0000-ffff",
+  ]
+  let seqs = [0, 1, 15, 16, 255, 256, 4095, 4096, 65535, 65536, 100000, -1, -65536]
+  for doc in docs {
+    for seq in seqs {
+      let actual = rag_point_id(doc, seq)
+      assert_eq(actual, rag_point_id_legacy_reference(doc, seq))
+      assert_eq(actual.length(), 36)
+      assert_true(actual[8] == '-' && actual[13] == '-' && actual[18] == '-' && actual[23] == '-')
+      assert_eq(actual[14], '5')
+      assert_eq(actual[19], '8')
+    }
+  }
+}
+///|
+fn rag_lexical_hit_legacy_reference(row : Json, keywords : Array[String]) -> Bool {
+  if keywords.is_empty() { return false }
+  let haystack = s(row, "title") + s(row, "content")
+  for keyword in keywords {
+    if haystack.contains(keyword) { return true }
+  }
+  false
+}
+
+///|
+test "rag lexical hit matches concatenated haystack without boundary copy" {
+  let lefts = ["", "订", "订单", "请查看订", "权限边界", "A😀", "abc"]
+  let rights = ["", "单", "单明细", "出货", "B", "说明", "naïve"]
+  let needles = ["", "订单", "单明", "权限边界说明", "A😀B", "bc", "不存在"]
+  for left in lefts {
+    for right in rights {
+      for needle in needles {
+        let row : Json = { "title": left, "content": right }
+        assert_eq(
+          rag_lexical_hit_keywords(row, [needle]),
+          rag_lexical_hit_legacy_reference(row, [needle]),
+        )
+      }
+    }
+  }
+  let cross1 : Json = { "title": "请查看订", "content": "单明细" }
+  assert_true(rag_lexical_hit_keywords(cross1, ["订单"]))
+  let cross2 : Json = { "title": "订", "content": "单出" }
+  assert_true(rag_lexical_hit_keywords(cross2, ["订单出"]))
+  let miss : Json = { "title": "订", "content": "货单" }
+  assert_false(rag_lexical_hit_keywords(miss, ["订单"]))
+  let missing : Json = { "title": "制度说明" }
+  assert_false(rag_lexical_hit_keywords(missing, ["订单"]))
+  let multi : Json = { "title": "制度", "content": "订单与权限说明" }
+  assert_true(rag_lexical_hit_keywords(multi, rag_query_keywords("请总结订单与权限说明")))
+  assert_true(rag_lexical_hit_keywords(Json::object(Map([])), [""]))
+}

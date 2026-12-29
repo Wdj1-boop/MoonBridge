@@ -2429,7 +2429,7 @@ function App() {
           </div>
         )}
         <Suspense fallback={<LoadingPanel text="正在加载工作区…" />}>
-          {["接入向导", "服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} navigate={target => void task(() => load(target, true))} />}
+          {["接入向导", "服务与接口", "知识库", "任务编排", "组织与授权", "基础组件"].includes(tab) && me && <EnterprisePage tab={tab} api={request} me={me} demo={localDemo} navigate={target => void task(() => load(target, true))} />}
           {tab === "动态工具" && me && <InnovationPage tab={tab} api={request} me={me} />}
           {tab === "报表中心" && me && <ReportCenter api={request} me={me} downloadReportExport={downloadReportExport} />}
         </Suspense>

@@ -10,6 +10,9 @@ import pg from "pg";
 import YAML from "yaml";
 import { applyMigrations } from "./migrations.mjs";
 assert.equal(process.env.PGHOST, "127.0.0.1");
+if (process.platform === "win32" && !process.env.MB_LIBPQ && process.env.MB_LOCAL_PG_BIN) {
+  process.env.MB_LIBPQ = path.join(process.env.MB_LOCAL_PG_BIN, "libpq.dll");
+}
 const database = "mb_test_" + randomUUID().replaceAll("-", "");
 const admin = new pg.Client({ database: "postgres" });
 await admin.connect();
@@ -406,8 +409,12 @@ try {
         timeout: 30000,
       });
     const resultJson = result => {
+      assert.equal(result.error, undefined, result.error ? String(result.error) : "");
+      assert.notEqual(result.status, null, result.stderr || result.stdout || "child process did not return an exit status");
       assert.notEqual(result.status, 0, result.stderr || result.stdout);
-      const payload = JSON.parse(String(result.stdout).trim());
+      const output = String(result.stdout).trim();
+      assert.ok(output, result.stderr || "credential-reencrypt failed without a JSON error response");
+      const payload = JSON.parse(output);
       assert.equal(payload.ok, false);
       return payload;
     };
@@ -1219,19 +1226,25 @@ try {
   console.log("Generic write independent approval, response classification, no-replay, busy/drift guards, manual close and orchestration idempotency passed");
   assert.equal((await api("setup")).ready, false);
   await api("setup/complete", {}, "sales", 409);
-  await db.query("insert into bridge.org_roles(id,name,level,scopes) values('setup-role','Setup role',1,'{}')");
-  await db.query("insert into bridge.org_assignments(subject,department,role_id,updated_by) values('sales','sales-east','setup-role','reviewer')");
+  await db.query("insert into bridge.org_roles(id,name,level,scopes) values('setup-role','Setup role',1,'{}'),('setup-sales-role','Setup sales role',1,$1)", [rights]);
+  await db.query("insert into bridge.org_assignments(subject,department,role_id,updated_by) values('sales','sales-east','setup-sales-role','reviewer')");
   assert.equal((await api("setup")).ready, true);
   await api("setup/complete", {}, "sales");
   assert.equal((await api("me")).setupRequired, false);
   console.log("Interface review and dependency-checked setup passed");
   if (process.env.UI_TEST)
     await (await import("./browser.mjs")).verify(base, users);
+  // Earlier revocation cases intentionally create scope drift. Converge that
+  // fixture first; the following assertion must measure a genuine no-op save.
+  await db.query("select bridge.apply_console_role_binding('sales','sales-east')");
   const salesEpochBefore = (await db.query("select epoch from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent=''")).rows[0].epoch;
   await api("org/roles/save", { id: "qa-noop-role", parentId: "", name: "QA no-op role", level: 1, scopes: [], denied: [], status: "active" }, "reviewer");
   const salesEpochAfter = (await db.query("select epoch from bridge.bindings where subject='sales' and department='sales-east' and client='console' and agent=''")).rows[0].epoch;
   assert.equal(salesEpochAfter, salesEpochBefore, "unrelated role save must not bump unchanged binding epoch");
   await api("org/roles/delete", { id: "qa-noop-role" }, "reviewer");
+  // The delegation guard requires the actor to own the custom scope too.
+  // Grant it explicitly in this isolated fixture rather than weakening the rule.
+  await db.query("update bridge.bindings set person_scopes=array_append(person_scopes,'qa.extra.scope'),client_scopes=array_append(client_scopes,'qa.extra.scope'),agent_scopes=array_append(agent_scopes,'qa.extra.scope') where subject='reviewer' and department='sales-east' and client='console' and agent=''");
   await api("org/roles/save", { id: "qa-extra-role", parentId: "", name: "QA extra scope", level: 1, scopes: ["qa.extra.scope"], denied: [], status: "active" }, "reviewer");
   await api("org/roles/save", { id: "qa-bad-scope", parentId: "", name: "QA bad scope", level: 1, scopes: ["catalog", "bad scope"], denied: [], status: "active" }, "reviewer", 422);
   await api("org/roles/save", { id: "qa-bad-scope", parentId: "", name: "QA bad scope", level: 1, scopes: ["catalog", "catalog"], denied: [], status: "active" }, "reviewer", 422);
@@ -1240,12 +1253,17 @@ try {
   assert.equal((await db.query("select count(*)::int c from bridge.org_roles where id in ('qa-bad-scope','qa-bad-deny')")).rows[0].c, 0);
   let rolesView = await api("org/roles", null, "reviewer");
   assert.ok(rolesView.members.some(m => m.subject === "sales" && m.department === "sales-east"));
-  await api("org/assignments/save", { subject: "reviewer", department: "sales-east", roleId: "qa-extra-role" }, "reviewer");
+  users.admin = randomUUID();
+  await db.query("insert into bridge.bindings(subject,department,client,agent,token_hash,person_scopes,client_scopes,agent_scopes,active,valid_until) values('admin','sales-east','console','',sha256(convert_to($1,'UTF8')),$2,$2,$2,true,now()+interval '2 hours')", [users.admin, rights]);
+  await api("org/assignments/save", { subject: "reviewer", department: "sales-east", roleId: "qa-extra-role" }, "admin");
   let grantedScopes = (await db.query("select person_scopes from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
   assert.ok(grantedScopes.includes("catalog") && grantedScopes.includes("qa.extra.scope"));
-  await api("org/assignments/delete", { subject: "reviewer", department: "sales-east" }, "reviewer");
-  grantedScopes = (await db.query("select person_scopes from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
-  assert.ok(grantedScopes.includes("catalog") && !grantedScopes.includes("qa.extra.scope"));
+  await api("org/assignments/delete", { subject: "reviewer", department: "sales-east" }, "admin");
+  const revokedReviewer = (await db.query("select active,person_scopes from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0];
+  assert.equal(revokedReviewer.active, false, "privileged account revoke must deactivate its binding");
+  assert.ok(revokedReviewer.person_scopes.includes("catalog"), "revocation must not rewrite the enrollment baseline");
+  await api("org/assignments/save", { subject: "reviewer", department: "sales-east", roleId: "setup-role" }, "admin");
+  assert.equal((await db.query("select active from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0].active, true, "explicit reassignment must reactivate the external identity");
   await api("org/roles/save", { id: "qa-cycle-a", parentId: "", name: "QA cycle A", level: 1, scopes: [], denied: [], status: "active" }, "reviewer");
   await api("org/roles/save", { id: "qa-cycle-b", parentId: "qa-cycle-a", name: "QA cycle B", level: 2, scopes: [], denied: [], status: "active" }, "reviewer");
   await api("org/roles/save", { id: "qa-cycle-a", parentId: "qa-cycle-b", name: "QA cycle A", level: 1, scopes: [], denied: [], status: "active" }, "reviewer", 422);
@@ -1310,8 +1328,9 @@ try {
   assert.equal(managerChanges.some(row => row.action === "org.assignment.save" && row.details?.department === "finance-only"), false, "department manager must not see other department assignment changes");
   assert.equal(managerChanges.some(row => row.action === "org.role.save" || row.action === "org.role.delete"), false, "department manager must not see global role definition changes");
   await api("org/assignments/delete", { subject: "qa-multi", department: "sales-east" }, "reviewer");
-  multiScopes = (await db.query("select person_scopes from bridge.bindings where subject='qa-multi' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
-  assert.ok(!multiScopes.includes("qa.extra.scope"));
+  const revokedMulti = (await db.query("select active,person_scopes from bridge.bindings where subject='qa-multi' and department='sales-east' and client='console' and agent=''")).rows[0];
+  assert.equal(revokedMulti.active, false, "revoked assignment must deactivate the console binding");
+  assert.ok(revokedMulti.person_scopes.includes(cap), "revocation must not rewrite or leak the enrollment baseline into active authorization");
   await api("org/assignments/save", { subject: "qa-multi", department: "missing-dept", roleId: "qa-extra-role" }, "reviewer", 404);
   await db.query("delete from bridge.bindings where subject='qa-multi'");
   await db.query("delete from bridge.org_assignments where subject='qa-multi'");
@@ -1411,7 +1430,7 @@ try {
     "::error::" +
       String(error?.stack || error || "verify failed").replaceAll("\n", "%0A"),
   );
-  throw error;
+  primaryFailure = error;
 } finally {
   // QA protocol and validation regression coverage runs only after the main flow passes.
   if (!primaryFailure) {
@@ -2036,15 +2055,17 @@ try {
   console.log("QA HTTP, SQLPlus validation and OAuth error semantics passed");
   } catch (error) {
     console.log("::error::" + String(error?.stack || error || "QA failure").replaceAll("\n", "%0A"));
-    throw error;
+    primaryFailure = error;
   }
   }
-  for (const p of children) p.kill();
-  erp.closeAllConnections();
-  erp.close();
-  await db.end();
-  await admin.query("drop database " + database + " with (force)");
-  await admin.query("drop role if exists " + login);
-  await admin.query("drop role if exists " + runtime);
-  await admin.end();
+  for (const child of children) {
+      try { child.kill(); } catch {}
+    }
+    try { erp.closeAllConnections(); erp.close(); } catch {}
+    await db.end().catch(() => {});
+    await admin.query("drop database if exists " + database + " with (force)").catch(() => {});
+    await admin.query("drop role if exists " + login).catch(() => {});
+    await admin.query("drop role if exists " + runtime).catch(() => {});
+    await admin.end().catch(() => {});
+    if (primaryFailure) throw primaryFailure;
 }
