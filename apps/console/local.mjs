@@ -69,13 +69,19 @@ const database = "moonbridge_local",
   runtime = "mb_local_runtime",
   login = "mb_local_login";
 const children = [];
-const run = (cmd, args) => {
+const run = (cmd, args, failureLog = "") => {
   const { status, error } = spawnSync(cmd, args, {
     stdio: "inherit",
     windowsHide: true,
   });
   if (error) throw error;
-  if (status !== 0) throw Error(cmd + " exited " + status);
+  if (status !== 0) {
+    if (failureLog && fs.existsSync(failureLog)) {
+      const lines = fs.readFileSync(failureLog, "utf8").split(/\r?\n/);
+      console.error("Recent PostgreSQL startup log (" + failureLog + "):\n" + lines.slice(-80).join("\n"));
+    }
+    throw Error(cmd + " exited " + status);
+  }
 };
 const npm = (...args) =>
   win
@@ -125,7 +131,7 @@ async function provision() {
       "-h 127.0.0.1 -p " + pgPort,
       "-w",
       "start",
-    ]);
+    ], path.join(root, "db.log"));
   const connect = async (database) => {
     const c = new pg.Client({
       host,
