@@ -24,7 +24,7 @@ export async function verify(base, users) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       const errs = [];
       const auditQueries = [];
-      page.on("pageerror", (err) => errs.push(err.message));
+      page.on("pageerror", (err) => errs.push(err.stack || err.message));
       page.on("request", (request) => {
         if (request.url().includes("/api/v1/audit/events")) auditQueries.push(new URL(request.url()).search);
       });
@@ -142,7 +142,13 @@ export async function verify(base, users) {
       await openNavigation();
       await page.getByRole("button", { name: "组织与授权", exact: true }).click();
       const roleCard = page.locator(".role-card").filter({ hasText: "T100 测试角色" });
-      await roleCard.waitFor();
+      try {
+        await roleCard.waitFor();
+      } catch (error) {
+        console.error("Organization role card diagnostics", width, { errors: errs, body: (await page.locator("body").innerText()).slice(0, 6000) });
+        if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/organization-role-failure-" + width + ".png", fullPage: true });
+        throw error;
+      }
       assert.equal((await roleCard.innerText()).includes(hostScope), false);
       await roleCard.getByText("查看业务权限明细", { exact: true }).click();
       const permissionDialog = page.getByRole("dialog", { name: "T100 测试角色 · 权限明细", exact: true });
@@ -152,6 +158,11 @@ export async function verify(base, users) {
       await permissionDialog.getByRole("tab", { name: "技术编码", exact: true }).click();
       await permissionDialog.getByText(hostScope, { exact: true }).waitFor();
       await permissionDialog.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+      await page.getByRole("button", { name: "新增角色", exact: true }).click();
+      const createRoleDialog = page.getByRole("dialog", { name: "新增角色", exact: true });
+      await createRoleDialog.waitFor();
+      assert.equal(await createRoleDialog.locator("select").first().locator("option").count(), 2, "legacy role payloads must still support the role-parent selector");
+      await createRoleDialog.getByRole("button", { name: "取消", exact: true }).click();
       if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/organization-permissions-" + width + ".png" });
       await page.getByRole("tab", { name: /成员授权/ }).click();
       const subjectSelect = page.getByLabel("人员", { exact: true });
