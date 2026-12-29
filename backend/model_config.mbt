@@ -124,22 +124,31 @@ fn model_providers_configured() -> Bool raise {
 }
 
 ///|
-fn model_config_view(a : Json, manage : Bool) -> Json raise {
-  console_only(a)
-  if manage {
-    need(a, "catalog")
-  }
-  let configured = model_providers_configured()
-  if configured {
-    let mut row = db("select to_jsonb(p) from bridge.model_providers p where status='active' order by is_default desc,created,id limit 1")
-    if row == @json.null {
-      row = db("select to_jsonb(p) from bridge.model_providers p order by is_default desc,created,id limit 1")
-    }
+/// Selects the current model provider in one ordered query: active providers
+/// first, then default/creation order. A single query replaces the former
+/// `exists` probe plus active/fallback lookups.
+fn model_provider_current_row_sql() -> String {
+  "select to_jsonb(p) from bridge.model_providers p order by (p.status='active') desc,p.is_default desc,p.created,p.id limit 1"
+}
+
+///|
+fn model_current_row() -> Json raise {
+  db(model_provider_current_row_sql())
+}
+
+///|
+/// Builds the public model configuration view from one provider row (or JSON
+/// null when no provider exists), falling back to the environment model
+/// configuration. Shared by `/me`, `/model-status` and `/model-config`.
+fn model_config_from_row(a : Json, row : Json, manage : Bool) -> Json raise {
+  if row != @json.null {
     let current = public_model_provider(row, manage)
     return join(current, {
       "source": "database",
       "canManage": allowed(a, "catalog"),
-    "usable": flag(current, "enabled") && supported_model_provider(s(current, "providerType")) && allowed(a, "model"),
+      "usable": flag(current, "enabled") &&
+      supported_model_provider(s(current, "providerType")) &&
+      allowed(a, "model"),
     })
   }
   let url = env("MB_MODEL_URL")
@@ -167,12 +176,31 @@ fn model_config_view(a : Json, manage : Bool) -> Json raise {
 }
 
 ///|
+fn model_config_view(a : Json, manage : Bool) -> Json raise {
+  console_only(a)
+  if manage {
+    need(a, "catalog")
+  }
+  model_config_from_row(a, model_current_row(), manage)
+}
+
+///|
+/// Single read query for the model provider settings page: current provider
+/// selection plus the full provider list replace two to four round trips.
+fn model_provider_list_sql() -> String {
+  "select jsonb_build_object(" +
+  "'current',(select to_jsonb(p) from bridge.model_providers p order by (p.status='active') desc,p.is_default desc,p.created,p.id limit 1)," +
+  "'providers',coalesce((select jsonb_agg(to_jsonb(p) order by p.is_default desc,p.created,p.id) from bridge.model_providers p),'[]'::jsonb)" +
+  ")"
+}
+
+///|
 fn model_provider_list(a : Json) -> Json raise {
   console_only(a)
   need(a, "catalog")
-  let rows = arr(db("select coalesce(jsonb_agg(to_jsonb(p) order by is_default desc,created,id),'[]') from bridge.model_providers p"))
-  join(model_config_view(a, true), {
-    "providers": Json::array(rows.map(row => public_model_provider(row, true))),
+  let data = db(model_provider_list_sql())
+  join(model_config_from_row(a, get(data, "current"), true), {
+    "providers": Json::array(arr(get(data, "providers")).map(row => public_model_provider(row, true))),
   })
 }
 

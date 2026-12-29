@@ -137,34 +137,9 @@ fn read_route(
     ["model-config"] => model_provider_list(a)
     ["model-status"] => model_config_view(a, false)
     ["me"] => {
-      let rights = [
-        "audit", "approve", "catalog", "publish", "resolve", "operate", "org.manage",
-      ]
-      let displayName = str(db("select to_jsonb(coalesce((select p.display_name from bridge.personnel p where p.subject=$1::jsonb->>'subject'),$1::jsonb->>'subject'))", args={ "subject": s(a, "subject") }))
-      let departments = db(
-        "select coalesce(jsonb_agg(jsonb_build_object('id',department,'name',department,'role',role_name) order by department),'[]') from (" +
-        "select b.department,coalesce(r.name,case when 'catalog'=any(b.person_scopes) then '系统管理员' when 'approve'=any(b.person_scopes) then '复核审批员' else '企业业务员' end) role_name " +
-        "from bridge.bindings b left join bridge.org_assignments oa on oa.subject=b.subject and oa.department=b.department " +
-        "left join bridge.org_roles r on r.id=oa.role_id and r.status='active' " +
-        "where b.subject=$1::jsonb->>'subject' and b.client='console' and b.agent='' and b.active and b.valid_until>now()" +
-        ") identities",
-        args={ "subject": s(a, "subject") },
-      )
-      let cfg = settings()
-      {
-        "name": s(a, "subject"),
-        "displayName": displayName,
-        "client": s(a, "client"),
-        "department": s(a, "department"),
-        "departments": departments,
-        "rights": rights.filter(x => allowed(a, x)),
-        "capabilities": catalog(a),
-        "model": model_config_view(a, false),
-        "writes": flag(cfg, "writes") &&
-        write_contract_verified(),
-        "controls": control_view(cfg),
-        "setupRequired": allowed(a, "catalog") && !setup_complete(),
-      }
+      let bundle = db(me_bundle_sql(), args={ "subject": s(a, "subject") })
+      let capabilities = catalog(a)
+      me_view(a, bundle, capabilities)
     }
     ["capabilities"] => catalog(a)
     ["definitions"] => {
@@ -186,12 +161,16 @@ fn read_route(
       console_only(a)
       need(a, "operate")
       let thresholds = alert_thresholds()
-      let snapshot = join(join(join(join(metrics_snapshot(), {
-        "alertDeliveries": alert_delivery_summary(),
-      }), model_cost_snapshot()), {
+      let config = cost_config()
+      let bundle = db(metrics_endpoint_sql(worker_heartbeat_ttl_seconds()))
+      let snapshot = join(join(join(join(get(bundle, "snapshot"), {
+        "alertDeliveries": get(bundle, "alertDeliveries"),
+      }), model_cost_view(get(bundle, "modelUsage"), config)), {
         "outboundGuard": outbound_guard_snapshot(),
       }), {
-        "alertWebhook": alert_webhook_status_view(),
+        "alertWebhook": alert_webhook_status_from_stored(
+          get(bundle, "alertWebhook"),
+        ),
       })
       metrics_view(snapshot, thresholds)
     }
