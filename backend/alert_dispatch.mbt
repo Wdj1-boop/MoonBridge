@@ -118,15 +118,15 @@ fn alert_webhook_config_status() -> Json {
 }
 
 ///|
-/// Worker-side view persisted into the database; API processes may have a
-/// different environment (the webhook token is normally worker-only).
-fn alert_webhook_status_view() -> Json raise {
-  let stored = db("select alert_webhook from bridge.settings where id=true")
+/// Projects a stored `alert_webhook` status row, falling back to the local
+/// environment only when no worker has recorded a status yet.
+fn alert_webhook_status_from_stored(stored : Json) -> Json {
   match stored {
     { "configured": True, .. } | { "configured": False, .. } => stored
     _ => alert_webhook_config_status()
   }
 }
+
 
 ///|
 fn alert_webhook_record_status() -> Unit raise {
@@ -312,22 +312,25 @@ fn alert_finish_delivery(delivery : Json, ok : Bool, error : String) -> Json rai
 }
 
 ///|
+fn alert_delivery_summary_sql() -> String {
+  let sql =
+    #|select jsonb_build_object(
+  #|  'active',count(*) filter (where active),
+  #|  'pending',count(*) filter (where active and notified_at is null and attempts<6),
+  #|  'delivered',count(*) filter (where active and notified_at is not null),
+  #|  'exhausted',count(*) filter (where active and notified_at is null and attempts>=6),
+  #|  'resolved24h',count(*) filter (where not active and last_seen >= now() - interval '24 hours'),
+  #|  'delivered24h',count(*) filter (where notified_at >= now() - interval '24 hours'),
+  #|  'failed24h',count(*) filter (where last_attempt_at >= now() - interval '24 hours' and last_error is not null),
+  #|  'lastNotifiedAt',max(notified_at),
+  #|  'lastAttemptAt',max(last_attempt_at)
+  #|) from bridge.alert_deliveries
+  sql
+}
+
+///|
 fn alert_delivery_summary() -> Json raise {
-  db(
-    (
-      #|select jsonb_build_object(
-      #|  'active',count(*) filter (where active),
-      #|  'pending',count(*) filter (where active and notified_at is null and attempts<6),
-      #|  'delivered',count(*) filter (where active and notified_at is not null),
-      #|  'exhausted',count(*) filter (where active and notified_at is null and attempts>=6),
-      #|  'resolved24h',count(*) filter (where not active and last_seen >= now() - interval '24 hours'),
-      #|  'delivered24h',count(*) filter (where notified_at >= now() - interval '24 hours'),
-      #|  'failed24h',count(*) filter (where last_attempt_at >= now() - interval '24 hours' and last_error is not null),
-      #|  'lastNotifiedAt',max(notified_at),
-      #|  'lastAttemptAt',max(last_attempt_at)
-      #|) from bridge.alert_deliveries
-    ),
-  )
+  db(alert_delivery_summary_sql())
 }
 
 ///|

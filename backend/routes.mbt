@@ -161,12 +161,16 @@ fn read_route(
       console_only(a)
       need(a, "operate")
       let thresholds = alert_thresholds()
-      let snapshot = join(join(join(join(metrics_snapshot(), {
-        "alertDeliveries": alert_delivery_summary(),
-      }), model_cost_snapshot()), {
+      let config = cost_config()
+      let bundle = db(metrics_endpoint_sql(worker_heartbeat_ttl_seconds()))
+      let snapshot = join(join(join(join(get(bundle, "snapshot"), {
+        "alertDeliveries": get(bundle, "alertDeliveries"),
+      }), model_cost_view(get(bundle, "modelUsage"), config)), {
         "outboundGuard": outbound_guard_snapshot(),
       }), {
-        "alertWebhook": alert_webhook_status_view(),
+        "alertWebhook": alert_webhook_status_from_stored(
+          get(bundle, "alertWebhook"),
+        ),
       })
       metrics_view(snapshot, thresholds)
     }

@@ -299,23 +299,26 @@ fn record_model_usage(
 }
 
 ///|
-fn model_cost_snapshot() -> Json raise {
-  let config = cost_config()
-  let base = db(
-    (
-      #|select jsonb_build_object(
-      #| 'modelUsageMonth',to_char(now() at time zone 'Asia/Shanghai','YYYY-MM'),
-      #| 'modelMonthlyCalls',count(*),
-      #| 'modelMonthlyPromptTokens',coalesce(sum(prompt_tokens),0),
-      #| 'modelMonthlyCompletionTokens',coalesce(sum(completion_tokens),0),
-      #| 'modelMonthlyTotalTokens',coalesce(sum(total_tokens),0),
-      #| 'modelMonthlyCostMicros',coalesce(sum(cost_micros),0),
-      #| 'modelMonthlyEstimatedCalls',count(*) filter (where usage_source='estimated'),
-      #| 'modelMonthlyUnmeteredCalls',count(*) filter (where usage_source='none')
-      #|) from bridge.model_usage
-      #|where created >= date_trunc('month', now() at time zone 'Asia/Shanghai') at time zone 'Asia/Shanghai'
-    ),
-  )
+/// Monthly model usage aggregate query shared by the standalone snapshot and
+/// the consolidated `/api/v1/metrics` bundle.
+fn model_usage_sql() -> String {
+  let sql =
+    #|select jsonb_build_object(
+  #| 'modelUsageMonth',to_char(now() at time zone 'Asia/Shanghai','YYYY-MM'),
+  #| 'modelMonthlyCalls',count(*),
+  #| 'modelMonthlyPromptTokens',coalesce(sum(prompt_tokens),0),
+  #| 'modelMonthlyCompletionTokens',coalesce(sum(completion_tokens),0),
+  #| 'modelMonthlyTotalTokens',coalesce(sum(total_tokens),0),
+  #| 'modelMonthlyCostMicros',coalesce(sum(cost_micros),0),
+  #| 'modelMonthlyEstimatedCalls',count(*) filter (where usage_source='estimated'),
+  #| 'modelMonthlyUnmeteredCalls',count(*) filter (where usage_source='none')
+  #|) from bridge.model_usage
+  #|where created >= date_trunc('month', now() at time zone 'Asia/Shanghai') at time zone 'Asia/Shanghai'
+  sql
+}
+
+///|
+fn model_cost_view(base : Json, config : CostConfig) -> Json {
   let spent = match get(base, "modelMonthlyCostMicros") {
     Number(x, ..) if x.is_finite() && x >= 0.0 => x.to_int64()
     _ => 0L
@@ -356,4 +359,10 @@ fn model_cost_snapshot() -> Json raise {
     "modelBudgetMicros": alert_number(budget),
     "modelCost": summary,
   })
+}
+///|
+fn model_cost_snapshot() -> Json raise {
+  let config = cost_config()
+  let base = db(model_usage_sql())
+  model_cost_view(base, config)
 }
