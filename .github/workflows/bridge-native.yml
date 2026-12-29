@@ -29,7 +29,7 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o "$RUNNER_TEMP/install-moon"
           bash "$RUNNER_TEMP/install-moon" '1.0.0-rc2+ca74ebe6d'
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-      - run: sudo apt-get update && sudo apt-get install -y libpq5
+      - run: sudo apt-get update && sudo apt-get install -y libpq5 postgresql
       - run: npm ci && npm run check && npm test && npm run test:console
       - run: node deploy/generate-openapi.mjs --check
       - run: moon check --target native --deny-warn
@@ -40,5 +40,20 @@ jobs:
       - run: node apps/console/verify.mjs
       - run: node apps/console/migration-verify.mjs
       - run: node apps/console/legacy-import-verify.mjs
+      - name: Report center full acceptance (isolated database)
+        run: |
+          PG_CTL="$(find /usr/lib/postgresql -type f -name pg_ctl 2>/dev/null | sort -V | tail -n1)"
+          if [ -n "$PG_CTL" ]; then
+            echo "MB_LOCAL_PG_BIN=$(dirname "$PG_CTL")" >> "$GITHUB_ENV"
+          else
+            echo "MB_LOCAL_PG_BIN=$(pg_config --bindir)" >> "$GITHUB_ENV"
+          fi
+          npm run test:report:ci
+      - name: RAG vector model and vector store acceptance (isolated database)
+        run: npm run test:rag:vector
+      - name: Report MinIO object storage acceptance (isolated database)
+        run: npm run test:report:minio
+      - name: Personnel management and permission boundary acceptance (isolated database)
+        run: npm run test:personnel
       - run: docker build --target runtime .
       - run: docker build --target web .
