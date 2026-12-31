@@ -160,12 +160,13 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
     {selectedService && !selectedModuleName && <section className="enterprise-grid service-module-directory">
       {serviceModules.map(module => {
         const rows = serviceInterfaces.filter((item: any) => item.module === module);
-        return <article className="enterprise-card service-module-card" key={module}><div className="entity-head"><span className="entity-icon"><Boxes /></span><div><strong>{module}</strong><small>{rows.length} 个接口 · {rows.filter((item: any) => item.action === "read").length} 个只读 · {rows.filter((item: any) => item.action === "write").length} 个写预检</small></div></div><div className="entity-actions"><button className="primary" onClick={() => setSelectedModuleName(module)}>查看接口<ChevronRight /></button></div></article>;
+        const presentation = modulePresentation(module, rows);
+        return <article className="enterprise-card service-module-card" key={module}><div className="entity-head"><span className="entity-icon"><Boxes /></span><div><strong>{presentation.title}</strong><small>{presentation.description}</small><small>{rows.length} 个接口 · {rows.filter((item: any) => item.action === "read").length} 个只读 · {rows.filter((item: any) => item.action === "write").length} 个写预检 · 模块编码 {presentation.code}</small></div></div><div className="entity-actions"><button className="primary" onClick={() => setSelectedModuleName(module)}>查看接口<ChevronRight /></button></div></article>;
       })}
       {!serviceModules.length && <Empty title="当前服务暂无业务模块">该服务尚未登记接口，无法形成模块目录。</Empty>}
     </section>}
     {selectedService && selectedModuleName && <section className="service-interface-page">
-      <div className="service-interface-summary"><div><strong>{selectedModuleName} · 接口清单</strong><small>{serviceInterfaces.filter((item: any) => item.module === selectedModuleName).length} 个接口</small></div><span className="badge green">{label(selectedService.status)}</span></div>
+      <div className="service-interface-summary"><div><strong>{modulePresentation(selectedModuleName).title} · 接口清单</strong><small>{serviceInterfaces.filter((item: any) => item.module === selectedModuleName).length} 个接口</small></div><span className="badge green">{label(selectedService.status)}</span></div>
       <div className="compact-list">{serviceInterfaces.filter((item: any) => item.module === selectedModuleName).map((item: any) => <div className="compact-row" key={item.id}>
         <div><strong>{item.module} / {item.name}</strong><small>{item.description}</small><small>{item.method} {item.path} · {scopeName(item.scope)}</small></div>
         <span className={"badge " + (item.action === "read" ? "blue" : "amber")}>{item.action === "read" ? "只读" : "写预检"}</span>
@@ -474,6 +475,35 @@ function PermissionOverview({ row, me, catalog }: { row: any; me: Actor; catalog
 }
 
 const nextDepartmentFallback = (departments: string[], rows: any[]) => departments[0] || String(rows[0]?.department || "");
+
+const modulePresentations: Record<string, { title: string; description: string }> = {
+  CirculationForm: { title: "流转单管理", description: "流转单打印、查询和现场流转处理。" },
+  andon: { title: "安灯异常管理", description: "安灯呼叫、异常上报与处理跟踪。" },
+  bs: { title: "基础作业与序列号", description: "序列号、基础作业数据及通用现场操作。" },
+  cs: { title: "工艺配置", description: "工艺路线、工序、站点与工艺参数配置。" },
+  mdm: { title: "主数据管理", description: "物料、产品、组织及其他基础主数据维护。" },
+  mm: { title: "物料管理", description: "物料查询、领退补料、物料移动与追踪。" },
+  pc: { title: "过程控制", description: "生产过程控制、工艺执行与过程数据处理。" },
+  pm: { title: "计划管理", description: "生产计划、计划排程与计划执行跟踪。" },
+  productLabel: { title: "产品标签管理", description: "产品标签生成、打印、查询与维护。" },
+  ps: { title: "生产执行", description: "生产订单、工单执行、报工、工序操作与生产统计。" },
+  sa: { title: "系统应用管理", description: "应用功能、业务配置与系统应用支持。" },
+  sys: { title: "系统管理", description: "系统配置、权限、参数与运行维护。" },
+  customReport: { title: "自定义报表", description: "自定义报表查询、数据分析与导出。" },
+  excel: { title: "Excel 导入导出", description: "业务数据模板下载、导入与导出。" },
+};
+
+function modulePresentation(module: string, rows: any[] = []) {
+  const known = modulePresentations[module];
+  if (known) return { ...known, code: module };
+  const examples = rows.slice(0, 2).map(row => row.name).filter(Boolean).join("、");
+  return {
+    title: `${module} 业务模块`,
+    code: module,
+    description: examples ? `包含 ${rows.length} 个接口，例如：${examples}。` : `包含 ${rows.length} 个业务接口。`,
+  };
+}
+
 
 function OrgPage({ api, me, demo }: { api: Api; me: Actor; demo: boolean }) {
   const isCatalog = me.rights.includes("catalog");

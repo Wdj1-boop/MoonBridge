@@ -788,3 +788,5 @@ backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enr
 - 外部接口契约现支持 `GET`、`POST`、`PUT`、`DELETE`，迁移 `064_expand_http_methods.sql` 同步放宽数据库约束；非 GET 请求保留 JSON 请求体，写操作仍必须经过预检与审批，不支持的方法继续返回 `METHOD_INVALID`。
 
 - 服务目录新增可编辑 `description` 服务用途字段（迁移 `065_service_descriptions.sql`），服务卡片与接口清单同时展示业务名称、用途和技术路径；导入草稿保持技术契约不变。
+
+- 模块目录不再直接展示 `ps`、`cs`、`pm` 等包名缩写，改为中文模块名称、业务用途和接口数量，并保留模块编码；接口清单标题同步使用中文模块名。
