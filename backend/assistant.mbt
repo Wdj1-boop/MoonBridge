@@ -910,6 +910,31 @@ fn trusted_planning_result(a : Json, planningRunId : String, message : String, c
 }
 
 ///|
+/// A user-scoped source-system request must never be answered with another
+/// system's data merely because it happens to expose a similar metric.
+fn mes_source_scope_guard(message : String, plan : Json) -> Json raise {
+  let action = s(plan, "action")
+  let capability = s(plan, "capability").to_lower()
+  if !message.to_lower().contains("mes") ||
+    !["query", "preview"].contains(action) ||
+    capability.has_prefix("mes.") {
+    return plan
+  }
+  let hasDraft = db(
+    "select to_jsonb(exists(select 1 from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.status='draft' and lower(s.name) like '%mes%' and (lower(i.path) like '%workorder%' or lower(i.name) like '%workorder%')))",
+  ) == Json::boolean(true)
+  let note = if hasDraft {
+    "已找到 MES 生产订单查询接口，但接口仍处于草稿状态，且 MES 应用尚未配置访问 Token。请先在 MES UAT 服务中完成应用授权和参数审核，不能使用其他系统的订单数据替代 MES 统计。"
+  } else {
+    "当前尚未配置 MES 生产订单查询接口。请先在 MES UAT 服务中完成接口接入和应用授权，不能使用其他系统的订单数据替代 MES 统计。"
+  }
+  join(plan, {
+    "action": "unsupported", "capability": "", "target": "", "month": "",
+    "metrics": [], "note": note, "unsupported": true,
+  })
+}
+
+///|
 fn chat(a : Json, conversationId : String, b : Json, trustedPlan~ : Bool = false) -> Json raise {
   console_only(a)
   exact(b, ["message", "plan", "planningRunId", "conversationId", "attachments", "answerOverride"])
@@ -939,7 +964,7 @@ fn chat(a : Json, conversationId : String, b : Json, trustedPlan~ : Bool = false
   } else {
     decide_intent(heuristic_intent_frame(message, plannerCapabilities, attachments, maxSubtasks=n(policy, "maxSubtasks")), policy, query=message)
   }
-  let plan : Json = if suppliedPlan != @json.null {
+  let rawPlan : Json = if suppliedPlan != @json.null {
     suppliedPlan
   } else if intent_is_model_status(message) {
     intent_legacy_plan("model_status", "", baseFrame)
@@ -948,6 +973,7 @@ fn chat(a : Json, conversationId : String, b : Json, trustedPlan~ : Bool = false
   } else {
     local_plans_for_intent(message, plannerCapabilities, baseFrame)
   }
+  let plan = mes_source_scope_guard(message, rawPlan)
   let plannerMode = if ["help", "model_status"].contains(s(plan, "action")) && s(baseFrame, "plannerMode") == "rules" {
     "system"
   } else {

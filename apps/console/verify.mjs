@@ -1018,6 +1018,15 @@ try {
   assert.equal(unsupportedChat.subtasks[0].status, "UNSUPPORTED");
   assert.equal(unsupportedChat.subtasks[0].errorCode, "CAPABILITY_UNAVAILABLE");
   console.log("Unsupported assistant explanation finalization passed");
+  await api("integration/services/save", { id: "mes-test", name: "MES UAT 测试服务", description: "验证 MES 来源系统隔离", baseUrl: env.MB_ERP_URL, authType: "none", credential: "", status: "active" }, "reviewer");
+  await api("integration/interfaces/save", { id: "mes.draft.workOrder.searchPage", serviceId: "mes-test", module: "ps", name: "生产订单分页查询", description: "MES 草稿订单接口", method: "GET", path: "/web/ps/workOrder/searchPage", action: "read", scope: "mes.test.orders", requestSchema: { type: "object", properties: {}, required: [] }, responseMapping: {}, status: "draft" }, "reviewer");
+  const mesScopedChat = await api("assistant/chat", { message: "查询 MES 上半年订单数量", plan: { action: "query", capability: "sales.customer_month", target: "", month: "", metrics: ["order_count"], note: "", unsupported: false }, conversationId: "", attachments: [] }, "sales");
+  assert.equal(mesScopedChat.state, "ANSWERED", "MES requests must not fall back to another system's orders");
+  assert.ok(mesScopedChat.answer.includes("草稿") && mesScopedChat.answer.includes("Token") && mesScopedChat.answer.includes("不能使用其他系统"));
+  assert.equal(mesScopedChat.runId, "");
+  await api("integration/interfaces/delete", { id: "mes.draft.workOrder.searchPage" }, "reviewer");
+  await api("integration/services/delete", { id: "mes-test" }, "reviewer");
+  console.log("MES source-system fallback isolation passed");
   await db.query("delete from bridge.limits");
   const genericKey = randomUUID();
   const genericBody = { interfaceId: "review.orders", input: {} };
