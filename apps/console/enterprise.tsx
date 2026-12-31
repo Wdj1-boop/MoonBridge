@@ -128,10 +128,37 @@ function PageActions({ action }: { action?: ReactNode }) {
   return action ? <div className="enterprise-page-actions">{action}</div> : null;
 }
 
+function fuzzyMatch(query: string, fields: any[]) {
+  const normalized = String(query || "").trim().toLowerCase();
+  if (!normalized) return true;
+  return fields.some(field => String(field ?? "").toLowerCase().includes(normalized));
+}
+
+function paginateRows(rows: any[], page: number, pageSize: number) {
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+  const current = Math.min(Math.max(1, page), pageCount);
+  return { page: current, pageCount, rows: rows.slice((current - 1) * pageSize, current * pageSize) };
+}
+
+function CatalogPagination({ total, page, pageSize, pageCount, onPage }: { total: number; page: number; pageSize: number; pageCount: number; onPage: (page: number) => void }) {
+  return <div className="catalog-pagination"><span>共 {total} 条 · 每页 {pageSize} 条 · 第 {page} / {pageCount} 页</span><div className="entity-actions"><button disabled={page <= 1} onClick={() => onPage(page - 1)}>上一页</button><button disabled={page >= pageCount} onClick={() => onPage(page + 1)}>下一页</button></div></div>;
+}
+
 function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
   const [catalog, setCatalog] = useState<any>({ services: [], interfaces: [] });
   const [selectedServiceId, setSelectedServiceId] = useState("");
   const [selectedModuleName, setSelectedModuleName] = useState("");
+  const [serviceQuery, setServiceQuery] = useState("");
+  const [servicePage, setServicePage] = useState(1);
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [globalPage, setGlobalPage] = useState(1);
+  const [moduleQuery, setModuleQuery] = useState("");
+  const [modulePage, setModulePage] = useState(1);
+  const [interfaceQuery, setInterfaceQuery] = useState("");
+  const [interfacePage, setInterfacePage] = useState(1);
+  const [methodFilter, setMethodFilter] = useState("");
+  const [actionFilter, setActionFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [service, setService] = useState<any>();
   const [iface, setIface] = useState<any>();
   const [debug, setDebug] = useState<any>({ interfaceId: "", input: "{}" });
@@ -143,6 +170,18 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
   const selectedService = catalog.services.find((row: any) => row.id === selectedServiceId);
   const serviceInterfaces = catalog.interfaces.filter((item: any) => item.service_id === selectedServiceId);
   const serviceModules: string[] = Array.from(new Set<string>(serviceInterfaces.map((item: any) => item.module as string)));
+  const filteredServices = catalog.services.filter((row: any) => fuzzyMatch(serviceQuery, [row.name, row.description, row.base_url, row.id]));
+  const servicePageData = paginateRows(filteredServices, servicePage, 6);
+  const globalResults = globalQuery.trim() ? catalog.interfaces.filter((row: any) => fuzzyMatch(globalQuery, [row.name, row.description, row.path, row.method, row.module, row.scope, row.service_id])) : [];
+  const globalPageData = paginateRows(globalResults, globalPage, 8);
+  const filteredModules = serviceModules.filter(module => fuzzyMatch(moduleQuery, [module, modulePresentation(module).title, modulePresentation(module).description]));
+  const modulePageData = paginateRows(filteredModules, modulePage, 8);
+  const selectedInterfaces = serviceInterfaces.filter((item: any) => item.module === selectedModuleName)
+    .filter((item: any) => fuzzyMatch(interfaceQuery, [item.name, item.description, item.path, item.method, item.scope]))
+    .filter((item: any) => !methodFilter || item.method === methodFilter)
+    .filter((item: any) => !actionFilter || item.action === actionFilter)
+    .filter((item: any) => !statusFilter || item.status === statusFilter);
+  const interfacePageData = paginateRows(selectedInterfaces, interfacePage, 12);
   useEffect(() => { void load().catch(e => setError(e)); }, []);
   const newInterface = (serviceId = "", module = "客户") => setIface({ id: "", serviceId, module, name: "", description: "", method: "POST", path: "/query", action: "read", scope: "sales.customer_month", requestSchema: { type: "object", properties: {}, required: [] }, responseMapping: {}, status: "active" });
   const invoke = (row: any) => { setDebug({ interfaceId: row.id, input: pretty(row.requestSchema?.example || {}) }); setResult(""); };
@@ -150,29 +189,62 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
     <PageActions action={<div className="entity-actions">{selectedModuleName ? <><button onClick={() => setSelectedModuleName("")}>返回模块目录</button><button className="primary" onClick={() => newInterface(selectedService.id, selectedModuleName)}><Plus />新增接口</button></> : selectedService ? <><button onClick={() => { setSelectedServiceId(""); setSelectedModuleName(""); }}>返回服务目录</button><button onClick={() => setService({ ...selectedService, baseUrl: selectedService.base_url, authType: selectedService.auth_type, credential: "" })}>编辑服务</button></> : <><ScanImport api={api} onApplied={load} /><button onClick={() => setService({ id: "", name: "", baseUrl: "", authType: "none", credential: "", status: "active" })}><Plus />新增服务</button></>}</div>} />
     <FeedbackNotice error={service || iface ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
     {selectedService && <div className="service-breadcrumb"><button onClick={() => { setSelectedServiceId(""); setSelectedModuleName(""); }}>服务目录</button><ChevronRight /><button onClick={() => setSelectedModuleName("")}>{selectedService.name}</button>{selectedModuleName && <><ChevronRight /><span>{selectedModuleName}</span></>}<small>{selectedService.base_url}</small></div>}
-    {!selectedService && <section className="enterprise-grid service-directory">
-      {catalog.services.map((row: any) => <article className="enterprise-card service-directory-card" key={row.id}>
-        <div className="entity-head"><span className="entity-icon"><Network /></span><div><strong>{row.name}</strong><small>{row.base_url}</small></div><span className="badge green">{label(row.status)}</span></div>
-        <p className="service-description">{row.description || "暂未填写服务用途"}</p><div className="entity-meta"><span>{catalog.interfaces.filter((item: any) => item.service_id === row.id).length} 个接口</span><span>{row.auth_type === "bearer" ? "Bearer 认证" : "无需认证"}</span><span>{row.credentialConfigured ? "凭证已配置" : "无凭证"}</span></div>
-        <div className="entity-actions"><button className="primary" onClick={() => { setSelectedServiceId(row.id); setSelectedModuleName(""); }}>查看模块<ChevronRight /></button><button onClick={() => setService({ ...row, baseUrl: row.base_url, authType: row.auth_type, credential: "" })}>编辑服务</button><button className="danger" onClick={() => confirmAction("删除服务", "将删除该服务及其连接配置。若仍有接口，系统会阻止删除以避免影响业务。", async () => { await api("integration/services/delete", { id: row.id }); setSelectedServiceId(""); setSelectedModuleName(""); await load(); })}><Trash2 />删除</button></div>
-      </article>)}
-    </section>}
-    {selectedService && !selectedModuleName && <section className="enterprise-grid service-module-directory">
-      {serviceModules.map(module => {
-        const rows = serviceInterfaces.filter((item: any) => item.module === module);
-        const presentation = modulePresentation(module, rows);
-        return <article className="enterprise-card service-module-card" key={module}><div className="entity-head"><span className="entity-icon"><Boxes /></span><div><strong>{presentation.title}</strong><small>{presentation.description}</small><small>{rows.length} 个接口 · {rows.filter((item: any) => item.action === "read").length} 个只读 · {rows.filter((item: any) => item.action === "write").length} 个写预检 · 模块编码 {presentation.code}</small></div></div><div className="entity-actions"><button className="primary" onClick={() => setSelectedModuleName(module)}>查看接口<ChevronRight /></button></div></article>;
-      })}
-      {!serviceModules.length && <Empty title="当前服务暂无业务模块">该服务尚未登记接口，无法形成模块目录。</Empty>}
-    </section>}
+    {!selectedService && <>
+      <section className="catalog-search-panel">
+        <div className="catalog-search-grid">
+          <label>搜索服务<input aria-label="搜索服务" value={serviceQuery} onChange={event => { setServiceQuery(event.target.value); setServicePage(1); }} placeholder="服务名称、用途或地址" /></label>
+          <label>搜索全部接口<input aria-label="搜索全部接口" value={globalQuery} onChange={event => { setGlobalQuery(event.target.value); setGlobalPage(1); }} placeholder="接口名称、用途、路径、方法、模块或权限编码" /></label>
+        </div>
+      </section>
+      {!!globalQuery.trim() && <section className="global-interface-results">
+        <div className="service-interface-summary"><div><strong>跨服务接口结果</strong><small>{globalResults.length} 个匹配接口</small></div>{!!globalResults.length && <button onClick={() => { setGlobalQuery(""); setGlobalPage(1); }}>清除接口搜索</button>}</div>
+        <div className="compact-list">{globalPageData.rows.map((item: any) => <button type="button" className="compact-row global-interface-result" key={item.id} onClick={() => { setSelectedServiceId(item.service_id); setSelectedModuleName(item.module); setInterfaceQuery(""); setInterfacePage(1); }}>
+          <div><strong>{item.name}</strong><small>{item.description}</small><small>{catalog.services.find((service: any) => service.id === item.service_id)?.name || item.service_id} · {modulePresentation(item.module).title} · {item.method} {item.path}</small></div><span className="badge blue">进入模块</span>
+        </button>)}</div>
+        {!globalResults.length && <Empty title="没有匹配的接口">可尝试输入“订单”“工单”“searchPage”或“/web/ps”等关键词。</Empty>}
+        {!!globalResults.length && <CatalogPagination total={globalResults.length} page={globalPageData.page} pageSize={8} pageCount={globalPageData.pageCount} onPage={setGlobalPage} />}
+      </section>}
+      <section className="enterprise-grid service-directory">
+        {servicePageData.rows.map((row: any) => <article className="enterprise-card service-directory-card" key={row.id}>
+          <div className="entity-head"><span className="entity-icon"><Network /></span><div><strong>{row.name}</strong><small>{row.base_url}</small></div><span className="badge green">{label(row.status)}</span></div>
+          <p className="service-description">{row.description || "暂未填写服务用途"}</p><div className="entity-meta"><span>{catalog.interfaces.filter((item: any) => item.service_id === row.id).length} 个接口</span><span>{row.auth_type === "bearer" ? "Bearer 认证" : "无需认证"}</span><span>{row.credentialConfigured ? "凭证已配置" : "无凭证"}</span></div>
+          <div className="entity-actions"><button className="primary" onClick={() => { setSelectedServiceId(row.id); setSelectedModuleName(""); setModulePage(1); setInterfacePage(1); }}>查看模块<ChevronRight /></button><button onClick={() => setService({ ...row, baseUrl: row.base_url, authType: row.auth_type, credential: "" })}>编辑服务</button><button className="danger" onClick={() => confirmAction("删除服务", "将删除该服务及其连接配置。若仍有接口，系统会阻止删除以避免影响业务。", async () => { await api("integration/services/delete", { id: row.id }); setSelectedServiceId(""); setSelectedModuleName(""); await load(); })}><Trash2 />删除</button></div>
+        </article>)}
+        {!filteredServices.length && <Empty title="没有匹配的服务">请调整服务名称、用途或地址关键词。</Empty>}
+      </section>
+      <CatalogPagination total={filteredServices.length} page={servicePageData.page} pageSize={6} pageCount={servicePageData.pageCount} onPage={setServicePage} />
+    </>}
+    {selectedService && !selectedModuleName && <>
+      <section className="catalog-search-panel"><label>搜索当前服务模块<input aria-label="搜索当前服务模块" value={moduleQuery} onChange={event => { setModuleQuery(event.target.value); setModulePage(1); }} placeholder="模块名称、用途或编码" /></label></section>
+      <section className="enterprise-grid service-module-directory">
+        {modulePageData.rows.map(module => {
+          const rows = serviceInterfaces.filter((item: any) => item.module === module);
+          const presentation = modulePresentation(module, rows);
+          return <article className="enterprise-card service-module-card" key={module}><div className="entity-head"><span className="entity-icon"><Boxes /></span><div><strong>{presentation.title}</strong><small>{presentation.description}</small><small>{rows.length} 个接口 · {rows.filter((item: any) => item.action === "read").length} 个只读 · {rows.filter((item: any) => item.action === "write").length} 个写预检 · 模块编码 {presentation.code}</small></div></div><div className="entity-actions"><button className="primary" onClick={() => { setSelectedModuleName(module); setInterfacePage(1); }}>查看接口<ChevronRight /></button></div></article>;
+        })}
+        {!filteredModules.length && <Empty title="没有匹配的模块">请调整模块名称、用途或编码关键词。</Empty>}
+      </section>
+      <CatalogPagination total={filteredModules.length} page={modulePageData.page} pageSize={8} pageCount={modulePageData.pageCount} onPage={setModulePage} />
+    </>}
     {selectedService && selectedModuleName && <section className="service-interface-page">
       <div className="service-interface-summary"><div><strong>{modulePresentation(selectedModuleName).title} · 接口清单</strong><small>{serviceInterfaces.filter((item: any) => item.module === selectedModuleName).length} 个接口</small></div><span className="badge green">{label(selectedService.status)}</span></div>
-      <div className="compact-list">{serviceInterfaces.filter((item: any) => item.module === selectedModuleName).map((item: any) => <div className="compact-row" key={item.id}>
+      <div className="catalog-search-panel interface-filter-panel">
+        <div className="catalog-search-grid">
+          <label>搜索当前模块接口<input aria-label="搜索当前模块接口" value={interfaceQuery} onChange={event => { setInterfaceQuery(event.target.value); setInterfacePage(1); }} placeholder="接口名称、用途、路径或权限编码" /></label>
+          <div className="catalog-filter-fields">
+            <label>方法<select aria-label="接口方法筛选" value={methodFilter} onChange={event => { setMethodFilter(event.target.value); setInterfacePage(1); }}><option value="">全部方法</option>{["GET", "POST", "PUT", "DELETE"].map(method => <option key={method} value={method}>{method}</option>)}</select></label>
+            <label>动作<select aria-label="接口动作筛选" value={actionFilter} onChange={event => { setActionFilter(event.target.value); setInterfacePage(1); }}><option value="">全部动作</option><option value="read">只读</option><option value="write">写预检</option></select></label>
+            <label>状态<select aria-label="接口状态筛选" value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setInterfacePage(1); }}><option value="">全部状态</option>{["draft", "validated", "reviewed", "active", "disabled"].map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>
+          </div>
+        </div>
+      </div>
+      <div className="compact-list">{interfacePageData.rows.map((item: any) => <div className="compact-row" key={item.id}>
         <div><strong>{item.module} / {item.name}</strong><small>{item.description}</small><small>{item.method} {item.path} · {scopeName(item.scope)}</small></div>
         <span className={"badge " + (item.action === "read" ? "blue" : "amber")}>{item.action === "read" ? "只读" : "写预检"}</span>
         <div className="entity-actions">{["draft", "validated", "reviewed"].includes(item.status) && <button className="primary" onClick={() => run(async () => { await api("integration/interfaces/advance", { id: item.id, action: item.status === "draft" ? "validate" : item.status === "validated" ? "review" : "publish" }); await load(); })}>{item.status === "draft" ? "验证" : item.status === "validated" ? "独立复核" : "发布"}</button>}<button onClick={() => invoke(item)}>调试</button><button onClick={() => setIface({ ...item, serviceId: item.service_id, requestSchema: item.request_schema, responseMapping: item.response_mapping })}>编辑</button><button className="danger" onClick={() => confirmAction("删除接口", "删除后，该接口将从服务目录移除，后续任务无法继续调用。", async () => { await api("integration/interfaces/delete", { id: item.id }); await load(); })}>删除</button></div>
       </div>)}</div>
-      {!serviceInterfaces.some((item: any) => item.module === selectedModuleName) && <Empty title="当前模块暂无接口">点击右上角“新增接口”登记接口契约。</Empty>}
+      {!selectedInterfaces.length && <Empty title="没有匹配的接口">请调整搜索关键词或筛选条件。</Empty>}
+      <CatalogPagination total={selectedInterfaces.length} page={interfacePageData.page} pageSize={12} pageCount={interfacePageData.pageCount} onPage={setInterfacePage} />
     </section>}
     {!catalog.services.length && <Empty title="尚未登记服务">先新增服务，再按模块登记接口。</Empty>}
     {debug.interfaceId && <Modal title={`接口契约调试 · ${catalog.interfaces.find((item: any) => item.id === debug.interfaceId)?.name || "未选择"}`} close={() => setDebug({ interfaceId: "", input: "{}" })}>
