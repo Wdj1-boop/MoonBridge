@@ -1054,6 +1054,19 @@ fn chat(a : Json, conversationId : String, b : Json, trustedPlan~ : Bool = false
         continue
       }
       if action == "unsupported" {
+        let unsupportedNote = s(itemPlan, "note").trim().to_owned()
+        if !unsupportedNote.is_empty() {
+          // A planner-supported explanation is already a complete response. Do
+          // not turn it into a generic orchestration merely because any read
+          // interface exists; that would leave the turn waiting forever for an
+          // interface the planner has explicitly rejected.
+          answerParts.push(unsupportedNote)
+          successful += 1
+          ignore(record_assistant_subtask(turnId, i, task, "UNSUPPORTED", { "reason": "CAPABILITY_UNAVAILABLE" }, errorCode="CAPABILITY_UNAVAILABLE"))
+          subtaskViews.push(join(task, { "status": "UNSUPPORTED", "errorCode": "CAPABILITY_UNAVAILABLE" }))
+          executionPayloads.push({})
+          continue
+        }
         if plans.length() == 1 && intent_allows_execution(frame) && attachments.is_empty() {
           let genericInterfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i)),'[]') from bridge.interface_catalog i where status='active'"))
           orchestrate = genericInterfaces.iter().any(row => allowed(a, s(row, "scope")) && s(row, "action") == "read")

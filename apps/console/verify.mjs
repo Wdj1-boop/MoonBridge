@@ -1003,6 +1003,14 @@ try {
   assert.ok(genericChat.runId);
   await poll("runs/" + genericChat.runId, ["COMPLETED"]);
   console.log("Generic no-parameter assistant execution passed");
+  const unsupportedNote = "当前没有 MES 生产订单统计接口，请先配置对应业务能力。";
+  const unsupportedChat = await api("assistant/chat", { message: "查询 MES 上半年订单数量", plan: { action: "unsupported", capability: "", target: "", month: "", metrics: [], note: unsupportedNote, unsupported: true }, conversationId: "", attachments: [] }, "sales");
+  assert.equal(unsupportedChat.state, "ANSWERED", "planner-supported explanations must not enter generic orchestration");
+  assert.ok(unsupportedChat.answer.includes("没有 MES 生产订单统计接口"));
+  assert.equal(unsupportedChat.runId, "");
+  assert.equal(unsupportedChat.subtasks[0].status, "UNSUPPORTED");
+  assert.equal(unsupportedChat.subtasks[0].errorCode, "CAPABILITY_UNAVAILABLE");
+  console.log("Unsupported assistant explanation finalization passed");
   await db.query("delete from bridge.limits");
   const genericKey = randomUUID();
   const genericBody = { interfaceId: "review.orders", input: {} };
