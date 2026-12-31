@@ -441,7 +441,7 @@ fn apply_integration_import(a : Json, input : Json) -> Json raise {
   let draft = normalize_import_draft(importId, sourceInput)
   let service = get(draft, "service")
   ignore(db(
-    "insert into bridge.service_catalog(id,name,base_url,auth_type,status) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'baseUrl',$1::jsonb->>'authType','active' on conflict(id) do update set name=excluded.name,base_url=excluded.base_url,auth_type=excluded.auth_type,status='active',updated=now()",
+    "insert into bridge.service_catalog(id,name,description,base_url,auth_type,status) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'baseUrl',$1::jsonb->>'authType','active' on conflict(id) do update set name=excluded.name,description=excluded.description,base_url=excluded.base_url,auth_type=excluded.auth_type,status='active',updated=now()",
     args=service,
   ))
   for row in arr(get(draft, "interfaces")) {

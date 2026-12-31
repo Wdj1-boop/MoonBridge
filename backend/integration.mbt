@@ -4,7 +4,7 @@ fn integration_catalog(a : Json) -> Json raise {
   let services = arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by name),'[]') from bridge.service_catalog s"))
   let interfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i) order by service_id,module,id),'[]') from bridge.interface_catalog i"))
   {
-    "services": Json::array(services.map(row => join(select_fields(row, ["id", "name", "base_url", "auth_type", "status", "updated"]), { "credentialConfigured": get(row, "credential_encrypted") != @json.null }))),
+    "services": Json::array(services.map(row => join(select_fields(row, ["id", "name", "description", "base_url", "auth_type", "status", "updated"]), { "credentialConfigured": get(row, "credential_encrypted") != @json.null }))),
     "interfaces": Json::array(interfaces.map(row => join(row, {
       "catalogStatus": s(row, "status"),
       "status": if s(row, "pending_status").is_empty() { s(row, "status") } else { s(row, "pending_status") },
@@ -15,8 +15,9 @@ fn integration_catalog(a : Json) -> Json raise {
 ///|
 fn save_service(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
-  exact(b, ["id", "name", "baseUrl", "authType", "credential", "status"])
+  exact(b, ["id", "name", "description", "baseUrl", "authType", "credential", "status"])
   ignore(required(b, "name", limit=100))
+  check(s(b, "description").length() <= 1000, 422, "IMPORT_DESCRIPTION_LIMIT")
   let url = required(b, "baseUrl", limit=1000)
   check(internal_service_url(url) && !url.contains("@") && !url.contains("#") && !url.contains("?"), 422, "SERVICE_URL_INVALID")
   check(["none", "bearer"].contains(s(b, "authType")), 422, "SERVICE_AUTH_INVALID")
@@ -32,10 +33,10 @@ fn save_service(a : Json, b : Json) -> Json raise {
   let args = join(b, { "id": id, "key": configKey })
   if old != @json.null {
     let encrypted = if credential.is_empty() { "credential_encrypted" } else { "public.pgp_sym_encrypt($1::jsonb->>'credential',$1::jsonb->>'key')" }
-    ignore(db("update bridge.service_catalog set name=$1::jsonb->>'name',base_url=$1::jsonb->>'baseUrl',auth_type=$1::jsonb->>'authType',credential_encrypted=" + encrypted + ",status=$1::jsonb->>'status',updated=now() where id=$1::jsonb->>'id'", args~))
+    ignore(db("update bridge.service_catalog set name=$1::jsonb->>'name',description=$1::jsonb->>'description',base_url=$1::jsonb->>'baseUrl',auth_type=$1::jsonb->>'authType',credential_encrypted=" + encrypted + ",status=$1::jsonb->>'status',updated=now() where id=$1::jsonb->>'id'", args~))
   } else {
     let encrypted = if credential.is_empty() { "null" } else { "public.pgp_sym_encrypt($1::jsonb->>'credential',$1::jsonb->>'key')" }
-    ignore(db("insert into bridge.service_catalog(id,name,base_url,auth_type,credential_encrypted,status) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'baseUrl',$1::jsonb->>'authType'," + encrypted + ",$1::jsonb->>'status'", args~))
+    ignore(db("insert into bridge.service_catalog(id,name,description,base_url,auth_type,credential_encrypted,status) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'baseUrl',$1::jsonb->>'authType'," + encrypted + ",$1::jsonb->>'status'", args~))
   }
   event(s(a, "subject"), id, "integration.service.save")
   integration_catalog(a)

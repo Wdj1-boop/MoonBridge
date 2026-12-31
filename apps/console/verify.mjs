@@ -982,7 +982,7 @@ try {
   );
   console.log("Scoped delegation / metric revocation / evidence denial passed");
   await api("integration/services/save", {
-    id: "review-erp", name: "Review ERP", baseUrl: env.MB_ERP_URL,
+    id: "review-erp", name: "Review ERP", description: "用于验证订单查询与审批的企业业务服务", baseUrl: env.MB_ERP_URL,
     authType: "bearer", credential: key.read, status: "active",
   });
   await api("integration/interfaces/save", {
@@ -1002,6 +1002,8 @@ try {
   }
   console.log("PUT and DELETE interface contracts passed");
   await db.query("delete from bridge.limits");
+  const serviceCatalogWithDescription = await api("integration/catalog");
+  assert.equal(serviceCatalogWithDescription.services.find(row => row.id === "review-erp").description, "用于验证订单查询与审批的企业业务服务");
   const publishedCapabilities = await api("capabilities");
   assert.ok(publishedCapabilities.some(item => item.code === "review.orders"), "Published interface must be visible through its permission scope");
   const genericChat = await api("assistant/chat", { message: "查询订单", plan: { action: "query", capability: "review.orders", target: "", month: "", metrics: [], note: "", unsupported: false }, conversationId: "", attachments: [] }, "sales");

@@ -786,3 +786,5 @@ backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enr
 - `/api/v1/metrics` 运行监控读取合并：新增 `backend/metrics_bundle.mbt` 的 `metrics_endpoint_sql()`，用一条 SQL 将运行时快照、告警投递汇总、模型月度用量聚合与已持久化的告警 Webhook 状态合并为单次查询（内层复用现有 `metrics_snapshot_sql()`、`alert_delivery_summary_sql()`、`model_usage_sql()`，Worker 告警循环与独立读取不变），运行监控自动刷新（5–60 秒）每次由 4 次 SELECT 降为 1 次；`backend/alert_dispatch.mbt` 抽出 `alert_delivery_summary_sql()` 与纯函数 `alert_webhook_status_from_stored()`，`backend/cost_governance.mbt` 抽出 `model_usage_sql()` 与纯函数 `model_cost_view()`，保持 `alertDeliveries`、`modelBudgetMicros`、`modelCost`、`alertWebhook` 字段与回退规则不变；回归 4 项位于 `backend/metrics_bundle_wbtest.mbt`，backend 测试总数更新为 494 项。
 
 - 外部接口契约现支持 `GET`、`POST`、`PUT`、`DELETE`，迁移 `064_expand_http_methods.sql` 同步放宽数据库约束；非 GET 请求保留 JSON 请求体，写操作仍必须经过预检与审批，不支持的方法继续返回 `METHOD_INVALID`。
+
+- 服务目录新增可编辑 `description` 服务用途字段（迁移 `065_service_descriptions.sql`），服务卡片与接口清单同时展示业务名称、用途和技术路径；导入草稿保持技术契约不变。
