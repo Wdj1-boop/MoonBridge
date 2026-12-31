@@ -60,7 +60,7 @@ fn save_interface(a : Json, b : Json) -> Json raise {
   check(db("select to_jsonb(exists(select 1 from bridge.service_catalog where id=$1::jsonb->>'service'))", args={ "service": s(b, "serviceId") }) == Json::boolean(true), 404, "SERVICE_NOT_FOUND")
   ignore(required(b, "module", limit=100))
   ignore(required(b, "name", limit=160))
-  check(["GET", "POST"].contains(s(b, "method")), 422, "METHOD_INVALID")
+  check(["GET", "POST", "PUT", "DELETE"].contains(s(b, "method")), 422, "METHOD_INVALID")
   let path = required(b, "path", limit=1000)
   check(path.has_prefix("/") && !path.contains("..") && !path.contains("#") && !path.contains("?"), 422, "INTERFACE_PATH_INVALID")
   check(["read", "write"].contains(s(b, "action")), 422, "ACTION_INVALID")
@@ -1028,7 +1028,7 @@ async fn observe_interface_write(r : Json) -> Json {
         }, proxy~)
       }
       defer conn.close()
-      if s(row, "method") == "POST" {
+      if s(row, "method") != "GET" {
         conn.write(@utf8.encode(transportBody.stringify()))
       }
       let reply = conn.end_request()

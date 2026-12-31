@@ -168,7 +168,7 @@ try {
       await db.query(`insert into bridge.interface_catalog(id,service_id,module,name,description,method,path,action,scope,request_schema,response_mapping,status)
         values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'disabled') on conflict(id) do nothing`, [
         id, `legacy-${services[0].id}`, item.resource_type || "legacy", item.name, "Imported disabled for contract review",
-        ["GET", "POST"].includes(item.method) ? item.method : "POST", item.path,
+        ["GET", "POST", "PUT", "DELETE"].includes(item.method) ? item.method : "POST", item.path,
         item.action === "read" ? "read" : "write", item.code,
         json(item.request_schema_json), json(item.response_mapping_json),
       ]);

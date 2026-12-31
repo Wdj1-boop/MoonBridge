@@ -105,7 +105,7 @@ fn normalize_import_draft(importId : String, input : Json) -> Json raise {
     ignore(required(row, "capability", limit=100))
     ignore(required(row, "name", limit=160))
     check(s(row, "description").length() <= 2000, 422, "IMPORT_DESCRIPTION_LIMIT")
-    check(["GET", "POST"].contains(s(row, "method")), 422, "METHOD_INVALID")
+    check(["GET", "POST", "PUT", "DELETE"].contains(s(row, "method")), 422, "METHOD_INVALID")
     let path = required(row, "path", limit=1000)
     check(path.has_prefix("/") && !path.contains("..") && !path.contains("#") && !path.contains("?"), 422, "INTERFACE_PATH_INVALID")
     check(["read", "write"].contains(s(row, "action")), 422, "ACTION_INVALID")

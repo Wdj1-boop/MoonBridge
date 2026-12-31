@@ -996,6 +996,11 @@ try {
   await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "sales", 403);
   await api("integration/interfaces/advance", { id: "review.orders", action: "review" }, "reviewer");
   await api("integration/interfaces/advance", { id: "review.orders", action: "publish" }, "reviewer");
+  for (const [method, id] of [["PUT", "review.put.disabled"], ["DELETE", "review.delete.disabled"]]) {
+    await api("integration/interfaces/save", { id, serviceId: "review-erp", module: "sales", name: method + " contract", description: "method validation", method, path: "/write", action: "write", scope: cap, requestSchema: { type: "object", properties: {}, required: [] }, responseMapping: {}, status: "disabled" }, "reviewer");
+    await api("integration/interfaces/delete", { id }, "reviewer");
+  }
+  console.log("PUT and DELETE interface contracts passed");
   await db.query("delete from bridge.limits");
   const publishedCapabilities = await api("capabilities");
   assert.ok(publishedCapabilities.some(item => item.code === "review.orders"), "Published interface must be visible through its permission scope");
