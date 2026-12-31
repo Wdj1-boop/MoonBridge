@@ -20,17 +20,23 @@ fn save_service(a : Json, b : Json) -> Json raise {
   check(s(b, "description").length() <= 1000, 422, "IMPORT_DESCRIPTION_LIMIT")
   let url = required(b, "baseUrl", limit=1000)
   check(internal_service_url(url) && !url.contains("@") && !url.contains("#") && !url.contains("?"), 422, "SERVICE_URL_INVALID")
-  check(["none", "bearer"].contains(s(b, "authType")), 422, "SERVICE_AUTH_INVALID")
+  check(["none", "bearer", "oauth2-password", "mes-website"].contains(s(b, "authType")), 422, "SERVICE_AUTH_INVALID")
   check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_STATUS")
   let id = if s(b, "id").is_empty() { "service-" + uuid() } else { s(b, "id") }
   let old = if s(b, "id").is_empty() { @json.null } else { db("select to_jsonb(s) from bridge.service_catalog s where id=$1::jsonb->>'id'", args={ "id": id }) }
-  let credential = s(b, "credential")
-  check(credential.length() <= 4096, 422, "CREDENTIAL_LIMIT")
-  let keep = credential.is_empty() && get(old, "credential_encrypted") != @json.null
-  check(s(b, "authType") == "none" || credential.length() >= 24 || keep, 422, "CREDENTIAL_REQUIRED")
   let configKey = model_config_key()
+  let credential = if s(b, "authType") == "oauth2-password" {
+    oauth2_credential_for_storage(old, s(b, "credential"), configKey)
+  } else if s(b, "authType") == "mes-website" {
+    mes_website_credential_for_storage(old, s(b, "credential"), configKey)
+  } else {
+    s(b, "credential")
+  }
+  check(credential.length() <= 16384, 422, "CREDENTIAL_LIMIT")
+  let keep = credential.is_empty() && get(old, "credential_encrypted") != @json.null && s(old, "auth_type") == s(b, "authType")
+  check(s(b, "authType") == "none" || credential.length() >= 24 || keep, 422, "CREDENTIAL_REQUIRED")
   if !credential.is_empty() { check(configKey.length() >= 32, 503, "MODEL_CONFIG_KEY_REQUIRED") }
-  let args = join(b, { "id": id, "key": configKey })
+  let args = join(b, { "id": id, "key": configKey, "credential": credential })
   if old != @json.null {
     let encrypted = if credential.is_empty() { "credential_encrypted" } else { "public.pgp_sym_encrypt($1::jsonb->>'credential',$1::jsonb->>'key')" }
     ignore(db("update bridge.service_catalog set name=$1::jsonb->>'name',description=$1::jsonb->>'description',base_url=$1::jsonb->>'baseUrl',auth_type=$1::jsonb->>'authType',credential_encrypted=" + encrypted + ",status=$1::jsonb->>'status',updated=now() where id=$1::jsonb->>'id'", args~))
@@ -38,6 +44,8 @@ fn save_service(a : Json, b : Json) -> Json raise {
     let encrypted = if credential.is_empty() { "null" } else { "public.pgp_sym_encrypt($1::jsonb->>'credential',$1::jsonb->>'key')" }
     ignore(db("insert into bridge.service_catalog(id,name,description,base_url,auth_type,credential_encrypted,status) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->>'baseUrl',$1::jsonb->>'authType'," + encrypted + ",$1::jsonb->>'status'", args~))
   }
+  oauth2_forget_service(id)
+  mes_website_forget_service(id)
   event(s(a, "subject"), id, "integration.service.save")
   integration_catalog(a)
 }
@@ -48,9 +56,137 @@ fn delete_service(a : Json, b : Json) -> Json raise {
   exact(b, ["id"])
   let id = required(b, "id")
   check(db("select to_jsonb(not exists(select 1 from bridge.interface_catalog where service_id=$1::jsonb->>'id'))", args={ "id": id }) == Json::boolean(true), 409, "SERVICE_IN_USE")
+  let generatedIds = [id + ".employee", id + ".manager", id + ".coordinator", id + ".executor", id + ".summarizer", id + ".employee-agent", id + ".manager-agent"]
+  check(db("select to_jsonb(not exists(select 1 from bridge.org_assignments where role_id in (select value from jsonb_array_elements_text($1::jsonb->'ids'))) and not exists(select 1 from bridge.org_roles where parent_id in (select value from jsonb_array_elements_text($1::jsonb->'ids')) and id not in (select value from jsonb_array_elements_text($1::jsonb->'ids'))) and not exists(select 1 from bridge.orchestration_steps where agent_id in (select value from jsonb_array_elements_text($1::jsonb->'ids'))) and not exists(select 1 from bridge.orchestration_apps where service_id=$1::jsonb->>'id'))", args={ "id": id, "ids": generatedIds }) == Json::boolean(true), 409, "SERVICE_ACCESS_IN_USE")
+  ignore(db("delete from bridge.org_roles where id in (select value from jsonb_array_elements_text($1::jsonb->'ids'))", args={ "ids": [id + ".manager", id + ".employee"] }))
+  ignore(db("delete from bridge.agent_registry where id in (select value from jsonb_array_elements_text($1::jsonb->'ids'))", args={ "ids": generatedIds }))
   ignore(db("delete from bridge.service_catalog where id=$1::jsonb->>'id'", args={ "id": id }))
+  oauth2_forget_service(id)
+  mes_website_forget_service(id)
   event(s(a, "subject"), id, "integration.service.delete")
   integration_catalog(a)
+}
+
+///|
+fn service_access_view(a : Json, serviceId : String) -> Json raise {
+  enterprise_admin(a)
+  let service = db("select to_jsonb(s) from bridge.service_catalog s where id=$1::jsonb->>'id'", args={ "id": serviceId })
+  check(service != @json.null, 404, "SERVICE_NOT_FOUND")
+  let employee = db("select to_jsonb(r) from bridge.org_roles r where id=$1::jsonb->>'id'", args={ "id": serviceId + ".employee" })
+  let manager = db("select to_jsonb(r) from bridge.org_roles r where id=$1::jsonb->>'id'", args={ "id": serviceId + ".manager" })
+  let employeeAgent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id'", args={ "id": serviceId + ".employee-agent" })
+  let managerAgent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id'", args={ "id": serviceId + ".manager-agent" })
+  let agents = arr(db("select coalesce(jsonb_agg(jsonb_build_object('id',a.id,'name',a.name,'role',a.role,'scopes',a.scopes,'status',a.status) order by a.role,a.id),'[]') from bridge.agent_registry a where a.id in (select value from jsonb_array_elements_text($1::jsonb->'ids'))", args={ "ids": [serviceId + ".coordinator", serviceId + ".executor", serviceId + ".summarizer"] }))
+  let configured = employee != @json.null || manager != @json.null || !agents.is_empty()
+  let status = if employee != @json.null {
+    s(employee, "status")
+  } else if manager != @json.null {
+    s(manager, "status")
+  } else if !agents.is_empty() {
+    s(agents[0], "status")
+  } else {
+    "active"
+  }
+  {
+    "serviceId": serviceId,
+    "serviceName": s(service, "name"),
+    "configured": configured,
+    "status": status,
+    "employeeRoleId": serviceId + ".employee",
+    "managerRoleId": serviceId + ".manager",
+    "employeeScopes": if employeeAgent == @json.null { Json::array([]) } else { get(employeeAgent, "scopes") },
+    "managerScopes": if managerAgent == @json.null { Json::array([]) } else { get(managerAgent, "scopes") },
+    "agents": Json::array(agents),
+  }
+}
+
+///|
+fn service_access_scopes(input : Json, field : String) -> Array[String] raise {
+  role_scope_list({ "scopes": get(input, field) }, "scopes")
+}
+
+///|
+fn save_named_capability_agent(a : Json, service : Json, agentId : String, name : String, scopes : Array[String], status : String) -> Unit raise {
+  let serviceId = s(service, "id")
+  ignore(save_agent(a, {
+    "id": agentId, "name": s(service, "name") + name, "role": "capability",
+    "providerId": "", "model": "", "scopes": Json::array(scopes.map(scope => @json.to_json(scope))),
+    "status": status, "reportCapability": @json.null,
+    "category": s(service, "name"), "subcategory": "服务业务权限", "lifecycle": "published",
+  }))
+  let interfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i) order by i.id),'[]') from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.service_id=$1::jsonb->>'id' and i.status='active' and s.status='active'", args={ "id": serviceId }))
+  let steps = interfaces.filter(row => scopes.contains(s(row, "scope"))).map(row => {
+    ({ "interfaceId": s(row, "id"), "agentId": agentId, "input": {}, "dependsOn": [], "bindings": {} } : Json)
+  })
+  ignore(db("update bridge.agent_registry set definition=$1::jsonb->'definition' where id=$1::jsonb->>'id'", args={
+    "id": agentId,
+    "definition": { "description": s(service, "name") + name, "steps": Json::array(steps), "dataScope": "department", "riskLevel": "read" },
+  }))
+}
+
+///|
+fn save_service_capability_agent(a : Json, service : Json, suffix : String, name : String, scopes : Array[String], status : String) -> Unit raise {
+  save_named_capability_agent(a, service, s(service, "id") + "." + suffix, name, scopes, status)
+}
+
+///|
+fn save_service_access(a : Json, b : Json) -> Json raise {
+  enterprise_admin(a)
+  need(a, "publish")
+  exact(b, ["serviceId", "employeeScopes", "managerScopes", "status"])
+  let serviceId = required(b, "serviceId")
+  let service = db("select to_jsonb(s) from bridge.service_catalog s where id=$1::jsonb->>'id'", args={ "id": serviceId })
+  check(service != @json.null, 404, "SERVICE_NOT_FOUND")
+  let status = s(b, "status")
+  check(["active", "disabled"].contains(status), 422, "INVALID_STATUS")
+  let employeeScopes = service_access_scopes(b, "employeeScopes")
+  let managerScopes = service_access_scopes(b, "managerScopes")
+  let available = strings(db("select coalesce(jsonb_agg(i.scope),'[]') from bridge.interface_catalog i where i.service_id=$1::jsonb->>'id' and coalesce(i.scope,'')<>''", args={ "id": serviceId }))
+  let combined = unique_scopes(employeeScopes + managerScopes)
+  check(combined.length() <= 200, 422, "SERVICE_ACCESS_SCOPE_LIMIT")
+  for scope in combined {
+    check(available.contains(scope), 422, "SERVICE_ACCESS_SCOPE_INVALID")
+  }
+  let configured = db("select to_jsonb(exists(select 1 from bridge.org_roles where id in (select value from jsonb_array_elements_text($1::jsonb->'ids')) union select 1 from bridge.agent_registry where id in (select value from jsonb_array_elements_text($1::jsonb->'ids'))))", args={ "ids": [serviceId + ".employee", serviceId + ".manager", serviceId + ".coordinator", serviceId + ".executor", serviceId + ".summarizer"] })
+  check(!combined.is_empty() || (status == "disabled" && configured == Json::boolean(true)), 422, "SERVICE_ACCESS_EMPTY")
+  let employeeId = serviceId + ".employee"
+  let managerId = serviceId + ".manager"
+  let existingEmployee = db("select to_jsonb(r) from bridge.org_roles r where id=$1::jsonb->>'id'", args={ "id": employeeId })
+  let existingManager = db("select to_jsonb(r) from bridge.org_roles r where id=$1::jsonb->>'id'", args={ "id": managerId })
+  let serviceName = s(service, "name")
+  ignore(save_org_role(a, {
+    "id": employeeId, "parentId": "", "name": serviceName + "业务人员", "level": 20,
+    "scopes": [], "denied": if existingEmployee == @json.null { Json::array([]) } else { get(existingEmployee, "denied") }, "status": status,
+  }))
+  ignore(save_org_role(a, {
+    "id": managerId, "parentId": employeeId, "name": serviceName + "部门负责人", "level": 60,
+    "scopes": [], "denied": if existingManager == @json.null { Json::array([]) } else { get(existingManager, "denied") }, "status": status,
+  }))
+  save_service_capability_agent(a, service, "employee-agent", "业务人员能力", employeeScopes, status)
+  save_service_capability_agent(a, service, "manager-agent", "部门负责人追加能力", managerScopes, status)
+  replace_role_agent_grants(a, employeeId, { "agentIds": [serviceId + ".employee-agent"], "deniedAgentIds": [] })
+  replace_role_agent_grants(a, managerId, { "agentIds": [serviceId + ".manager-agent"], "deniedAgentIds": [] })
+  let agentScopes = Json::array(combined.map(scope => @json.to_json(scope)))
+  let agentDefinitions : Array[Json] = [
+    { "suffix": "coordinator", "name": "任务协调 Agent", "role": "coordinator" },
+    { "suffix": "executor", "name": "业务执行 Agent", "role": "executor" },
+    { "suffix": "summarizer", "name": "结果汇总 Agent", "role": "summarizer" },
+  ]
+  for definition in agentDefinitions {
+    let agentId = serviceId + "." + s(definition, "suffix")
+    let existingAgent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id'", args={ "id": agentId })
+    ignore(save_agent(a, {
+      "id": agentId,
+      "name": serviceName + s(definition, "name"),
+      "role": s(definition, "role"),
+      "providerId": if existingAgent == @json.null { "" } else { s(existingAgent, "provider_id") },
+      "model": if existingAgent == @json.null { "" } else { s(existingAgent, "model") },
+      "scopes": agentScopes,
+      "status": status, "reportCapability": @json.null,
+    }))
+  }
+  event(s(a, "subject"), serviceId, "integration.service.access.save", details={ "status": status, "employeeScopes": employeeScopes.length(), "managerScopes": managerScopes.length(), "agentCount": 3 })
+  service_access_view(a, serviceId)
 }
 
 ///|
@@ -198,6 +334,14 @@ fn agent_list(a : Json) -> Json raise {
       "version": n(agent, "version"),
       "reportCapability": if capability is Object(_) { capability } else { { "enabled": false } },
       "report_capability": capability,
+      "category": s(agent, "category"),
+      "subcategory": s(agent, "subcategory"),
+      "lifecycle": s(agent, "lifecycle"),
+      "definition": get(agent, "definition"),
+      "owner": s(agent, "owner"),
+      "sourceRunId": s(agent, "source_run"),
+      "approvedBy": s(agent, "approved_by"),
+      "approvedAt": get(agent, "approved_at"),
     } : Json)
   }))
 }
@@ -205,17 +349,30 @@ fn agent_list(a : Json) -> Json raise {
 ///|
 fn save_agent(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
-  exact(b, ["id", "name", "role", "providerId", "model", "scopes", "status", "reportCapability"])
+  exact(b, ["id", "name", "role", "providerId", "model", "scopes", "status", "reportCapability", "category", "subcategory", "lifecycle"])
   ignore(required(b, "name", limit=100))
   ignore(required(b, "role", limit=60))
   check(["active", "disabled"].contains(s(b, "status")), 422, "INVALID_STATUS")
   check(strings(get(b, "scopes")).length() <= 200, 422, "AGENT_SCOPE_LIMIT")
+  check(s(b, "category").length() <= 80 && s(b, "subcategory").length() <= 80, 422, "AGENT_CATEGORY_INVALID")
+  check(s(b, "lifecycle").is_empty() || ["temporary", "pending", "published", "disabled", "retired"].contains(s(b, "lifecycle")), 422, "AGENT_LIFECYCLE_INVALID")
   let id = if s(b, "id").is_empty() { "agent-" + uuid() } else { s(b, "id") }
   let existing = if s(b, "id").is_empty() {
     @json.null
   } else {
     db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id'", args={ "id": id })
   }
+  let scopeChanged = existing != @json.null && get(existing, "scopes").stringify() != get(b, "scopes").stringify()
+  if scopeChanged { need(a, "publish") }
+  let lifecycle = if s(b, "lifecycle").is_empty() {
+    if existing != @json.null { s(existing, "lifecycle") } else { "published" }
+  } else {
+    s(b, "lifecycle")
+  }
+  let lifecycleChanged = existing != @json.null && lifecycle != s(existing, "lifecycle")
+  if lifecycleChanged { need(a, "publish") }
+  let category = if s(b, "category").is_empty() && existing != @json.null { s(existing, "category") } else { s(b, "category") }
+  let subcategory = if s(b, "subcategory").is_empty() && existing != @json.null { s(existing, "subcategory") } else { s(b, "subcategory") }
   let capability = if get(b, "reportCapability") == @json.null {
     if existing != @json.null {
       get(existing, "report_capability")
@@ -226,11 +383,16 @@ fn save_agent(a : Json, b : Json) -> Json raise {
     report_validate_agent_capability(get(b, "reportCapability"))
   }
   ignore(db(
-    "insert into bridge.agent_registry as ar(id,name,role,provider_id,model,scopes,status,report_capability,version) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'role',$1::jsonb->>'providerId',$1::jsonb->>'model',array(select jsonb_array_elements_text($1::jsonb->'scopes')),$1::jsonb->>'status',$1::jsonb->'reportCapability',1 from (select $1::jsonb x)t on conflict(id) do update set name=excluded.name,role=excluded.role,provider_id=excluded.provider_id,model=excluded.model,scopes=excluded.scopes,status=excluded.status,report_capability=excluded.report_capability,version=ar.version+1,updated=now()",
-    args=join(b, { "id": id, "reportCapability": capability }),
+    "insert into bridge.agent_registry as ar(id,name,role,provider_id,model,scopes,status,report_capability,category,subcategory,lifecycle,version) select $1::jsonb->>'id',$1::jsonb->>'name',$1::jsonb->>'role',$1::jsonb->>'providerId',$1::jsonb->>'model',array(select jsonb_array_elements_text($1::jsonb->'scopes')),$1::jsonb->>'status',$1::jsonb->'reportCapability',$1::jsonb->>'category',$1::jsonb->>'subcategory',$1::jsonb->>'lifecycle',1 from (select $1::jsonb x)t on conflict(id) do update set name=excluded.name,role=excluded.role,provider_id=excluded.provider_id,model=excluded.model,scopes=excluded.scopes,status=excluded.status,report_capability=excluded.report_capability,category=excluded.category,subcategory=excluded.subcategory,lifecycle=excluded.lifecycle,version=ar.version+1,updated=now()",
+    args=join(b, { "id": id, "reportCapability": capability, "category": category, "subcategory": subcategory, "lifecycle": lifecycle }),
   ))
+  if scopeChanged || lifecycleChanged {
+    ignore(db("insert into bridge.agent_approval_records(agent_id,version,action,actor,evidence) select $1::jsonb->>'id',($1::jsonb->>'version')::int,$1::jsonb->>'action',$1::jsonb->>'actor',jsonb_build_object('reason',$1::jsonb->>'reason')", args={ "id": id, "version": n(existing, "version") + 1, "action": if lifecycle == "retired" { "retired" } else { "approved" }, "actor": s(a, "subject"), "reason": if scopeChanged { "capability scope updated" } else { "lifecycle updated" } }))
+  }
   event(s(a, "subject"), id, "agent.save", details={
     "role": s(b, "role"),
+    "category": category,
+    "lifecycle": lifecycle,
     "reportEnabled": flag(capability, "enabled"),
   })
   agent_list(a)
@@ -241,6 +403,7 @@ fn delete_agent(a : Json, b : Json) -> Json raise {
   enterprise_admin(a)
   exact(b, ["id"])
   let id = required(b, "id")
+  check(db("select to_jsonb(not exists(select 1 from bridge.role_agent_grants where agent_id=$1::jsonb->>'id') and not exists(select 1 from bridge.orchestration_steps where agent_id=$1::jsonb->>'id'))", args={ "id": id }) == Json::boolean(true), 409, "AGENT_IN_USE")
   ignore(db("delete from bridge.agent_registry where id=$1::jsonb->>'id'", args={ "id": id }))
   event(s(a, "subject"), id, "agent.delete")
   agent_list(a)
@@ -379,7 +542,7 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
   }
   let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
-  let token = if s(row, "auth_type") == "bearer" { s(row, "credential") } else { "" }
+  let token = service_access_token(row)
   let output = business_request_json(a, s(row, "service_id"), s(row, "scope"), s(row, "method"), url, token, transportBody)
   let departmentField = s(get(row, "response_mapping"), "departmentField")
   if !departmentField.is_empty() {
@@ -429,16 +592,28 @@ fn invoke_interface(req : @http.RequestHeader, input : Json) -> Json raise {
 }
 
 ///|
-async fn orchestration_plan(a : Json, goal : String) -> Json {
-  let interfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i) order by id),'[]') from bridge.interface_catalog i where status='active'"))
-  let agents = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a where status='active'"))
-  let allowedInterfaces = interfaces.filter(row => allowed(a, s(row, "scope")))
+async fn orchestration_plan(a : Json, goal : String, exclude~ : Array[String] = [], hint~ : String = "") -> Json {
+  let interfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i) order by i.id),'[]') from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.status='active' and s.status='active'"))
+  let agents = if system_admin(a) {
+    arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a where status='active' and lifecycle='published'"))
+  } else {
+    assistant_accessible_agents(a)
+  }
+  let allowedInterfaces = if system_admin(a) {
+    interfaces.filter(row => allowed(a, s(row, "scope")) && !exclude.contains(s(row, "id")))
+  } else {
+    interfaces.filter(row => !exclude.contains(s(row, "id")) && agents.iter().any(agent => agent_definition_steps(agent).iter().any(step => s(step, "interfaceId") == s(row, "id")) && strings(get(agent, "scopes")).contains(s(row, "scope"))))
+  }
   let semantic_plan = semantic_interface_plan(goal, allowedInterfaces, agents)
   if flag(semantic_plan, "handled") {
     return get(semantic_plan, "plan")
   }
-  let applications = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.orchestration_apps a where department=$1::jsonb->>'department' and status='active'", args={ "department": s(a, "department") }))
-  let allowedApplications = applications.filter(app => strings(get(app, "permission_scopes")).filter(scope => !allowed(a, scope)).is_empty())
+  let applications = if system_admin(a) {
+    let rows = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.orchestration_apps a where department=$1::jsonb->>'department' and status='active'", args={ "department": s(a, "department") }))
+    rows.filter(app => strings(get(app, "permission_scopes")).filter(scope => !allowed(a, scope)).is_empty())
+  } else {
+    agents.map(agent => agent_application_view(agent))
+  }
   let config = try { model_runtime_config() } catch { _ => @json.null }
   if flag(config, "enabled") && allowed(a, "model") {
     try {
@@ -446,11 +621,12 @@ async fn orchestration_plan(a : Json, goal : String) -> Json {
         "model": s(config, "defaultModel"), "temperature": 0, "max_tokens": 1800,
         "messages": [
           { "role": "system", "content": "你是权限受限的多Agent任务编排器。只输出JSON对象{steps:[{interfaceId,agentId,input}]}，最多8步。只能使用输入中的接口和Agent，input必须满足requestSchema。可优先参考applications中的服务级步骤，但仍需按当前目标生成合法参数。只读任务选择read接口；write只能生成预检步骤，不得声称已执行。不得输出额外文本。" },
-          { "role": "user", "content": ({ "goal": goal, "interfaces": allowedInterfaces, "agents": agents, "applications": allowedApplications } : Json).stringify() },
+          { "role": "user", "content": ({ "goal": goal, "previousError": hint, "interfaces": allowedInterfaces, "agents": agents, "applications": applications } : Json).stringify() },
         ],
       }, kind="orchestration")
       let plan = @json.parse(s(get(arr(get(response, "choices"))[0], "message"), "content"), reject_duplicate_keys=true)
       if !arr(get(plan, "steps")).is_empty() {
+        validate_orchestration_steps(a, arr(get(plan, "steps")))
         return join(plan, {
           "plannerMode": "model",
           "explanation": Json::array([Json::string("MODEL_PLAN")]),
@@ -518,10 +694,9 @@ fn orchestration_runs(a : Json) -> Json raise {
 }
 
 ///|
-fn validate_orchestration_steps(a : Json, steps : Array[Json]) -> Unit raise {
+fn validate_orchestration_steps(a : Json, steps : Array[Json], earlier~ : Array[String] = []) -> Unit raise {
   check(!steps.is_empty() && steps.length() <= 8, 422, "ORCHESTRATION_NO_MATCH")
   let allowed_keys = ["interfaceId", "agentId", "input", "dependsOn", "bindings"]
-  let earlier : Array[String] = []
   for step in steps {
     for key, _ in obj(step) {
       check(allowed_keys.contains(key), 422, "ORCHESTRATION_INVALID_STEP")
@@ -546,7 +721,7 @@ fn validate_orchestration_steps(a : Json, steps : Array[Json]) -> Unit raise {
     let interface = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id' and status='active'", args={ "id": interfaceId })
     let agent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id' and status='active'", args={ "id": agentId })
     check(interface != @json.null && agent != @json.null, 422, "ORCHESTRATION_INVALID_STEP")
-    need(a, s(interface, "scope"))
+    check(agent_execution_allowed(a, agentId, interfaceId), 403, "AGENT_OR_INTERFACE_DENIED")
     check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
     validate_orchestration_step_contract(
       get(interface, "request_schema"),
@@ -729,12 +904,47 @@ fn orchestration_error_text(reason : String) -> String {
   }
 }
 
+fn replace_orchestration_steps(a : Json, runId : String, steps : Array[Json], earlier~ : Array[String] = []) -> Array[Json] raise {
+  let firstSeq = n(transaction(() => {
+    validate_orchestration_steps(a, steps, earlier~)
+    ignore(db("delete from bridge.orchestration_steps where run_id=($1::jsonb->>'run')::uuid and state not in ('SUCCEEDED','PREVIEW_REQUIRED')", args={ "run": runId }))
+    let firstSeq = n(db("select jsonb_build_object('seq',coalesce(max(seq)+1,0)) from bridge.orchestration_steps where run_id=($1::jsonb->>'run')::uuid", args={ "run": runId }), "seq")
+    let agents = arr(db("select coalesce(jsonb_agg(to_jsonb(a) order by id),'[]') from bridge.agent_registry a"))
+    for i in 0..<steps.length() {
+      let step = steps[i]
+      let interfaceId = s(step, "interfaceId")
+      let version = n(definition(interfaceId, department=s(a, "department")), "version")
+      let checkpoint : Json = {
+        "definitionVersion": version,
+        "dependsOn": if get(step, "dependsOn") is Json::Array(_) { get(step, "dependsOn") } else { [] },
+        "bindings": if get(step, "bindings") is Json::Object(_) { get(step, "bindings") } else { {} },
+      }
+      ignore(db(
+        "insert into bridge.orchestration_steps(run_id,seq,agent_id,interface_id,input,state,checkpoint) select ($1::jsonb->>'run')::uuid,($1::jsonb->>'seq')::int,$1::jsonb->>'agent',$1::jsonb->>'interface',$1::jsonb->'input','PENDING',$1::jsonb->'checkpoint' from (select $1::jsonb x)t",
+        args={ "run": runId, "seq": firstSeq + i, "agent": s(step, "agentId"), "interface": interfaceId, "input": get(step, "input"), "checkpoint": checkpoint },
+      ))
+    }
+    let allSteps = arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'run')::uuid", args={ "run": runId }))
+    let graph = compile_agent_graph(allSteps.map(step => {
+      ({ "interfaceId": s(step, "interface_id"), "agentId": s(step, "agent_id"), "input": get(step, "input"), "dependsOn": get(get(step, "checkpoint"), "dependsOn"), "bindings": get(get(step, "checkpoint"), "bindings") } : Json)
+    }), agents)
+    ignore(db("update bridge.orchestration_runs set agent_graph=$1::jsonb->'graph' where id=($1::jsonb->>'run')::uuid", args={ "run": runId, "graph": graph }))
+    event(s(a, "subject"), runId, "orchestration.replanned", details={ "steps": steps.length(), "firstSeq": firstSeq })
+    { "seq": firstSeq }
+  }), "seq")
+  arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'run')::uuid and seq>=($1::jsonb->>'seq')::int", args={ "run": runId, "seq": firstSeq }))
+}
+
 async fn execute_orchestration(r : Json) -> Json {
   let runId = s(get(get(r, "data"), "input"), "orchestrationId")
   let run = db("select to_jsonb(o) from bridge.orchestration_runs o where id=($1::jsonb->>'id')::uuid", args={ "id": runId })
   check(run != @json.null && s(run, "binding") == s(r, "binding"), 404, "ORCHESTRATION_NOT_FOUND")
   ignore(db("update bridge.orchestration_runs set state='RUNNING',updated=now() where id=($1::jsonb->>'id')::uuid and state in ('QUEUED','RUNNING')", args={ "id": runId }))
   let steps = arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'id')::uuid", args={ "id": runId }))
+  let mut executionSteps = steps
+  let mut revisions = 0
+  let mut replanning = true
+  let failedInterfaceIds : Array[String] = []
   let shared = obj(get(run, "shared_state")).copy()
   let completed_interface_ids : Array[String] = []
   for step in steps {
@@ -745,7 +955,9 @@ async fn execute_orchestration(r : Json) -> Json {
   let mut completed = steps.filter(step => ["SUCCEEDED", "PREVIEW_REQUIRED"].contains(s(step, "state"))).length()
   let mut previews = steps.filter(step => s(step, "state") == "PREVIEW_REQUIRED").length()
   let mut failed = ""
-  for step in steps {
+  while replanning {
+    replanning = false
+  for step in executionSteps {
     if ["SUCCEEDED", "PREVIEW_REQUIRED"].contains(s(step, "state")) { continue }
     let interfaceId = s(step, "interface_id")
     let stepKey = n(step, "seq").to_string() + ":" + interfaceId
@@ -756,6 +968,7 @@ async fn execute_orchestration(r : Json) -> Json {
       let agent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id' and status='active'", args={ "id": s(step, "agent_id") })
       let interface = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id' and status='active'", args={ "id": interfaceId })
       check(agent != @json.null && interface != @json.null, 422, "AGENT_OR_INTERFACE_DENIED")
+      check(agent_execution_allowed(a, s(step, "agent_id"), interfaceId), 403, "AGENT_OR_INTERFACE_DENIED")
       check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
       let checkpoint = get(step, "checkpoint")
       check(
@@ -796,6 +1009,7 @@ async fn execute_orchestration(r : Json) -> Json {
     }
     if s(output, "failed") != "" {
       failed = s(output, "failed")
+      if !failedInterfaceIds.contains(interfaceId) { failedInterfaceIds.push(interfaceId) }
       ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',finished_at=now(),updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "error": failed }))
       break
     }
@@ -810,15 +1024,37 @@ async fn execute_orchestration(r : Json) -> Json {
     completed += 1
     if state == "PREVIEW_REQUIRED" { previews += 1 }
   }
+  if !failed.is_empty() {
+    let a = actor("id", s(r, "binding"))
+    if system_admin(a) && revisions < 2 {
+      let excluded = completed_interface_ids + failedInterfaceIds
+      let nextPlan = orchestration_plan(a, s(run, "goal"), exclude=excluded, hint=failed)
+      let replacements = arr(get(nextPlan, "steps"))
+      if !replacements.is_empty() {
+        executionSteps = try {
+          replace_orchestration_steps(a, runId, replacements, earlier=completed_interface_ids)
+        } catch {
+          _ => []
+        }
+        if !executionSteps.is_empty() {
+          revisions += 1
+          shared["replanCount"] = @json.to_json(revisions)
+          failed = ""
+          replanning = true
+        }
+      }
+    }
+  }
+  }
   let state = if failed.is_empty() { "COMPLETED" } else if completed > 0 { "PARTIAL" } else { "FAILED" }
   let answer = if failed.is_empty() {
-    "已完成 " + completed.to_string() + " 个只读步骤" + (if previews > 0 { "，其中 " + previews.to_string() + " 个跨系统写操作已生成独立变更申请，待独立审批后提交，未执行外部写入" } else { "" }) + "。"
+    "已完成 " + completed.to_string() + " 个只读步骤" + (if revisions > 0 { "，执行计划自动修订 " + revisions.to_string() + " 次" } else { "" }) + (if previews > 0 { "，其中 " + previews.to_string() + " 个跨系统写操作已生成独立变更申请，待独立审批后提交，未执行外部写入" } else { "" }) + "。"
   } else {
     "已完成 " + completed.to_string() + " 个步骤，后续步骤已停止：" + orchestration_error_text(failed) + "。已完成结果已保留。"
   }
   ignore(transaction(() => {
     ignore(db("update bridge.orchestration_runs set state=$1::jsonb->>'state',shared_state=$1::jsonb->'shared',answer=$1::jsonb->>'answer',updated=now() where id=($1::jsonb->>'run')::uuid", args={ "state": state, "shared": Json::object(shared), "answer": answer, "run": runId }))
-    event("worker", runId, "orchestration.complete", details={ "state": state, "steps": completed, "previews": previews, "error": failed })
+    event("worker", runId, "orchestration.complete", details={ "state": state, "steps": completed, "previews": previews, "replans": revisions, "error": failed })
     let conversation = s(run, "conversation_id")
     if !conversation.is_empty() {
       ignore(append_assistant_message(conversation, "assistant", answer, { "orchestrationId": runId, "state": state, "sharedState": Json::object(shared), "plannerMode": "orchestrator", "orchestrationError": failed }))
@@ -1012,7 +1248,7 @@ async fn observe_interface_write(r : Json) -> Json {
   validate_interface_input(get(row, "request_schema"), input)
   let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
-  let token = s(row, "credential")
+  let token = service_access_token(row)
   let response = try {
     outbound_guarded("service", url, async fn() {
       let proxy = outbound_proxy(OutboundService, url)

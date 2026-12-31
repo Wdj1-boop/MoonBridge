@@ -580,3 +580,23 @@ dialog:has(.debug-modal) { width: min(780px, 94vw); max-height: 92dvh; }
   .catalog-search-grid, .catalog-filter-fields { grid-template-columns: 1fr; }
   .catalog-pagination { align-items: flex-start; flex-direction: column; }
 }
+
+.role-agent-selector { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.role-agent-selector legend { padding: 0 6px; color: var(--text); font-size: 12px; font-weight: 650; }
+.role-agent-selector > p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+.role-agent-selector > section { display: grid; gap: 7px; }
+.role-agent-selector > section > h4 { margin: 4px 0 0; color: var(--soft); font-size: 11px; }
+.role-agent-selector > section > div { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+.role-agent-selector label { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: center; gap: 8px; min-height: 58px; padding: 9px; cursor: pointer; background: rgba(255,255,255,.022); border: 1px solid var(--line); border-radius: 8px; }
+.role-agent-selector label:has(input:checked) { background: rgba(52,211,153,.06); border-color: rgba(52,211,153,.32); }
+.role-agent-selector label input { width: 15px; height: 15px; margin: 0; accent-color: var(--mint); }
+.role-agent-selector label > span:nth-child(2) { display: grid; gap: 4px; min-width: 0; }
+.role-agent-selector label strong { overflow: hidden; color: var(--text); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.role-agent-selector label small { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: 9px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.role-system-scopes { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
+.role-system-scopes summary { cursor: pointer; color: var(--soft); font-size: 11px; }
+.role-system-scopes > label { margin-top: 12px; }
+.agent-grant-overview .permission-group-chip { max-width: 100%; }
+.agent-grant-overview .permission-group-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-detail-views { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 700px) { .role-agent-selector > section > div { grid-template-columns: 1fr; } }

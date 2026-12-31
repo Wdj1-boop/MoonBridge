@@ -132,7 +132,7 @@ async fn invoke_genero_soap(a : Json, row : Json, input : Json) -> Json {
   let action = s(mapping, "soapAction")
   check(valid_xml_name(itemTag) && !ns.contains("\r") && !ns.contains("\n") && action.length() <= 500 && !action.contains("\r") && !action.contains("\n"), 422, "SOAP_CONTRACT_INVALID")
   let envelope = soap_envelope(operation, ns, input)
-  let token = if s(row, "auth_type") == "bearer" { s(row, "credential") } else { "" }
+  let token = service_access_token(row)
   let (status, bytes, responseType) = business_request_bytes(a, s(row, "service_id"), s(row, "scope"), "POST", s(row, "base_url") + s(row, "path"), token, "text/xml; charset=utf-8", envelope, soapAction=action)
   check(status >= 200 && status < 300, 502, "INTERFACE_HTTP_STATUS")
   let (raw, attachments) = if responseType.to_lower().has_prefix("multipart/related") { parse_mtom(bytes, responseType, flag(mapping, "includeAttachments")) } else { (@utf8.decode(bytes), []) }

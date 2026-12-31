@@ -4,6 +4,7 @@ import { Confirm, Empty, LoadingPanel, Modal, navigateTabs, type Confirmation } 
 import { actorLabel, errorDetail as errorDiagnostic, errorMessage, fmt, label, type Actor } from "./model";
 import { documentText } from "./documents";
 import { ScanImport } from "./ScanImport";
+import { ServiceAccessEditor } from "./ServiceAccessEditor";
 import { AgentFlowCanvas } from "./AgentFlowCanvas";
 import { AgentReportCapabilityEditor } from "./AgentReportCapabilityEditor";
 import { PersonnelPanel } from "./PersonnelPanel";
@@ -15,6 +16,17 @@ type Props = { tab: string; api: Api; me: Actor; navigate: (tab: string) => void
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 const csv = (value: string) => value.split(",").map(item => item.trim()).filter(Boolean);
 const parse = (value: string, fallback: any = {}) => value.trim() ? JSON.parse(value) : fallback;
+const roleSavePayload = (role: any) => ({
+  id: role.id || "",
+  parentId: role.parentId || "",
+  name: role.name || "",
+  level: role.level,
+  scopes: role.scopes || [],
+  denied: role.denied || [],
+  status: role.status || "active",
+  agentIds: role.agentIds || [],
+  deniedAgentIds: role.deniedAgentIds || [],
+});
 
 function useFeedback() {
   const [error, setErrorState] = useState("");
@@ -128,6 +140,40 @@ function PageActions({ action }: { action?: ReactNode }) {
   return action ? <div className="enterprise-page-actions">{action}</div> : null;
 }
 
+function serviceCredentialPayload(service: any) {
+  if (service.authType === "mes-website") {
+    return JSON.stringify({
+      loginBaseUrl: service.loginBaseUrl || "",
+      tenantId: service.tenantId || "",
+      username: service.username || "",
+      password: service.password || "",
+    });
+  }
+  if (service.authType !== "oauth2-password") return service.credential || "";
+  const config = {
+    tokenUrl: service.tokenUrl || "",
+    clientId: service.clientId || "",
+    clientSecret: service.clientSecret || "",
+    username: service.username || "",
+    password: service.password || "",
+    clientAuth: service.clientAuth || "basic",
+    scope: service.scope || "",
+  };
+  return Object.values(config).some(value => String(value).trim()) ? JSON.stringify(config) : "";
+}
+
+function serviceSavePayload(service: any) {
+  return {
+    id: service.id || "",
+    name: service.name || "",
+    description: service.description || "",
+    baseUrl: service.baseUrl || "",
+    authType: service.authType || "none",
+    credential: serviceCredentialPayload(service),
+    status: service.status || "active",
+  };
+}
+
 function fuzzyMatch(query: string, fields: any[]) {
   const normalized = String(query || "").trim().toLowerCase();
   if (!normalized) return true;
@@ -160,6 +206,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
   const [actionFilter, setActionFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [service, setService] = useState<any>();
+  const [accessService, setAccessService] = useState<any>();
   const [iface, setIface] = useState<any>();
   const [debug, setDebug] = useState<any>({ interfaceId: "", input: "{}" });
   const [result, setResult] = useState("");
@@ -207,8 +254,8 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
       <section className="enterprise-grid service-directory">
         {servicePageData.rows.map((row: any) => <article className="enterprise-card service-directory-card" key={row.id}>
           <div className="entity-head"><span className="entity-icon"><Network /></span><div><strong>{row.name}</strong><small>{row.base_url}</small></div><span className="badge green">{label(row.status)}</span></div>
-          <p className="service-description">{row.description || "暂未填写服务用途"}</p><div className="entity-meta"><span>{catalog.interfaces.filter((item: any) => item.service_id === row.id).length} 个接口</span><span>{row.auth_type === "bearer" ? "Bearer 认证" : "无需认证"}</span><span>{row.credentialConfigured ? "凭证已配置" : "无凭证"}</span></div>
-          <div className="entity-actions"><button className="primary" onClick={() => { setSelectedServiceId(row.id); setSelectedModuleName(""); setModulePage(1); setInterfacePage(1); }}>查看模块<ChevronRight /></button><button onClick={() => setService({ ...row, baseUrl: row.base_url, authType: row.auth_type, credential: "" })}>编辑服务</button><button className="danger" onClick={() => confirmAction("删除服务", "将删除该服务及其连接配置。若仍有接口，系统会阻止删除以避免影响业务。", async () => { await api("integration/services/delete", { id: row.id }); setSelectedServiceId(""); setSelectedModuleName(""); await load(); })}><Trash2 />删除</button></div>
+          <p className="service-description">{row.description || "暂未填写服务用途"}</p><div className="entity-meta"><span>{catalog.interfaces.filter((item: any) => item.service_id === row.id).length} 个接口</span><span>{row.auth_type === "bearer" ? "Bearer 认证" : row.auth_type === "oauth2-password" ? "OAuth2 应用认证" : row.auth_type === "mes-website" ? "MES 网站认证" : "无需认证"}</span><span>{row.credentialConfigured ? "凭证已配置" : "无凭证"}</span></div>
+          <div className="entity-actions"><button className="primary" onClick={() => { setSelectedServiceId(row.id); setSelectedModuleName(""); setModulePage(1); setInterfacePage(1); }}>查看模块<ChevronRight /></button><button onClick={() => setAccessService(row)}><ShieldCheck />授权配置</button><button onClick={() => setService({ ...row, baseUrl: row.base_url, authType: row.auth_type, credential: "" })}>编辑服务</button><button className="danger" onClick={() => confirmAction("删除服务", "将删除该服务及其连接配置。若仍有接口，系统会阻止删除以避免影响业务。", async () => { await api("integration/services/delete", { id: row.id }); setSelectedServiceId(""); setSelectedModuleName(""); await load(); })}><Trash2 />删除</button></div>
         </article>)}
         {!filteredServices.length && <Empty title="没有匹配的服务">请调整服务名称、用途或地址关键词。</Empty>}
       </section>
@@ -256,11 +303,25 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
       {result && <pre className="result-block">{result}</pre>}
     </div>
     </Modal>}
-    {service && <Modal title={service.id ? "编辑服务" : "新增服务"} close={() => setService(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("integration/services/save", service); setService(undefined); await load(); }); }}>
+    {accessService && <ServiceAccessEditor api={api} service={accessService} interfaces={catalog.interfaces} close={() => setAccessService(undefined)} saved={load} modulePresentation={modulePresentation} />}
+    {service && <Modal title={service.id ? "编辑服务" : "新增服务"} close={() => setService(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("integration/services/save", serviceSavePayload(service)); setService(undefined); await load(); }); }}>
       <label>服务名称<input required value={service.name} onChange={e => setService({ ...service, name: e.target.value })} /></label>
       <label>服务用途<textarea rows={3} maxLength={1000} value={service.description || ""} onChange={e => setService({ ...service, description: e.target.value })} placeholder="说明该服务承载的业务能力和使用场景" /></label><label>服务 Base URL<input type="url" required value={service.baseUrl} onChange={e => setService({ ...service, baseUrl: e.target.value })} placeholder="https://erp.example.com 或 http://127.0.0.1:9001" /></label>
-      <div className="form-grid"><label>认证方式<select value={service.authType} onChange={e => setService({ ...service, authType: e.target.value })}><option value="none">无需认证</option><option value="bearer">Bearer Token</option></select></label><label>状态<select value={service.status} onChange={e => setService({ ...service, status: e.target.value })}><option value="active">启用</option><option value="disabled">停用</option></select></label></div>
-      <label>访问凭证<input type="password" value={service.credential} onChange={e => setService({ ...service, credential: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "Bearer 认证时填写至少 24 字符"} /></label>
+      <div className="form-grid"><label>认证方式<select value={service.authType} onChange={e => setService({ ...service, authType: e.target.value, credential: "", credentialConfigured: e.target.value === service.authType && service.credentialConfigured })}><option value="none">无需认证</option><option value="bearer">Bearer Token</option><option value="oauth2-password">OAuth2 密码模式</option><option value="mes-website">MES 网站账号认证</option></select></label><label>状态<select value={service.status} onChange={e => setService({ ...service, status: e.target.value })}><option value="active">启用</option><option value="disabled">停用</option></select></label></div>
+      {service.authType === "bearer" && <label>访问凭证<input type="password" value={service.credential} onChange={e => setService({ ...service, credential: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "Bearer 认证时填写至少 24 字符"} /></label>}
+      {service.authType === "oauth2-password" && <>
+        <label>OAuth2 Token 地址<input required={!service.credentialConfigured} value={service.tokenUrl || ""} onChange={e => setService({ ...service, tokenUrl: e.target.value })} placeholder="https://mes.example.com/uaa/oauth/token" /></label>
+        <div className="form-grid"><label>客户端 ID<input value={service.clientId || ""} onChange={e => setService({ ...service, clientId: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "MES OAuth client_id"} /></label><label>客户端 Secret<input type="password" value={service.clientSecret || ""} onChange={e => setService({ ...service, clientSecret: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "MES OAuth client_secret"} /></label></div>
+        <div className="form-grid"><label>MES UAT 账号<input value={service.username || ""} onChange={e => setService({ ...service, username: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "应用登录账号"} /></label><label>MES UAT 密码<input type="password" value={service.password || ""} onChange={e => setService({ ...service, password: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "应用登录密码"} /></label></div>
+        <div className="form-grid"><label>客户端认证方式<select value={service.clientAuth || "basic"} onChange={e => setService({ ...service, clientAuth: e.target.value })}><option value="basic">HTTP Basic（默认）</option><option value="body">请求体 client_id/client_secret</option></select></label><label>OAuth Scope（可选）<input value={service.scope || ""} onChange={e => setService({ ...service, scope: e.target.value })} placeholder="按 MES 客户端要求填写" /></label></div>
+        <small className="permission-help">配置会加密保存。MoonBridge 自动获取、缓存和刷新 Token，用户与 AI 无需手工处理 Token。</small>
+      </>}
+      {service.authType === "mes-website" && <>
+        <label>MES 网站地址<input required={!service.credentialConfigured} value={service.loginBaseUrl || ""} onChange={e => setService({ ...service, loginBaseUrl: e.target.value })} placeholder="https://mes.example.com" /></label>
+        <div className="form-grid"><label>租户 ID<input value={service.tenantId || ""} onChange={e => setService({ ...service, tenantId: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "MES 租户 ID"} /></label><label>网站账号<input value={service.username || ""} onChange={e => setService({ ...service, username: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "MES 网站登录账号"} /></label></div>
+        <label>网站密码<input type="password" value={service.password || ""} onChange={e => setService({ ...service, password: e.target.value })} placeholder={service.credentialConfigured ? "已保存，留空保持不变" : "MES 网站登录密码"} /></label>
+        <small className="permission-help">按 MES 网页登录协议完成租户校验、密码加密和 Token 获取。配置加密保存，程序自动刷新 Token，无需 OAuth Client Secret。</small>
+      </>}
       <FormError error={error}/><div className="actions end"><button type="button" onClick={() => setService(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存服务"}</button></div>
     </form></Modal>}
     {iface && <Modal title={iface.id ? "编辑接口" : "新增接口"} close={() => setIface(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("integration/interfaces/save", { ...iface, requestSchema: typeof iface.requestSchema === "string" ? parse(iface.requestSchema) : iface.requestSchema, responseMapping: typeof iface.responseMapping === "string" ? parse(iface.responseMapping) : iface.responseMapping }); setIface(undefined); await load(); }); }}>
@@ -396,6 +457,7 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
   const [apps, setApps] = useState<any[]>([]);
   const [section, setSection] = useState<"launch" | "tasks" | "flow" | "agents" | "apps">("tasks");
   const [editor, setEditor] = useState<any>();
+  const [publisher, setPublisher] = useState<any>();
   const [goal, setGoal] = useState("查询中兴公司客户订单、出货和毛利并汇总");
   const [selectedRunId, setSelectedRunId] = useState("");
   const [filter, setFilter] = useState("");
@@ -478,7 +540,7 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
             <div className="run-detail-head"><div><span className="eyebrow">任务详情</span><h3>{selectedRun.goal}</h3><small title={selectedRun.id}>任务 #{selectedRun.id.slice(0, 8)} · {fmt(selectedRun.created)}</small></div><span className={"badge " + (selectedRun.state === "COMPLETED" ? "green" : "amber")}>{label(selectedRun.state)}</span></div>
             <p className="run-answer">{selectedRun.answer}</p>
             <div className="run-summary"><div><small>任务步骤</small><strong>{selectedRun.steps.length}</strong></div><div><small>成功步骤</small><strong>{selectedRun.steps.filter((step: any) => step.state === "SUCCEEDED").length}</strong></div><div><small>预检／异常</small><strong>{selectedRun.steps.filter((step: any) => step.state !== "SUCCEEDED").length}</strong></div></div>
-            <div className="run-detail-views"><button onClick={() => { setFlowFilter(""); setFlowStateFilter(""); setFlowFocusRunId(selectedRun.id); setSection("flow"); }}><Network />查看 Agent 协作图</button></div>
+            <div className="run-detail-views"><button onClick={() => { setFlowFilter(""); setFlowStateFilter(""); setFlowFocusRunId(selectedRun.id); setSection("flow"); }}><Network />查看 Agent 协作图</button>{admin && selectedRun.state === "COMPLETED" && <button className="primary" onClick={() => setPublisher({ sourceRunId: selectedRun.id, name: `${selectedRun.goal.slice(0, 48)} Agent`, category: "", subcategory: "", description: selectedRun.goal, serviceId: "", dataScope: "department", riskLevel: selectedRun.steps.some((step: any) => step.interface_id && catalog.interfaces.find((row: any) => row.id === step.interface_id)?.action === "write") ? "mixed" : "read", inputSchemaText: JSON.stringify({ type: "object", properties: {}, required: [] }, null, 2), outputContractText: JSON.stringify({ type: "object" }, null, 2), maxPages: 50, maxRows: 10000, timeoutSeconds: 60, maxReplans: 2 })}><Plus />发布为正式 Agent</button>}</div>
             <section className="step-section"><div className="step-section-head"><h4>执行时间线</h4><small>展开单步可查看输入输出</small></div><div className="step-timeline">
               {selectedRun.steps.map((step: any) => <details key={step.id} data-step-seq={step.seq} className="step-item"><summary><span className="step-index">{step.seq + 1}</span><div><strong>{interfaceName(step.interface_id)}</strong><small>{agentName(step.agent_id)}</small></div><span className={"badge " + (step.state === "SUCCEEDED" ? "green" : "amber")}>{step.state === "SUCCEEDED" ? "已完成" : label(step.state)}</span></summary><div className="step-technical">接口编码 <code>{step.interface_id}</code></div><pre>{pretty(step.output || step.error)}</pre></details>)}
             </div></section>
@@ -507,8 +569,27 @@ function AgentPage({ api, me }: { api: Api; me: Actor }) {
       </div>
     </section>}
     {section === "apps" && <section className="enterprise-grid">{apps.map(app => <article className="enterprise-card role-card" key={app.id}><div className="entity-head"><span className="entity-icon"><ListChecks /></span><div><strong>{app.name}</strong><small>{app.serviceName} · {app.coordinatorName}</small></div><span className="badge green">{label(app.status)}</span></div><p>{app.description}</p><div className="entity-meta"><span>{app.steps.length} 个编排步骤</span><span>{app.permissionScopes.length} 项权限</span></div><PermissionOverview row={{ ...app, scopes: app.permissionScopes || [], denied: [] }} me={me} catalog={catalog} />{!!app.steps.length && <details><summary>查看编排步骤</summary><div className="step-timeline">{app.steps.map((step: any, index: number) => <div className="step-item" key={step.interfaceId + "-" + index}><div className="step-item summary"><span className="step-index">{index + 1}</span><div><strong>{interfaceName(step.interfaceId)}</strong><small>{agentName(step.agentId)}</small></div></div></div>)}</div></details>}{!!app.agentGraph?.nodes?.length && <details className="app-agent-graph"><summary>查看 Agent 图编排</summary><AgentFlowCanvas graph={app.agentGraph} /></details>}</article>)}</section>}
-    {section === "agents" && <section className="enterprise-grid">{agents.map(agent => <article className="enterprise-card role-card" key={agent.id}><div className="entity-head"><span className="entity-icon"><Bot /></span><div><strong>{agent.name}</strong><small>{agentRoleLabel(agent.role)} · {agent.model || "默认模型"}</small></div><span className="badge green">{label(agent.status)}</span>{agent.reportCapability?.enabled && <span className="badge blue">报表已启用</span>}</div><PermissionOverview row={{ ...agent, denied: [] }} me={me} catalog={catalog} />{admin && <div className="entity-actions"><button onClick={() => setEditor({ id: agent.id, name: agent.name, role: agent.role, providerId: agent.providerId || "", model: agent.model || "", scopes: agent.scopes || [], status: agent.status, version: agent.version, reportCapabilityText: JSON.stringify(agent.reportCapability || agent.report_capability || { enabled: false }, null, 2) })}>编辑</button><button className="danger" onClick={() => confirmAction("删除 Agent", "删除后，该 Agent 将不再参与新的任务编排，已有任务记录和证据不受影响。", async () => { await api("agents/delete", { id: agent.id }); await load(); })}>删除</button></div>}</article>)}</section>}
-    {editor && <Modal title={editor.id ? "编辑 Agent" : "注册 Agent"} close={() => setEditor(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { let reportCapability; try { reportCapability = JSON.parse(editor.reportCapabilityText || "{}"); } catch { throw Error("Agent 报表能力配置 JSON 格式有误，请检查字段引号和逗号"); } await api("agents/save", { id: editor.id || "", name: editor.name, role: editor.role, providerId: editor.providerId || "", model: editor.model || "", scopes: editor.scopes || [], status: editor.status, reportCapability }); setEditor(undefined); await load(); }); }}><label>Agent 名称<input required value={editor.name} onChange={e => setEditor({ ...editor, name: e.target.value })} /></label><div className="form-grid"><label>角色<input required value={editor.role} onChange={e => setEditor({ ...editor, role: e.target.value })} placeholder="coordinator / executor / summarizer" /></label><label>状态<select value={editor.status} onChange={e => setEditor({ ...editor, status: e.target.value })}><option value="active">启用</option><option value="disabled">停用</option></select></label></div><div className="form-grid"><label>模型供应商 ID<input value={editor.providerId} onChange={e => setEditor({ ...editor, providerId: e.target.value })} placeholder="留空使用系统默认" /></label><label>模型名称<input value={editor.model} onChange={e => setEditor({ ...editor, model: e.target.value })} placeholder="留空使用供应商默认模型" /></label></div><label>接口权限范围（逗号分隔）<input value={editor.scopes.join(", ")} onChange={e => setEditor({ ...editor, scopes: csv(e.target.value) })} /><small className="permission-help">列表中会按中文业务名称展示权限范围。</small></label><AgentReportCapabilityEditor value={editor.reportCapabilityText || "{\"enabled\":false}"} onChange={reportCapabilityText => setEditor({ ...editor, reportCapabilityText })} /><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setEditor(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存 Agent"}</button></div></form></Modal>}
+    {section === "agents" && <section className="enterprise-grid">{agents.map(agent => <article className="enterprise-card role-card" key={agent.id}><div className="entity-head"><span className="entity-icon"><Bot /></span><div><strong>{agent.name}</strong><small>{agentRoleLabel(agent.role)} · {agent.model || "默认模型"}</small></div><span className="badge green">{label(agent.status)}</span>{agent.reportCapability?.enabled && <span className="badge blue">报表已启用</span>}</div><div className="entity-meta"><span>{agent.category || "未分类"}{agent.subcategory ? ` / ${agent.subcategory}` : ""}</span><span>{agent.lifecycle === "published" ? "已发布" : agent.lifecycle || "已发布"}</span><span>版本 {agent.version || 1}</span></div>{agent.definition?.description && <p>{agent.definition.description}</p>}<PermissionOverview row={{ ...agent, denied: [] }} me={me} catalog={catalog} />{admin && <div className="entity-actions"><button onClick={() => setEditor({ id: agent.id, name: agent.name, role: agent.role, providerId: agent.providerId || "", model: agent.model || "", scopes: agent.scopes || [], status: agent.status, version: agent.version, category: agent.category || "", subcategory: agent.subcategory || "", lifecycle: agent.lifecycle || "published", reportCapabilityText: JSON.stringify(agent.reportCapability || agent.report_capability || { enabled: false }, null, 2) })}>编辑</button><button className="danger" onClick={() => confirmAction("删除 Agent", "删除后，该 Agent 将不再参与新的任务编排，已有任务记录和证据不受影响。", async () => { await api("agents/delete", { id: agent.id }); await load(); })}>删除</button></div>}</article>)}</section>}
+    {editor && <Modal title={editor.id ? "编辑 Agent" : "注册 Agent"} close={() => setEditor(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { let reportCapability; try { reportCapability = JSON.parse(editor.reportCapabilityText || "{}"); } catch { throw Error("Agent 报表能力配置 JSON 格式有误，请检查字段引号和逗号"); } await api("agents/save", { id: editor.id || "", name: editor.name, role: editor.role, providerId: editor.providerId || "", model: editor.model || "", scopes: editor.scopes || [], status: editor.status, category: editor.category || "", subcategory: editor.subcategory || "", lifecycle: editor.lifecycle || "published", reportCapability }); setEditor(undefined); await load(); }); }}><label>Agent 名称<input required value={editor.name} onChange={e => setEditor({ ...editor, name: e.target.value })} /></label><div className="form-grid"><label>角色<input required value={editor.role} onChange={e => setEditor({ ...editor, role: e.target.value })} placeholder="coordinator / executor / summarizer" /></label><label>状态<select value={editor.status} onChange={e => setEditor({ ...editor, status: e.target.value })}><option value="active">启用</option><option value="disabled">停用</option></select></label></div><div className="form-grid"><label>模型供应商 ID<input value={editor.providerId} onChange={e => setEditor({ ...editor, providerId: e.target.value })} placeholder="留空使用系统默认" /></label><label>模型名称<input value={editor.model} onChange={e => setEditor({ ...editor, model: e.target.value })} placeholder="留空使用供应商默认模型" /></label></div><div className="form-grid"><label>业务分类<input value={editor.category || ""} onChange={e => setEditor({ ...editor, category: e.target.value })} placeholder="例如：MES" /></label><label>能力分类<input value={editor.subcategory || ""} onChange={e => setEditor({ ...editor, subcategory: e.target.value })} placeholder="例如：生产订单统计" /></label></div><div className="form-grid"><label>生命周期<select value={editor.lifecycle || "published"} onChange={e => setEditor({ ...editor, lifecycle: e.target.value })}><option value="published">已发布</option><option value="disabled">停用</option><option value="retired">淘汰</option></select></label><span /></div><label>接口权限范围（逗号分隔）<input value={editor.scopes.join(", ")} onChange={e => setEditor({ ...editor, scopes: csv(e.target.value) })} /><small className="permission-help">列表中会按中文业务名称展示权限范围。</small></label><AgentReportCapabilityEditor value={editor.reportCapabilityText || "{\"enabled\":false}"} onChange={reportCapabilityText => setEditor({ ...editor, reportCapabilityText })} /><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setEditor(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存 Agent"}</button></div></form></Modal>}
+    {publisher && <Modal title="发布为正式 Agent" close={() => setPublisher(undefined)}><form className="enterprise-form" onSubmit={event => { event.preventDefault(); void run(async () => {
+      let inputSchema, outputContract;
+      try { inputSchema = JSON.parse(publisher.inputSchemaText); outputContract = JSON.parse(publisher.outputContractText); } catch { throw Error("输入输出契约必须是有效 JSON 对象"); }
+      const source = runs.find(item => item.id === publisher.sourceRunId);
+      const steps = (source?.steps || []).map((step: any) => ({ interfaceId: step.interface_id, agentId: step.agent_id, input: step.input || {}, dependsOn: step.checkpoint?.dependsOn || [], bindings: step.checkpoint?.bindings || {} }));
+      await api("agents/publish", { sourceRunId: publisher.sourceRunId, name: publisher.name, description: publisher.description, category: publisher.category, subcategory: publisher.subcategory, serviceId: publisher.serviceId, steps, inputSchema, outputContract, dataScope: publisher.dataScope, riskLevel: publisher.riskLevel, budget: { maxPages: Number(publisher.maxPages), maxRows: Number(publisher.maxRows), timeoutSeconds: Number(publisher.timeoutSeconds), maxReplans: Number(publisher.maxReplans) } });
+      setPublisher(undefined); setSection("agents"); await load();
+    }); }}>
+      <div className="model-security-note"><ShieldCheck /><span>发布只形成正式 Agent，不会自动授予任何员工。请随后在“组织与授权”中按角色分配。</span></div>
+      <label>Agent 名称<input required maxLength={100} value={publisher.name} onChange={e => setPublisher({ ...publisher, name: e.target.value })} /></label>
+      <label>业务用途<textarea rows={3} maxLength={2000} value={publisher.description} onChange={e => setPublisher({ ...publisher, description: e.target.value })} /></label>
+      <div className="form-grid"><label>业务分类<input required maxLength={80} value={publisher.category} onChange={e => setPublisher({ ...publisher, category: e.target.value })} placeholder="例如：MES" /></label><label>能力分类<input maxLength={80} value={publisher.subcategory} onChange={e => setPublisher({ ...publisher, subcategory: e.target.value })} placeholder="例如：生产订单统计" /></label></div>
+      <div className="form-grid"><label>所属服务<select value={publisher.serviceId} onChange={e => setPublisher({ ...publisher, serviceId: e.target.value })}><option value="">跨服务 / 未指定</option>{catalog.services.map((service: any) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label><label>数据范围<select value={publisher.dataScope} onChange={e => setPublisher({ ...publisher, dataScope: e.target.value })}><option value="department">当前部门</option></select></label></div>
+      <input type="hidden" value={publisher.riskLevel} readOnly />
+      <div className="form-grid"><label>输入契约（JSON）<textarea className="code-input" rows={4} value={publisher.inputSchemaText} onChange={e => setPublisher({ ...publisher, inputSchemaText: e.target.value })} /></label><label>输出契约（JSON）<textarea className="code-input" rows={4} value={publisher.outputContractText} onChange={e => setPublisher({ ...publisher, outputContractText: e.target.value })} /></label></div>
+      <div className="form-grid three"><label>最大页数<input type="number" min={1} max={100} value={publisher.maxPages} onChange={e => setPublisher({ ...publisher, maxPages: e.target.value })} /></label><label>最大行数<input type="number" min={1} max={100000} value={publisher.maxRows} onChange={e => setPublisher({ ...publisher, maxRows: e.target.value })} /></label><label>超时（秒）<input type="number" min={1} max={300} value={publisher.timeoutSeconds} onChange={e => setPublisher({ ...publisher, timeoutSeconds: e.target.value })} /></label></div>
+      <label>最大自动修订次数<select value={publisher.maxReplans} onChange={e => setPublisher({ ...publisher, maxReplans: Number(e.target.value) })}><option value={0}>不自动修订</option><option value={1}>1 次</option><option value={2}>2 次</option></select></label>
+      <FormError error={error}/><div className="actions end"><button type="button" onClick={() => setPublisher(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "发布中…" : "审核并发布"}</button></div>
+    </form></Modal>}
     {confirmation && <Confirm data={confirmation} finish={ok => { closeConfirmation(); if (ok) void confirmation.resolve(ok); }} />}
   </div>;
 }
@@ -546,6 +627,26 @@ function PermissionOverview({ row, me, catalog }: { row: any; me: Actor; catalog
   </div>;
 }
 
+function AgentGrantOverview({ row, agents }: { row: any; agents: any[] }) {
+  const [open, setOpen] = useState(false);
+  const byId = new Map(agents.map(agent => [agent.id, agent]));
+  const allowed = row.id === "role-admin" ? agents : (row.agentIds || []).map((id: string) => byId.get(id)).filter(Boolean);
+  const denied = (row.deniedAgentIds || []).map((id: string) => byId.get(id)).filter(Boolean);
+  const groups = [...new Set(allowed.map((agent: any) => agent.category || "未分类"))];
+  return <div className="role-permission-overview agent-grant-overview">
+    <div className="permission-summary-line"><span><strong>{row.id === "role-admin" ? "全部" : allowed.length}</strong>{row.id === "role-admin" ? " 个已发布 Agent（内置）" : " 个可用 Agent"}</span><span>{groups.length} 个业务分类</span>{denied.length > 0 && <span className="permission-denied-summary">显式拒绝 {denied.length} 个</span>}</div>
+    <div className="permission-group-list">{allowed.slice(0, 3).map((agent: any) => <span className="permission-group-chip" key={agent.id}><span>{agent.name}</span><b>v{agent.version || 1}</b></span>)}{allowed.length > 3 && <span className="permission-group-chip">+ {allowed.length - 3} 个 Agent</span>}</div>
+    <div className="permission-overview-actions"><button type="button" onClick={() => setOpen(true)}>查看 Agent 权限明细</button></div>
+    {open && <Modal title={`${row.name} · Agent 权限`} close={() => setOpen(false)}><div className="permission-modal"><div className="permission-group-details">{allowed.map((agent: any) => <section key={agent.id}><h4>{agent.name}<small>{agent.category || "未分类"}{agent.subcategory ? ` / ${agent.subcategory}` : ""} · v{agent.version || 1}</small></h4><div className="permission-item"><span>{agent.description || "已批准的业务 Agent"}</span><small>{agent.lifecycle === "published" ? "已发布" : agent.lifecycle}</small></div></section>)}{denied.map((agent: any) => <section key={`denied-${agent.id}`}><h4>{agent.name}<small>显式拒绝</small></h4></section>)}{!allowed.length && !denied.length && <Empty title="尚未分配 Agent">编辑角色后可选择需要授权的 Agent。</Empty>}</div></div></Modal>}
+  </div>;
+}
+
+function RoleAgentSelector({ role, agents, onChange }: { role: any; agents: any[]; onChange: (agentIds: string[]) => void }) {
+  const selected = new Set<string>(role.agentIds || []);
+  const categories = [...new Set(agents.map(agent => agent.category || "未分类"))].sort((left, right) => left.localeCompare(right, "zh-CN"));
+  return <fieldset className="role-agent-selector"><legend>可用 Agent</legend><p>{role.id === "role-admin" ? "系统管理员默认拥有全部已发布 Agent，无需逐项授权。" : "角色只获得这里选择的 Agent 能力，接口权限由 Agent 在内部受控使用。"}</p>{categories.map(category => <section key={category}><h4>{category}</h4><div>{agents.filter(agent => (agent.category || "未分类") === category).map(agent => <label key={agent.id}><input type="checkbox" disabled={role.id === "role-admin"} checked={role.id === "role-admin" || selected.has(agent.id)} onChange={() => { const next = new Set<string>(selected); if (next.has(agent.id)) next.delete(agent.id); else next.add(agent.id); onChange([...next]); }} /><span><strong>{agent.name}</strong><small>{agent.subcategory || agent.category}{agent.description ? ` · ${agent.description}` : ""}</small></span><span className="badge green">v{agent.version || 1}</span></label>)}</div></section>)}{!agents.length && <Empty title="暂无可授权 Agent">管理员可先从已完成的临时编排发布正式 Agent。</Empty>}</fieldset>;
+}
+
 const nextDepartmentFallback = (departments: string[], rows: any[]) => departments[0] || String(rows[0]?.department || "");
 
 const modulePresentations: Record<string, { title: string; description: string }> = {
@@ -580,7 +681,7 @@ function modulePresentation(module: string, rows: any[] = []) {
 function OrgPage({ api, me, demo }: { api: Api; me: Actor; demo: boolean }) {
   const isCatalog = me.rights.includes("catalog");
   const isRootAdmin = me.name === "admin";
-  const [data, setData] = useState<any>({ roles: [], assignments: [], members: [], departments: [], assignableRoleIds: [], protectedSubjects: [] });
+  const [data, setData] = useState<any>({ roles: [], assignments: [], members: [], departments: [], assignableRoleIds: [], protectedSubjects: [], agentCatalog: [] });
   const [catalog, setCatalog] = useState<any>({ services: [], interfaces: [] });
   const [changes, setChanges] = useState<any[]>([]);
   const [section, setSection] = useState<"roles" | "personnel" | "members" | "changes">(isCatalog ? "roles" : "personnel");
@@ -643,7 +744,7 @@ function OrgPage({ api, me, demo }: { api: Api; me: Actor; demo: boolean }) {
   } as Record<string, string>)[action] || "人员与授权变更";
 
   const pageAction = section === "roles" && isCatalog
-    ? <button onClick={() => setRole({ id: "", parentId: "", name: "", level: 10, scopes: [], denied: [], status: "active" })}><Plus />新增角色</button>
+    ? <button onClick={() => setRole({ id: "", parentId: "", name: "", level: 10, scopes: [], denied: [], status: "active", agentIds: [], deniedAgentIds: [] })}><Plus />新增角色</button>
     : section === "members"
       ? <button className="primary" onClick={() => { setSection("personnel"); setPersonnelCreateSignal(signal => signal + 1); }}><Plus />新增人员</button>
       : undefined;
@@ -659,7 +760,7 @@ function OrgPage({ api, me, demo }: { api: Api; me: Actor; demo: boolean }) {
     <FeedbackNotice error={role || section === "personnel" ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
     {section === "roles" && isCatalog && <section className="enterprise-grid">{data.roles.map((row: any) => {
       const canManageRole = isRootAdmin || assignableRoleSet.has(row.id);
-      return <article className="enterprise-card role-card" key={row.id}><div className="entity-head"><span className="entity-icon"><Building2 /></span><div><strong>{row.name}</strong><small title={row.id}>角色层级 {row.level}{row.parent_id ? ` · 继承 ${data.roles.find((parent: any) => parent.id === row.parent_id)?.name || row.parent_id}` : " · 基础角色"}</small></div><span className="badge green">{label(row.status)}</span></div><PermissionOverview row={row} me={me} catalog={catalog} /><div className="entity-actions">{canManageRole ? <><button onClick={() => setRole({ ...row, parentId: row.parent_id || "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除角色", "仅当没有成员或其他角色引用时才允许删除。相关授权版本会同步更新。", async () => { await api("org/roles/delete", { id: row.id }); await load(); })}>删除</button></> : <span className="personnel-protected-label"><ShieldCheck />仅可查看</span>}</div></article>;
+      return <article className="enterprise-card role-card" key={row.id}><div className="entity-head"><span className="entity-icon"><Building2 /></span><div><strong>{row.name}</strong><small title={row.id}>角色层级 {row.level}{row.parent_id ? ` · 继承 ${data.roles.find((parent: any) => parent.id === row.parent_id)?.name || row.parent_id}` : " · 基础角色"}</small></div><span className="badge green">{label(row.status)}</span></div><AgentGrantOverview row={row} agents={data.agentCatalog} /><div className="entity-actions">{canManageRole ? <><button onClick={() => setRole({ ...row, parentId: row.parent_id || "" })}>编辑</button><button className="danger" onClick={() => confirmAction("删除角色", "仅当没有成员或其他角色引用时才允许删除。相关授权版本会同步更新。", async () => { await api("org/roles/delete", { id: row.id }); await load(); })}>删除</button></> : <span className="personnel-protected-label"><ShieldCheck />仅可查看</span>}</div></article>;
     })}</section>}
     {section === "personnel" && <PersonnelPanel api={api} me={me} demo={demo} createSignal={personnelCreateSignal} onTotalChange={setPersonnelCount} onChanged={() => { void load().catch(e => setError(e)); }} confirmAction={confirmAction} />}
     {section === "members" && <>
@@ -669,7 +770,8 @@ function OrgPage({ api, me, demo }: { api: Api; me: Actor; demo: boolean }) {
       <section className="compact-list">{data.assignments.map((row: any) => { const canRevoke = isRootAdmin || (!protectedSubjects.includes(row.subject) && (isCatalog || row.department === me.department)); return <div className="compact-row" key={`${row.subject}-${row.department}`}><div><strong>{memberDisplayName(row.subject)}（{row.subject}）</strong><small>{departmentLabel(row.department)} · {data.roles.find((role: any) => role.id === row.role_id)?.name || row.role_id} · {fmt(row.updated)}</small></div>{canRevoke ? <button className="danger" onClick={() => confirmAction("撤销成员授权", "撤销后，该成员在对应部门的角色授权立即失效，已有审计记录保留。", async () => { await api("org/assignments/delete", { subject: row.subject, department: row.department }); await load(); })}>撤销授权</button> : <span className="personnel-protected-label"><ShieldCheck />受保护账号</span>}</div>; })}</section>
     </>}
     {section === "changes" && <section className="change-table"><div className="change-row header"><span>时间</span><span>操作人</span><span>变更事项</span><span>目标</span></div>{changes.map(row => <div className="change-row" key={row.seq}><span>{fmt(row.at)}</span><span>{memberDisplayName(row.actor) !== row.actor || ["admin", "sales", "finance"].includes(row.actor) ? memberDisplayName(row.actor) : actorLabel(row.actor)}</span><span>{changeLabel(row.action)}</span><span title={row.ref}>{members.find((m: any) => m.subject === row.ref)?.displayName || row.ref}</span></div>)}{!changes.length && <Empty title="暂无变更记录">人员、角色和授权调整后会自动记录。</Empty>}</section>}
-    {role && <Modal title={role.id ? "编辑角色" : "新增角色"} close={() => setRole(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("org/roles/save", role); setRole(undefined); await load(); }); }}><label>角色名称<input required value={role.name} onChange={e => setRole({ ...role, name: e.target.value })} /></label><div className="form-grid"><label>继承角色<select value={role.parentId} onChange={e => setRole({ ...role, parentId: e.target.value })}><option value="">不继承</option>{data.roles.filter((row: any) => row.id !== role.id && (isRootAdmin || assignableRoleSet.has(row.id))).map((row: any) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label><label>层级<input type="number" min={1} max={100} value={role.level} onChange={e => setRole({ ...role, level: Number(e.target.value) })} /></label></div><label>允许权限（逗号分隔）<textarea rows={3} value={role.scopes.join(", ")} onChange={e => setRole({ ...role, scopes: csv(e.target.value) })} /></label><label>显式拒绝权限（优先于允许）<input value={role.denied.join(", ")} onChange={e => setRole({ ...role, denied: csv(e.target.value) })} /></label><small className="permission-help">权限编码区分大小写，不允许空白、通配符、逗号或重复项；保存时会校验并拒绝无效值。</small><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setRole(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存角色"}</button></div></form></Modal>}
+    {role && <Modal title={role.id ? "编辑角色" : "新增角色"} close={() => setRole(undefined)}><form className="enterprise-form" onSubmit={e => { e.preventDefault(); void run(async () => { await api("org/roles/save", roleSavePayload(role)); setRole(undefined); await load(); }); }}><label>角色名称<input required value={role.name} onChange={e => setRole({ ...role, name: e.target.value })} /></label><div className="form-grid"><label>继承角色<select value={role.parentId} onChange={e => setRole({ ...role, parentId: e.target.value })}><option value="">不继承</option>{data.roles.filter((row: any) => row.id !== role.id && (isRootAdmin || assignableRoleSet.has(row.id))).map((row: any) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label><label>层级<input type="number" min={1} max={100} value={role.level} onChange={e => setRole({ ...role, level: Number(e.target.value) })} /></label></div><RoleAgentSelector role={role} agents={data.agentCatalog} onChange={agentIds => setRole({ ...role, agentIds })} /><details className="role-system-scopes"><summary>系统管理与历史权限（高级）</summary><label>系统权限（逗号分隔，不填写接口权限）<textarea rows={3} value={role.scopes.join(", ")} onChange={e => setRole({ ...role, scopes: csv(e.target.value) })} /></label></details><label>显式拒绝权限（优先于允许）<input value={role.denied.join(", ")} onChange={e => setRole({ ...role, denied: csv(e.target.value) })} /></label>
+<label>显式拒绝的 Agent ID（优先于允许）<input value={(role.deniedAgentIds || []).join(", ")} onChange={e => setRole({ ...role, deniedAgentIds: csv(e.target.value) })} placeholder="通常留空，仅用于覆盖继承授权" /></label><small className="permission-help">权限编码区分大小写，不允许空白、通配符、逗号或重复项；保存时会校验并拒绝无效值。</small><FormError error={error}/><div className="actions end"><button type="button" onClick={() => setRole(undefined)}>取消</button><button className="primary" disabled={busy}><Save />{busy ? "保存中…" : "保存角色"}</button></div></form></Modal>}
     {confirmation && <Confirm data={confirmation} finish={ok => { closeConfirmation(); if (ok) void confirmation.resolve(ok); }} />}
   </div>;
 }

@@ -4,7 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { randomUUID } from "node:crypto";
+import { randomUUID, generateKeyPairSync, privateDecrypt, constants as cryptoConstants } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import pg from "pg";
 import YAML from "yaml";
@@ -41,15 +41,81 @@ let calls = 0,
   lookups = 0,
   genericMode = "",
   genericCalls = 0;
+const mesRsa = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+const mesSalt = "$2a$10$jorsfZbdF3HRYVFC/.eeXu";
+const mesJwt = (subject, expiresIn) => {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ sub: subject, exp: Math.floor(Date.now() / 1000) + expiresIn })).toString("base64url");
+  return `${header}.${payload}.test-signature`;
+};
+let mesAccessToken = mesJwt("mes-access-1", 62);
 const receipts = new Map();
 let workers = [],
   received = 0,
   firstEvent = "",
-  modelCalls = 0;
+  modelCalls = 0,
+  tokenCalls = 0,
+  mesLoginCalls = 0,
+  mesRefreshCalls = 0;
 const erp = http.createServer(async (req, res) => {
   const parts = [];
   for await (const part of req) parts.push(part);
-  const p = JSON.parse(Buffer.concat(parts));
+  const rawBody = Buffer.concat(parts).toString();
+  if (req.url === "/uaa/oauth/token") {
+    tokenCalls++;
+    const params = new URLSearchParams(rawBody);
+    assert.equal(params.get("grant_type"), "password");
+    assert.equal(params.get("username"), "mes-user");
+    assert.equal(params.get("password"), "mes-password");
+    assert.equal(params.get("client_id"), "mes-client");
+    assert.equal(req.headers.authorization, "Basic " + Buffer.from("mes-client:mes-secret").toString("base64"));
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ access_token: "oauth-access-token", token_type: "Bearer", expires_in: tokenCalls === 1 ? 62 : 3600 }));
+    return;
+  }
+  if (req.url === "/prong/uaa/public_key") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ errcode: "0", data: mesRsa.publicKey }));
+    return;
+  }
+  if (req.url.startsWith("/prong/uaa/stn?")) {
+    const params = new URL(req.url, "http://127.0.0.1").searchParams;
+    assert.equal(params.get("userType"), "TENANT");
+    assert.equal(params.get("userName"), "mes-user");
+    assert.equal(params.get("tenantId"), "tenant-a");
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ errcode: "0", data: { timeStamp: String(Date.now()), nonce: "test-nonce", salt: mesSalt } }));
+    return;
+  }
+  if (req.url === "/prong/haosmartbase/web/sm/tenant/login/li") {
+    mesLoginCalls++;
+    const input = JSON.parse(rawBody);
+    assert.equal(input.userType, "TENANT");
+    assert.equal(input.clientId, "prong-console-tenant");
+    assert.equal(input.username, "mes-user");
+    assert.equal(input.tenantId, "tenant-a");
+    const decrypted = privateDecrypt({ key: mesRsa.privateKey, padding: cryptoConstants.RSA_PKCS1_PADDING }, Buffer.from(input.password, "base64")).toString();
+    const fields = decrypted.split(",");
+    const expectedHash = (await db.query("select public.crypt($1,$2) as value", ["mes-password", mesSalt])).rows[0].value;
+    assert.equal(fields[0], expectedHash);
+    assert.ok(Math.abs(Number(fields[1]) - Date.now()) < 5000);
+    assert.equal(fields[2], "test-nonce");
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ errcode: "0", data: { access_token: mesAccessToken, refresh_token: "mes-refresh-token" } }));
+    return;
+  }
+  if (req.url === "/prong/haosmartbase/web/sm/tenant/login/refreshToken") {
+    mesRefreshCalls++;
+    const input = JSON.parse(rawBody);
+    assert.equal(input.accessToken, mesAccessToken);
+    assert.equal(input.refreshToken, "mes-refresh-token");
+    assert.equal(input.tenantId, "tenant-a");
+    mesAccessToken = mesJwt("mes-access-2", 3600);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ errcode: "0", data: { access_token: mesAccessToken } }));
+    return;
+  }
+  const p = JSON.parse(rawBody || "{}");
   if (req.url === "/model/chat/completions") {
     modelCalls++;
     assert.equal(req.headers.authorization, "Bearer " + key.model);
@@ -78,6 +144,26 @@ const erp = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ eventId: p.eventId }));
     return;
   }
+  const send = (data) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({ target: p.target, department: p.department, ...data }),
+    );
+  };
+  if (req.url === "/replan-fail") {
+    assert.equal(req.headers.authorization, "Bearer " + key.read);
+    res.writeHead(502);
+    res.end();
+    return;
+  }
+  if (req.url === "/mes-read") {
+    assert.equal(req.headers.authorization, "Bearer " + mesAccessToken);
+    return send({ items: [{ orderId: "MES-WEB-1", department: "sales-east" }], total: 1 });
+  }
+  if (req.url === "/oauth-read") {
+    assert.equal(req.headers.authorization, "Bearer oauth-access-token");
+    return send({ items: [{ orderId: "MES-OAUTH-1", department: "sales-east" }], total: 1 });
+  }
   assert.equal(
     req.headers.authorization,
     "Bearer " +
@@ -89,12 +175,6 @@ const erp = http.createServer(async (req, res) => {
             : "read"
       ],
   );
-  const send = (data) => {
-    res.setHeader("Content-Type", "application/json");
-    res.end(
-      JSON.stringify({ target: p.target, department: p.department, ...data }),
-    );
-  };
   if (req.url === "/resolve")
     return send({
       matches: mode === "ambiguous" ? 2 : 1,
@@ -187,6 +267,7 @@ const erp = http.createServer(async (req, res) => {
   res.writeHead(404).end();
 });
 const users = {
+  admin: randomUUID(),
   second: randomUUID(),
   sales: randomUUID(),
   reviewer: randomUUID(),
@@ -360,6 +441,10 @@ try {
       ],
     );
   }
+  await db.query("insert into bridge.org_roles(id,name,level,scopes) values('qa-sales-role','QA sales role',10,$1)", [rights]);
+  await db.query("insert into bridge.agent_registry(id,name,role,scopes,category,lifecycle,definition) values('qa-sales-agent','QA sales capabilities','capability',$1,'QA','published','{}')", [rights]);
+  await db.query("insert into bridge.role_agent_grants(role_id,agent_id) values('qa-sales-role','qa-sales-agent')");
+  await db.query("insert into bridge.org_assignments(subject,department,role_id,updated_by) values('sales','sales-east','qa-sales-role','reviewer')");
   await new Promise((r) => erp.listen(0, "127.0.0.1", r));
   env = {
     ...process.env,
@@ -1006,10 +1091,73 @@ try {
   assert.equal(serviceCatalogWithDescription.services.find(row => row.id === "review-erp").description, "用于验证订单查询与审批的企业业务服务");
   const publishedCapabilities = await api("capabilities");
   assert.ok(publishedCapabilities.some(item => item.code === "review.orders"), "Published interface must be visible through its permission scope");
-  const genericChat = await api("assistant/chat", { message: "查询订单", plan: { action: "query", capability: "review.orders", target: "", month: "", metrics: [], note: "", unsupported: false }, conversationId: "", attachments: [] }, "sales");
+  const genericChat = await api("assistant/chat", { message: "查询订单", plan: { action: "query", capability: "review.orders", target: "", month: "", metrics: [], note: "", unsupported: false }, conversationId: "", attachments: [] }, "admin");
   assert.ok(genericChat.runId);
   await poll("runs/" + genericChat.runId, ["COMPLETED"]);
+  await api("integration/services/save", { id: "oauth-erp", name: "OAuth2 MES test", description: "OAuth2 password grant verification", baseUrl: env.MB_ERP_URL, authType: "oauth2-password", credential: JSON.stringify({ tokenUrl: env.MB_ERP_URL + "/uaa/oauth/token", clientId: "mes-client", clientSecret: "mes-secret", username: "mes-user", password: "mes-password", clientAuth: "basic", scope: "" }), status: "active" }, "reviewer");
+  await api("integration/services/save", { id: "oauth-erp", name: "OAuth2 MES test", description: "OAuth2 password grant verification", baseUrl: env.MB_ERP_URL, authType: "oauth2-password", credential: JSON.stringify({ tokenUrl: "", clientId: "", clientSecret: "", username: "", password: "", clientAuth: "basic", scope: "" }), status: "active" }, "reviewer");
+  assert.equal((await api("integration/catalog")).services.find(row => row.id === "oauth-erp").credentialConfigured, true);
+  const incompatibleAuth = await api("integration/services/save", { id: "oauth-erp", name: "OAuth2 MES test", description: "OAuth2 password grant verification", baseUrl: env.MB_ERP_URL, authType: "bearer", credential: "", status: "active" }, "reviewer", 422);
+  assert.equal(incompatibleAuth.code, "CREDENTIAL_REQUIRED", "switching auth type must not reuse an OAuth2 config as a bearer token");
+  await api("integration/interfaces/save", { id: "oauth.orders", serviceId: "oauth-erp", module: "sales", name: "OAuth2 order query", description: "verify automatic token acquisition", method: "GET", path: "/oauth-read", action: "read", scope: cap, requestSchema: { type: "object", properties: {}, required: [] }, responseMapping: { departmentField: "department" }, status: "active" }, "reviewer");
+  await Promise.all(workers.map(worker => new Promise(resolve => { worker.once("exit", resolve); worker.kill("SIGKILL"); })));
+  workers = [launch("worker")];
+  const oauthFirst = await api("integration/invoke", { interfaceId: "oauth.orders", input: {} }, "sales", 202);
+  const oauthFirstResult = await poll("runs/" + oauthFirst.runId, ["COMPLETED"]);
+  assert.equal(oauthFirstResult.result.output.total, 1);
+  assert.equal(tokenCalls, 1, "first OAuth2 call must obtain a token");
+  const oauthSecond = await api("integration/invoke", { interfaceId: "oauth.orders", input: {} }, "sales", 202);
+  await poll("runs/" + oauthSecond.runId, ["COMPLETED"]);
+  assert.equal(tokenCalls, 1, "valid cached token must be reused");
+  await wait(2100);
+  const oauthThird = await api("integration/invoke", { interfaceId: "oauth.orders", input: {} }, "sales", 202);
+  await poll("runs/" + oauthThird.runId, ["COMPLETED"]);
+  assert.equal(tokenCalls, 2, "expired OAuth2 token must be refreshed");
+  await api("integration/interfaces/delete", { id: "oauth.orders" }, "reviewer");
+  await api("integration/services/delete", { id: "oauth-erp" }, "reviewer");
+  await api("integration/services/save", { id: "mes-website-erp", name: "MES website test", description: "MES website login verification", baseUrl: env.MB_ERP_URL, authType: "mes-website", credential: JSON.stringify({ loginBaseUrl: env.MB_ERP_URL, tenantId: "tenant-a", username: "mes-user", password: "mes-password" }), status: "active" }, "reviewer");
+  await api("integration/services/save", { id: "mes-website-erp", name: "MES website test", description: "MES website login verification", baseUrl: env.MB_ERP_URL, authType: "mes-website", credential: JSON.stringify({ loginBaseUrl: "", tenantId: "", username: "", password: "" }), status: "active" }, "reviewer");
+  await api("integration/interfaces/save", { id: "mes.website.orders", serviceId: "mes-website-erp", module: "sales", name: "MES website order query", description: "verify MES website login and refresh", method: "GET", path: "/mes-read", action: "read", scope: cap, requestSchema: { type: "object", properties: {}, required: [] }, responseMapping: { departmentField: "department" }, status: "active" }, "reviewer");
+  const mesFirst = await api("integration/invoke", { interfaceId: "mes.website.orders", input: {} }, "sales", 202);
+  await poll("runs/" + mesFirst.runId, ["COMPLETED"]);
+  assert.equal(mesLoginCalls, 1);
+  const mesSecond = await api("integration/invoke", { interfaceId: "mes.website.orders", input: {} }, "sales", 202);
+  await poll("runs/" + mesSecond.runId, ["COMPLETED"]);
+  assert.equal(mesLoginCalls, 1, "MES website access token must be cached");
+  await wait(2100);
+  const mesThird = await api("integration/invoke", { interfaceId: "mes.website.orders", input: {} }, "sales", 202);
+  await poll("runs/" + mesThird.runId, ["COMPLETED"]);
+  assert.equal(mesLoginCalls, 1, "expired MES token must refresh instead of another password login");
+  assert.equal(mesRefreshCalls, 1);
+  await api("integration/interfaces/delete", { id: "mes.website.orders" }, "reviewer");
+  await api("integration/services/delete", { id: "mes-website-erp" }, "reviewer");
+  console.log("MES website bcrypt/RSA login, encrypted configuration, cache and refresh passed");
+  await Promise.all(workers.map(worker => new Promise(resolve => { worker.once("exit", resolve); worker.kill("SIGKILL"); })));
+  workers = [launch("worker"), launch("worker")];
+  console.log("OAuth2 password grant, secret inheritance, cache and refresh passed");
   console.log("Generic no-parameter assistant execution passed");
+  const invalidServiceAccess = await api("integration/services/access", { serviceId: "review-erp", employeeScopes: [vendor], managerScopes: [], status: "active" }, "admin", 422);
+  assert.equal(invalidServiceAccess.code, "SERVICE_ACCESS_SCOPE_INVALID");
+  await api("integration/services/access", { serviceId: "review-erp", employeeScopes: [cap], managerScopes: [], status: "active" }, "admin");
+  let serviceAccess = await api("integration/services/review-erp/access", null, "admin");
+  assert.equal(serviceAccess.configured, true);
+  assert.deepEqual(serviceAccess.employeeScopes, [cap]);
+  assert.deepEqual(serviceAccess.managerScopes, []);
+  assert.equal(serviceAccess.agents.length, 3);
+  assert.ok(serviceAccess.agents.every(agent => agent.status === "active" && agent.scopes.length === 1 && agent.scopes[0] === cap));
+  const serviceAccessRoles = await api("org/roles", null, "admin");
+  assert.ok(serviceAccessRoles.roles.some(role => role.id === "review-erp.employee" && role.name === "Review ERP业务人员"));
+  assert.ok(serviceAccessRoles.roles.some(role => role.id === "review-erp.manager" && role.parent_id === "review-erp.employee"));
+  await api("integration/services/access", { serviceId: "review-erp", employeeScopes: [], managerScopes: [], status: "disabled" }, "admin");
+  serviceAccess = await api("integration/services/review-erp/access", null, "admin");
+  assert.equal(serviceAccess.status, "disabled");
+  assert.equal(serviceAccess.agents.filter(agent => agent.status === "disabled").length, 3);
+  await api("org/roles/delete", { id: "review-erp.manager" }, "admin");
+  await api("org/roles/delete", { id: "review-erp.employee" }, "admin");
+  for (const suffix of ["coordinator", "executor", "summarizer", "employee-agent", "manager-agent"]) await api("agents/delete", { id: `review-erp.${suffix}` }, "admin");
+  serviceAccess = await api("integration/services/review-erp/access", null, "admin");
+  assert.equal(serviceAccess.configured, false);
+  console.log("Service-level roles, shared agents, scope isolation and disable lifecycle passed");
   const unsupportedNote = "当前没有 MES 生产订单统计接口，请先配置对应业务能力。";
   const unsupportedChat = await api("assistant/chat", { message: "查询 MES 上半年订单数量", plan: { action: "unsupported", capability: "", target: "", month: "", metrics: [], note: unsupportedNote, unsupported: true }, conversationId: "", attachments: [] }, "sales");
   assert.equal(unsupportedChat.state, "ANSWERED", "planner-supported explanations must not enter generic orchestration");
@@ -1079,7 +1227,8 @@ try {
   assert.equal(evaluation.metrics.passed, 4);
   assert.equal((await api("assistant/evaluations", null, "sales"))[0].metrics.passRate, 100);
   console.log("Assistant intent, clarification, decision evidence, feedback and evaluation APIs passed");
-  await db.query("insert into bridge.agent_registry(id,name,role,scopes) values('review-agent','Review agent','executor',array[$1])", [cap]);
+  await db.query("insert into bridge.agent_registry(id,name,role,scopes,definition) values('review-agent','Review agent','executor',array[$1],jsonb_build_object('steps',jsonb_build_array(jsonb_build_object('interfaceId','review.orders','agentId','review-agent','input','{}'::jsonb))))", [cap]);
+  await db.query("insert into bridge.role_agent_grants(role_id,agent_id) values('qa-sales-role','review-agent')");
   for (const worker of workers) worker.kill();
   env.MB_MODEL_ENABLED = "false";
   workers = [launch("worker"), launch("worker")];
@@ -1124,6 +1273,7 @@ try {
   await api("integration/interfaces/advance", { id: "review.write", action: "validate" }, "sales");
   await api("integration/interfaces/advance", { id: "review.write", action: "review" }, "reviewer");
   await api("integration/interfaces/advance", { id: "review.write", action: "publish" }, "reviewer");
+  await db.query("update bridge.agent_registry set definition=jsonb_set(definition,'{steps}',definition->'steps'||jsonb_build_array(jsonb_build_object('interfaceId','review.write','agentId','review-agent','input','{}'::jsonb))) where id='review-agent'");
   const genericReady = async (customerId, note = "generic approval") => {
     const body = { interfaceId: "review.write", input: { customerId, note } };
     const key = randomUUID();
@@ -1248,6 +1398,73 @@ try {
   assert.equal(genericCalls, beforeGenericCalls, "orchestration idempotency must not execute a write");
   await api("operations/" + orchestrationStep.output.operationId + "/cancel", {}, "sales", 200, 1);
   console.log("Generic write independent approval, response classification, no-replay, busy/drift guards, manual close and orchestration idempotency passed");
+  await api("integration/interfaces/save", { id: "review.fail", serviceId: "review-erp", module: "sales", name: "订单失败接口", description: "订单查询失败场景", method: "GET", path: "/replan-fail", action: "read", scope: cap, requestSchema: { type: "object", properties: {}, required: [] }, responseMapping: { departmentField: "department" }, status: "active" }, "admin");
+  await db.query(`create or replace function bridge.qa_delay_orchestration_run() returns trigger language plpgsql as $$ begin if new.capability='orchestration.run' then new.due=now()+interval '10 seconds'; end if; return new; end $$;`);
+  await db.query("create trigger qa_delay_orchestration_run before insert on bridge.resources for each row execute function bridge.qa_delay_orchestration_run()");
+  const adaptiveKey = randomUUID();
+  const adaptiveStart = await api("orchestrations", { goal: "订单", conversationId: "" }, "admin", 202, undefined, adaptiveKey);
+  const adaptivePlanned = await poll("runs/" + adaptiveStart.planningRunId, ["COMPLETED"], "admin", 500);
+  const adaptiveId = adaptivePlanned.result.orchestrationId;
+  const adaptiveExecutionId = adaptivePlanned.result.executionRunId;
+  const failDefinition = await db.query("select version from bridge.definitions where code='review.fail' and status='PUBLISHED'");
+  await db.query("update bridge.orchestration_steps set interface_id='review.fail',state='PENDING',checkpoint=$1 where run_id=$2", [{ definitionVersion: failDefinition.rows[0].version, dependsOn: [], bindings: {} }, adaptiveId]);
+  await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [adaptiveId]);
+  await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [adaptiveExecutionId]);
+  await db.query("drop trigger qa_delay_orchestration_run on bridge.resources");
+  const adaptiveCompleted = await poll("runs/" + adaptiveExecutionId, ["COMPLETED"], "admin", 500);
+  assert.equal(adaptiveCompleted.result.sharedState.replanCount, 1);
+  assert.ok((await db.query("select count(*)::int c from bridge.events where ref=$1 and action='orchestration.replanned'", [adaptiveId])).rows[0].c >= 1);
+  const adaptiveSteps = (await api("orchestrations", null, "admin")).find(item => item.id === adaptiveId).steps;
+  assert.ok(adaptiveSteps.some(step => step.interface_id === "review.orders" && step.state === "SUCCEEDED"));
+  console.log("Bounded administrator replanning preserved evidence and completed through an alternate interface");
+  const published = await api("agents/publish", {
+    sourceRunId: adaptiveId,
+    name: "QA 生产订单统计 Agent",
+    description: "按订单创建时间查询并统计生产订单",
+    category: "MES",
+    subcategory: "生产订单统计",
+    serviceId: "review-erp",
+    steps: adaptiveSteps.map(step => ({ interfaceId: step.interface_id, agentId: step.agent_id, input: step.input || {}, dependsOn: step.checkpoint?.dependsOn || [], bindings: step.checkpoint?.bindings || {} })),
+    inputSchema: { type: "object", properties: {}, required: [] },
+    outputContract: { type: "object", properties: { orderCount: { type: "integer" } } },
+    dataScope: "department",
+    riskLevel: "read",
+    budget: { maxPages: 50, maxRows: 10000, timeoutSeconds: 60, maxReplans: 2 },
+  }, "admin");
+  assert.equal(published.lifecycle, "published");
+  assert.equal(published.version, 1);
+  const publishedId = published.agentId;
+  let roleDirectory = await api("org/roles", null, "admin");
+  const salesRoleBefore = roleDirectory.roles.find(role => role.id === "qa-sales-role");
+  assert.ok(!salesRoleBefore.agentIds.includes(publishedId), "publishing must not auto-grant the Agent");
+  const approvals = await api("agents/approvals", null, "admin");
+  assert.ok(approvals.some(row => row.agent_id === publishedId && row.action === "approved"));
+  const employeeStart = await api("orchestrations", { goal: "订单", conversationId: "" }, "sales", 202);
+  const employeePlanned = await poll("runs/" + employeeStart.planningRunId, ["COMPLETED"], "sales", 500);
+  const employeeRunId = employeePlanned.result.orchestrationId;
+  const employeeExecutionId = employeePlanned.result.executionRunId;
+  await poll("runs/" + employeeExecutionId, ["COMPLETED"], "sales", 500);
+  const employeeDefinition = await db.query("select version from bridge.definitions where code='review.orders' and status='PUBLISHED'");
+  const forceNewAgent = `update bridge.orchestration_steps set agent_id=$1,state='PENDING',output='{}',error='',checkpoint=$2 where run_id=$3`;
+  await db.query(forceNewAgent, [publishedId, { definitionVersion: employeeDefinition.rows[0].version, dependsOn: [], bindings: {} }, employeeRunId]);
+  await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [employeeRunId]);
+  await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [employeeExecutionId]);
+  await poll("runs/" + employeeExecutionId, ["FAILED"], "sales", 500);
+  roleDirectory = await api("org/roles", null, "admin");
+  const salesRole = roleDirectory.roles.find(role => role.id === "qa-sales-role");
+  await api("org/roles/save", { id: "qa-sales-role", parentId: "", name: salesRole.name, level: salesRole.level, scopes: salesRole.scopes, denied: salesRole.denied, status: "active", agentIds: [...salesRole.agentIds, publishedId], deniedAgentIds: salesRole.deniedAgentIds }, "admin");
+  await db.query(forceNewAgent, [publishedId, { definitionVersion: employeeDefinition.rows[0].version, dependsOn: [], bindings: {} }, employeeRunId]);
+  await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [employeeRunId]);
+  await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [employeeExecutionId]);
+  await poll("runs/" + employeeExecutionId, ["COMPLETED"], "sales", 500);
+  assert.ok((await api("org/roles", null, "admin")).agentCatalog.some(agent => agent.id === publishedId && agent.category === "MES"));
+  console.log("Agent approval, classification, no-auto-grant and employee entitlement enforcement passed");
+  await db.query("delete from bridge.role_agent_grants where agent_id=$1", [publishedId]);
+  await db.query("delete from bridge.orchestration_runs where id=$1", [employeeRunId]);
+  await api("agents/delete", { id: publishedId }, "admin");
+  await api("integration/interfaces/delete", { id: "review.fail" }, "admin");
+
+  await db.query("delete from bridge.org_assignments where role_id='qa-sales-role'");
   assert.equal((await api("setup")).ready, false);
   await api("setup/complete", {}, "sales", 409);
   await db.query("insert into bridge.org_roles(id,name,level,scopes) values('setup-role','Setup role',1,'{}'),('setup-sales-role','Setup sales role',1,$1)", [rights]);
@@ -1278,7 +1495,7 @@ try {
   let rolesView = await api("org/roles", null, "reviewer");
   assert.ok(rolesView.members.some(m => m.subject === "sales" && m.department === "sales-east"));
   users.admin = randomUUID();
-  await db.query("insert into bridge.bindings(subject,department,client,agent,token_hash,person_scopes,client_scopes,agent_scopes,active,valid_until) values('admin','sales-east','console','',sha256(convert_to($1,'UTF8')),$2,$2,$2,true,now()+interval '2 hours')", [users.admin, rights]);
+  await db.query("update bridge.bindings set token_hash=sha256(convert_to($1,'UTF8')),person_scopes=$2,client_scopes=$2,agent_scopes=$2,active=true,valid_until=now()+interval '2 hours' where subject='admin' and department='sales-east' and client='console' and agent=''", [users.admin, rights]);
   await api("org/assignments/save", { subject: "reviewer", department: "sales-east", roleId: "qa-extra-role" }, "admin");
   let grantedScopes = (await db.query("select person_scopes from bridge.bindings where subject='reviewer' and department='sales-east' and client='console' and agent=''")).rows[0].person_scopes;
   assert.ok(grantedScopes.includes("catalog") && grantedScopes.includes("qa.extra.scope"));

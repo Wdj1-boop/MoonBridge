@@ -588,7 +588,7 @@ async fn analyze_assistant_intent(
 ) -> Json {
   let policy = try { intent_policy(s(a, "department")) } catch { _ => default_intent_policy() }
   let effectiveMessage = resolve_intent_followup(message, history)
-  let fallback = join(heuristic_intent_frame(effectiveMessage, arr(catalog(a, planner=true)), attachments, maxSubtasks=n(policy, "maxSubtasks")), {
+  let fallback = join(heuristic_intent_frame(effectiveMessage, arr(assistant_catalog(a, planner=true)), attachments, maxSubtasks=n(policy, "maxSubtasks")), {
     "context": {
       "followUp": effectiveMessage != message,
       "resolvedFromHistory": effectiveMessage != message,
@@ -891,7 +891,7 @@ async fn assistant_intent_analyze_api(req : @http.RequestHeader, input : Json) -
       args={ "conversation": conversation },
     ))
   }
-  let frame = analyze_assistant_intent(a, message, arr(catalog(a)), history, attachments)
+  let frame = analyze_assistant_intent(a, message, arr(assistant_catalog(a)), history, attachments)
   { "intent": intent_public_frame(frame), "conversationId": conversation }
 }
 
@@ -924,7 +924,7 @@ async fn assistant_respond_api(req : @http.RequestHeader, input : Json) -> Json 
   }
   let reservation = s(ticket, "ticket")
   errdefer ignore(transaction(() => idempotency_abort(a, api_path(req), key, reservation)))
-  let plan = model_chat_plan(a, message, arr(catalog(a)), history, attachments)
+  let plan = model_chat_plan(a, message, arr(assistant_catalog(a)), history, attachments)
   assistant_commit_chat(
     req,
     a,
@@ -971,7 +971,7 @@ async fn assistant_intent_confirm_api(req : @http.RequestHeader, input : Json) -
   }
   let reservation = s(ticket, "ticket")
   errdefer ignore(transaction(() => idempotency_abort(a, api_path(req), key, reservation)))
-  let plan = model_chat_plan(a, message, arr(catalog(a)), history, attachments)
+  let plan = model_chat_plan(a, message, arr(assistant_catalog(a)), history, attachments)
   transaction(() => {
     let current = identity_revalidate(req, a)
     console_only(current)

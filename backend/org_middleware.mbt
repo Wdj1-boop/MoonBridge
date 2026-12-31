@@ -290,6 +290,8 @@ fn org_roles_directory_sql() -> String {
   "'privilegedAssignments',coalesce((select jsonb_agg(jsonb_build_object('subject',a.subject,'department',a.department,'role_id',a.role_id) order by a.subject,a.department) from bridge.org_assignments a),'[]'::jsonb)," +
   "'members',coalesce((select jsonb_agg(jsonb_build_object('subject',subject,'department',department,'displayName',display_name) order by department,subject) from (select p.subject,p.department,p.display_name as display_name from bridge.personnel p where p.status='active' and (($1::jsonb->>'allScope')::boolean or p.department=$1::jsonb->>'department') union select b.subject,b.department,coalesce(p2.display_name,b.subject) from bridge.bindings b left join bridge.personnel p2 on p2.subject=b.subject where b.client='console' and b.agent='' and b.active and b.valid_until>clock_timestamp() and (($1::jsonb->>'allScope')::boolean or b.department=$1::jsonb->>'department')) m limit 500),'[]'::jsonb)," +
   "'departments',case when ($1::jsonb->>'allScope')::boolean then coalesce((select jsonb_agg(d order by d) from (select distinct department as d from bridge.personnel union select distinct department from bridge.org_assignments union select distinct department from bridge.bindings where client='console') t),'[]'::jsonb) else jsonb_build_array($1::jsonb->>'department') end," +
+  "'agentGrants',coalesce((select jsonb_agg(to_jsonb(g) order by g.role_id,g.agent_id) from bridge.role_agent_grants g),'[]'::jsonb)," +
+  "'agentCatalog',coalesce((select jsonb_agg(to_jsonb(a) order by a.category,a.subcategory,a.name) from bridge.agent_registry a where a.status='active' and a.lifecycle='published' and (a.role='capability' or coalesce(jsonb_array_length(a.definition->'steps'),0)>0)),'[]'::jsonb)," +
   "'bindingSubjects',coalesce((select jsonb_agg(s.subject order by s.subject) from (select distinct subject from bridge.bindings where client='console' and agent='' and active and valid_until>clock_timestamp() and ('catalog'=any(person_scopes) or 'catalog'=any(client_scopes))) s),'[]'::jsonb)" +
   ")"
 }
@@ -304,6 +306,7 @@ fn org_roles_payload(a : Json, row : Json) -> Json {
   let isCatalog = allowed(a, "catalog")
   let department = s(a, "department")
   let allRoles = arr(get(row, "roles"))
+  let agentGrants = arr(get(row, "agentGrants"))
   let allAssignments = arr(get(row, "assignments"))
   let assignments = if isCatalog {
     allAssignments
@@ -312,11 +315,16 @@ fn org_roles_payload(a : Json, row : Json) -> Json {
   }
   let privilegedAssignments = arr(get(row, "privilegedAssignments"))
   let members = arr(get(row, "members"))
-  let roles = if isCatalog {
+  let scopedRoles = if isCatalog {
     allRoles
   } else {
     manager_visible_roles(allRoles, assignments, scope => allowed(a, scope))
   }
+  let roles = scopedRoles.map(role => join(role, {
+    "agentIds": Json::array(agentGrants.filter(grant => s(grant, "role_id") == s(role, "id") && flag(grant, "allowed")).map(grant => @json.to_json(s(grant, "agent_id")))),
+    "deniedAgentIds": Json::array(agentGrants.filter(grant => s(grant, "role_id") == s(role, "id") && !flag(grant, "allowed")).map(grant => @json.to_json(s(grant, "agent_id")))),
+  }))
+  let agentCatalog = arr(get(row, "agentCatalog"))
   let assignableIds : Array[Json] = []
   for item in personnel_assignable_roles(a, allRoles) {
     let rid : Json = Json::string(s(item, "id"))
@@ -338,6 +346,7 @@ fn org_roles_payload(a : Json, row : Json) -> Json {
     "departments": get(row, "departments"),
     "assignableRoleIds": Json::array(assignableIds),
     "protectedSubjects": Json::array(protectedIds),
+    "agentCatalog": Json::array(agentCatalog.map(agent => agent_public_view(agent))),
   }
 }
 
@@ -349,7 +358,8 @@ fn org_roles(a : Json) -> Json raise {
     org_roles_directory_sql(),
     args={ "department": s(a, "department"), "allScope": allowed(a, "catalog") },
   )
-  org_roles_payload(a, row)
+  let enriched = if system_admin(a) { row } else { join(row, { "agentCatalog": assistant_accessible_agents(a) }) }
+  org_roles_payload(a, enriched)
 }
 
 ///|
@@ -372,7 +382,7 @@ fn save_org_role(a : Json, b : Json) -> Json raise {
   // Serialize hierarchy writes so two concurrent parent changes cannot both
   // pass cycle validation and commit a cycle.
   ignore(db("select jsonb_build_object('locked',true) from (select pg_advisory_xact_lock(20261223)) l"))
-  exact(b, ["id", "parentId", "name", "level", "scopes", "denied", "status"])
+  exact(b, ["id", "parentId", "name", "level", "scopes", "denied", "status", "agentIds", "deniedAgentIds"])
   ignore(required(b, "name", limit=100))
   let level = n(b, "level")
   check(level >= 1 && level <= 100, 422, "INVALID_ROLE_LEVEL")
@@ -381,6 +391,7 @@ fn save_org_role(a : Json, b : Json) -> Json raise {
   let denied = role_scope_list(b, "denied")
   check(scopes.length() <= 200 && denied.length() <= 200, 422, "ROLE_SCOPE_LIMIT")
   let rawId = s(b, "id")
+  reject_new_interface_role_scopes(rawId, scopes)
   let id = if rawId.is_empty() { "role-" + uuid() } else { rawId }
   check(valid_role_id(id), 422, "INVALID_ROLE_ID")
   let parentId = s(b, "parentId")
@@ -410,6 +421,9 @@ fn save_org_role(a : Json, b : Json) -> Json raise {
     "insert into bridge.org_roles(id,parent_id,name,level,scopes,denied,status) select $1::jsonb->>'id',nullif($1::jsonb->>'parentId',''),$1::jsonb->>'name',($1::jsonb->>'level')::int,array(select jsonb_array_elements_text(coalesce($1::jsonb->'scopes','[]'::jsonb))),array(select jsonb_array_elements_text(coalesce($1::jsonb->'denied','[]'::jsonb))),$1::jsonb->>'status' on conflict(id) do update set parent_id=excluded.parent_id,name=excluded.name,level=excluded.level,scopes=excluded.scopes,denied=excluded.denied,status=excluded.status,updated=now()",
     args=input,
   ))
+  if obj(b).contains("agentIds") || obj(b).contains("deniedAgentIds") {
+    replace_role_agent_grants(a, id, b)
+  }
   let affected = refresh_assigned_bindings()
   event(s(a, "subject"), id, "org.role.save", details={ "name": s(b, "name"), "level": level, "scopeCount": scopes.length(), "deniedCount": denied.length(), "affectedBindings": affected })
   org_roles(a)

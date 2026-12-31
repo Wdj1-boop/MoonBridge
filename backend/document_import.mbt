@@ -463,6 +463,11 @@ fn apply_integration_import(a : Json, input : Json) -> Json raise {
       args=role,
     ))
   }
+  for role in arr(get(draft, "roles")) {
+    let agentId = s(role, "id") + "-agent"
+    save_named_capability_agent(a, service, agentId, s(role, "name"), strings(get(role, "scopes")), s(role, "status"))
+    replace_role_agent_grants(a, s(role, "id"), { "agentIds": [agentId], "deniedAgentIds": [] })
+  }
   let application = get(draft, "application")
   ignore(db(
     "insert into bridge.orchestration_apps(id,department,service_id,coordinator_agent_id,name,description,steps,permission_scopes,status,source_import) select $1::jsonb->>'id',$1::jsonb->>'department',$1::jsonb->>'serviceId',$1::jsonb->>'coordinatorAgentId',$1::jsonb->>'name',$1::jsonb->>'description',$1::jsonb->'steps',array(select jsonb_array_elements_text($1::jsonb->'permissionScopes')),'active',($1::jsonb->>'importId')::uuid on conflict(id) do update set name=excluded.name,description=excluded.description,steps=excluded.steps,permission_scopes=excluded.permission_scopes,status='active',updated=now()",

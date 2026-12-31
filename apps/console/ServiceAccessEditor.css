@@ -1,0 +1,64 @@
+dialog:has(.service-access-editor) { width: min(1050px, 95vw); max-height: 92dvh; }
+.service-access-editor { display: grid; gap: 15px; min-width: 0; margin-top: 17px; }
+.service-access-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 15px; background: linear-gradient(135deg, rgba(52, 211, 153, .065), rgba(88, 103, 180, .055)); border: 1px solid var(--line); border-radius: 11px; }
+.service-access-intro h3 { margin: 4px 0 6px; font-size: 16px; }
+.service-access-intro p { max-width: 760px; margin: 0; color: var(--muted); font-size: 10px; line-height: 1.65; }
+.service-access-intro > svg { flex: none; width: 25px; height: 25px; color: var(--mint); }
+.service-access-loading { display: grid; place-items: center; min-height: 220px; color: var(--muted); font-size: 12px; }
+.service-access-status { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.service-access-status > div { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.service-access-status > div > svg { flex: none; width: 20px; color: var(--mint); }
+.service-access-status > div > span { display: grid; gap: 4px; }
+.service-access-status strong { color: var(--text); font-size: 12px; }
+.service-access-status small { color: var(--muted); font-size: 10px; }
+.service-access-status > label { display: flex; flex: none; align-items: center; gap: 8px; color: var(--muted); font-size: 10px; }
+.service-access-status select { min-width: 100px; }
+.service-access-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.service-access-tabs > button { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; color: var(--muted); background: rgba(255,255,255,.022); border: 1px solid var(--line); border-radius: 9px; font-size: 11px; }
+.service-access-tabs > button svg { width: 16px; }
+.service-access-tabs > button span { margin-left: 5px; padding: 2px 6px; color: var(--muted); background: rgba(255,255,255,.045); border-radius: 999px; font-size: 9px; }
+.service-access-tabs > button.active { color: var(--mint); background: rgba(52,211,153,.07); border-color: rgba(52,211,153,.3); }
+.service-access-rule { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; color: var(--muted); background: rgba(255,255,255,.02); border-radius: 8px; font-size: 10px; line-height: 1.6; }
+.service-access-rule svg { flex: none; width: 15px; margin-top: 1px; color: var(--mint); }
+.service-access-rule strong { color: var(--soft); }
+.service-access-search { display: grid; grid-template-columns: 18px minmax(0,1fr); align-items: center; gap: 7px; padding-left: 10px; background: var(--input); border: 1px solid var(--line); border-radius: 8px; }
+.service-access-search:focus-within { border-color: rgba(52,211,153,.45); }
+.service-access-search svg { width: 15px; color: var(--muted); }
+.service-access-search input { border-color: transparent; background: transparent; box-shadow: none; }
+.service-access-modules { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 9px; }
+.service-access-modules > article { min-width: 0; padding: 11px; background: rgba(255,255,255,.02); border: 1px solid var(--line); border-radius: 9px; }
+.service-access-modules > article.selected { border-color: rgba(52,211,153,.25); background: rgba(52,211,153,.035); }
+.service-access-module-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.service-access-module-head > label { display: grid; grid-template-columns: 16px minmax(0,1fr); align-items: start; gap: 8px; min-width: 0; cursor: pointer; }
+.service-access-module-head input, .service-access-interface-list input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--mint); }
+.service-access-module-head label > span { display: grid; gap: 4px; min-width: 0; }
+.service-access-module-head strong { color: var(--text); font-size: 11px; }
+.service-access-module-head small { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: 9px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.service-access-module-head > button { display: inline-flex; flex: none; align-items: center; gap: 3px; min-height: 27px; padding: 4px 6px; color: var(--muted); font-size: 9px; }
+.service-access-module-head > button svg { width: 12px; }
+.service-access-module-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 10px; margin-top: 8px; padding-top: 7px; color: var(--muted); border-top: 1px solid var(--line); font-size: 9px; }
+.service-access-interface-list { display: grid; gap: 6px; max-height: 290px; margin-top: 10px; padding-right: 3px; overflow-y: auto; scrollbar-width: thin; }
+.service-access-interface-list > label { position: relative; display: grid; grid-template-columns: 16px minmax(0,1fr) auto; align-items: start; gap: 7px; padding: 8px; cursor: pointer; background: rgba(3,10,20,.35); border: 1px solid var(--line); border-radius: 7px; }
+.service-access-interface-list > label > span:nth-child(2) { display: grid; gap: 4px; min-width: 0; }
+.service-access-interface-list strong { color: var(--soft); font-size: 10px; }
+.service-access-interface-list small { color: var(--muted); font-size: 9px; line-height: 1.45; }
+.service-access-interface-list code { overflow: hidden; color: var(--muted); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.service-access-interface-list .badge { padding: 3px 5px; font-size: 8px; }
+.service-access-interface-list > label > svg { display: none; }
+.service-access-error { margin: 0; padding: 10px 12px; color: #ffb4b4; background: rgba(239,85,85,.07); border: 1px solid rgba(239,85,85,.22); border-radius: 8px; font-size: 11px; }
+.service-access-actions { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.service-access-actions > span { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10px; }
+.service-access-actions > span svg { width: 14px; color: var(--mint); }
+.service-access-actions > div { display: flex; flex: none; gap: 8px; }
+.service-access-actions button { display: inline-flex; align-items: center; gap: 5px; }
+.service-access-actions button svg { width: 14px; }
+@media (max-width: 760px) {
+  .service-access-status, .service-access-actions { align-items: flex-start; flex-direction: column; }
+  .service-access-modules { grid-template-columns: 1fr; }
+  .service-access-actions > div { align-self: stretch; justify-content: flex-end; }
+}
+@media (max-width: 520px) {
+  .service-access-tabs { grid-template-columns: 1fr; }
+  .service-access-module-head { flex-direction: column; }
+  .service-access-module-head > button { align-self: flex-end; }
+}

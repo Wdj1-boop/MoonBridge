@@ -785,11 +785,11 @@ async fn model_chat_plan(a : Json, message : String, capabilities : Array[Json],
     return intent_plan_with_knowledge(intent_legacy_plan("answer", intent_insufficient_answer(frame), frame), knowledge, embeddingModel)
   }
   if !allowed(a, "model") {
-    return intent_plan_with_knowledge(local_plans_for_intent(message, arr(catalog(a, planner=true)), frame), knowledge, embeddingModel)
+    return intent_plan_with_knowledge(local_plans_for_intent(message, arr(assistant_catalog(a, planner=true)), frame), knowledge, embeddingModel)
   }
   let config = try { model_runtime_config() } catch { _ => @json.null }
   if !flag(config, "enabled") {
-    return intent_plan_with_knowledge(local_plans_for_intent(message, arr(catalog(a, planner=true)), frame), knowledge, embeddingModel)
+    return intent_plan_with_knowledge(local_plans_for_intent(message, arr(assistant_catalog(a, planner=true)), frame), knowledge, embeddingModel)
   }
   let promptInput = join(model_context_payload(
     message, capabilities, history, knowledge, attachments,
@@ -836,17 +836,17 @@ async fn model_chat_plan(a : Json, message : String, capabilities : Array[Json],
       if flag(parsed, "unsupported") || valid_chat_plan(parsed, capabilities) || ["help", "model_status"].contains(s(parsed, "action")) {
         intent_plan_with_knowledge(join(parsed, { "intentFrame": frame }), knowledge, embeddingModel)
       } else {
-        intent_plan_with_knowledge(local_plans_for_intent(message, arr(catalog(a, planner=true)), frame), knowledge, embeddingModel)
+        intent_plan_with_knowledge(local_plans_for_intent(message, arr(assistant_catalog(a, planner=true)), frame), knowledge, embeddingModel)
       }
     }
   } catch {
     Reject(_, reason) => {
       log_event("model.planner.fallback", reason)
-      intent_plan_with_knowledge(local_plans_for_intent(message, arr(catalog(a, planner=true)), join(frame, { "degraded": true, "degradationReason": "MODEL_PLAN_UNAVAILABLE" })), knowledge, embeddingModel)
+      intent_plan_with_knowledge(local_plans_for_intent(message, arr(assistant_catalog(a, planner=true)), join(frame, { "degraded": true, "degradationReason": "MODEL_PLAN_UNAVAILABLE" })), knowledge, embeddingModel)
     }
     _ => {
       log_event("model.planner.fallback", "MODEL_UNAVAILABLE")
-      intent_plan_with_knowledge(local_plans_for_intent(message, arr(catalog(a, planner=true)), join(frame, { "degraded": true, "degradationReason": "MODEL_PLAN_UNAVAILABLE" })), knowledge, embeddingModel)
+      intent_plan_with_knowledge(local_plans_for_intent(message, arr(assistant_catalog(a, planner=true)), join(frame, { "degraded": true, "degradationReason": "MODEL_PLAN_UNAVAILABLE" })), knowledge, embeddingModel)
     }
   }
 }
@@ -949,8 +949,8 @@ fn chat(a : Json, conversationId : String, b : Json, trustedPlan~ : Bool = false
   }
   ignore(conversation_row(a, conversation))
   ignore(append_assistant_message(conversation, "user", message, { "attachments": Json::array(attachments) }))
-  let capabilities = arr(catalog(a))
-  let plannerCapabilities = arr(catalog(a, planner=true))
+  let capabilities = arr(assistant_catalog(a))
+  let plannerCapabilities = arr(assistant_catalog(a, planner=true))
   let policy = intent_policy(s(a, "department"))
   let planningRunId = s(b, "planningRunId")
   let suppliedCandidate = if !planningRunId.is_empty() {
@@ -1003,7 +1003,9 @@ fn chat(a : Json, conversationId : String, b : Json, trustedPlan~ : Bool = false
   let assessment = get(decision, "answerability")
   let route = intent_route(frame)
   let modelStatus = if s(plan, "action") == "model_status" { model_config_view(a, false) } else { @json.null }
-  let helpAnswer = "我可以根据您的权限回答企业业务问题并执行任务。当前可使用 " + capabilities.map(capability => s(capability, "name")).join("、") + "。您可以直接询问制度流程、实时订单、出货或毛利，也可以下发写操作预检。"
+  let capabilityNames = if system_admin(a) { capabilities.map(capability => s(capability, "name")) } else { assistant_agent_names(a) }
+  let capabilitySummary = if capabilityNames.is_empty() { "当前账号尚未分配正式 Agent，请联系部门负责人或系统管理员授权。" } else { "当前可使用 " + capabilityNames.join("、") + "。" }
+  let helpAnswer = "我可以根据您的权限回答企业业务问题并执行任务。" + capabilitySummary + "您可以直接询问制度流程、实时订单、出货或毛利，也可以下发写操作预检。"
   let modelAnswer = if flag(modelStatus, "usable") {
     "当前默认模型为 " + s(modelStatus, "defaultModel") + "，连接状态正常。我会先识别您的意图，再自动选择权限内的知识、接口或任务编排。"
   } else if flag(modelStatus, "enabled") {
@@ -1094,8 +1096,12 @@ fn chat(a : Json, conversationId : String, b : Json, trustedPlan~ : Bool = false
           continue
         }
         if plans.length() == 1 && intent_allows_execution(frame) && attachments.is_empty() {
-          let genericInterfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i)),'[]') from bridge.interface_catalog i where status='active'"))
-          orchestrate = genericInterfaces.iter().any(row => allowed(a, s(row, "scope")) && s(row, "action") == "read")
+          if system_admin(a) {
+            let genericInterfaces = arr(db("select coalesce(jsonb_agg(to_jsonb(i)),'[]') from bridge.interface_catalog i where status='active'"))
+            orchestrate = genericInterfaces.iter().any(row => allowed(a, s(row, "scope")) && s(row, "action") == "read")
+          } else {
+            orchestrate = assistant_agent_supports_read(a)
+          }
         }
         if !orchestrate {
           answerParts.push("该子任务缺少可唯一执行的接口参数或匹配能力，请联系部门负责人确认权限，或补充业务对象与查询条件。")
@@ -1289,7 +1295,7 @@ async fn assistant_chat_stream(
       trusted_planning_result(a, s(input, "planningRunId"), s(input, "message"), s(input, "conversationId"))
     }
     let config = try { model_runtime_config() } catch { _ => @json.null }
-    let canStream = s(plan, "action") == "answer" && valid_chat_plan(plan, arr(catalog(a))) && flag(config, "enabled") && allowed(a, "model")
+    let canStream = s(plan, "action") == "answer" && valid_chat_plan(plan, arr(assistant_catalog(a))) && flag(config, "enabled") && allowed(a, "model")
     let result = if canStream {
       assistant_stream_event(conn, { "type": "stage", "stage": "正在生成回答", "state": "STREAMING" })
       let mut deltas = 0
@@ -1403,10 +1409,10 @@ async fn execute_assistant_plan_job(r : Json) -> Json {
       args={ "conversation": conversation },
     ))
   }
-  let capabilities = arr(catalog(a))
+  let capabilities = arr(assistant_catalog(a))
   let proposed = model_chat_plan(a, message, capabilities, history, attachments)
   let plan = if proposed == @json.null {
-    local_chat_plan(message, arr(catalog(a, planner=true)))
+    local_chat_plan(message, arr(assistant_catalog(a, planner=true)))
   } else {
     proposed
   }
