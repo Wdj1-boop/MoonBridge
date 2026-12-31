@@ -188,7 +188,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
   return <div className="enterprise-page">
     <PageActions action={<div className="entity-actions">{selectedModuleName ? <><button onClick={() => setSelectedModuleName("")}>返回模块目录</button><button className="primary" onClick={() => newInterface(selectedService.id, selectedModuleName)}><Plus />新增接口</button></> : selectedService ? <><button onClick={() => { setSelectedServiceId(""); setSelectedModuleName(""); }}>返回服务目录</button><button onClick={() => setService({ ...selectedService, baseUrl: selectedService.base_url, authType: selectedService.auth_type, credential: "" })}>编辑服务</button></> : <><ScanImport api={api} onApplied={load} /><button onClick={() => setService({ id: "", name: "", baseUrl: "", authType: "none", credential: "", status: "active" })}><Plus />新增服务</button></>}</div>} />
     <FeedbackNotice error={service || iface ? "" : error} errorDetail={errorDetail} notice={notice} busy={busy} />
-    {selectedService && <div className="service-breadcrumb"><button onClick={() => { setSelectedServiceId(""); setSelectedModuleName(""); }}>服务目录</button><ChevronRight /><button onClick={() => setSelectedModuleName("")}>{selectedService.name}</button>{selectedModuleName && <><ChevronRight /><span>{selectedModuleName}</span></>}<small>{selectedService.base_url}</small></div>}
+    {selectedService && <div className="service-breadcrumb"><button onClick={() => { setSelectedServiceId(""); setSelectedModuleName(""); }}>服务目录</button><ChevronRight /><button onClick={() => setSelectedModuleName("")}>{selectedService.name}</button>{selectedModuleName && <><ChevronRight /><span>{modulePresentation(selectedModuleName).title}</span></>}<small>{selectedService.base_url}</small></div>}
     {!selectedService && <>
       <section className="catalog-search-panel">
         <div className="catalog-search-grid">
@@ -239,7 +239,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
         </div>
       </div>
       <div className="compact-list">{interfacePageData.rows.map((item: any) => <div className="compact-row" key={item.id}>
-        <div><strong>{item.module} / {item.name}</strong><small>{item.description}</small><small>{item.method} {item.path} · {scopeName(item.scope)}</small></div>
+        <div><strong>{modulePresentation(item.module).title} / {item.name}</strong><small>{item.description}</small><small>{item.method} {item.path} · {scopeName(item.scope)}</small></div>
         <span className={"badge " + (item.action === "read" ? "blue" : "amber")}>{item.action === "read" ? "只读" : "写预检"}</span>
         <div className="entity-actions">{["draft", "validated", "reviewed"].includes(item.status) && <button className="primary" onClick={() => run(async () => { await api("integration/interfaces/advance", { id: item.id, action: item.status === "draft" ? "validate" : item.status === "validated" ? "review" : "publish" }); await load(); })}>{item.status === "draft" ? "验证" : item.status === "validated" ? "独立复核" : "发布"}</button>}<button onClick={() => invoke(item)}>调试</button><button onClick={() => setIface({ ...item, serviceId: item.service_id, requestSchema: item.request_schema, responseMapping: item.response_mapping })}>编辑</button><button className="danger" onClick={() => confirmAction("删除接口", "删除后，该接口将从服务目录移除，后续任务无法继续调用。", async () => { await api("integration/interfaces/delete", { id: item.id }); await load(); })}>删除</button></div>
       </div>)}</div>
