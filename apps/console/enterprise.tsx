@@ -171,7 +171,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
   const serviceInterfaces = catalog.interfaces.filter((item: any) => item.service_id === selectedServiceId);
   const serviceModules: string[] = Array.from(new Set<string>(serviceInterfaces.map((item: any) => item.module as string)));
   const filteredServices = catalog.services.filter((row: any) => fuzzyMatch(serviceQuery, [row.name, row.description, row.base_url, row.id]));
-  const servicePageData = paginateRows(filteredServices, servicePage, 6);
+  const servicePageData = paginateRows(filteredServices, servicePage, 9);
   const globalResults = globalQuery.trim() ? catalog.interfaces.filter((row: any) => fuzzyMatch(globalQuery, [row.name, row.description, row.path, row.method, row.module, row.scope, row.service_id])) : [];
   const globalPageData = paginateRows(globalResults, globalPage, 8);
   const filteredModules = serviceModules.filter(module => fuzzyMatch(moduleQuery, [module, modulePresentation(module).title, modulePresentation(module).description]));
@@ -212,7 +212,7 @@ function IntegrationPage({ api, me }: { api: Api; me: Actor }) {
         </article>)}
         {!filteredServices.length && <Empty title="没有匹配的服务">请调整服务名称、用途或地址关键词。</Empty>}
       </section>
-      <CatalogPagination total={filteredServices.length} page={servicePageData.page} pageSize={6} pageCount={servicePageData.pageCount} onPage={setServicePage} />
+      <CatalogPagination total={filteredServices.length} page={servicePageData.page} pageSize={9} pageCount={servicePageData.pageCount} onPage={setServicePage} />
     </>}
     {selectedService && !selectedModuleName && <>
       <section className="catalog-search-panel"><label>搜索当前服务模块<input aria-label="搜索当前服务模块" value={moduleQuery} onChange={event => { setModuleQuery(event.target.value); setModulePage(1); }} placeholder="模块名称、用途或编码" /></label></section>
