@@ -804,3 +804,5 @@ backup-drill.exe --root . --migrate apps/console/migrate.mjs --enroll deploy/enr
 - MES 网站账号认证新增 `mes-website`（迁移 `067_mes_website_auth.sql`）：服务编辑页只需配置 MES 网站地址、租户 ID、网站账号和密码，不再需要 OAuth2 Client Secret。后端按 MES 网页协议读取公钥与租户随机参数，使用 PostgreSQL bcrypt 和 RSA PKCS#1 v1.5 完成密码加密，自动获取 accessToken/refreshToken、缓存并在过期时刷新；凭据加密保存，目录与 AI 响应不返回秘密。网站认证地址与业务服务 Base URL 分离，认证失败不会保存为“已验证”状态。
 
 - 正式 Agent 与自适应编排（迁移 `068_agent_entitlements.sql`）：管理员可在权限内生成临时只读编排，失败时最多自动修订两次并保留完整证据；成功任务可经“审核并发布”形成带业务分类、输入输出契约、执行预算和审批记录的正式 Agent。发布不自动授权，角色在“组织与授权”中按 Agent 而不是接口获得能力。普通员工的模型目录、规划输入和执行步骤均限定为已分配 Agent 的发布定义；历史接口权限按角色迁移为历史能力 Agent，避免升级后失去原能力。服务侧授权与文档导入同步生成能力 Agent，写操作仍须独立审批。
+
+- Agent 执行内核补齐：正式 Agent 的固定步骤直接驱动运行，模型只能补充参数，不能替换接口、Agent、依赖或绑定；查询与写入步骤按任务动作分离。执行器按发布预算分页读取并校验页数、记录数、超时和修订次数，按输出契约计算 `count`、`distinctCount`、`sum`、`avg`，返回实际指标、页数、记录数与完整性。迁移 `069_agent_delegation_contracts.sql` 将 Agent ID 和接口 ID 写入短期委托凭证，使只有 Agent 授权、没有直接接口 scope 的用户也能通过 Worker、委托签发、接口执行和结果读取的完整链路。

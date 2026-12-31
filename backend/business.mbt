@@ -119,9 +119,13 @@ fn compile_plan(a : Json, b : Json) -> Json raise {
 ///|
 fn authorized(r : Json) -> Json raise {
   let a = actor("id", s(r, "binding"))
-  need(a, s(r, "scope"))
+  if s(r, "scope") == "agent.entitlement" {
+    check(!assigned_agent_ids(a).is_empty(), 403, "NOT_AUTHORIZED")
+  } else {
+    need(a, s(r, "scope"))
+  }
   check(
-    n(a, "epoch") == n(r, "epoch") &&
+    (n(a, "epoch") == n(r, "epoch") || (s(r, "scope") == "agent.entitlement" && !assigned_agent_ids(a).is_empty())) &&
     s(a, "department") == s(r, "department") &&
     !flag(r, "expired"),
     409,
@@ -166,7 +170,10 @@ fn run_plan(a : Json, b : Json) -> Json raise {
 ///|
 fn planning_scope(a : Json) -> String raise {
   let scopes = strings(get(a, "person_scopes")).filter(scope => allowed(a, scope))
-  check(!scopes.is_empty(), 403, "NOT_AUTHORIZED")
+  if scopes.is_empty() {
+    check(!assigned_agent_ids(a).is_empty(), 403, "NOT_AUTHORIZED")
+    return "agent.entitlement"
+  }
   scopes[0]
 }
 

@@ -2,18 +2,25 @@
 ///| Raw tokens are returned once; PostgreSQL stores only SHA-256 hashes.
 
 ///|
-fn issue_delegation(a : Json, audience : String, scopes : Array[String]) -> Json raise {
+fn issue_delegation(a : Json, audience : String, scopes : Array[String], capabilityAgentId~ : String = "", capabilityInterfaceId~ : String = "") -> Json raise {
   check(audience.length() > 0 && audience.length() <= 190, 422, "DELEGATION_AUDIENCE_INVALID")
   check(!scopes.is_empty() && scopes.length() <= 12, 422, "DELEGATION_SCOPE_REQUIRED")
-  for scope in scopes { check(scope.length() <= 190 && allowed(a, scope), 403, "DELEGATION_SCOPE_DENIED") }
+  for scope in scopes {
+    check(scope.length() <= 190, 422, "DELEGATION_SCOPE_DENIED")
+    if capabilityAgentId.is_empty() {
+      check(allowed(a, scope), 403, "DELEGATION_SCOPE_DENIED")
+    } else {
+      check(agent_execution_allowed(a, capabilityAgentId, capabilityInterfaceId), 403, "DELEGATION_SCOPE_DENIED")
+    }
+  }
   let jti = uuid()
   let raw = "mbd_" + uuid().replace_all(old="-", new="") + uuid().replace_all(old="-", new="")
   let inserted = db((
-    #|insert into bridge.delegation_tokens(jti,token_hash,binding,department,subject,client,agent,audience,scopes,epoch,expires)
-    #|select $1::jsonb->>'jti',sha256(convert_to($1::jsonb->>'raw','UTF8')),b.id,b.department,b.subject,b.client,b.agent,$1::jsonb->>'audience',array(select jsonb_array_elements_text($1::jsonb->'scopes')),b.epoch,least(now()+interval '60 seconds',b.valid_until)
+    #|insert into bridge.delegation_tokens(jti,token_hash,binding,department,subject,client,agent,audience,scopes,epoch,expires,capability_agent_id,capability_interface_id)
+    #|select $1::jsonb->>'jti',sha256(convert_to($1::jsonb->>'raw','UTF8')),b.id,b.department,b.subject,b.client,b.agent,$1::jsonb->>'audience',array(select jsonb_array_elements_text($1::jsonb->'scopes')),b.epoch,least(now()+interval '60 seconds',b.valid_until),$1::jsonb->>'capabilityAgentId',$1::jsonb->>'capabilityInterfaceId'
     #|from bridge.bindings b where b.id=($1::jsonb->>'binding')::uuid and b.active and b.valid_until>now() and b.epoch=($1::jsonb->>'epoch')::int
     #|returning jsonb_build_object('jti',jti,'expires',expires,'expiresIn',greatest(0,floor(extract(epoch from expires-now()))::int))
-  ), args={ "jti": jti, "raw": raw, "binding": s(a, "id"), "epoch": n(a, "epoch"), "audience": audience, "scopes": Json::array(scopes.map(scope => @json.to_json(scope))) })
+  ), args={ "jti": jti, "raw": raw, "binding": s(a, "id"), "epoch": n(a, "epoch"), "audience": audience, "scopes": Json::array(scopes.map(scope => @json.to_json(scope))), "capabilityAgentId": capabilityAgentId, "capabilityInterfaceId": capabilityInterfaceId })
   check(inserted != @json.null, 403, "DELEGATION_CHANGED")
   event(s(a, "subject"), jti, "delegation.issued", details={ "audience": audience, "scopes": Json::array(scopes.map(scope => @json.to_json(scope))) })
   { "accessToken": raw, "tokenType": "Bearer", "expiresIn": n(inserted, "expiresIn"), "expires": s(inserted, "expires"), "jti": jti, "audience": audience, "scopes": Json::array(scopes.map(scope => @json.to_json(scope))) }
@@ -87,7 +94,14 @@ fn introspect_delegation(raw : String, audience : String) -> Json raise {
   ), args={ "raw": raw, "audience": audience })
   check(row != @json.null, 401, "DELEGATION_NOT_FOUND")
   let a = actor("id", s(row, "binding"))
-  for scope in strings(get(row, "scopes")) { check(allowed(a, scope), 403, "DELEGATION_SCOPE_DENIED") }
+  let capabilityAgentId = s(row, "capability_agent_id")
+  for scope in strings(get(row, "scopes")) {
+    if capabilityAgentId.is_empty() {
+      check(allowed(a, scope), 403, "DELEGATION_SCOPE_DENIED")
+    } else {
+      check(agent_execution_allowed(a, capabilityAgentId, s(row, "capability_interface_id")), 403, "DELEGATION_SCOPE_DENIED")
+    }
+  }
   ignore(db("update bridge.delegation_tokens set last_used=now() where jti=$1::jsonb->>'jti'", args={ "jti": s(row, "jti") }))
   { "active": true, "jti": s(row, "jti"), "sub": s(row, "subject"), "client_id": s(row, "client"), "agent_id": s(row, "agent"), "department": s(row, "department"), "aud": s(row, "audience"), "scope": strings(get(row, "scopes")).join(" "), "exp": s(row, "expires"), "binding": s(row, "binding"), "epoch": n(row, "epoch") }
 }

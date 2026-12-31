@@ -68,13 +68,14 @@ fn accessible(a : Json, r : Json) -> Unit raise {
     !allowed(a, "audit") {
     let original = actor("id", s(r, "binding"))
     check(
-      n(original, "epoch") == n(r, "epoch") && allowed(original, s(r, "scope")),
+      (n(original, "epoch") == n(r, "epoch") && allowed(original, s(r, "scope"))) ||
+      (s(r, "scope") == "agent.entitlement" && !assigned_agent_ids(a).is_empty()),
       403,
       "DELEGATION_CHANGED",
     )
   }
   if s(a, "binding") == s(r, "binding") && !allowed(a, "audit") {
-    check(n(a, "epoch") == n(r, "epoch"), 403, "DELEGATION_CHANGED")
+    check(n(a, "epoch") == n(r, "epoch") || (s(r, "scope") == "agent.entitlement" && !assigned_agent_ids(a).is_empty()), 403, "DELEGATION_CHANGED")
   }
 }
 

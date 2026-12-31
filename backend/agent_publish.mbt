@@ -28,6 +28,13 @@ fn publish_agent(a : Json, input : Json) -> Json raise {
   let maxReplans = n(budget, "maxReplans")
   check(maxPages >= 1 && maxPages <= 100 && maxRows >= 1 && maxRows <= 100000 && timeoutSeconds >= 1 && timeoutSeconds <= 300 && maxReplans >= 0 && maxReplans <= 2, 422, "AGENT_BUDGET_INVALID")
   check(get(input, "inputSchema") is Object(_) && get(input, "outputContract") is Object(_), 422, "AGENT_CONTRACT_INVALID")
+  for metric in arr(get(get(input, "outputContract"), "metrics")) {
+    exact(metric, ["name", "label", "kind", "field"])
+    ignore(required(metric, "name", limit=80))
+    check(s(metric, "label").length() <= 80, 422, "AGENT_CONTRACT_INVALID")
+    check(["count", "distinctCount", "sum", "avg"].contains(s(metric, "kind")), 422, "AGENT_CONTRACT_INVALID")
+    if s(metric, "kind") != "count" { ignore(required(metric, "field", limit=190)) }
+  }
   let agentId = "agent-" + uuid()
   let scopes : Array[String] = []
   let publishedSteps : Array[Json] = []

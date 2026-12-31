@@ -477,13 +477,13 @@ fn public_resource(r : Json) -> Json {
 }
 
 ///|
-fn visible(a : Json, r : Json) -> Bool {
+fn visible(a : Json, r : Json) -> Bool raise {
   if s(r, "department") != s(a, "department") {
     return false
   }
   let mine = s(r, "binding") == s(a, "id") ||
     (s(a, "client") == "console" && s(a, "subject") == s(r, "owner_name"))
-  (mine && allowed(a, s(r, "scope"))) ||
+  (mine && (allowed(a, s(r, "scope")) || (s(r, "scope") == "agent.entitlement" && !assigned_agent_ids(a).is_empty()))) ||
   (
     s(a, "client") == "console" &&
     (

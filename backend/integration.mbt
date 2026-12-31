@@ -510,17 +510,21 @@ fn project_interface_output(output : Json, mapping : Json) -> Json {
 }
 
 ///|
-async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json {
+async fn invoke_registered(a : Json, interfaceId : String, input : Json, agentId~ : String = "") -> Json {
   let row = db(
     "select to_jsonb(i)||jsonb_build_object('base_url',s.base_url,'auth_type',s.auth_type,'credential',case when s.credential_encrypted is null then '' else public.pgp_sym_decrypt(s.credential_encrypted,$1::jsonb->>'key') end) from bridge.interface_catalog i join bridge.service_catalog s on s.id=i.service_id where i.id=$1::jsonb->>'id' and i.status='active' and s.status='active'",
     args={ "id": interfaceId, "key": model_config_key() },
   )
   check(row != @json.null, 404, "INTERFACE_NOT_FOUND")
-  need(a, s(row, "scope"))
+  if agentId.is_empty() {
+    need(a, s(row, "scope"))
+  } else {
+    check(agent_execution_allowed(a, agentId, interfaceId), 403, "AGENT_OR_INTERFACE_DENIED")
+  }
   check(s(row, "action") == "read", 422, "WRITE_PREVIEW_REQUIRED")
   validate_interface_input(get(row, "request_schema"), input)
   if local_demo() && s(row, "service_id") == "demo-erp" {
-    let delegation = issue_delegation(a, s(row, "service_id"), [s(row, "scope")])
+    let delegation = issue_delegation(a, s(row, "service_id"), [s(row, "scope")], capabilityAgentId=agentId, capabilityInterfaceId=interfaceId)
     let claims = introspect_delegation(s(delegation, "accessToken"), s(row, "service_id"))
     check(s(claims, "sub") == s(a, "subject") && s(claims, "binding") == s(a, "id"), 403, "DELEGATION_IDENTITY_MISMATCH")
     let target = if s(input, "supplierId").is_empty() { s(input, "customerId") } else { s(input, "supplierId") }
@@ -543,7 +547,7 @@ async fn invoke_registered(a : Json, interfaceId : String, input : Json) -> Json
   let (path, transportBody) = transport_request(s(row, "path"), s(row, "method"), input)
   let url = s(row, "base_url") + path
   let token = service_access_token(row)
-  let output = business_request_json(a, s(row, "service_id"), s(row, "scope"), s(row, "method"), url, token, transportBody)
+  let output = business_request_json(a, s(row, "service_id"), s(row, "scope"), s(row, "method"), url, token, transportBody, agentId=agentId, interfaceId=interfaceId)
   let departmentField = s(get(row, "response_mapping"), "departmentField")
   if !departmentField.is_empty() {
     let items = if get(output, "items") is Array(_) { arr(get(output, "items")) } else { arr(output) }
@@ -603,6 +607,9 @@ async fn orchestration_plan(a : Json, goal : String, exclude~ : Array[String] = 
     interfaces.filter(row => allowed(a, s(row, "scope")) && !exclude.contains(s(row, "id")))
   } else {
     interfaces.filter(row => !exclude.contains(s(row, "id")) && agents.iter().any(agent => agent_definition_steps(agent).iter().any(step => s(step, "interfaceId") == s(row, "id")) && strings(get(agent, "scopes")).contains(s(row, "scope"))))
+  }
+  if !system_admin(a) {
+    return permanent_agent_plan(a, goal, agents, allowedInterfaces)
   }
   let semantic_plan = semantic_interface_plan(goal, allowedInterfaces, agents)
   if flag(semantic_plan, "handled") {
@@ -777,7 +784,6 @@ fn create_orchestration_from_plan(
       args={ "binding": s(a, "id"), "department": s(a, "department"), "goal": goal, "conversation": conversation, "agentGraph": graph },
     )
     let runId = s(run, "id")
-    let first = db("select to_jsonb(i) from bridge.interface_catalog i where id=$1::jsonb->>'id'", args={ "id": s(steps[0], "interfaceId") })
     for i in 0..<steps.length() {
       let step = steps[i]
       let interfaceId = s(step, "interfaceId")
@@ -809,7 +815,7 @@ fn create_orchestration_from_plan(
       "QUEUED",
       runId,
       { "input": { "orchestrationId": runId } },
-      scope=s(first, "scope"),
+      scope=planning_scope(a),
     )
     ignore(db("update bridge.orchestration_runs set execution_id=($1::jsonb->>'execution')::uuid where id=($1::jsonb->>'run')::uuid", args={ "execution": s(execution, "id"), "run": runId }))
     event(s(a, "subject"), runId, "orchestration.queued", details={ "steps": steps.length(), "executionId": s(execution, "id") })
@@ -936,6 +942,7 @@ fn replace_orchestration_steps(a : Json, runId : String, steps : Array[Json], ea
 }
 
 async fn execute_orchestration(r : Json) -> Json {
+  let startedAt = @env.now()
   let runId = s(get(get(r, "data"), "input"), "orchestrationId")
   let run = db("select to_jsonb(o) from bridge.orchestration_runs o where id=($1::jsonb->>'id')::uuid", args={ "id": runId })
   check(run != @json.null && s(run, "binding") == s(r, "binding"), 404, "ORCHESTRATION_NOT_FOUND")
@@ -945,6 +952,7 @@ async fn execute_orchestration(r : Json) -> Json {
   let mut revisions = 0
   let mut replanning = true
   let failedInterfaceIds : Array[String] = []
+  let mut failedAgentId = ""
   let shared = obj(get(run, "shared_state")).copy()
   let completed_interface_ids : Array[String] = []
   for step in steps {
@@ -970,6 +978,8 @@ async fn execute_orchestration(r : Json) -> Json {
       check(agent != @json.null && interface != @json.null, 422, "AGENT_OR_INTERFACE_DENIED")
       check(agent_execution_allowed(a, s(step, "agent_id"), interfaceId), 403, "AGENT_OR_INTERFACE_DENIED")
       check(strings(get(agent, "scopes")).contains(s(interface, "scope")), 403, "AGENT_OR_INTERFACE_DENIED")
+      let budget = agent_budget(agent)
+      check(@env.now() <= startedAt + n(budget, "timeoutSeconds").to_uint64() * 1000UL, 429, "AGENT_TIMEOUT")
       let checkpoint = get(step, "checkpoint")
       check(
         n(definition(interfaceId, department=s(r, "department")), "version") ==
@@ -1001,7 +1011,7 @@ async fn execute_orchestration(r : Json) -> Json {
           "expires": get(operation, "expires"),
         } : Json)
       } else {
-        invoke_registered(a, interfaceId, resolved_input)
+        invoke_agent_paged(a, s(step, "agent_id"), interfaceId, resolved_input, budget)
       }
     } catch {
       Reject(_, reason) => { "failed": reason }
@@ -1010,6 +1020,7 @@ async fn execute_orchestration(r : Json) -> Json {
     if s(output, "failed") != "" {
       failed = s(output, "failed")
       if !failedInterfaceIds.contains(interfaceId) { failedInterfaceIds.push(interfaceId) }
+      failedAgentId = s(step, "agent_id")
       ignore(db("update bridge.orchestration_steps set state='FAILED',error=$1::jsonb->>'error',finished_at=now(),updated=now() where id=($1::jsonb->>'id')::int", args={ "id": n(step, "id"), "error": failed }))
       break
     }
@@ -1026,7 +1037,9 @@ async fn execute_orchestration(r : Json) -> Json {
   }
   if !failed.is_empty() {
     let a = actor("id", s(r, "binding"))
-    if system_admin(a) && revisions < 2 {
+    let failedAgent = db("select to_jsonb(a) from bridge.agent_registry a where id=$1::jsonb->>'id'", args={ "id": failedAgentId })
+    let maxReplans = n(agent_budget(failedAgent), "maxReplans")
+    if system_admin(a) && revisions < maxReplans {
       let excluded = completed_interface_ids + failedInterfaceIds
       let nextPlan = orchestration_plan(a, s(run, "goal"), exclude=excluded, hint=failed)
       let replacements = arr(get(nextPlan, "steps"))
@@ -1046,9 +1059,19 @@ async fn execute_orchestration(r : Json) -> Json {
     }
   }
   }
-  let state = if failed.is_empty() { "COMPLETED" } else if completed > 0 { "PARTIAL" } else { "FAILED" }
+  let finalSteps = arr(db("select coalesce(jsonb_agg(to_jsonb(s) order by seq),'[]') from bridge.orchestration_steps s where run_id=($1::jsonb->>'run')::uuid", args={ "run": runId }))
+  let agentIds : Array[String] = []
+  for step in finalSteps {
+    if !agentIds.contains(s(step, "agent_id")) { agentIds.push(s(step, "agent_id")) }
+  }
+  let resultAgents = arr(db("select coalesce(jsonb_agg(to_jsonb(a)),'[]') from bridge.agent_registry a where a.id in (select value from jsonb_array_elements_text($1::jsonb->'ids'))", args={ "ids": agentIds }))
+  let business = agent_result_summary(resultAgents, Json::object(shared), s(run, "goal"), failed.is_empty())
+  shared["businessMetrics"] = get(business, "metrics")
+  shared["recordsRead"] = get(business, "recordsRead")
+  shared["pagesRead"] = get(business, "pagesRead")
+  let state = if failed.is_empty() && flag(business, "complete") { "COMPLETED" } else if completed > 0 { "PARTIAL" } else { "FAILED" }
   let answer = if failed.is_empty() {
-    "已完成 " + completed.to_string() + " 个只读步骤" + (if revisions > 0 { "，执行计划自动修订 " + revisions.to_string() + " 次" } else { "" }) + (if previews > 0 { "，其中 " + previews.to_string() + " 个跨系统写操作已生成独立变更申请，待独立审批后提交，未执行外部写入" } else { "" }) + "。"
+    s(business, "answer") + (if revisions > 0 { "执行计划自动修订 " + revisions.to_string() + " 次。" } else { "" }) + (if previews > 0 { "其中 " + previews.to_string() + " 个跨系统写操作已生成独立变更申请，待独立审批后提交，未执行外部写入。" } else { "" })
   } else {
     "已完成 " + completed.to_string() + " 个步骤，后续步骤已停止：" + orchestration_error_text(failed) + "。已完成结果已保留。"
   }

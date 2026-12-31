@@ -1417,6 +1417,7 @@ try {
   const adaptiveSteps = (await api("orchestrations", null, "admin")).find(item => item.id === adaptiveId).steps;
   assert.ok(adaptiveSteps.some(step => step.interface_id === "review.orders" && step.state === "SUCCEEDED"));
   console.log("Bounded administrator replanning preserved evidence and completed through an alternate interface");
+  await api("integration/interfaces/save", { id: "review.paged", serviceId: "review-erp", module: "sales", name: "出货分页查询", description: "连续读取出货记录", method: "POST", path: "/read", action: "read", scope: cap, requestSchema: { type: "object", properties: { source: { type: "string" }, cursor: { type: "string" } }, required: ["source"] }, responseMapping: { departmentField: "department" }, status: "active" }, "admin");
   const published = await api("agents/publish", {
     sourceRunId: adaptiveId,
     name: "QA 生产订单统计 Agent",
@@ -1424,9 +1425,9 @@ try {
     category: "MES",
     subcategory: "生产订单统计",
     serviceId: "review-erp",
-    steps: adaptiveSteps.map(step => ({ interfaceId: step.interface_id, agentId: step.agent_id, input: step.input || {}, dependsOn: step.checkpoint?.dependsOn || [], bindings: step.checkpoint?.bindings || {} })),
+    steps: [{ interfaceId: "review.paged", agentId: "review-agent", input: { source: "shipments" }, dependsOn: [], bindings: {} }],
     inputSchema: { type: "object", properties: {}, required: [] },
-    outputContract: { type: "object", properties: { orderCount: { type: "integer" } } },
+    outputContract: { type: "object", metrics: [{ name: "shipmentCount", label: "出货记录数", kind: "count", field: "" }] },
     dataScope: "department",
     riskLevel: "read",
     budget: { maxPages: 50, maxRows: 10000, timeoutSeconds: 60, maxReplans: 2 },
@@ -1439,30 +1440,46 @@ try {
   assert.ok(!salesRoleBefore.agentIds.includes(publishedId), "publishing must not auto-grant the Agent");
   const approvals = await api("agents/approvals", null, "admin");
   assert.ok(approvals.some(row => row.agent_id === publishedId && row.action === "approved"));
-  const employeeStart = await api("orchestrations", { goal: "订单", conversationId: "" }, "sales", 202);
+  const employeeStart = await api("orchestrations", { goal: "查询 C-102 在 2026-11 的订单", conversationId: "" }, "sales", 202);
   const employeePlanned = await poll("runs/" + employeeStart.planningRunId, ["COMPLETED"], "sales", 500);
   const employeeRunId = employeePlanned.result.orchestrationId;
   const employeeExecutionId = employeePlanned.result.executionRunId;
   await poll("runs/" + employeeExecutionId, ["COMPLETED"], "sales", 500);
-  const employeeDefinition = await db.query("select version from bridge.definitions where code='review.orders' and status='PUBLISHED'");
-  const forceNewAgent = `update bridge.orchestration_steps set agent_id=$1,state='PENDING',output='{}',error='',checkpoint=$2 where run_id=$3`;
-  await db.query(forceNewAgent, [publishedId, { definitionVersion: employeeDefinition.rows[0].version, dependsOn: [], bindings: {} }, employeeRunId]);
+  const employeeDefinition = await db.query("select version from bridge.definitions where code='review.paged' and status='PUBLISHED'");
+  const forceNewAgent = `update bridge.orchestration_steps set agent_id=$1,interface_id='review.paged',input=$4,state='PENDING',output='{}',error='',checkpoint=$2 where run_id=$3`;
+  await db.query(forceNewAgent, [publishedId, { definitionVersion: employeeDefinition.rows[0].version, dependsOn: [], bindings: {} }, employeeRunId, { source: "shipments" }]);
   await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [employeeRunId]);
   await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [employeeExecutionId]);
   await poll("runs/" + employeeExecutionId, ["FAILED"], "sales", 500);
   roleDirectory = await api("org/roles", null, "admin");
   const salesRole = roleDirectory.roles.find(role => role.id === "qa-sales-role");
   await api("org/roles/save", { id: "qa-sales-role", parentId: "", name: salesRole.name, level: salesRole.level, scopes: salesRole.scopes, denied: salesRole.denied, status: "active", agentIds: [...salesRole.agentIds, publishedId], deniedAgentIds: salesRole.deniedAgentIds }, "admin");
-  await db.query(forceNewAgent, [publishedId, { definitionVersion: employeeDefinition.rows[0].version, dependsOn: [], bindings: {} }, employeeRunId]);
+  await db.query(forceNewAgent, [publishedId, { definitionVersion: employeeDefinition.rows[0].version, dependsOn: [], bindings: {} }, employeeRunId, { source: "shipments" }]);
   await db.query("update bridge.orchestration_runs set state='QUEUED' where id=$1", [employeeRunId]);
   await db.query("update bridge.resources set state='QUEUED',due=now(),lease=null,attempts=0,result='{}' where id=$1", [employeeExecutionId]);
   await poll("runs/" + employeeExecutionId, ["COMPLETED"], "sales", 500);
   assert.ok((await api("org/roles", null, "admin")).agentCatalog.some(agent => agent.id === publishedId && agent.category === "MES"));
+  await api("org/roles/save", { id: "qa-agent-only-role", parentId: "", name: "仅 Agent 权限角色", level: 10, scopes: [], denied: [], status: "active", agentIds: [publishedId], deniedAgentIds: [] }, "admin");
+  await api("org/assignments/save", { subject: "second", department: "sales-east", roleId: "qa-agent-only-role" }, "admin");
+  await db.query("update bridge.bindings set person_scopes='{}',client_scopes='{}',agent_scopes='{}',active=true,valid_until=now()+interval '2 hours' where subject='second' and department='sales-east' and client='console' and agent=''");
+  const agentOnlyStart = await api("orchestrations", { goal: "查询出货记录", conversationId: "" }, "second", 202);
+  const agentOnlyPlanned = await poll("runs/" + agentOnlyStart.planningRunId, ["COMPLETED"], "second", 500);
+  const agentOnlyExecution = agentOnlyPlanned.result.executionRunId;
+  const agentOnlyResult = await poll("runs/" + agentOnlyExecution, ["COMPLETED"], "second", 500);
+  assert.equal(agentOnlyResult.result.sharedState.recordsRead, 2, "paged agent execution must aggregate both pages");
+  assert.equal(agentOnlyResult.result.sharedState.pagesRead, 2);
+  assert.equal(agentOnlyResult.result.sharedState.businessMetrics[0].value, 2);
+  assert.ok(agentOnlyResult.result.answer.includes("出货记录数"), "the answer must contain the business metric, not only a step count");
+  console.log("Agent-only subject without interface scopes executed a two-page contract successfully");
   console.log("Agent approval, classification, no-auto-grant and employee entitlement enforcement passed");
   await db.query("delete from bridge.role_agent_grants where agent_id=$1", [publishedId]);
+  await db.query("delete from bridge.orchestration_runs where id=$1", [agentOnlyPlanned.result.orchestrationId]);
   await db.query("delete from bridge.orchestration_runs where id=$1", [employeeRunId]);
+  await db.query("delete from bridge.org_assignments where subject='second' and department='sales-east' and role_id='qa-agent-only-role'");
+  await api("org/roles/delete", { id: "qa-agent-only-role" }, "admin");
   await api("agents/delete", { id: publishedId }, "admin");
   await api("integration/interfaces/delete", { id: "review.fail" }, "admin");
+  await api("integration/interfaces/delete", { id: "review.paged" }, "admin");
 
   await db.query("delete from bridge.org_assignments where role_id='qa-sales-role'");
   assert.equal((await api("setup")).ready, false);
